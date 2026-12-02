@@ -7,6 +7,7 @@ import ca.gureet.kinfold.core.client.Delivery
 import ca.gureet.kinfold.core.client.ServerEvent
 import ca.gureet.kinfold.core.client.SilenceAlert
 import ca.gureet.kinfold.core.client.StreamChange
+import ca.gureet.kinfold.core.log.Device
 import ca.gureet.kinfold.core.push.PushReceipt
 import ca.gureet.kinfold.core.wire.Bytes
 
@@ -56,6 +57,10 @@ class FamilyEvents(private val family: Family, private val host: FamilyHost, pri
     override suspend fun logChanged(circleId: Bytes, seq: Long) {
         log("log", "seq" to seq)
         family.logChanged()
+    }
+
+    override suspend fun stateDiffers(circleId: Bytes, sender: Device) {
+        family.stateDiffers(sender)
     }
 
     override suspend fun pushDropped(reason: PushReceipt.Drop) {

@@ -72,6 +72,9 @@ enum class AlertKind(val wire: String, val notifies: Boolean, val urgent: Boolea
 
     /** For admins: an entry the rules refused, or a new member whose terms didn't hold (§6.8). */
     REFUSED("refused", notifies = true, urgent = false),
+
+    /** For admins: another device's state hash differs from this one's at the same head (§6.9). */
+    DISAGREE("disagree", notifies = true, urgent = false),
     ;
 
     companion object {
