@@ -95,6 +95,45 @@ class FamilyTest {
     }
 
     @Test
+    fun teenRecordsSurviveARestart() {
+        val r = Records()
+        val id = Bytes.of(ByteArray(8) { 9 })
+        r.teens.asks[Family.b64(id)] = PauseAsk(id, alice, TeenRules.APPROX, 10, 20, "note", 5, PauseAnswer.DECLINED)
+        r.teens.choiceAt = 42
+        r.teens.shared = "approx"
+        r.teens.told = "approx,tz_unknown"
+        r.teens.lastFrom["d"] = 7
+        r.teens.quietFor["d"] = 6
+        r.teens.tamperAt["a"] = 3
+        r.teens.guarded.add("a")
+        r.grantMin["a"] = 30
+        val back = Records.decode(r.encode()) ?: error("didn't decode")
+        assertEquals(r.teens.asks.values.toList(), back.teens.asks.values.toList())
+        assertEquals(42, back.teens.choiceAt)
+        assertEquals("approx", back.teens.shared)
+        assertEquals("approx,tz_unknown", back.teens.told)
+        assertEquals(mapOf("d" to 7L), back.teens.lastFrom)
+        assertEquals(mapOf("d" to 6L), back.teens.quietFor)
+        assertEquals(mapOf("a" to 3L), back.teens.tamperAt)
+        assertEquals(setOf("a"), back.teens.guarded)
+        assertEquals(mapOf("a" to 30), back.grantMin)
+        // Records from before teens: nothing.
+        val old = Records.decode("""{"precision":"exact"}""".encodeToByteArray()) ?: error("didn't decode")
+        assertTrue(old.teens.asks.isEmpty())
+        assertEquals(0, old.teens.choiceAt)
+    }
+
+    @Test
+    fun durationsReadAsWords() {
+        assertEquals("1 minute", Family.minutes(1))
+        assertEquals("45 minutes", Family.minutes(45))
+        assertEquals("1 hour", Family.minutes(60))
+        assertEquals("2 hours", Family.minutes(120))
+        assertEquals("1 hour 30 minutes", Family.minutes(90))
+        assertEquals("24 hours", Family.minutes(1440))
+    }
+
+    @Test
     fun logLinesKeepTheirOrderAndKinds() {
         val line = LogLines.format(42UL, "upload", listOf("type" to "loc", "took_ms" to 120L, "stored" to true, "n" to 3, "seq" to 7UL, "missing" to null))
         assertEquals("""{"t":42,"e":"upload","type":"loc","took_ms":120,"stored":true,"n":3,"seq":7}""", line)

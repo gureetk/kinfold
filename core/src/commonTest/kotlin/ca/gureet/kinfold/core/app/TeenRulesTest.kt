@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
+package ca.gureet.kinfold.core.app
+
+import ca.gureet.kinfold.core.log.Member
+import ca.gureet.kinfold.core.log.Pause
+import ca.gureet.kinfold.core.log.Role
+import ca.gureet.kinfold.core.log.Rules
+import ca.gureet.kinfold.core.log.Window
+import ca.gureet.kinfold.core.wire.Bytes
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** A teen's rules as their phone and their guardians' phones judge them (PROTOCOL.md §5.5, §8.4). */
+class TeenRulesTest {
+    private val min = 60_000L
+
+    /** Monday 4 January 2027, 00:00 UTC. */
+    private val monday = 1_799_020_800_000L
+
+    private fun rules(pauseMode: Int = 1, approxMode: Int = 1, tz: String = "UTC", vararg windows: Window) =
+        Rules(pauseMode, approxMode, 0, 0, 7, 60, tz.encodeToByteArray(), windows.toList())
+
+    private fun teen(rules: Rules, vararg pauses: Pair<Int, Pause>) = Member(Bytes.of(ByteArray(16) { 7 }), Bytes.zero(32), false, role = Role.TEEN, rules = rules).also { m ->
+        for ((id, p) in pauses) m.pauses[Bytes.of(ByteArray(8) { id.toByte() })] = p
+    }
+
+    private fun pause(kind: Int, from: Long, to: Long) = Pause(kind, from.toULong(), to.toULong())
+
+    @Test
+    fun readsTimeInTheRulesZone() {
+        assertEquals(0 to 0, TeenRules.zoned(monday, "UTC"))
+        assertEquals(6 to 19 * 60, TeenRules.zoned(monday, "America/New_York"), "Sunday 7 PM in New York, in winter")
+        assertEquals(0 to 9 * 60 + 30, TeenRules.zoned(monday + 4 * 3_600_000L, "Asia/Kolkata"))
+        assertNull(TeenRules.zoned(monday, ""))
+        assertNull(TeenRules.zoned(monday, "Nowhere/Atall"))
+        assertNull(TeenRules.zoned(monday, "+05:00"), "an offset isn't an IANA zone")
+        // Summer time in New York: 1 July 2027, 00:00 UTC is Wednesday 30 June, 8 PM.
+        assertEquals(2 to 20 * 60, TeenRules.zoned(1_814_400_000_000L, "America/New_York"))
+    }
+
+    @Test
+    fun windowsOpenOnTheirDaysAndClose() {
+        // Weekdays 3 PM to 6 PM, pausing allowed.
+        val r = rules(pauseMode = 2, windows = arrayOf(Window(TeenRules.PAUSE, 0b0011111, 15 * 60, 18 * 60)))
+        assertFalse(TeenRules.windowOpen(r, TeenRules.PAUSE, monday + 14 * 60 * min))
+        assertTrue(TeenRules.windowOpen(r, TeenRules.PAUSE, monday + 15 * 60 * min))
+        assertEquals(monday + 18 * 60 * min, TeenRules.windowUntil(r, TeenRules.PAUSE, monday + 16 * 60 * min + 30_000))
+        assertFalse(TeenRules.windowOpen(r, TeenRules.PAUSE, monday + 18 * 60 * min), "the end is outside")
+        assertFalse(TeenRules.windowOpen(r, TeenRules.APPROX, monday + 16 * 60 * min), "a pause window isn't an approximate one")
+        assertFalse(TeenRules.windowOpen(r, TeenRules.PAUSE, monday + 5 * 86_400_000L + 16 * 60 * min), "not on Saturday")
+        // The same rules in a zone this phone doesn't know: closed, and said so.
+        val unknown = rules(pauseMode = 2, tz = "Nowhere/Atall", windows = arrayOf(Window(TeenRules.PAUSE, 127, 0, 1440)))
+        assertFalse(TeenRules.windowOpen(unknown, TeenRules.PAUSE, monday))
+        assertTrue(TeenRules.zoneUnknown(unknown, monday))
+        assertFalse(TeenRules.zoneUnknown(r, monday))
+    }
+
+    @Test
+    fun aWindowThroughMidnightIsOne() {
+        // Friday 10 PM to midnight, and Saturday midnight to 1 AM.
+        val r = rules(
+            pauseMode = 2,
+            windows = arrayOf(Window(TeenRules.PAUSE, 1 shl 4, 22 * 60, 1440), Window(TeenRules.PAUSE, 1 shl 5, 0, 60)),
+        )
+        val friday11pm = monday + 4 * 86_400_000L + 23 * 60 * min
+        assertEquals(monday + 5 * 86_400_000L + 60 * min, TeenRules.windowUntil(r, TeenRules.PAUSE, friday11pm))
+    }
+
+    @Test
+    fun aTeenSharesAsTheRulesAndGrantsAllow() {
+        val now = monday + 12 * 60 * min
+        val before = now - 10 * min
+        val plain = teen(rules())
+        assertEquals(Precision.EXACT, TeenRules.effective(plain, Precision.PAUSED, now, now).precision, "no grant, no window: exact")
+        assertFalse(TeenRules.mayChoose(plain, Precision.PAUSED, now))
+        assertTrue(TeenRules.mayChoose(plain, Precision.EXACT, now))
+        val granted = teen(rules(), 1 to pause(TeenRules.PAUSE, now - min, now + 60 * min))
+        val e = TeenRules.effective(granted, Precision.EXACT, before, now)
+        assertEquals(Precision.PAUSED, e.precision, "a granted pause applies from its start by itself")
+        assertEquals(Bytes.of(ByteArray(8) { 1 }), e.pauseId)
+        assertEquals(now + 60 * min, e.until)
+        assertEquals(Precision.EXACT, TeenRules.effective(granted, Precision.EXACT, now, now).precision, "a teen who chose since can share again")
+        assertEquals(Precision.PAUSED, TeenRules.effective(granted, Precision.PAUSED, now, now).precision, "and pause again")
+        assertEquals(Precision.EXACT, TeenRules.effective(granted, Precision.EXACT, before, now + 60 * min).precision, "it ends at its end")
+        assertEquals(Precision.EXACT, TeenRules.effective(granted, Precision.EXACT, before, now - 2 * min).precision, "and starts at its start")
+        assertFalse(TeenRules.mayChoose(granted, Precision.APPROX, now), "a pause isn't leave to share approximately")
+        assertTrue(TeenRules.mayChoose(granted, Precision.PAUSED, now))
+        val approx = teen(rules(), 2 to pause(TeenRules.APPROX, now - min, now + 60 * min))
+        assertEquals(Precision.APPROX, TeenRules.effective(approx, Precision.PAUSED, now, now).precision, "wanting to pause, but allowed approximate only")
+        assertEquals(Precision.APPROX, TeenRules.effective(approx, Precision.EXACT, before, now).precision)
+        assertFalse(TeenRules.mayChoose(approx, Precision.PAUSED, now))
+        val both = teen(rules(), 1 to pause(TeenRules.PAUSE, now - min, now + 30 * min), 2 to pause(TeenRules.APPROX, now - min, now + 60 * min))
+        assertEquals(Precision.PAUSED, TeenRules.effective(both, Precision.EXACT, before, now).precision, "pausing ranks above approximate")
+        assertEquals(Precision.APPROX, TeenRules.effective(both, Precision.EXACT, before, now + 40 * min).precision)
+    }
+
+    @Test
+    fun windowsCountOnlyUnderModeTwo() {
+        val now = monday + 16 * 60 * min
+        val window = Window(TeenRules.PAUSE, 127, 15 * 60, 18 * 60)
+        val asks = teen(rules(pauseMode = 1, windows = arrayOf(window)))
+        assertEquals(Precision.EXACT, TeenRules.effective(asks, Precision.PAUSED, now, now).precision)
+        assertFalse(TeenRules.mayChoose(asks, Precision.PAUSED, now))
+        val free = teen(rules(pauseMode = 2, windows = arrayOf(window)))
+        assertTrue(TeenRules.mayChoose(free, Precision.PAUSED, now))
+        val e = TeenRules.effective(free, Precision.PAUSED, now, now + 30 * min)
+        assertEquals(Precision.PAUSED, e.precision)
+        assertNull(e.pauseId, "a window's pause has no ID")
+        assertEquals(monday + 18 * 60 * min, e.until)
+        assertEquals(Precision.EXACT, TeenRules.effective(free, Precision.PAUSED, now, monday + 18 * 60 * min).precision, "it ends with the window")
+        assertEquals(Precision.EXACT, TeenRules.effective(free, Precision.PAUSED, now, now + 24 * 60 * min).precision, "and the next day's window doesn't pause by itself")
+        assertEquals(Precision.EXACT, TeenRules.effective(free, Precision.PAUSED, now - 2 * 60 * min, now).precision, "nor does a choice made before it opened")
+        assertTrue(TeenRules.freeNow(free.rules!!, TeenRules.PAUSE, now))
+        assertFalse(TeenRules.mayAsk(rules(pauseMode = 0), TeenRules.PAUSE))
+    }
+
+    @Test
+    fun guardiansCheckEachPausedOrApproximateMessage() {
+        val now = monday + 12 * 60 * min
+        val t = teen(rules(), 1 to pause(TeenRules.PAUSE, now, now + 60 * min))
+        assertTrue(TeenRules.honest(t, Precision.EXACT, now - 3_600_000, now))
+        assertTrue(TeenRules.honest(t, Precision.PAUSED, now + 30 * min, now + 30 * min))
+        assertFalse(TeenRules.honest(t, Precision.APPROX, now + 30 * min, now + 30 * min), "a pause of the other kind")
+        assertTrue(TeenRules.honest(t, Precision.PAUSED, now + 61 * min, now + 59 * min), "on its way when the pause ended")
+        assertFalse(TeenRules.honest(t, Precision.PAUSED, now + 63 * min, now + 63 * min))
+        assertTrue(TeenRules.honest(t, Precision.PAUSED, now + 68 * min, now + 59 * min), "made during the pause, sent a little later")
+        assertFalse(TeenRules.honest(t, Precision.PAUSED, now + 75 * min, now + 59 * min), "held too long: judged when it arrived")
+        assertFalse(TeenRules.honest(t, Precision.PAUSED, now + 75 * min, now + 80 * min), "a time from the future counts for nothing")
+        val adult = Member(Bytes.of(ByteArray(16)), Bytes.zero(32), false)
+        assertTrue(TeenRules.honest(adult, Precision.PAUSED, now, now), "adults pause on their own")
+        val window = teen(rules(approxMode = 2, windows = arrayOf(Window(TeenRules.APPROX, 127, 11 * 60, 13 * 60))))
+        assertTrue(TeenRules.honest(window, Precision.APPROX, now, now))
+        assertFalse(TeenRules.honest(window, Precision.PAUSED, now, now))
+    }
+}
