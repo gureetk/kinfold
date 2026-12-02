@@ -98,6 +98,9 @@ sealed class ServerEvent {
 
     /** `repair_mode`, `moving` or `restarting`. */
     class Notice(val code: String) : ServerEvent()
+
+    /** A stored object of the circle changed; the client has listed what changed. */
+    class Objects(val circleId: Bytes) : ServerEvent()
 }
 
 /** The stream connected, ended or stopped for good (API.md §7). */
@@ -152,6 +155,29 @@ interface ClientListener {
     /** Something went wrong that the client got past: [what] it was doing, and why it failed. */
     suspend fun failed(what: String, error: Throwable) {}
 
+    /**
+     * [item] is now the revision of a stored object (PROTOCOL.md §8.7) that this device holds: a
+     * new object, a change, or a deletion. Calls for one object made at nearly the same moment may
+     * arrive out of order; the higher [StoredItem.rev] is the newer, and [storedObject] has it.
+     */
+    suspend fun objectChanged(item: StoredItem) {}
+
+    /**
+     * The server served a revision of a stored object of [circleId] that this device refused for
+     * [reason]. [author] is the device that signed it, when its signature verified: one that keeps
+     * producing these at steps 8 to 10 is faulty or writing noise on purpose, and the person should
+     * hear of it. Outside repair mode, `stale_rev` means the server holds an older revision than
+     * this device does: it may be tampering with the circle.
+     */
+    suspend fun objectRefused(circleId: Bytes, objectId: Bytes?, author: Bytes?, reason: Reason) {}
+
+    /**
+     * This device put back [item] (§8.7): the server's revision was refused, or its author is no
+     * longer in the circle. [replaced] is the device that wrote the revision it replaced, while
+     * that device is still in the circle, for the app to name to the person.
+     */
+    suspend fun objectRewritten(item: StoredItem, replaced: Bytes?) {}
+
     companion object {
         val NONE: ClientListener = object : ClientListener {}
     }
@@ -200,6 +226,15 @@ class Client private constructor(
     private val views = LinkedHashMap<Bytes, CircleView>()
     private var cursor: String? = null
 
+    /** Each circle's stored objects, read from [storage] when first needed. Under [lock]. */
+    internal val objectViews = HashMap<Bytes, ObjectsView>()
+
+    /** Held while listing a circle's objects, so that cursors only move forward. */
+    internal val objectsListing = Mutex()
+
+    /** When this device puts back objects that need it (§8.7, Rewriting), after waiting up to this long. */
+    internal var rewriteWithinMs = REWRITE_WITHIN_MS
+
     @Volatile
     private var sessionExpiresAt: ULong = 0UL
 
@@ -247,12 +282,16 @@ class Client private constructor(
     }
 
     /**
-     * Fetches what each circle's log gained while this device wasn't listening: at a start, and
-     * each time the stream opens, since the log frames sent while it had none are gone (API.md §7).
+     * Fetches what each circle's log gained while this device wasn't listening, and the stored
+     * objects that changed: at a start, and each time the stream opens, since the log frames and
+     * events sent while it had none are gone (API.md §7).
      */
     internal suspend fun catchUp() {
         for (id in circles()) {
-            attempt { sync(id) }.exceptionOrNull()?.let { listener.failed("catching up a circle's log", it) }
+            val synced = attempt { sync(id) }
+            synced.exceptionOrNull()?.let { listener.failed("catching up a circle's log", it) }
+            // Objects send no event to a device without a stream, so each start and each new stream lists them (API.md §17).
+            if (synced.isSuccess) attempt { syncObjects(id) }.exceptionOrNull()?.let { listener.failed("listing a circle's objects", it) }
         }
     }
 
@@ -390,7 +429,10 @@ class Client private constructor(
             if (lock.withLock { applyPage(views[circleId] ?: notMember(), page) }) break
         }
         val now = lock.withLock { views[circleId]?.state?.seq } ?: return
-        if (now > before) listener.logChanged(circleId, now)
+        if (now > before) {
+            listener.logChanged(circleId, now)
+            objectsAfterLog(circleId)
+        }
     }
 
     /**
@@ -469,11 +511,18 @@ class Client private constructor(
     internal suspend fun dropCircle(id: Bytes): Boolean {
         lock.withLock {
             if (views.remove(id) == null) return false
-            for (name in listOf(Names.log(id), Names.secrets(id), Names.replay(id))) storage.delete(name)
+            objectViews.remove(id)
+            for (name in listOf(Names.log(id), Names.secrets(id), Names.replay(id), Names.objects(id), Names.objectState(id))) storage.delete(name)
             storage.write(Names.CIRCLES, frames(*views.keys.map { it.toByteArray() }.toTypedArray()))
         }
         return true
     }
+
+    /** [circleId]'s verified state itself, not a copy, for a caller holding [lock]; null if the device isn't a member. */
+    internal fun liveState(circleId: Bytes): CircleState? = views[circleId]?.state
+
+    /** The epoch secrets this device holds for [circleId], for a caller holding [lock]. */
+    internal fun liveSecrets(circleId: Bytes): Map<Long, ByteArray> = views[circleId]?.secrets ?: emptyMap()
 
     /** The raw entries of [circleId]'s verified log, from `GENESIS`. */
     internal suspend fun entries(circleId: Bytes): List<ByteArray> = lock.withLock { views[circleId]?.entries?.toList() ?: notMember() }
@@ -494,7 +543,10 @@ class Client private constructor(
             v.state = state
             true
         }
-        if (changed) openHeld(circleId)
+        if (changed) {
+            openHeld(circleId)
+            objectsAfterLog(circleId)
+        }
         return changed
     }
 
@@ -809,8 +861,8 @@ class Client private constructor(
 
     // ---- refresh (§8.5) ----
 
-    /** Answers to `refresh_req`, sent after a random wait so that one device answers, not all. */
-    private val background = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    /** Work done after a random wait so that one device does it, not all: answers to `refresh_req`, and objects put back. */
+    internal val background = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     /** When this device last asked each circle for secrets, and last heard a `refresh` in it, on the monotonic clock. Under [lock]. */
     private val refreshAskedAt = HashMap<Bytes, Long>()
@@ -958,6 +1010,8 @@ class Client private constructor(
 
     internal fun storageDelete(name: String) = storage.delete(name)
 
+    internal fun storageAppend(name: String, data: ByteArray) = storage.append(name, data)
+
     internal fun storageNext(name: String, first: ULong): ULong = storage.next(name, first)
 
     // ---- loading ----
@@ -1024,6 +1078,9 @@ class Client private constructor(
         /** A device asks for missing secrets at most every 10 minutes; a phone answers within 5 seconds (§8.5). */
         const val REFRESH_ASK_EVERY_MS = 600_000L
         const val REFRESH_WITHIN_MS = 5_000L
+
+        /** Devices other than the one that removed an object's author put it back within a minute (§8.7). */
+        const val REWRITE_WITHIN_MS = 60_000L
 
         /** `sender[16] ‖ u64 seq ‖ u64 sent_at`. */
         private const val REPLAY_ENTRY = 32
@@ -1104,6 +1161,12 @@ internal object Names {
     fun replay(circleId: Bytes): String = "replay-" + circleId.hex
 
     fun invite(inviteId: Bytes): String = "invite-" + inviteId.hex
+
+    /** The revisions of a circle's stored objects this device accepted, one record each, added at the end. */
+    fun objects(circleId: Bytes): String = "objects-" + circleId.hex
+
+    /** The cursor of a circle's objects, and the revisions held, being written, or to put back. */
+    fun objectState(circleId: Bytes): String = "objstate-" + circleId.hex
 }
 
 /** Runs [block], keeping any failure but cancellation, which must go on up. */

@@ -237,7 +237,17 @@ internal class StreamRunner(private val c: Client, private val pingIntervalMs: L
                 c.lock.withLock { c.forgetGrant(it.circleId, it.watchedDevice) }
             }
             "push_dropped" -> ServerEvent.PushDropped
-            "notice" -> ServerEvent.Notice(o.string("code") ?: "")
+            "notice" -> ServerEvent.Notice(o.string("code") ?: "").also {
+                // Repair mode started: the discovery document says so, and each circle's objects
+                // are listed and what the server lacks is posted (API.md §6, §17).
+                if (it.code == "repair_mode") {
+                    attempt { c.checkServer() }.exceptionOrNull()?.let { e -> c.listener.failed("reading the discovery document", e) }
+                    c.catchUp()
+                }
+            }
+            "objects" -> ServerEvent.Objects(id("circle_id")).also {
+                if (c.heldSeq(it.circleId) != null) c.syncObjects(it.circleId)
+            }
             else -> null // an event this client doesn't know
         }
         if (event != null) c.listener.event(event)

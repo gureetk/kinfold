@@ -35,6 +35,8 @@ class ApiException(
     val retryAfterS: Long? = null,
     /** The oldest API revision the server still takes, on 426. */
     val apiMin: Long? = null,
+    /** The `rev` of the revision the server holds, on 409 `stale_rev` (API.md §17); 0 when it holds none. */
+    val rev: ULong? = null,
 ) : Exception("$status $error" + if (detail.isEmpty()) "" else ": $detail") {
     /** [error] as a reason code, when it is one. */
     val reason: Reason? get() = Reason.ofCode(error)
@@ -69,6 +71,9 @@ class LogPage(val entries: List<ByteArray>, val seq: Long, val head: Bytes)
 
 /** A page of the inbox: delivery records, the cursor to pass next, and whether more wait (API.md §7). */
 class InboxPage(val records: List<ByteArray>, val cursor: String?, val more: Boolean)
+
+/** A page of a circle's stored objects: the latest revision of each, the cursor to pass next, and whether more wait (API.md §17). */
+class ObjectPage(val objects: List<ByteArray>, val cursor: String?, val more: Boolean)
 
 class CircleHead(val circleId: Bytes, val seq: Long, val head: Bytes)
 
@@ -178,6 +183,29 @@ class ServerApi(private val transport: Transport, val url: String, private val c
         val query = listOfNotNull(since?.let { "since=" + percentEncode(it) }, limit?.let { "limit=$it" }).joinToString("&")
         val r = call("GET", "/v1/inbox" + if (query.isEmpty()) "" else "?$query", max = PAGE_MAX)
         return InboxPage(unframe(r.body), r.header("Kinfold-Cursor"), r.header("Kinfold-More") == "1")
+    }
+
+    /**
+     * Stores [raw], a revision of the stored object [objectId], on the normal path or, while the
+     * server is in repair mode, on the [repair] path (API.md §17). The `rev` the server then holds.
+     */
+    suspend fun putObject(circleId: Bytes, objectId: Bytes, raw: ByteArray, repair: Boolean = false): ULong {
+        val path = "/v1/circles/${b64(circleId)}/objects/${b64(objectId)}" + if (repair) "/repair" else ""
+        return obj(call("PUT", path, raw, OCTETS)).long("rev")?.takeIf { it > 0 }?.toULong() ?: malformedAnswer("object")
+    }
+
+    /** The objects of [circleId] that changed after [since], or every object the server serves when it is null. */
+    suspend fun objects(circleId: Bytes, since: String?, limit: Int? = null): ObjectPage {
+        val query = listOfNotNull(since?.let { "since=" + percentEncode(it) }, limit?.let { "limit=$it" }).joinToString("&")
+        val r = call("GET", "/v1/circles/${b64(circleId)}/objects" + if (query.isEmpty()) "" else "?$query", max = PAGE_MAX)
+        return ObjectPage(unframe(r.body), r.header("Kinfold-Cursor"), r.header("Kinfold-More") == "1")
+    }
+
+    /** The latest revision of [objectId], or null when the server holds none it serves: never stored, or cleared. */
+    suspend fun getObject(circleId: Bytes, objectId: Bytes): ByteArray? = try {
+        call("GET", "/v1/circles/${b64(circleId)}/objects/${b64(objectId)}", max = OBJECT_MAX).body
+    } catch (e: ApiException) {
+        if (e.status == 404) null else throw e
     }
 
     suspend fun putWatch(circleId: Bytes, watchedDevice: Bytes, grant: ByteArray) {
@@ -329,6 +357,9 @@ class ServerApi(private val transport: Transport, val url: String, private val c
         /** A page of the log or the inbox: 4 MB of entries or records, and their frames. */
         private const val PAGE_MAX = 4 * 1024 * 1024 + 64 * 1024
 
+        /** The largest stored object (spec §8.7). */
+        private const val OBJECT_MAX = 65_725
+
         /** The largest `ShareUpdate` a server takes (API.md §11). */
         private const val SHARE_UPDATE_MAX = 2048
 
@@ -349,6 +380,7 @@ class ServerApi(private val transport: Transport, val url: String, private val c
                 head = o?.let { hash(it, "head") },
                 retryAfterS = retryAfterS ?: o?.long("retry_after"),
                 apiMin = o?.long("api_min"),
+                rev = o?.long("rev")?.takeIf { it >= 0 }?.toULong(),
             )
         }
 
