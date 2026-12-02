@@ -4,9 +4,9 @@
 // a server must enforce ("public mode", PROTOCOL.md §6.2 and §17), using only
 // the Go standard library: primitives and strict Ed25519 verification,
 // the RFC 9180 case, identities and identity chains, every member-log entry
-// and case with its public outcome and public state, the envelope checks a
-// server makes, watch grants, the pushes a server signs and seals, and server
-// identity, moves and login. It is the seed of the server's protocol package.
+// and case with its public outcome and public state, the envelope and stored
+// object checks a server makes, watch grants, the pushes a server signs and
+// seals, and server identity, moves and login. It is the seed of the server's protocol package.
 //
 // Usage: go run . ../../spec/vectors/kinfold-v0.json
 package main
@@ -967,6 +967,75 @@ func envelopeCheck(s *state, raw []byte, seen map[string][32]byte, now uint64) s
 	return "stored"
 }
 
+// ---- stored objects: the checks a server makes before storing a revision (§8.7) ----
+
+const repairMaxJump = 1 << 32 // how far one revision may raise rev in repair mode
+
+// objectCheck returns "stored", "duplicate" (the very bytes it holds: a retry after a lost reply) or a
+// reason code. store maps object IDs to the revision held; repair is the repair path, open only in
+// repair mode.
+func objectCheck(s *state, raw []byte, store map[string][]byte, repair bool) string {
+	var oid []byte
+	if len(raw) >= 33 {
+		oid = raw[17:33]
+	}
+	held, have := store[string(oid)]
+	if have && bytes.Equal(held, raw) {
+		return "duplicate"
+	}
+	r := &reader{b: raw}
+	ver, cid := r.u8(), r.take(16)
+	r.take(16)
+	rev := r.u64()
+	author, epoch := r.take(16), r.u32()
+	head := r.take(32)
+	r.take(12)
+	r.vec32()
+	sig := r.take(64)
+	switch { // steps 1 to 3
+	case !r.ok():
+		return "malformed"
+	case ver != 0:
+		return "bad_version"
+	case !bytes.Equal(cid, s.cid):
+		return "wrong_circle"
+	}
+	d := s.device(author) // step 4: only phones and tablets write stored objects
+	if d == nil || (d.kind != kindPhone && d.kind != kindTablet) {
+		return "sender_not_active"
+	}
+	if !verify(d.dsk, "object", raw[:len(raw)-64], sig) { // step 5
+		return "bad_signature"
+	}
+	if _, known := s.hashes[string(head)]; !known { // step 6
+		return "unknown_log_head"
+	}
+	var heldRev uint64
+	if have {
+		heldRev = binary.BigEndian.Uint64(held[33:41])
+	}
+	if repair {
+		if epoch > s.epoch {
+			return "bad_epoch"
+		}
+		if rev <= heldRev || rev-heldRev > repairMaxJump {
+			return "stale_rev"
+		}
+	} else {
+		if epoch != s.epoch {
+			return "bad_epoch"
+		}
+		if s.pending {
+			return "rekey_pending"
+		}
+		if rev == 0 || rev-1 != heldRev { // exactly one more, so no member can freeze an object
+			return "stale_rev"
+		}
+	}
+	store[string(oid)] = raw
+	return "stored"
+}
+
 // ---- watch grants, pushes and the relay signature (§14) ----
 
 // fingerprint is the server key's fingerprint (§13.1): SHA-512 iterated 5,200 times under
@@ -1229,6 +1298,53 @@ func main() {
 		got = append(got, envelopeCheck(at(rp), hx(raw), seen, now))
 	}
 	check("envelopes", "repost", fmt.Sprint(got) == fmt.Sprint(arr(rp["results"])))
+
+	so := obj(v["stored_objects"])
+	objLog := states[int(num(so["log_seq"]))]
+	holding := func(raws ...any) map[string][]byte {
+		store := map[string][]byte{}
+		for _, h := range raws {
+			if h != nil {
+				b := hx(h)
+				store[string(b[17:33])] = b
+			}
+		}
+		return store
+	}
+	objServer := func(st *state, t map[string]any) string {
+		if got := objectCheck(st, hx(t["raw"]), holding(t["server_holds"]), false); got != "stored" {
+			return got
+		}
+		return ""
+	}
+	for _, name := range []string{"valid", "invalid"} {
+		for _, t := range arr(so[name]) {
+			tt := obj(t)
+			want, _ := tt["server_error"].(string) // null: only a device can detect the fault
+			check("objects", str(tt["name"]), objServer(objLog, tt) == want)
+		}
+	}
+	for _, q := range arr(so["server_sequences"]) {
+		qq := obj(q)
+		store := holding(arr(qq["holds"])...)
+		var got []string
+		for _, raw := range arr(qq["sequence"]) {
+			got = append(got, objectCheck(objLog, hx(raw), store, qq["repair"] == true))
+		}
+		check("objects", "sequence "+str(qq["name"]), fmt.Sprint(got) == fmt.Sprint(arr(qq["results"])))
+	}
+	for _, t := range arr(so["server_rejects"]) {
+		tt := obj(t)
+		st := objLog
+		for _, e := range arr(tt["extra_entries"]) {
+			ns, why := apply(st, hx(e))
+			check("objects", str(tt["name"])+" entry", why == "")
+			if ns != nil {
+				st = ns
+			}
+		}
+		check("objects", str(tt["name"]), objServer(st, tt) == str(tt["server_error"]))
+	}
 
 	for _, t := range arr(obj(v["padding"])["pad_to"]) {
 		tt := obj(t)

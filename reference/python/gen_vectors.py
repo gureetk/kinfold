@@ -19,12 +19,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from kinfold_ref import envelope as ev  # noqa: E402
 from kinfold_ref import identity as idn  # noqa: E402
 from kinfold_ref import log as lg  # noqa: E402
+from kinfold_ref import objects as ob  # noqa: E402
 from kinfold_ref import push as ps  # noqa: E402
 from kinfold_ref import rendezvous as rv  # noqa: E402
 from kinfold_ref.crypto import (ED25519_L, H, LABEL_PREFIX, P25519, aead_seal, ed25519_key_invalid,  # noqa: E402
                                 ed25519_public, hpke_key_schedule, hpke_open, hpke_setup_sender, kdf, sign,
                                 verify_raw, x25519_key_invalid, x25519_public)
-from kinfold_ref.encoding import b64u, pad_to, u8, u16, u32, u64, vec16, vec32  # noqa: E402
+from kinfold_ref.encoding import b64u, pad_to, u8, u16, u32, u64, unb64u, vec16, vec32  # noqa: E402
 
 assert hpke_key_schedule       # imported so a typo there fails here, not in a checker
 
@@ -1547,7 +1548,7 @@ LIVE_REQ = {"t": "sig", "k": "live_req", "until": T0 + 2 * DAY + 5 * MIN}
 GRANT_ISSUED = T0 + 2 * DAY      # when Maya's phone signed GRANT: as it sent it
 GRANT = ps.make_watch_grant(mp.dsk, CID, mp.id, J.acc, 60, GRANT_ISSUED, RECEIVER_NOW + 7 * DAY)
 PLACE_N = rnd("place/1/n", 8)
-PLACE = {"t": "place", "id": b64u(ev.place_id(M.acc, PLACE_N)), "creator": b64u(M.acc), "n": b64u(PLACE_N), "v": 1,
+PLACE = {"t": "place", "id": b64u(ev.place_id(M.acc, PLACE_N)), "creator": b64u(M.acc), "n": b64u(PLACE_N),
          "name": "Library", "lat": 436677000, "lon": -793948000, "r": 120}
 EVT = {"t": "evt", "ts": T0 + 2 * DAY - 60000, "k": "arrive", "place": PLACE["id"]}
 CHECKIN = {"t": "checkin", "ts": T0 + 2 * DAY - 30000, "lat": 436677000, "lon": -793948000, "acc": 9,
@@ -1601,7 +1602,6 @@ VALID = [
      {"t": "ik", "ik": b64u(A.ik), "chain": b64u(A.chain)}, None, FINAL, None),
     ("f7", "Maya's phone issues a watch grant for Jordan", mp, ev.CIRCLE, others(mp),
      {"t": "watch_grant", "grant": b64u(GRANT)}, None, FINAL, None),
-    ("f8", "Maya, a teen, creates a place of her own", mp, ev.CIRCLE, others(mp), PLACE, None, FINAL, None),
     ("f9", "Jordan, Maya's guardian, declines her pause request", jp, ev.CIRCLE, others(jp),
      {"t": "pause_deny", "id": PAUSE_REQ["id"], "teen": b64u(M.acc), "note": "After dinner"}, None, FINAL, None),
     ("f10", "Maya's heartbeat: flags are a list, and it carries her phone's state hash", mp, ev.CIRCLE, others(mp),
@@ -1747,10 +1747,8 @@ DENY = [
      {"t": "ik", "ik": b64u(A.iks[0]), "chain": b64u(A.chain)}, at),
     ("identity_key_other_account", "an `ik` from another person's phone, holding that person's own key", jp,
      ev.DIRECT, [at], {"t": "ik", "ik": b64u(J.ik), "chain": b64u(J.chain)}, at),
-    ("place_teen_claims_other_creator", "Maya, a teen, sends a place whose creator is Jordan", mp, ev.CIRCLE,
-     others(mp), {**PLACE, "id": b64u(ev.place_id(J.acc, PLACE_N)), "creator": b64u(J.acc)}, jp),
-    ("place_id_mismatch", "a place whose id isn't the hash of its creator and n", jp, ev.CIRCLE, others(jp),
-     {**PLACE, "creator": b64u(J.acc)}, ap),
+    ("place_in_envelope", "a place sent in a circle envelope: places are stored objects (section 8.7), never "
+     "envelopes", jp, ev.CIRCLE, others(jp), PLACE, ap),
 ]
 for name, desc, sender, kind, recips, payload, receiver in DENY:
     bad("not_allowed_" + name, desc, env("deny/" + name, sender, kind, recips, payload, at_seq=FINAL)[0], receiver,
@@ -1807,6 +1805,208 @@ server_only("stale_head", "a circle envelope built on entry 13, before devices w
             env("sh", jp, 1, both, LOC, head=HEAD13, at_seq=FINAL)[0], "stale_head", ap, FINAL)
 server_only("circle_leaves_one_out", "a circle envelope that leaves out Maya's phone",
             env("lo", jp, 1, [jw, jh, ap, at], LOC, at_seq=FINAL)[0], "bad_wraps", ap, FINAL)
+
+# ======================= stored objects ======================================================
+HEAD9 = bytes.fromhex(B.records[9]["hash"])      # epoch 1, before the rekey of entry 10
+
+
+def place(creator, tag, **fields):
+    n = rnd(f"object/{tag}/n", 8)
+    return {"t": "place", "id": b64u(ev.place_id(creator, n)), "creator": b64u(creator), "n": b64u(n), **fields}
+
+
+def place_oid(p):
+    return ob.object_id("place", unb64u(p["id"]))
+
+
+def obj(tag, author, payload_obj, rev, oid=None, epoch=None, head=None, cid=None, pad_override=None, secret=None):
+    """A stored object; by default a place at its own object ID, under the current epoch and head."""
+    epoch = SF.epoch if epoch is None else epoch
+    pb = payload_obj if isinstance(payload_obj, bytes) else ev.payload_bytes(payload_obj)
+    oid = place_oid(payload_obj) if oid is None else oid
+    hdr = ob.object_header(cid or CID, oid, rev, author.id, epoch, head or HEADF)
+    nonce = rnd(f"object/{tag}/nonce", 12)
+    padded = pad_override if pad_override is not None else ev.pad(pb)
+    raw = ob.build_object(author.dsk, hdr, secret or B.secrets[epoch], nonce, padded)
+    meta = dict(author=author.label, object_id=oid.hex(), rev=rev, epoch=epoch, log_head=(head or HEADF).hex(),
+                nonce=nonce.hex(), payload_bytes=pb.hex(), padded_length=len(padded), raw=raw.hex())
+    return raw, meta
+
+
+def open_obj(raw, st=SF, secrets=None, accepted=None):
+    try:
+        return ob.open_object(raw, st, B.secrets if secrets is None else secrets, accepted)
+    except ob.ObjectError as e:
+        return e.reason
+
+
+def server_obj(raw, st=SF, holds=None, repair=False):
+    store = {} if holds is None else {holds[17:33]: holds}
+    try:
+        return ob.server_check(raw, st, store, repair)
+    except ob.ObjectError as e:
+        return e.reason
+
+
+HOME = place(J.acc, "jordan-home", name="Home", lat=436532000, lon=-793832000, r=80)
+LIBRARY2 = {**PLACE, "r": 150}
+LIBRARY_DELETED = {"t": "place", "id": PLACE["id"], "creator": PLACE["creator"], "n": PLACE["n"], "del": True}
+SCHOOL = place(J.acc, "jordan-school", name="School", lat=436612000, lon=-794011000, r=200)
+
+valid_objs = []
+VALID_OBJS = [
+    # (tag, description, author, payload, rev, epoch, head)
+    ("o1", "Jordan creates a place", jp, HOME, 1, None, None),
+    ("o2", "Maya, a teen, creates a place of her own", mp, PLACE, 1, None, None),
+    ("o3", "Alex changes Maya's place from his tablet: an adult may change any place", at, LIBRARY2, 2, None, None),
+    ("o4", "Maya deletes her place: a deletion is a revision like any other, and the server can't tell it from an "
+           "edit", mp, LIBRARY_DELETED, 3, None, None),
+    ("o5", "a place Jordan wrote in epoch 1, before the rekey of entry 10: still readable, but a server takes it only "
+           "on the repair path", jp, SCHOOL, 1, 1, HEAD9),
+]
+OBJ = {}
+for tag, desc, author, payload, rev, epoch, head in VALID_OBJS:
+    raw, meta = obj(tag, author, payload, rev, epoch=epoch, head=head)
+    assert open_obj(raw) == payload, tag
+    OBJ[tag] = raw
+    holds = OBJ.get({"o3": "o2", "o4": "o3"}.get(tag))
+    meta.update(payload=payload, server_holds=holds.hex() if holds else None,
+                server_error=None if server_obj(raw, holds=holds) == "stored" else server_obj(raw, holds=holds))
+    valid_objs.append(dict(name=tag, description=desc, **meta))
+assert [o["server_error"] for o in valid_objs] == [None, None, None, None, "bad_epoch"]
+# The largest object, 65,725 bytes, holds a payload that fills the largest bucket. Left out of the file to keep it small.
+CABIN = place(J.acc, "jordan-cabin", name="Cabin", lat=450128000, lon=-787690000, r=300)
+CABIN["notes"] = ["a" * 4096] * 15                # a field the app ignores
+CABIN["notes"].append("a" * (65535 - len(ev.payload_bytes({**CABIN, "notes": CABIN["notes"] + [""]}))))
+assert len(ev.payload_bytes(CABIN)) == 65535 and len(obj("o6", jp, CABIN, 1)[0]) == ob.MAX_OBJECT == 65725
+assert open_obj(obj("o6", jp, CABIN, 1)[0]) == CABIN
+
+invalid_objs = []
+
+
+def bad_obj(name, desc, raw, reason, accepted_rev=0, holds=None, server_reason="same"):
+    """An object every device refuses with `reason`. holds: the revision the server holds; server_reason: what a
+    server answers (None: it stores the object), by default the same code when a server can see the fault."""
+    got = open_obj(raw, accepted=(accepted_rev, None) if accepted_rev else None)
+    assert got == reason, (name, got)
+    if server_reason == "same":
+        server_reason = reason if reason in ("malformed", "bad_version", "wrong_circle", "sender_not_active",
+                                             "bad_signature", "unknown_log_head", "bad_epoch", "stale_rev") else None
+    s = server_obj(raw, holds=holds)
+    assert (None if s == "stored" else s) == server_reason, (name, s)
+    invalid_objs.append(dict(name=name, description=desc, raw=raw.hex(), accepted_rev=accepted_rev, error=reason,
+                             server_holds=holds.hex() if holds else None, server_error=server_reason))
+
+
+O1, O2 = OBJ["o1"], OBJ["o2"]
+bad_obj("malformed", "cut short", O1[:-3], "malformed")
+bad_obj("malformed_trailing", "a byte left over after the signature", O1 + b"\x00", "malformed")
+bad_obj("bad_version", "version byte 1 (signature not reached)", b"\x01" + O1[1:], "bad_version")
+bad_obj("wrong_circle", "another circle's ID", obj("wc", jp, HOME, 1, cid=rnd("other-circle", 16))[0], "wrong_circle")
+bad_obj("sender_not_active", "written by Jordan's tablet, removed at entry 7, with a log head from before",
+        obj("na", jt, HOME, 1, head=HEAD6)[0], "sender_not_active")
+bad_obj("sender_is_web_device", "written by Jordan's browser: only phones and tablets write stored objects",
+        obj("nw", jw, HOME, 1)[0], "sender_not_active")
+bad_obj("sender_is_recovery_device", "signed by Jordan's recovery device", obj("nr", jr, HOME, 1)[0],
+        "sender_not_active")
+bad_obj("bad_signature", "rev changed after signing", O1[:40] + bytes([O1[40] ^ 2]) + O1[41:], "bad_signature")
+bad_obj("unknown_log_head", "validly signed, with a log head that isn't in the device's log",
+        obj("ul", jp, HOME, 1, head=rnd("nohead"))[0], "unknown_log_head")
+bad_obj("stale_rev", "a second revision 2 of Maya's place, to a device that has accepted a revision 2 already; the "
+        "server, holding revision 1, would take it", obj("sr", ap, {**PLACE, "name": "Main library"}, 2)[0],
+        "stale_rev", accepted_rev=2, holds=O2, server_reason=None)
+bad_obj("stale_rev_zero", "rev 0, which is never higher than anything", obj("r0", jp, HOME, 0)[0], "stale_rev")
+bad_obj("bad_epoch", "epoch 3, which the log hasn't reached", obj("e3", jp, HOME, 1, epoch=3,
+                                                                  secret=rnd("object/epoch-3"))[0], "bad_epoch")
+bad_obj("bad_ciphertext", "says epoch 2 but sealed under epoch 1's key",
+        obj("bc", jp, HOME, 1, secret=B.secrets[1])[0], "bad_ciphertext")
+bad_obj("bad_padding", "no 0x80 marker", obj("bp", jp, HOME, 1, pad_override=ev.payload_bytes(HOME) + bytes(
+    256 - len(ev.payload_bytes(HOME))))[0], "bad_padding")
+bad_obj("bad_padding_size", "padded correctly, but to 300 bytes, which is no bucket",
+        obj("bs", jp, HOME, 1, pad_override=pad_to(ev.payload_bytes(HOME), 300))[0], "bad_padding")
+bad_obj("bad_payload", "the payload is not a JSON object with \"t\"",
+        obj("bj", jp, b"[1,2,3]", 1, oid=place_oid(HOME))[0], "bad_payload")
+bad_obj("wrong_object", "Maya's place, written at the object ID of Jordan's", obj("wo", mp, PLACE, 1,
+                                                                                    oid=place_oid(HOME))[0],
+        "wrong_object")
+bad_obj("wrong_object_type", "Jordan's place at an object ID hashed with the type \"profile\"",
+        obj("wt", jp, HOME, 1, oid=ob.object_id("profile", unb64u(HOME["id"])))[0], "wrong_object")
+bad_obj("wrong_object_envelope_type", "a location written as a stored object: `loc` travels only in envelopes",
+        obj("wl", jp, LOC, 1, oid=rnd("object/loc-id", 16))[0], "wrong_object")
+bad_obj("wrong_object_no_id", "a place without its `id`",
+        obj("wn", jp, {k: v for k, v in HOME.items() if k != "id"}, 1, oid=place_oid(HOME))[0], "wrong_object")
+bad_obj("not_allowed_teen_changes_other", "Maya, a teen, renames Jordan's place",
+        obj("nt", mp, {**HOME, "name": "Not home"}, 2)[0], "not_allowed", holds=O1)
+bad_obj("not_allowed_teen_claims_other_creator", "Maya, a teen, creates a place whose creator is Jordan",
+        obj("nc", mp, place(J.acc, "maya-claims", name="Park", lat=436540000, lon=-793840000, r=60), 1)[0],
+        "not_allowed")
+bad_obj("not_allowed_place_id_mismatch", "a place whose id isn't the hash of its creator and n",
+        obj("ni", jp, {**HOME, "creator": b64u(A.acc)}, 1)[0], "not_allowed")
+
+
+def obj_sequence(name, desc, tags):
+    """One device processes the objects in order, keeping what it accepts."""
+    accepted, got = {}, []
+    for tag in tags:
+        raw = OBJ[tag]
+        out = open_obj(raw, accepted=accepted.get(raw[17:33]))
+        if isinstance(out, dict):
+            accepted[raw[17:33]] = (ob.parse_object(raw)["rev"], raw)
+        got.append(out if isinstance(out, str) else "ok")
+    return dict(name=name, description=desc, sequence=[OBJ[t].hex() for t in tags], results=got)
+
+
+OBJ["sr"] = bytes.fromhex(next(o["raw"] for o in invalid_objs if o["name"] == "stale_rev"))
+obj_sequences = [
+    obj_sequence("same_bytes", "the same revision twice: not an error, and nothing changes", ["o2", "o2"]),
+    obj_sequence("lower_rev", "revision 1 after revision 2: refused", ["o3", "o2"]),
+    obj_sequence("deleted_stays_deleted", "an older revision can't bring a deleted place back", ["o4", "o3"]),
+    obj_sequence("same_rev_other_bytes", "two different revisions numbered 2: the second is refused", ["o3", "sr"]),
+]
+assert [s["results"] for s in obj_sequences] == [["ok", "ok"], ["ok", "stale_rev"], ["ok", "stale_rev"],
+                                                  ["ok", "stale_rev"]]
+
+
+def server_sequence(name, desc, tags, holds=(), repair=False):
+    store = {OBJ[t][17:33]: OBJ[t] for t in holds}
+    got = []
+    for tag in tags:
+        try:
+            got.append(ob.server_check(OBJ[tag], SF, store, repair))
+        except ob.ObjectError as e:
+            got.append(e.reason)
+    return dict(name=name, description=desc, holds=[OBJ[t].hex() for t in holds], repair=repair,
+                sequence=[OBJ[t].hex() for t in tags], results=got)
+
+
+JUMP = 3 + ob.REPAIR_MAX_JUMP
+OBJ["far"] = obj("far", mp, LIBRARY_DELETED, JUMP)[0]
+OBJ["too_far"] = obj("too_far", mp, LIBRARY_DELETED, JUMP + ob.REPAIR_MAX_JUMP + 1)[0]
+assert open_obj(OBJ["far"]) == LIBRARY_DELETED and open_obj(OBJ["too_far"]) == LIBRARY_DELETED
+obj_server = [
+    server_sequence("one_more", "a server takes revision 1, then exactly one more each time; the same bytes again "
+                    "are a success (a retry after a lost reply), and any other rev is stale",
+                    ["o2", "o2", "o4", "o3", "sr", "o4", "o3", "o4"]),
+    server_sequence("repair", "in repair mode, after a restore left the server holding revision 1 of Maya's place: it "
+                    "takes any higher rev, up to 2^32 above the one it holds, and an older epoch",
+                    ["o4", "o3", "o5", "far", "too_far", "far"], holds=["o2"], repair=True),
+]
+assert [s["results"] for s in obj_server] == [
+    ["stored", "duplicate", "stale_rev", "stored", "stale_rev", "stored", "stale_rev", "duplicate"],
+    ["stored", "stale_rev", "stored", "stored", "stale_rev", "duplicate"]]
+
+# A rekey is pending once Alex's tablet removes itself: a server takes no object until an admin rekeys
+# (6.4), though a device that has the entry can read one written meanwhile.
+PB = B.fork()
+pending_removal(PB, lg.REMOVE_DEVICE, at, "Alex's tablet removes itself; a rekey is now pending", at.id)
+assert PB.state.rekey_pending
+PENDING_RAW = obj("rp", jp, place(J.acc, "jordan-work", name="Work", lat=436480000, lon=-793810000, r=100), 1,
+                  head=PB.state.head)
+assert server_obj(PENDING_RAW[0], PB.pstate) == "rekey_pending"
+obj_server_rejects = [dict(name="rekey_pending", description="written while a rekey is pending; devices can still "
+                           "read it", extra_entries=[PB.raws[-1].hex()], raw=PENDING_RAW[0].hex(),
+                           server_error="rekey_pending", payload=open_obj(PENDING_RAW[0], PB.state))]
+assert isinstance(obj_server_rejects[0]["payload"], dict)
 
 # ======================= small vectors ======================================================
 padding = []
@@ -2412,6 +2612,8 @@ out = dict(
              entries=B.records, base_seq=BASE, final_seq=FINAL, cases=cases, state_hash=state_hash_vec),
     envelopes=dict(receiver_now=RECEIVER_NOW, valid=valid_envs, invalid=invalid_envs, replay=replay_case,
                    server_repost=server_repost, server_rejects=server_rejects),
+    stored_objects=dict(log_seq=FINAL, valid=valid_objs, invalid=invalid_objs, sequences=obj_sequences,
+                        server_sequences=obj_server, server_rejects=obj_server_rejects),
     welcomes=welcomes,
     padding=dict(valid=padding, pad_to=pad_to_vec, invalid=unpad_invalid),
     approx=approx, safety_codes=safety, invite=invite_vec, device_link=link_vec, recovery_kits=recovery_vec,
