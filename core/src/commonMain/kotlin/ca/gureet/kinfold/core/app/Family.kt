@@ -142,6 +142,9 @@ class Family(internal val host: FamilyHost) {
     /** When each sending device's newest accepted position was sent, by its envelope's sequence number (§7.6). */
     private val seqs = HashMap<Bytes, ULong>()
 
+    /** The same for each sending device's newest battery and sharing report ([status]), which a `loc` or an `hb` may carry. */
+    private val statusSeqs = HashMap<Bytes, ULong>()
+
     /** Everyone's positions, this phone's own included, for the days the history keeps. */
     private val history = History(host.storage) { host.now().toLong() }
 
@@ -882,22 +885,28 @@ class Family(internal val host: FamilyHost) {
 
     /**
      * What a `loc` or `hb` from [d], sent at [ts], says beyond the position: the battery, and how
-     * the phone shares ([sharing]: `sharing`, `approx` or `paused`). A report older than the last
-     * one changes nothing. An alert when the battery runs low, and a line in the list when someone
-     * pauses or shares approximately, or shares exactly again; never for a report hours old.
+     * the phone shares ([sharing]: `sharing`, `approx` or `paused`). An older report changes
+     * nothing: from the phone that made the last one, one its envelopes' order puts before it
+     * (§7.6), whatever time it carries; from another of the person's phones, one sent earlier. An
+     * alert when the battery runs low, and a line in the list when someone pauses or shares
+     * approximately, or shares exactly again; never for a report hours old.
      */
     private suspend fun status(d: Delivery, ts: Long, sharing: String?) {
         val p = d.payload
         val key = b64(d.sender.accountId)
+        val device = b64(d.sender.id)
         val pct = p.long("bat")?.takeIf { it in 0..100 }?.toInt()
         val charging = (p.fields["chg"] as? Json.Bool)?.value
         val fresh = host.now().toLong() - ts < FRESH_MS
         val alerts = ArrayList<Pair<AlertKind, String>>()
         lock.withLock {
+            val last = statusSeqs[d.sender.id]
+            if (last != null && d.seq <= last) return
+            statusSeqs[d.sender.id] = d.seq
             if (pct != null) {
                 val old = rec.battery[key]
-                if (old == null || old.ts < ts) {
-                    rec.battery[key] = Bat(pct, charging, ts)
+                if (old == null || old.device == device || old.ts < ts) {
+                    rec.battery[key] = Bat(pct, charging, ts, device)
                     val wasLow = old != null && old.pct <= LOW_BATTERY && old.charging != true
                     val low = pct <= LOW_BATTERY && charging != true
                     val lastAlert = rec.batteryAlertAt[key]
@@ -909,8 +918,8 @@ class Family(internal val host: FamilyHost) {
             }
             if (sharing != null) {
                 val old = rec.sharing[key]
-                if (old == null || old.ts < ts) {
-                    rec.sharing[key] = Shared(sharing, ts)
+                if (old == null || old.device == device || old.ts < ts) {
+                    rec.sharing[key] = Shared(sharing, ts, device)
                     if (old != null && old.how != sharing && fresh) {
                         alerts.add((if (sharing == "sharing") AlertKind.RESUMED else AlertKind.PAUSED) to sharing)
                     }
@@ -1392,11 +1401,11 @@ internal class Records {
         o["live"] = Json.Arr(live.map { Json.Arr(listOf(Json.Str(Family.b64(it.from)), Json.Num(it.at), Json.Bool(it.honored))) })
         o["battery"] = Json.Obj(
             battery.mapValues { (_, b) ->
-                Json.Arr(listOf(Json.Num(b.pct.toLong()), b.charging?.let { Json.Bool(it) } ?: Json.Null, Json.Num(b.ts)))
+                Json.Arr(listOfNotNull(Json.Num(b.pct.toLong()), b.charging?.let { Json.Bool(it) } ?: Json.Null, Json.Num(b.ts), b.device?.let { Json.Str(it) }))
             },
         )
         o["battery_alert_at"] = Json.Obj(batteryAlertAt.mapValues { Json.Num(it.value) })
-        o["sharing"] = Json.Obj(sharing.mapValues { (_, h) -> Json.Arr(listOf(Json.Str(h.how), Json.Num(h.ts))) })
+        o["sharing"] = Json.Obj(sharing.mapValues { (_, h) -> Json.Arr(listOfNotNull(Json.Str(h.how), Json.Num(h.ts), h.device?.let { Json.Str(it) })) })
         o["sos"] = Json.Obj(sos.mapValues { (_, r) -> r.encode() })
         o["alerts"] = Json.Arr(alerts.map { it.encode() })
         o["alert_seq"] = Json.Num(alertSeq.toLong())
@@ -1454,12 +1463,12 @@ internal class Records {
             fun pos(j: Json?): PositionE7? = arr(j)?.let { a -> num(a.getOrNull(0))?.let { lat -> num(a.getOrNull(1))?.let { PositionE7(lat, it) } } }
             (o.fields["battery"] as? Json.Obj)?.fields?.forEach { (k, v) ->
                 val a = arr(v) ?: return@forEach
-                r.battery[k] = Bat(num(a.getOrNull(0))?.toInt() ?: return@forEach, (a.getOrNull(1) as? Json.Bool)?.value, num(a.getOrNull(2)) ?: return@forEach)
+                r.battery[k] = Bat(num(a.getOrNull(0))?.toInt() ?: return@forEach, (a.getOrNull(1) as? Json.Bool)?.value, num(a.getOrNull(2)) ?: return@forEach, (a.getOrNull(3) as? Json.Str)?.value)
             }
             (o.fields["battery_alert_at"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.batteryAlertAt[k] = it } }
             (o.fields["sharing"] as? Json.Obj)?.fields?.forEach { (k, v) ->
                 val a = arr(v) ?: return@forEach
-                r.sharing[k] = Shared((a.getOrNull(0) as? Json.Str)?.value ?: return@forEach, num(a.getOrNull(1)) ?: return@forEach)
+                r.sharing[k] = Shared((a.getOrNull(0) as? Json.Str)?.value ?: return@forEach, num(a.getOrNull(1)) ?: return@forEach, (a.getOrNull(2) as? Json.Str)?.value)
             }
             (o.fields["sos"] as? Json.Obj)?.fields?.forEach { (k, v) -> SosRec.decode(v)?.let { r.sos[k] = it } }
             arr(o.fields["alerts"])?.forEach { j -> Alert.decode(j)?.let { r.alerts.add(it) } }
@@ -1488,11 +1497,11 @@ internal class Records {
     }
 }
 
-/** A battery as a phone last reported it. */
-internal class Bat(val pct: Int, val charging: Boolean?, val ts: Long)
+/** A battery as a phone last reported it, and that phone's device ID (null in records from before it was kept). */
+internal class Bat(val pct: Int, val charging: Boolean?, val ts: Long, val device: String?)
 
-/** How a phone last said it shares (`sharing`, `approx` or `paused`), and when. */
-internal class Shared(val how: String, val ts: Long)
+/** How a phone last said it shares (`sharing`, `approx` or `paused`), when, and its device ID (null in records from before it was kept). */
+internal class Shared(val how: String, val ts: Long, val device: String?)
 
 /** Someone's latest SOS message: going on or ended, when it started, and its position. */
 internal class SosRec(val active: Boolean, val startedAt: Long, val ts: Long, val latE7: Long, val lonE7: Long, val accM: Long, val note: String?) {

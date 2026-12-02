@@ -71,6 +71,28 @@ class ClientTest {
         assertTrue(clock.hasHeard)
     }
 
+    /**
+     * A time heard behind trusted time, from an answer that took longer to be read than the last,
+     * never sets it back: a phone's reports must carry times that only go forward. One more than a
+     * minute behind means the server's clock went back, and is followed.
+     */
+    @Test
+    fun trustedTimeNeverStepsBackForALateAnswer() {
+        var mono = 0L
+        val clock = TrustedClock(monotonic = { mono }, wall = { 0L })
+        clock.observe(100_000UL)
+        mono += 1_000
+        assertEquals(101_000UL, clock.now())
+        clock.observe(100_700UL) // left the server earlier, read late
+        assertEquals(101_000UL, clock.now())
+        assertEquals(100_000UL, clock.lastServerTime)
+        clock.observe(101_200UL)
+        assertEquals(101_200UL, clock.now())
+        mono += 1_000
+        clock.observe(102_200UL - 60_001UL)
+        assertEquals(42_199UL, clock.now())
+    }
+
     @Test
     fun backoffDoublesToFiveMinutesWithJitter() {
         val b = Backoff(Random(1))
