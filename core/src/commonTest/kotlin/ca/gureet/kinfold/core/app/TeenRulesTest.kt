@@ -2,6 +2,7 @@
 package ca.gureet.kinfold.core.app
 
 import ca.gureet.kinfold.core.log.Member
+import ca.gureet.kinfold.core.log.MemberTerms
 import ca.gureet.kinfold.core.log.Pause
 import ca.gureet.kinfold.core.log.Role
 import ca.gureet.kinfold.core.log.Rules
@@ -134,5 +135,20 @@ class TeenRulesTest {
         val window = teen(rules(approxMode = 2, windows = arrayOf(Window(TeenRules.APPROX, 127, 11 * 60, 13 * 60))))
         assertTrue(TeenRules.honest(window, Precision.APPROX, now, now))
         assertFalse(TeenRules.honest(window, Precision.PAUSED, now, now))
+    }
+
+    @Test
+    fun acceptsOnlyTermsTheJoinScreenCanShow() {
+        val g = List(9) { i -> Bytes.of(ByteArray(16) { i.toByte() }) }
+        fun terms(role: Role = Role.TEEN, until: Long = monday + 1, guardians: Int = 1, r: Rules = rules()) =
+            MemberTerms(role.code, until.toULong(), g.take(guardians), r)
+        assertTrue(TeenRules.termsOk(terms(), monday))
+        assertTrue(TeenRules.termsOk(terms(guardians = 8), monday))
+        assertFalse(TeenRules.termsOk(terms(role = Role.ADULT), monday), "an adult's terms aren't a teen's")
+        assertFalse(TeenRules.termsOk(terms(until = monday), monday), "teen settings that have ended")
+        assertFalse(TeenRules.termsOk(terms(guardians = 0), monday))
+        assertFalse(TeenRules.termsOk(terms(guardians = 9), monday))
+        assertFalse(TeenRules.termsOk(terms(r = rules(pauseMode = 3)), monday), "rules out of range")
+        assertFalse(TeenRules.termsOk(terms(r = rules(tz = "", windows = arrayOf(Window(1, 1, 0, 60)))), monday), "a schedule without a zone")
     }
 }

@@ -21,6 +21,8 @@ import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.crypto.toByteArray
 import ca.gureet.kinfold.core.identity.SafetyCode
 import ca.gureet.kinfold.core.log.Role
+import ca.gureet.kinfold.core.log.Rules
+import ca.gureet.kinfold.core.log.Window
 import ca.gureet.kinfold.core.push.PushMessage
 import ca.gureet.kinfold.core.push.PushReceipt
 import ca.gureet.kinfold.core.rendezvous.Invite
@@ -78,8 +80,17 @@ interface IosHooks {
     fun familyChanged(state: FamilyState)
 }
 
-/** An invite as the join screen shows it, before anything is sent (PROTOCOL.md §9.1). */
-class InviteTerms(val code: String, val circleName: String, val inviterName: String, val adult: Boolean, val expiresAt: Long)
+/**
+ * An invite as the join screen shows it, before anything is sent (PROTOCOL.md §9.1): an adult's,
+ * or a teen's whose [teen] terms can be agreed to ([TeenRules.termsOk]). Neither, and it can't be used.
+ */
+class InviteTerms(val code: String, val circleName: String, val inviterName: String, val adult: Boolean, val expiresAt: Long, val teen: TeenInvite?)
+
+/** What a teen agrees to when they join (§9): when their teen settings may end, their guardians in words, and their rules. */
+class TeenInvite(val until: Long, val guardians: String, val rules: Rules)
+
+/** One line of a teen's rules as the screens show them ([TeenWords.lines]). */
+class RuleLine(val label: String, val value: String)
 
 /** A region as the map screen offers it. */
 class RegionOffer(val region: Region, val id: String, val name: String, val size: Long, val sha256: String, val etag: String)
@@ -362,12 +373,17 @@ class IosApp(dir: String, sealer: IosSealer, private val ios: IosPlatform, priva
     /** The invite in [code] as the join screen shows it, or null if it isn't one. */
     fun inviteTerms(code: String): InviteTerms? = try {
         val invite = Invite.fromCode(code.trim())
-        val adult = try {
-            invite.terms.role == Role.ADULT.code
+        val terms = try {
+            invite.terms
         } catch (_: Exception) {
-            false
+            null
         }
-        InviteTerms(code.trim(), invite.circleName, invite.inviterName, adult, invite.expiresAt.toLong())
+        val teen = terms?.takeIf { TeenRules.termsOk(it, wallMillis()) }?.let { t ->
+            val names = invite.guardianNames.filter { it.isNotBlank() }
+            val guardians = if (names.size == t.guardians.size) names.joinToString(", ") else "${t.guardians.size} adults in the family"
+            TeenInvite(t.teenUntil.toLong(), guardians, t.rules)
+        }
+        InviteTerms(code.trim(), invite.circleName, invite.inviterName, terms?.role == Role.ADULT.code, invite.expiresAt.toLong(), teen)
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
@@ -467,11 +483,14 @@ class IosApp(dir: String, sealer: IosSealer, private val ios: IosPlatform, priva
 
     // ---- the family ----
 
-    /** Makes an invite (§9.1); [done] gets the pending invite, whose `code` the QR code shows, or null. */
-    fun invite(done: (PendingInvite?) -> Unit) {
+    /**
+     * Makes an invite (§9.1), an adult's, or a teen's with [teen]'s terms; [done] gets the pending
+     * invite, whose `code` the QR code shows, or null.
+     */
+    fun invite(teen: TeenTerms?, done: (PendingInvite?) -> Unit) {
         scope.launch {
             val pending = try {
-                family.invite()
+                family.invite(teen)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -604,6 +623,55 @@ class IosApp(dir: String, sealer: IosSealer, private val ios: IosPlatform, priva
     fun setHistoryDays(days: Int, done: (Boolean) -> Unit) {
         scope.launch { done(family.setHistoryDays(days.coerceIn(1, History.MAX_DAYS))) }
     }
+
+    // ---- teens and guardians ----
+
+    /**
+     * As a teen: asks the guardians to pause ([TeenRules.PAUSE]) or share approximately
+     * ([TeenRules.APPROX]), [startInMin] minutes from now for [forMin] minutes (§8.4). [done] gets
+     * whether the ask went.
+     */
+    fun askToPause(kind: Int, startInMin: Int, forMin: Int, note: String, done: (Boolean) -> Unit) {
+        scope.launch {
+            val start = now() + startInMin * 60_000L
+            done(attempt("asking to pause") { family.teens.askToPause(kind, start, start + forMin * 60_000L, note) })
+        }
+    }
+
+    /** As a guardian: allows a teen's ask; [done] gets whether the grant is in the circle's log. */
+    fun allowPause(ask: PauseAsk, done: (Boolean) -> Unit) = teenAct("allowing a pause", done) { family.teens.allow(ask) }
+
+    /** As a guardian: declines a teen's ask, with a [note] for them if it isn't blank. */
+    fun declinePause(ask: PauseAsk, note: String, done: (Boolean) -> Unit) = teenAct("declining a pause", done) { family.teens.decline(ask, note) }
+
+    /** As a guardian: ends a granted pause early, or takes back one that hasn't started. */
+    fun revokePause(teen: Bytes, pauseId: Bytes, done: (Boolean) -> Unit) = teenAct("ending a pause", done) { family.teens.revoke(teen, pauseId) }
+
+    /** As a guardian: replaces a teen's rules ([rules] makes them). */
+    fun setTeenRules(teen: Bytes, rules: Rules, done: (Boolean) -> Unit) = teenAct("changing a teen's rules", done) { family.teens.setRules(teen, rules) }
+
+    /** As a guardian: replaces a teen's guardians, 1 to 8 adults in the family. */
+    fun setGuardians(teen: Bytes, guardians: List<Bytes>, done: (Boolean) -> Unit) =
+        teenAct("changing a teen's guardians", done) { family.teens.setGuardians(teen, guardians) }
+
+    /** Ends a teen's teen settings: as one of their guardians, or as the teen once their date has come. */
+    fun endTeen(teen: Bytes, done: (Boolean) -> Unit) = teenAct("ending teen settings", done) { family.teens.end(teen) }
+
+    private fun teenAct(what: String, done: (Boolean) -> Unit, block: suspend () -> Boolean) {
+        scope.launch { done(attempt(what, block)) }
+    }
+
+    /** [base] with what the rules screen changes: speed and phone-use alerts stay as they are. */
+    fun rules(base: Rules, pauseMode: Int, approxMode: Int, historyDays: Int, silenceMin: Int, tz: String, schedule: List<Window>): Rules =
+        Rules(pauseMode, approxMode, base.speedAlertKmh, base.phoneUseAlerts, historyDays, silenceMin, tz.encodeToByteArray(), schedule)
+
+    /** A new teen's rules (§5.5). */
+    val defaultRules: Rules get() = Rules.DEFAULT
+
+    fun ruleLines(rules: Rules): List<RuleLine> = TeenWords.lines(rules).map { RuleLine(it.first, it.second) }
+
+    /** [n] minutes in words: "45 minutes", "1 hour 30 minutes". */
+    fun minutes(n: Int): String = Family.minutes(n)
 
     /** Live updates for an SOS on this phone, if one is on and they aren't already. */
     private fun sosLive() {

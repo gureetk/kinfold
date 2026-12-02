@@ -171,15 +171,19 @@ struct JoinView: View {
                     if terms.adult {
                         Text("You join as an adult: you see the family, the family sees you, and no one sets rules for you.")
                             .foregroundStyle(.secondary)
-                    } else {
-                        Text("This invite asks you to join with a teen's rules. This version of Kinfold can't join that way yet; ask for an adult's invite.")
+                    } else if terms.teen == nil {
+                        Text("This invite can't be used: its terms are damaged or have ended. Ask for a new one.")
                             .foregroundStyle(.red)
                     }
                 }
-                if terms.adult {
+                if let teen = terms.teen {
+                    // Everything a teen agrees to, before they agree (PROTOCOL.md §9).
+                    TeenTermsSections(teen: teen)
+                }
+                if terms.adult || terms.teen != nil {
                     Section("You") {
                         TextField("Your name", text: $name)
-                        Button("Join") {
+                        Button(terms.adult ? "Join" : "Agree and join") {
                             model.join(code: terms.code, myName: name.trimmed)
                         }
                         .disabled(name.trimmed.isEmpty || model.flow != nil)

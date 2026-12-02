@@ -208,7 +208,7 @@ fun JoinTermsScreen(invite: Invite, myName: String?, onBack: () -> Unit, onJoin:
                 NameField(name, { name = it }, "Your name")
                 Button(onClick = { onJoin(name.trim()) }, enabled = name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Join") }
             }
-            terms != null && terms.role == Role.TEEN.code && teenTermsOk(terms) -> {
+            terms != null && teenTermsOk(terms) -> {
                 // Everything a teen agrees to, before they agree (PROTOCOL.md §9).
                 TeenTermsBlock(invite, terms)
                 NameField(name, { name = it }, "Your name")

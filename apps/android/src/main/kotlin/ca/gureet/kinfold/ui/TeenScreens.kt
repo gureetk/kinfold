@@ -85,7 +85,7 @@ fun TeenTermsBlock(invite: Invite, terms: MemberTerms) {
 }
 
 /** Whether a teen invite's terms can be accepted: what this app shows is all there is to them. */
-fun teenTermsOk(terms: MemberTerms): Boolean = terms.guardians.size in 1..8 && terms.rules.isValid && terms.teenUntil.toLong() > System.currentTimeMillis()
+fun teenTermsOk(terms: MemberTerms): Boolean = TeenRules.termsOk(terms, System.currentTimeMillis())
 
 @Composable
 private fun RulesCard(title: String, rules: Rules) {
