@@ -143,6 +143,8 @@ fun PlaceDialog(place: Place?, latE7: Long, lonE7: Long, onDismiss: () -> Unit, 
     var busy by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     val canChange = place?.canChange ?: true
+    // Someone else's place, which this person may only look at.
+    val readOnly = place?.takeIf { !it.canChange }
     if (deleting && place != null) {
         AlertDialog(
             onDismissRequest = { deleting = false },
@@ -167,7 +169,7 @@ fun PlaceDialog(place: Place?, latE7: Long, lonE7: Long, onDismiss: () -> Unit, 
         title = { Text(if (place == null) "Add a place" else if (canChange) "Change ${place.name}" else place.name) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (canChange || place == null) {
+                if (readOnly == null) {
                     OutlinedTextField(name, { name = it.take(Places.MAX_NAME) }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     // A radius set elsewhere, between two steps, stays as it is until changed.
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -176,7 +178,7 @@ fun PlaceDialog(place: Place?, latE7: Long, lonE7: Long, onDismiss: () -> Unit, 
                         OutlinedButton(enabled = radius < RADII.last(), onClick = { radius = RADII.first { it > radius } }) { Text("Larger") }
                     }
                 } else {
-                    Text("${radiusText(place.radiusM)}. Only an adult, or the teen who made it, can change it.")
+                    Text("${radiusText(readOnly.radiusM)}. Only an adult, or the teen who made it, can change it.")
                 }
             }
         },
