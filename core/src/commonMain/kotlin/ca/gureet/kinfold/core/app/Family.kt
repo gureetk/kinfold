@@ -229,7 +229,8 @@ class Family(internal val host: FamilyHost) {
      * Keeps up what the others need from this phone: its key bundle, renewed weekly (§4.5,
      * [Client.renewKeys]); its person's profile whenever someone joins and at least weekly (§8.6);
      * and, if the person agreed, a silence-watch grant for each other adult, renewed before it runs
-     * out (§14.1).
+     * out (§14.1). Keeps up what this phone needs too: a new key after someone leaves, if it is an
+     * admin's (§6.4), and any epoch secret it lacks (§8.5).
      */
     suspend fun maintain(why: String) {
         val c = client() ?: return
@@ -247,6 +248,10 @@ class Family(internal val host: FamilyHost) {
             return
         }
         if (st.rekeyPending && st.members[c.keys.accountId]?.admin == true) rekeySoon(c, id)
+        attempt("asking for epoch secrets") {
+            val asked = c.askForMissingSecrets(id)
+            if (asked.isNotEmpty()) log("refresh", "state" to "asked", "epochs" to asked.size)
+        }
         val nowMs = host.now().toLong()
         val name = rec.myName
         val devices = st.receivingDevices().map { b64(it.id) }.sorted()

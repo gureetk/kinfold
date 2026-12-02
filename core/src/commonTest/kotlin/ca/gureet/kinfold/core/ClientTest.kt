@@ -197,6 +197,26 @@ class ClientTest {
     }
 
     @Test
+    fun aRefreshCarriesTheRunFromTheOldestEpochAskedFor() {
+        val head = Bytes.of(ByteArray(32) { 3 })
+        val s = { b: Int -> ByteArray(32) { b.toByte() } }
+        val held = mapOf(0L to s(1), 1L to s(2), 2L to s(3), 4L to s(4))
+        val r = assertNotNull(Payloads.refresh(held, listOf(4L, 1L), head))
+        assertEquals("refresh", r.string("t"))
+        assertEquals(1L, r.long("first"))
+        assertEquals(listOf(s(2), s(3)).map { Base64Url.encode(it) }, (r["epochs"] as Json.Arr).items.map { (it as Json.Str).value })
+        assertNotNull(Json.parsePayload(r.encode()))
+        // Asked only for epochs it lacks, a device has nothing to answer.
+        assertNull(Payloads.refresh(held, listOf(3L, 5L), head))
+        val many = (0L until 300L).associateWith { s(it.toInt()) }
+        assertEquals(256, (Payloads.refresh(many, listOf(10L), head)!!["epochs"] as Json.Arr).items.size)
+
+        val req = Payloads.refreshRequest(listOf(3L, 5L))
+        assertEquals(listOf(3L, 5L), (req["epochs"] as Json.Arr).items.map { (it as Json.Num).value })
+        assertNotNull(Json.parsePayload(req.encode()))
+    }
+
+    @Test
     fun aGrantTravelsInItsPayload() = sync {
         val dsk = p.crypto.ed25519(ByteArray(32) { 5 })
         val grant = WatchGrant.issue(p, dsk, Bytes.of(ByteArray(16) { 1 }), Bytes.of(ByteArray(16) { 2 }), Bytes.of(ByteArray(16) { 3 }), 60, 1_000UL, 2_000UL)

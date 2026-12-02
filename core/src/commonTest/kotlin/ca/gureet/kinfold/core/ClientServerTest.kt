@@ -8,6 +8,7 @@ import ca.gureet.kinfold.core.client.ClientListener
 import ca.gureet.kinfold.core.client.Delivery
 import ca.gureet.kinfold.core.client.HttpRequest
 import ca.gureet.kinfold.core.client.MemoryStorage
+import ca.gureet.kinfold.core.client.Names
 import ca.gureet.kinfold.core.client.Payloads
 import ca.gureet.kinfold.core.client.StreamChange
 import ca.gureet.kinfold.core.client.Transport
@@ -366,18 +367,36 @@ class ClientServerTest {
     }
 
     /**
-     * Who is in the circle (§6.4): a member B can't remove, an admin's removal with a new epoch
+     * Who is in the circle (§6.4): a device that lost its epoch secrets and gets them back with a
+     * `refresh` (§8.5), a member B can't remove, an admin's removal with a new epoch
      * that B takes and the person removed doesn't, a new admin, a member leaving and the rekey
      * that follows.
      */
     private suspend fun CoroutineScope.membership(p: Primitives, transport: Transport, circle: Bytes, a: Client, b2: Client, b2Saw: Recorder) {
         // D joins with a third invite. B isn't an admin, so its phone won't post D's removal.
         val third = a.invite(circle, "Family", "A")
-        val d = Client.forInvite(p, transport, MemoryStorage(), Invite.fromCode(third.code))
+        val dStorage = MemoryStorage()
+        var d = Client.forInvite(p, transport, dStorage, Invite.fromCode(third.code))
         val dJoining = async { d.join(Invite.fromCode(third.code), "D", timeoutMs = 60_000) }
         while (a.admit(third) == null) delay(200)
         dJoining.await()
         val epoch = a.state(circle)!!.epoch
+
+        // D loses its epoch secrets, as a device whose wrap didn't open lacks one (§5.6). Started
+        // again, it can't read the circle's private state; it asks, a phone that holds them answers
+        // within seconds, and D takes them, checked against the log.
+        dStorage.delete(Names.secrets(circle))
+        d = assertNotNull(Client.load(p, transport, dStorage))
+        d.start()
+        assertEquals(0L, d.state(circle)!!.privateUnknownFrom)
+        a.refreshWithinMs = 500
+        b2.refreshWithinMs = 500
+        assertEquals((0..epoch).toList(), d.askForMissingSecrets(circle))
+        withTimeout(WAIT_MS) { while (d.secrets(circle).size <= epoch.toInt()) if (d.fetchInbox() == 0) delay(200) }
+        for (e in 0..epoch) assertContentEquals(a.secrets(circle)[e], d.secrets(circle)[e])
+        assertNull(d.state(circle)!!.privateUnknownFrom)
+        assertEquals("Family", d.state(circle)!!.name)
+        assertEquals(emptyList(), d.askForMissingSecrets(circle))
         assertFailsWith<ClientException> { b2.removeMember(circle, d.keys.accountId) }
 
         // A removes D. An admin who stays starts a new epoch, its secret wrapped to every device that
