@@ -15,8 +15,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.net.ConnectException
 import java.net.URI
 import java.net.http.HttpClient
+import java.net.http.HttpConnectTimeoutException
 import java.net.http.WebSocketHandshakeException
 import java.nio.ByteBuffer
 import java.security.KeyStore
@@ -28,6 +30,7 @@ import java.util.concurrent.CompletionStage
 import java.util.concurrent.Flow
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLParameters
 import javax.net.ssl.TrustManagerFactory
 import java.net.http.HttpRequest as JdkRequest
@@ -39,20 +42,28 @@ import java.net.http.WebSocket as JdkWebSocket
  * and with the JDK's trusted certificates unless [sslContext] says otherwise. It follows no
  * redirects. Proxies come from the JDK's usual system properties.
  */
-class JdkTransport(sslContext: SSLContext = SSLContext.getDefault()) : Transport {
+class JdkTransport internal constructor(sslContext: SSLContext, connectTimeoutMs: Long) : Transport {
+    constructor(sslContext: SSLContext = SSLContext.getDefault()) : this(sslContext, CONNECT_TIMEOUT_S * 1_000)
+
     private val client: HttpClient = HttpClient.newBuilder()
         .sslContext(sslContext)
         .sslParameters(SSLParameters().apply { protocols = arrayOf("TLSv1.3") })
         .followRedirects(HttpClient.Redirect.NEVER)
-        .connectTimeout(Duration.ofSeconds(CONNECT_TIMEOUT_S))
+        .connectTimeout(Duration.ofMillis(connectTimeoutMs))
         .build()
 
     override suspend fun exchange(request: HttpRequest): HttpResponse {
-        val b = JdkRequest.newBuilder(URI(request.url)).timeout(Duration.ofMillis(request.timeoutMs))
-        for ((name, value) in request.headers) b.header(name, value)
-        b.method(request.method, request.body?.let { JdkRequest.BodyPublishers.ofByteArray(it) } ?: JdkRequest.BodyPublishers.noBody())
+        val started = System.nanoTime()
         val response = try {
-            client.sendAsync(b.build()) { Limited(request.maxResponseBytes) }.await()
+            try {
+                send(request, request.timeoutMs)
+            } catch (e: Exception) {
+                // A connection that didn't open, as when a TLS handshake stalls on a busy machine now
+                // and then, means the request never left: it goes once more, within the same deadline.
+                val left = request.timeoutMs - (System.nanoTime() - started) / 1_000_000
+                if (e is CancellationException || !unsent(e) || left <= 0) throw e
+                send(request, left)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -60,6 +71,13 @@ class JdkTransport(sslContext: SSLContext = SSLContext.getDefault()) : Transport
         }
         val headers = response.headers().map().mapValues { it.value.firstOrNull() ?: "" }
         return HttpResponse(response.statusCode(), headers, response.body())
+    }
+
+    private suspend fun send(request: HttpRequest, timeoutMs: Long): JdkResponse<ByteArray> {
+        val b = JdkRequest.newBuilder(URI(request.url)).timeout(Duration.ofMillis(timeoutMs))
+        for ((name, value) in request.headers) b.header(name, value)
+        b.method(request.method, request.body?.let { JdkRequest.BodyPublishers.ofByteArray(it) } ?: JdkRequest.BodyPublishers.noBody())
+        return client.sendAsync(b.build()) { Limited(request.maxResponseBytes) }.await()
     }
 
     override suspend fun connect(url: String, headers: Map<String, String>, pingIntervalMs: Long): WebSocket {
@@ -262,14 +280,22 @@ class JdkTransport(sslContext: SSLContext = SSLContext.getDefault()) : Transport
          * such as one started for a test. Nothing else is relaxed: the name in the certificate must
          * still match the server's.
          */
-        fun trusting(certificatePem: ByteArray): JdkTransport {
+        fun trusting(certificatePem: ByteArray): JdkTransport = JdkTransport(trustingOnly(certificatePem))
+
+        /** TLS that trusts only [certificatePem]. */
+        internal fun trustingOnly(certificatePem: ByteArray): SSLContext {
             val cert = CertificateFactory.getInstance("X.509").generateCertificate(certificatePem.inputStream())
             val store = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
                 load(null, null)
                 setCertificateEntry("server", cert)
             }
             val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(store) }
-            return JdkTransport(SSLContext.getInstance("TLSv1.3").apply { init(null, tmf.trustManagers, null) })
+            return SSLContext.getInstance("TLSv1.3").apply { init(null, tmf.trustManagers, null) }
+        }
+
+        /** Whether [e] says the connection never opened, so that nothing of the request was sent. */
+        private fun unsent(e: Throwable): Boolean = generateSequence(e) { it.cause }.take(8).any {
+            it is HttpConnectTimeoutException || it is ConnectException || it is SSLHandshakeException
         }
 
         private fun describe(e: Throwable): String = e::class.java.simpleName + (e.message?.let { ": $it" } ?: "")
