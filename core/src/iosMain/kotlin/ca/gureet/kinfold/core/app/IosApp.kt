@@ -638,6 +638,33 @@ class IosApp(dir: String, sealer: IosSealer, private val ios: IosPlatform, priva
         scope.launch { done(family.setHistoryDays(days.coerceIn(1, History.MAX_DAYS))) }
     }
 
+    // ---- places ----
+
+    /** Makes a place; [done] gets it, or null if its name or radius doesn't do or the server can't be reached. */
+    fun addPlace(name: String, latE7: Long, lonE7: Long, radiusM: Long, done: (Place?) -> Unit) {
+        scope.launch { done(maybe("making a place") { family.places.add(name, latE7, lonE7, radiusM) }) }
+    }
+
+    /** Changes [place]; [done] gets it as it now is, or null if that didn't do, someone deleted it meanwhile, or the server can't be reached. */
+    fun changePlace(place: Place, name: String, latE7: Long, lonE7: Long, radiusM: Long, done: (Place?) -> Unit) {
+        scope.launch { done(maybe("changing a place") { family.places.change(place, name, latE7, lonE7, radiusM) }) }
+    }
+
+    /** Deletes [place] for the whole family; [done] gets whether the server has the deletion. */
+    fun deletePlace(place: Place, done: (Boolean) -> Unit) {
+        scope.launch { done(attempt("deleting a place") { family.places.delete(place) }) }
+    }
+
+    /** Whether this phone tells its person when someone arrives at [place] or leaves it. */
+    fun setPlaceAlerts(place: Place, on: Boolean) {
+        scope.launch { attempt("changing a place's alerts") { family.places.setAlerts(place, on); true } }
+    }
+
+    /** Whether this phone tells the family when its person arrives somewhere or leaves, and whether it does so while approximate. */
+    fun setPlaceSharing(arrivals: Boolean, whileApprox: Boolean) {
+        scope.launch { attempt("changing place sharing") { family.places.setSharing(arrivals, whileApprox); true } }
+    }
+
     // ---- teens and guardians ----
 
     /**
@@ -705,6 +732,15 @@ class IosApp(dir: String, sealer: IosSealer, private val ios: IosPlatform, priva
     } catch (e: Exception) {
         log("failed", "what" to what, "error" to describe(e))
         false
+    }
+
+    private suspend fun <T : Any> maybe(what: String, block: suspend () -> T?): T? = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        log("failed", "what" to what, "error" to describe(e))
+        null
     }
 
     private fun act(what: String, done: (String?) -> Unit, block: suspend () -> Unit) {

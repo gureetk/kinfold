@@ -21,6 +21,8 @@ struct HomeView: View {
     @State private var showServer = false
     @State private var askingPause = false
     @State private var rulesOf: Person?
+    @State private var showPlaces = false
+    @State private var placing: PlaceEdit?
 
     private var current: FamilyState { model.family ?? state }
 
@@ -28,9 +30,14 @@ struct HomeView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 ZStack(alignment: .bottomTrailing) {
-                    FamilyMap(people: state.people, region: maps.file, version: maps.version) { event, keys, values in
-                        model.app.log(event: event, keys: keys, values: values)
-                    }
+                    FamilyMap(
+                        people: state.people,
+                        region: maps.file,
+                        version: maps.version,
+                        places: state.places,
+                        onLongPress: state.circleId == nil ? nil : { lat, lon in placing = PlaceEdit(place: nil, latE7: lat, lonE7: lon) },
+                        log: { event, keys, values in model.app.log(event: event, keys: keys, values: values) }
+                    )
                     VStack(alignment: .trailing, spacing: 8) {
                         // Plan §17: small rounded Check In and SOS buttons on the map.
                         HStack(spacing: 8) {
@@ -92,6 +99,7 @@ struct HomeView: View {
                         if current.circleId != nil {
                             Button("Share by link") { showLinks = true }
                             Button("Your family") { showFamily = true }
+                            Button("Places") { showPlaces = true }
                         }
                         Button("Map of your area") { showMaps = true }
                         Button("Settings") { showSettings = true }
@@ -105,6 +113,7 @@ struct HomeView: View {
             .navigationDestination(isPresented: $showSos) { SosView() }
             .navigationDestination(isPresented: $showLinks) { LinksView() }
             .navigationDestination(isPresented: $showFamily) { FamilyView() }
+            .navigationDestination(isPresented: $showPlaces) { PlacesView() }
             .navigationDestination(isPresented: $showServer) { ServerView() }
             .navigationDestination(item: $historyOf) { HistoryView(person: $0) }
             .navigationDestination(isPresented: $askingPause) { AskPauseView() }
@@ -116,6 +125,7 @@ struct HomeView: View {
             .sheet(isPresented: $checkingIn) {
                 CheckInView()
             }
+            .sheet(item: $placing) { PlaceSheet(edit: $0) }
         }
     }
 
