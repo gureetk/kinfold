@@ -233,6 +233,10 @@ private fun fit(m: MapLibreMap, people: List<Person>): Boolean {
  * to rest after moving to another whole zoom level or after half a minute, ten times a style at
  * most, how many features it drew from the world map and from the region. Failures to load or
  * draw are logged as they come.
+ *
+ * MapLibre doesn't always report a finished map after the style changes, once the view has drawn
+ * one in full. So a style has also drawn in full when the map first comes to rest after it loaded:
+ * the map rests only once everything it shows is loaded and drawn.
  */
 private class RenderLog {
     private var region = false
@@ -254,7 +258,11 @@ private class RenderLog {
         view.addOnDidBecomeIdleListener {
             val now = SystemClock.elapsedRealtime()
             val zoom = m.cameraPosition.zoom.toInt()
-            if (!first && count in 1 until 10 && (zoom != lastZoom || now - lastAt >= 30_000)) log(view, m, "idle")
+            if (first) {
+                log(view, m, "rendered")
+            } else if (count in 1 until 10 && (zoom != lastZoom || now - lastAt >= 30_000)) {
+                log(view, m, "idle")
+            }
         }
         // The reason is left out: it can name a tile, and a tile says where the map was.
         view.addOnDidFailLoadingMapListener { Kinfold.log.write("map", "state" to "failed") }
