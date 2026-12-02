@@ -11,12 +11,14 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"flag"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -202,6 +204,31 @@ func TestLoadApple(t *testing.T) {
 	} {
 		if _, err := loadApple(args[0], args[1], args[2], args[3]); err == nil {
 			t.Errorf("%s: loaded", name)
+		}
+	}
+}
+
+func TestWords(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		sub  []string
+		data string
+	}{
+		{[]string{"operator", "add", "AbCd", "--data", "/d"}, []string{"operator", "add", "AbCd"}, "/d"},
+		// An account ID whose base64url starts with a dash is still an ID.
+		{[]string{"operator", "add", "-A6WhP7ZXC8oComJwsV7og", "--data", "/d"}, []string{"operator", "add", "-A6WhP7ZXC8oComJwsV7og"}, "/d"},
+		{[]string{"account", "remove", "-x", "-data=/d"}, []string{"account", "remove", "-x"}, "/d"},
+		// Values may follow the flags; one that starts with a dash, after "--".
+		{[]string{"operator", "add", "--data", "/d", "AbCd"}, []string{"operator", "add", "AbCd"}, "/d"},
+		{[]string{"operator", "add", "--data", "/d", "--", "-A6WhP7ZXC8oComJwsV7og"}, []string{"operator", "add", "-A6WhP7ZXC8oComJwsV7og"}, "/d"},
+		{[]string{"device", "remove", "--", "--data"}, []string{"device", "remove", "--data"}, "/default"},
+		{[]string{"accounts"}, []string{"accounts"}, "/default"},
+	} {
+		fs := flag.NewFlagSet("test", flag.ContinueOnError)
+		data := fs.String("data", "/default", "")
+		got := words(fs, c.args)
+		if !reflect.DeepEqual(got, c.sub) || *data != c.data {
+			t.Errorf("words(%q) = %q with data %q, want %q with %q", c.args, got, *data, c.sub, c.data)
 		}
 	}
 }
