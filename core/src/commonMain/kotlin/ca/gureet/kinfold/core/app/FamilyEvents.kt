@@ -10,8 +10,8 @@ import ca.gureet.kinfold.core.client.StreamChange
 import ca.gureet.kinfold.core.push.PushReceipt
 import ca.gureet.kinfold.core.wire.Bytes
 
-/** What the client tells an app, sent on to [family], the log, and the app's own [hooks]. */
-class FamilyEvents(private val family: Family, private val host: FamilyHost, private val hooks: FamilyHooks) : ClientListener {
+/** What the client tells an app, sent on to [family], the log, [reach] and the app's own [hooks]. */
+class FamilyEvents(private val family: Family, private val host: FamilyHost, private val hooks: FamilyHooks, private val reach: Reach) : ClientListener {
     init {
         family.onAlert = { hooks.alert(it) }
     }
@@ -48,6 +48,7 @@ class FamilyEvents(private val family: Family, private val host: FamilyHost, pri
     }
 
     override suspend fun stream(change: StreamChange) {
+        reach.stream(change)
         hooks.stream(change)
     }
 

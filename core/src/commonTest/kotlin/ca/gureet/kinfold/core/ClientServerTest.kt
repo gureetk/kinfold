@@ -32,6 +32,7 @@ import ca.gureet.kinfold.core.envelope.EnvelopeHeader
 import ca.gureet.kinfold.core.envelope.Envelopes
 import ca.gureet.kinfold.core.identity.SafetyCode
 import ca.gureet.kinfold.core.rendezvous.Invite
+import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
 import ca.gureet.kinfold.core.wire.encode
 import kotlinx.coroutines.CoroutineScope
@@ -47,14 +48,22 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
  * A server to test the client layer against, and the platform's transport, set to trust it.
  * [spareSetupCode] is a second setup code, for a test that needs a family of its own; only the
- * JVM gets one.
+ * JVM gets one, and only the JVM can reach the server's admin socket.
  */
-class TestServer(val url: String, val setupCode: String, val transport: Transport, val spareSetupCode: String? = null)
+class TestServer(
+    val url: String,
+    val setupCode: String,
+    val transport: Transport,
+    val spareSetupCode: String? = null,
+    /** Makes an account, by its base64url ID, one of the server's operators (`kinfold operator add`); only on the JVM. */
+    val makeOperator: ((String) -> Unit)? = null,
+)
 
 /**
  * The server `test-with-server.sh` started, if it did: it passes the server's URL, a setup code and
@@ -77,7 +86,8 @@ expect fun skip(why: String)
  * Two devices go through what the apps need: setting up from a setup code, a circle, an invite
  * and a join, shown with its name and safety code before it is allowed, and another turned down,
  * envelopes both ways on the stream, a watch grant and its end, a live-view request with `locate`,
- * an alert fetched from the inbox, a restart from storage, a session that ends, and an error.
+ * an alert fetched from the inbox, a restart from storage, a session that ends, and an error. The
+ * server's health is for its operators only.
  */
 class ClientServerTest {
     /** What a device was told, for the test to wait on. */
@@ -134,6 +144,17 @@ class ClientServerTest {
         a.listener = aSaw
         assertEquals(server.url, a.serverUrl)
         assertTrue("stream_post" in a.features)
+        // The server's health is for its operators only (API.md §4).
+        assertNull(a.serverStatus())
+        server.makeOperator?.let { make ->
+            make(Base64Url.encode(a.keys.accountId.toByteArray()))
+            val health = a.serverStatus()!!
+            assertTrue(health.uptimeMs!! >= 0)
+            assertEquals(true, health.clockSynced)
+            assertEquals(false, health.repair)
+            assertNull(health.lastBackupAt, "no backup yet")
+            assertTrue(health.freeDisk!! > 0)
+        }
         val circle = a.createCircle("Family")
         assertEquals(listOf(circle), a.circles())
         assertEquals("Family", a.state(circle)!!.name)

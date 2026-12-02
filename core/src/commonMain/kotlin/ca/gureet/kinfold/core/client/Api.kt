@@ -75,6 +75,12 @@ class CircleHead(val circleId: Bytes, val seq: Long, val head: Bytes)
 /** A share link as the server reports it to the account that made it (API.md §11). `lastViewAt` is 0 before the first view. */
 class ShareInfo(val expiresAt: ULong, val views: Long, val lastViewAt: ULong)
 
+/**
+ * The server's health as `GET /v1/server/status` tells an account its operator marked as one of
+ * the operators (API.md §4). Each is null where the server doesn't know it. [freeDisk] is in bytes.
+ */
+class ServerStatus(val uptimeMs: Long?, val clockSynced: Boolean?, val repair: Boolean?, val freeDisk: Long?, val lastBackupAt: ULong?)
+
 /** A silence watch as the server lists it (API.md §8). */
 class WatchInfo(val watchedDevice: Bytes, val watcherAccount: Bytes, val afterMin: Long, val issuedAt: ULong, val notAfter: ULong)
 
@@ -258,6 +264,18 @@ class ServerApi(private val transport: Transport, val url: String, private val c
     suspend fun latestShare(linkId: Bytes, after: ULong, waitS: Int): ByteArray? {
         val r = call("GET", "/v1/shares/${b64(linkId)}/latest?after=$after&wait=$waitS", max = SHARE_UPDATE_MAX, waitS = waitS, auth = false)
         return if (r.status == 204) null else r.body
+    }
+
+    /** The server's health (API.md §4): 403 `forbidden` for an account that isn't one of its operators. */
+    suspend fun serverStatus(): ServerStatus {
+        val o = obj(call("GET", "/v1/server/status"))
+        return ServerStatus(
+            uptimeMs = o.long("uptime_ms")?.takeIf { it >= 0 },
+            clockSynced = (o["clock_synced"] as? Json.Bool)?.value,
+            repair = (o["repair"] as? Json.Bool)?.value,
+            freeDisk = o.long("free_disk")?.takeIf { it >= 0 },
+            lastBackupAt = time(o, "last_backup_at"),
+        )
     }
 
     /** The regions the server offers (API.md §13), as the JSON it answered: [Regions.parse] reads it. */

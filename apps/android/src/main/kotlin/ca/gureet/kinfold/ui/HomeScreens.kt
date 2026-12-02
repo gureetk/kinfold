@@ -54,6 +54,7 @@ import ca.gureet.kinfold.core.app.Ask
 import ca.gureet.kinfold.core.app.FamilyState
 import ca.gureet.kinfold.core.app.Person
 import ca.gureet.kinfold.core.app.Precision
+import ca.gureet.kinfold.core.app.ReachWarning
 import ca.gureet.kinfold.core.wire.Bytes
 import ca.gureet.kinfold.map.FamilyMap
 import ca.gureet.kinfold.map.Maps
@@ -79,6 +80,7 @@ fun HomeScreen(
     onSos: () -> Unit,
     onLinks: () -> Unit,
     onHistory: (Bytes) -> Unit,
+    onServer: () -> Unit,
 ) {
     val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
@@ -141,6 +143,7 @@ fun HomeScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 SosBanners(family, now, onMine = onSos)
+                remember(now) { Kinfold.home.reach.warning() }?.let { ReachBanner(it, onServer) }
                 LinksBanner(family, onLinks)
                 if (!Kinfold.sharing || !healthy) {
                     Card(
@@ -186,6 +189,21 @@ fun HomeScreen(
     }
     AsksDialog(family.asks)
     if (checkIn) CheckInDialog(onDismiss = { checkIn = false })
+}
+
+/** The phone can't reach its server (the core's [ca.gureet.kinfold.core.app.Reach]): what it means, and a tap to see more. */
+@Composable
+private fun ReachBanner(warning: ReachWarning, onServer: () -> Unit) {
+    Card(
+        onClick = onServer,
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(warning.title, style = MaterialTheme.typography.titleMedium)
+            Text(warning.text)
+        }
+    }
 }
 
 /** A phone that is set up but in no circle: one that left, or whose setup or join stopped half way. */

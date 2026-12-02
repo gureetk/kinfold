@@ -107,6 +107,7 @@ object Connection {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    Kinfold.home.reach.failed(e)
                     Kinfold.log.write("start_failed", "error" to Kinfold.describe(e), "retry_ms" to waitMs, "net" to Probes.network(Kinfold.context))
                     delay(waitMs)
                     waitMs = min(waitMs * 2, 300_000L)
@@ -131,6 +132,7 @@ object Connection {
         callback = null
         network = null
         up.value = false
+        Kinfold.home.reach.idle()
         Kinfold.log.write("connection", "state" to "closed")
     }
 

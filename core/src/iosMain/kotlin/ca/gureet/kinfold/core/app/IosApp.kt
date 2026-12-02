@@ -172,6 +172,7 @@ class IosApp(dir: String, sealer: IosSealer, private val ios: IosPlatform, priva
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    home.reach.failed(e)
                     log("start_failed", "error" to describe(e), "retry_ms" to waitMs)
                     delay(waitMs)
                     waitMs = min(waitMs * 2, 300_000L)
@@ -192,8 +193,43 @@ class IosApp(dir: String, sealer: IosSealer, private val ios: IosPlatform, priva
         stream = null
         started = null
         if (up) streamChanged(StreamChange.Stopped(0))
+        home.reach.idle()
         log("connection", "state" to "closed")
     }
+
+    /** The warning the home screen shows while the phone can't reach its server ([Reach]), or null. */
+    fun reachWarning(): ReachWarning? = home.reach.warning()
+
+    /** What the server screen says while the phone isn't connected and there is no warning yet. */
+    fun notConnectedText(): String = home.reach.notConnectedText
+
+    /** The server's address, once the phone is set up. */
+    fun serverUrl(): String? = home.client?.serverUrl
+
+    /**
+     * Asks the server for its health (API.md §4). [done] gets its lines ([ServerHealth]) for one of
+     * the server's operators, an empty list for anyone else, or null and what went wrong.
+     */
+    fun serverHealth(done: (List<ServerHealth.Line>?, String?) -> Unit) {
+        scope.launch {
+            try {
+                val c = home.loadClient()
+                if (c == null) {
+                    done(null, "this phone isn't set up yet.")
+                    return@launch
+                }
+                done(c.serverStatus()?.let { ServerHealth.lines(it, home.now().toLong()) } ?: emptyList(), null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("failed", "what" to "asking for the server's health", "error" to describe(e))
+                done(null, describe(e))
+            }
+        }
+    }
+
+    /** The command that makes this phone's account one of the server's operators, who see its health. */
+    fun operatorCommand(): String? = home.client?.let { "kinfold operator add " + idOf(it.keys.accountId) }
 
     /** Starts the stream again, as when the phone moves to another network: a connection on the old one can die quietly. */
     fun restart(why: String) {

@@ -68,8 +68,11 @@ class Home(val p: Primitives, val transport: Transport, val storage: Storage, pr
     /** The family as this phone knows it: people, names, positions, watches. */
     val family: Family = Family(host)
 
-    /** What the client tells the app: through [family] to the app's hooks. */
-    private val listener = FamilyEvents(family, host, hooks)
+    /** Whether the phone can reach its server, for the warning both apps show. */
+    val reach: Reach = Reach(platform::timeOfDay)
+
+    /** What the client tells the app: through [family] and [reach] to the app's hooks. */
+    private val listener = FamilyEvents(family, host, hooks, reach)
 
     /** Writes one line to the app's log ([LogLines]). */
     internal fun log(event: String, fields: List<Pair<String, Any?>>) = platform.log(event, fields)

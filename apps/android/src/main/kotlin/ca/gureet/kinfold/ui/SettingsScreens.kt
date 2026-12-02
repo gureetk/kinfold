@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 package ca.gureet.kinfold.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -13,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -20,7 +23,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -29,13 +34,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.app.Family
 import ca.gureet.kinfold.core.app.FamilyState
+import ca.gureet.kinfold.core.app.ServerHealth
+import ca.gureet.kinfold.share.Connection
 import ca.gureet.kinfold.share.Health
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Sharing health (plan §17): each thing sharing depends on, green or red, and a tap to fix a red one. */
 @Composable
@@ -86,7 +97,7 @@ fun HealthScreen(resumed: Int, onBack: () -> Unit, onFix: (Health.Fix) -> Unit, 
 }
 
 @Composable
-fun SettingsScreen(family: FamilyState, onBack: () -> Unit, onLiveAsks: () -> Unit, onExport: () -> Unit) {
+fun SettingsScreen(family: FamilyState, onBack: () -> Unit, onLiveAsks: () -> Unit, onServer: () -> Unit, onExport: () -> Unit) {
     var name by rememberSaveable(family.myName) { mutableStateOf(family.myName ?: "") }
     val scope = rememberCoroutineScope()
     var watch by remember { mutableStateOf(Kinfold.watchConsent == true) }
@@ -124,10 +135,94 @@ fun SettingsScreen(family: FamilyState, onBack: () -> Unit, onLiveAsks: () -> Un
         Text("Help", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
         Text("Kinfold keeps a log of how sharing went: times, distances and connection states, never where you were. You can send it to whoever helps you.")
         OutlinedButton(onClick = onExport, modifier = Modifier.fillMaxWidth()) { Text("Export the log") }
-        Kinfold.client?.let { c ->
-            Text("Server: ${c.serverUrl}", style = MaterialTheme.typography.bodySmall)
-        }
+        OutlinedButton(onClick = onServer, modifier = Modifier.fillMaxWidth()) { Text("Your server") }
         if (Kinfold.isTestBuild) Text("TEST BUILD: trusts a test server's certificate only.", color = MaterialTheme.colorScheme.error)
+    }
+}
+
+/** What the server's health screen shows: nothing yet, its health, that only operators see it, or why it couldn't be asked. */
+private sealed interface HealthAnswer {
+    class Lines(val lines: List<ServerHealth.Line>) : HealthAnswer
+
+    data object NotOperator : HealthAnswer
+
+    class Failed(val why: String) : HealthAnswer
+}
+
+/**
+ * Your server: where it is, whether this phone reaches it, and its health (API.md §4) in the
+ * core's words ([ServerHealth]) for the server's operators. Anyone else sees how the person who runs
+ * the server makes them one.
+ */
+@Composable
+fun ServerScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val now by ticking()
+    val connected by Connection.connected.collectAsState()
+    val warning = remember(now) { Kinfold.home.reach.warning() }
+    var asked by remember { mutableIntStateOf(0) }
+    var answer by remember { mutableStateOf<HealthAnswer?>(null) }
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(asked) {
+        answer = null
+        answer = withContext(Dispatchers.Default) {
+            try {
+                val c = Kinfold.loadClient() ?: return@withContext HealthAnswer.Failed("this phone isn't set up yet.")
+                c.serverStatus()?.let { HealthAnswer.Lines(ServerHealth.lines(it, Kinfold.now().toLong())) } ?: HealthAnswer.NotOperator
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Kinfold.log.write("failed", "what" to "asking for the server's health", "error" to Kinfold.describe(e))
+                HealthAnswer.Failed(Kinfold.describe(e))
+            }
+        }
+    }
+    Page("Your server", onBack) {
+        Kinfold.client?.let { Text(it.serverUrl, style = MaterialTheme.typography.titleMedium) }
+        Text("Your family's phones reach each other through it.")
+        when {
+            warning != null -> Card(
+                Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer),
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(warning.title, style = MaterialTheme.typography.titleSmall)
+                    Text(warning.text, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            connected -> Text("Connected: updates go to your family as they happen.", color = Brand.ok)
+            else -> Text(Kinfold.home.reach.notConnectedText)
+        }
+        HorizontalDivider()
+        Text("Health", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+        when (val a = answer) {
+            null -> Text("Asking your server…")
+            is HealthAnswer.Lines -> {
+                Card(Modifier.fillMaxWidth()) {
+                    Column {
+                        a.lines.forEachIndexed { i, line ->
+                            if (i > 0) HorizontalDivider()
+                            Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.Top) {
+                                Text(line.label, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                                Text(line.value, Modifier.weight(1.4f), color = if (line.warn) Brand.bad else MaterialTheme.colorScheme.onSurface)
+                            }
+                        }
+                    }
+                }
+                Text("The kinfold status command on the server tells more.", style = MaterialTheme.typography.bodySmall)
+            }
+            HealthAnswer.NotOperator -> {
+                val command = "kinfold operator add " + (Kinfold.client?.let { Kinfold.id(it.keys.accountId) } ?: "")
+                Text("Your server shows its health to its operators only. If you run it, make this phone's account one of them with this command on the server:")
+                Text(command, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                OutlinedButton(onClick = {
+                    context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Kinfold", command))
+                    copied = true
+                }) { Text(if (copied) "Copied" else "Copy the command") }
+            }
+            is HealthAnswer.Failed -> Text("Couldn't ask your server: ${a.why}", color = MaterialTheme.colorScheme.error)
+        }
+        if (answer != null) OutlinedButton(onClick = { asked++ }) { Text("Ask again") }
     }
 }
 

@@ -106,6 +106,9 @@ internal class StreamConnection(private val socket: WebSocket) {
 internal class StreamRunner(private val c: Client, private val pingIntervalMs: Long) {
     private val backoff = Backoff()
 
+    /** The HTTP status the server last turned a connection away with; 0 when the last one opened or got no answer. */
+    private var refused = 0
+
     suspend fun run(): Int {
         while (true) {
             val code = once()
@@ -114,16 +117,18 @@ internal class StreamRunner(private val c: Client, private val pingIntervalMs: L
                 return code
             }
             val wait = backoff.next(if (code == RATE_LIMITED) RATE_LIMITED_WAIT_MS else 0)
-            c.listener.stream(StreamChange.Disconnected(code, wait))
+            c.listener.stream(StreamChange.Disconnected(code, wait, refused))
             delay(wait)
         }
     }
 
     /** One connection: the code it closed with, or one that says why it didn't open. */
     private suspend fun once(): Int {
+        refused = 0
         val socket = try {
             c.openStream(pingIntervalMs)
         } catch (e: WebSocketRefused) {
+            refused = e.status
             return when (e.status) {
                 401 -> {
                     attempt { c.renewAfter(c.streamSession) }

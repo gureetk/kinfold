@@ -128,7 +128,7 @@ Default rate limits. The operator can change them (`kinfold limits`, §16); clie
 | --- | --- | --- |
 | `GET /.well-known/kinfold` | — | The server's identity and what it offers |
 | `GET /healthz` | — | `200 {"ok": true}` when the server can serve; nothing else |
-| `GET /v1/server/status` | P | For accounts the operator has marked as operators: `{"uptime_ms", "clock_synced", "repair", "free_disk", "last_backup_at"}`, with `null` for what the server doesn't know. 403 for everyone else |
+| `GET /v1/server/status` | P | For accounts the operator has marked as operators: `{"uptime_ms", "clock_synced", "repair", "free_disk", "last_backup_at"}`, with `null` for what the server doesn't know. `free_disk` is the bytes left to the server in its data directory; `last_backup_at` is when `kinfold backup` last ran. 403 `forbidden` for everyone else |
 
 ```json
 {

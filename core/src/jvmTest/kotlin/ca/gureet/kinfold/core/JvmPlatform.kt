@@ -22,7 +22,27 @@ actual fun testServer(): TestServer? {
     val url = System.getProperty("kinfold.server") ?: return null
     val code = System.getProperty("kinfold.setup") ?: return null
     val cert = System.getProperty("kinfold.cacert") ?: return null
-    return TestServer(url, code, JdkTransport.trusting(File(cert).readBytes()), System.getProperty("kinfold.setup.spare")?.takeIf { it.isNotEmpty() })
+    return TestServer(
+        url,
+        code,
+        JdkTransport.trusting(File(cert).readBytes()),
+        System.getProperty("kinfold.setup.spare")?.takeIf { it.isNotEmpty() },
+        makeOperator = adminCommand()?.let { (bin, data) -> { account -> admin(bin, data, "operator", "add", account) } },
+    )
+}
+
+/** The server's command and its data directory, which `test-with-server.sh` names in `kinfold.bin` and `kinfold.data`. */
+private fun adminCommand(): Pair<String, String>? {
+    val bin = System.getProperty("kinfold.bin")?.takeIf { it.isNotEmpty() } ?: return null
+    val data = System.getProperty("kinfold.data")?.takeIf { it.isNotEmpty() } ?: return null
+    return bin to data
+}
+
+/** Runs one of the operator's commands on the test server's admin socket. */
+private fun admin(bin: String, data: String, vararg args: String) {
+    val p = ProcessBuilder(bin, *args, "--data", data).redirectErrorStream(true).start()
+    val out = p.inputStream.bufferedReader().readText()
+    check(p.waitFor() == 0) { "kinfold ${args.joinToString(" ")}: $out" }
 }
 
 actual fun <T> blocking(block: suspend CoroutineScope.() -> T): T = runBlocking(block = block)
