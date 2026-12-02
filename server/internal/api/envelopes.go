@@ -79,10 +79,21 @@ func (s *Server) wakeRecipients(q *request, tx store.Tx, wake string, recipients
 		if err != nil {
 			return nil, err
 		}
+		// An iPhone takes only so many location pushes a day, so each device has a budget of
+		// its own, whoever asks. A recipient on its stream, or without a location route,
+		// needs none of it.
+		if j != nil && j.delivery == push.Location {
+			if ok, wait := s.limiter.allow(locateKey(r), l.WakeLocateDevice, hour, q.now); !ok {
+				return nil, rateLimited(wait)
+			}
+		}
 		jobs = append(jobs, j)
 	}
 	return jobs, nil
 }
+
+// locateKey counts the location pushes sent to a device, for wake_locate_device (API.md §3).
+func locateKey(device []byte) string { return "wake/locate-device/" + string(device) }
 
 // postEnvelope is POST /v1/circles/{id}/envelopes, with an optional Kinfold-Wake.
 func (s *Server) postEnvelope(q *request) error {

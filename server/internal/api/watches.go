@@ -286,6 +286,11 @@ func (s *Server) CheckSilences() error {
 				if err != nil {
 					return err
 				}
+				// It comes out of the device's budget of location pushes, but is never
+				// refused: it is what keeps a silence alert from going off by mistake.
+				if j != nil && j.delivery == push.Location {
+					s.limiter.note(locateKey(w.Device), hour, now)
+				}
 				q.afterCommit(func() { s.send([]*pushJob{j}) })
 			case now < w.WokeAt || now-w.WokeAt < WakeWait:
 				continue

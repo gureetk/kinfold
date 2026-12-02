@@ -112,6 +112,7 @@ Default rate limits. The operator can change them (`kinfold limits`, §16); clie
 | Stream connections | 10 a minute per device; the next is closed with 4429 | `streams_per_minute` |
 | `Kinfold-Wake: notify` | 60 an hour per device | `wake_notify` |
 | `Kinfold-Wake: locate` | 6 an hour per sender and recipient | `wake_locate` |
+| Location pushes | 12 an hour per recipient device, whoever asks: an iPhone takes about 360 a day. A `locate` upload that would send one past it is refused. A recipient on its stream, or without a location route, costs nothing; the server's own wake-up before a silence alert (§8) counts but is never refused | `wake_locate_device` |
 | Pending invites | 16 per circle; 3 waiting requests per invite | `pending_invites`, `waiting_requests` |
 | Link mailboxes without a session | 6 an hour per address, 60 an hour for the whole server | `links_per_address`, `links_per_server` |
 | Link mailboxes with a session | 20 an hour per device | `links_per_device` |

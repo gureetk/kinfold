@@ -313,3 +313,48 @@ func TestPushWakeLimit(t *testing.T) {
 	}
 	expect(t, l.postWake(f3, ""), http.StatusCreated, "")
 }
+
+// Location pushes come out of a budget per recipient device (wake_locate_device), whoever asks:
+// past it, a locate upload that would send one is refused whole. A recipient on its stream, or
+// without a location route, costs nothing; the server's own wake-up before a silence alert is
+// counted but never refused.
+func TestPushLocateBudget(t *testing.T) {
+	relay := newFakeRelay(t)
+	limits := generous
+	limits.WakeLocateDevice = -1 // no budget at all
+	l := newLive(t, limits, api.StreamTimes{}, func(c *api.Config) { c.Push.Relay = relay.URL })
+	jordan, maya := byLabel(l.devs, "jordan/phone"), byLabel(l.devs, "maya/phone")
+	l.registerRelay(maya, "maya-notify", "maya-locate")
+
+	// The server's own wake-up goes out all the same.
+	start := l.clk.Now()
+	if r := l.putWatch(jordan, maya, grant(maya, l.cid, jordan.account, 15, start, start+1440*minute)); r.code != http.StatusNoContent {
+		t.Fatalf("watch: %d", r.code)
+	}
+	l.clk.Set(start + 15*minute)
+	l.srv.CheckSilences()
+	relay.next(t, "maya-locate")
+
+	// A locate upload that would send Maya's phone a location push is refused, and nothing is stored.
+	f2 := envelopeNamed(t, "f2") // from Jordan's browser
+	expect(t, l.postWake(f2, "locate"), http.StatusTooManyRequests, "rate_limited")
+	relay.none(t, "maya-locate")
+	rec := l.do(call{method: "GET", path: "/v1/inbox", token: l.login(maya)})
+	if rec.Body.Len() != 0 {
+		t.Error("the refused upload was stored")
+	}
+
+	// With her stream open, the record goes there and no push is needed.
+	l.open(maya, "")
+	expect(t, l.postWake(f2, "locate"), http.StatusCreated, "")
+	expect(t, l.postWake(envelopeNamed(t, "f12"), "locate"), http.StatusCreated, "") // from Jordan's phone
+	relay.none(t, "maya-locate")
+
+	// Alex's tablet has no location route: locate falls back to an alert, which costs nothing.
+	tablet := byLabel(l.devs, "alex/tablet")
+	l.registerRelay(tablet, "tablet-notify", "")
+	expect(t, l.postWake(envelopeNamed(t, "f5"), "locate"), http.StatusCreated, "")
+	if c := relay.next(t, "tablet-notify"); c.Delivery != "alert" {
+		t.Fatalf("a %s push", c.Delivery)
+	}
+}
