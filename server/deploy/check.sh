@@ -108,8 +108,8 @@ line=$(grep -v '^#' "$here/kinfold-backup.cron" | grep .)
 [ "$(echo "$line" | awk '{print $6}')" = kinfold ] || fail "the cron line doesn't run as kinfold"
 cmd=$(echo "$line" | cut -d ' ' -f 7- | sed 's#\\%#%#g')
 sudo -u kinfold sh -c "$cmd"
-ls /var/backups/kinfold/kinfold-*.tar > /dev/null 2>&1 || fail "the backup wasn't written"
-echo "backup: $(ls /var/backups/kinfold)"
+sudo sh -c "ls /var/backups/kinfold/kinfold-*.tar" > /dev/null 2>&1 || fail "the backup wasn't written"
+echo "backup: $(sudo ls /var/backups/kinfold)"
 
 sudo systemctl stop kinfold
 echo "PASSED"

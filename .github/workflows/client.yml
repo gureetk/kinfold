@@ -8,9 +8,9 @@ on:
   # Branches are tested through their pull requests; pushes only on main.
   push:
     branches: [main]
-    paths: ["core/**", "server/**", "spec/vectors/**", ".github/workflows/client.yml"]
+    paths: ["core/**", "server/**", "!server/deploy/**", "!server/**/*.md", "spec/vectors/**", ".github/workflows/client.yml"]
   pull_request:
-    paths: ["core/**", "server/**", "spec/vectors/**", ".github/workflows/client.yml"]
+    paths: ["core/**", "server/**", "!server/deploy/**", "!server/**/*.md", "spec/vectors/**", ".github/workflows/client.yml"]
 
 permissions:
   contents: read
