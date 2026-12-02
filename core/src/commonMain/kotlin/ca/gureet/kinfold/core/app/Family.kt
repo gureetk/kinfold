@@ -111,6 +111,9 @@ data class LiveAsk(val from: Bytes, val at: Long, val honored: Boolean)
  */
 data class SharedLink(val linkId: Bytes, val url: String, val createdAt: Long, val expiresAt: Long, val views: Long, val lastViewAt: Long)
 
+/** One of this person's devices in the family (§6.4): this phone, or another they may remove, such as a lost one. */
+data class MyDevice(val id: Bytes, val kind: DeviceKind, val thisPhone: Boolean)
+
 /** What the screens show. */
 data class FamilyState(
     val setUp: Boolean = false,
@@ -141,6 +144,10 @@ data class FamilyState(
     /** How many days this phone keeps the family's history, and whether the person may choose: a teen's guardians decide (§5.5 `history_days`). */
     val historyDays: Int = History.DEFAULT_DAYS,
     val canChooseHistory: Boolean = true,
+    /** This person's devices in the family, this phone first (§6.4). */
+    val myDevices: List<MyDevice> = emptyList(),
+    /** Whether this person may leave now: not while they are the only admin and others stay (§6.4 `last_admin`). */
+    val canLeave: Boolean = true,
 )
 
 /**
@@ -1403,6 +1410,9 @@ class Family(internal val host: FamilyHost) {
             links = links,
             historyDays = myHistoryDays(st, me),
             canChooseHistory = mine?.role != Role.TEEN,
+            myDevices = mine?.devices?.values?.map { MyDevice(it.id, it.kind, it.id == c.keys.deviceId) }
+                ?.sortedBy { !it.thisPhone } ?: emptyList(),
+            canLeave = st == null || mine?.admin != true || st.members.size == 1 || st.members.values.count { it.admin } > 1,
         )
     }
 

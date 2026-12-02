@@ -15,6 +15,7 @@ struct HomeView: View {
     @State private var showSettings = false
     @State private var showSos = false
     @State private var showLinks = false
+    @State private var showFamily = false
     @State private var historyOf: Person?
     @State private var checkingIn = false
     @State private var showServer = false
@@ -90,6 +91,7 @@ struct HomeView: View {
                     Menu {
                         if current.circleId != nil {
                             Button("Share by link") { showLinks = true }
+                            Button("Your family") { showFamily = true }
                         }
                         Button("Map of your area") { showMaps = true }
                         Button("Settings") { showSettings = true }
@@ -102,6 +104,7 @@ struct HomeView: View {
             .navigationDestination(isPresented: $showSettings) { SettingsView(state: state) }
             .navigationDestination(isPresented: $showSos) { SosView() }
             .navigationDestination(isPresented: $showLinks) { LinksView() }
+            .navigationDestination(isPresented: $showFamily) { FamilyView() }
             .navigationDestination(isPresented: $showServer) { ServerView() }
             .navigationDestination(item: $historyOf) { HistoryView(person: $0) }
             .navigationDestination(isPresented: $askingPause) { AskPauseView() }
