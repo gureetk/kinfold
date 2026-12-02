@@ -19,6 +19,7 @@ struct SettingsView: View {
                 Button("Save") { model.app.setMyName(name: name.trimmed) }
                     .disabled(name.trimmed.isEmpty || name.trimmed == current.myName)
             }
+            PrecisionSection(state: current)
             Section {
                 Toggle("Share my location", isOn: Binding(
                     get: { model.sharing() },

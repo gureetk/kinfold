@@ -5,6 +5,7 @@
 
 import SwiftUI
 import UIKit
+import UserNotifications
 
 @main
 struct KinfoldApp: App {
@@ -29,11 +30,23 @@ struct KinfoldApp: App {
  * when the app wasn't running, or for a background push. The model then picks sharing up where
  * it was. Apple's alert token comes here as well.
  */
-final class AppDelegate: NSObject, UIApplicationDelegate {
+final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
         let model = Model.shared
         model.launched(byLocation: options?[.location] != nil)
         return true
+    }
+
+    /** An alert that comes while the app is in front shows too: an SOS mustn't wait for the person to look. */
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .list, .sound])
+    }
+
+    /** Tapping a notification about the family opens the alerts list. */
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
+        if response.notification.request.identifier != "join-request" { Model.shared.showAlerts = true }
+        completionHandler()
     }
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {

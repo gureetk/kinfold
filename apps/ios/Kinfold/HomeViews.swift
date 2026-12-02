@@ -13,6 +13,10 @@ struct HomeView: View {
     @State private var inviting = false
     @State private var showMaps = false
     @State private var showSettings = false
+    @State private var showSos = false
+    @State private var checkingIn = false
+
+    private var current: FamilyState { model.family ?? state }
 
     var body: some View {
         NavigationStack {
@@ -21,14 +25,28 @@ struct HomeView: View {
                     FamilyMap(people: state.people, region: maps.file, version: maps.version) { event, keys, values in
                         model.app.log(event: event, keys: keys, values: values)
                     }
-                    Text(maps.file == nil ? "Made with Natural Earth" : "© OpenStreetMap contributors · Natural Earth")
-                        .font(.caption2)
-                        .padding(4)
-                        .background(.white.opacity(0.7))
+                    VStack(alignment: .trailing, spacing: 8) {
+                        // Plan §17: small rounded Check In and SOS buttons on the map.
+                        HStack(spacing: 8) {
+                            Button("Check In") { checkingIn = true }
+                                .tint(Brand.tangerine)
+                            Button("SOS") { showSos = true }
+                                .tint(.red)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.capsule)
+                        .fontWeight(.semibold)
+                        .padding(.horizontal, 12)
+                        Text(maps.file == nil ? "Made with Natural Earth" : "© OpenStreetMap contributors · Natural Earth")
+                            .font(.caption2)
+                            .padding(4)
+                            .background(.white.opacity(0.7))
+                    }
                 }
                 .frame(maxHeight: .infinity)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
+                        SosBanners(state: current) { showSos = true }
                         cards
                         ForEach(state.people, id: \.self) { p in
                             PersonRow(person: p)
@@ -49,6 +67,14 @@ struct HomeView: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        model.showAlerts = true
+                    } label: {
+                        Image(systemName: current.unseenAlerts > 0 ? "bell.badge.fill" : "bell")
+                    }
+                    .accessibilityLabel(current.unseenAlerts > 0 ? "Alerts, \(current.unseenAlerts) new" : "Alerts")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button("Map of your area") { showMaps = true }
                         Button("Settings") { showSettings = true }
@@ -59,8 +85,13 @@ struct HomeView: View {
             }
             .navigationDestination(isPresented: $showMaps) { MapsView() }
             .navigationDestination(isPresented: $showSettings) { SettingsView(state: state) }
+            .navigationDestination(isPresented: $showSos) { SosView() }
+            .navigationDestination(isPresented: $model.showAlerts) { AlertsView() }
             .sheet(isPresented: $inviting) {
                 InviteView()
+            }
+            .sheet(isPresented: $checkingIn) {
+                CheckInView()
             }
         }
     }
@@ -135,12 +166,22 @@ struct PersonRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text((person.name ?? "Someone") + (person.isMe ? " (you)" : "")).font(.headline)
                 Text(detail).font(.subheadline).foregroundStyle(.secondary)
+                if let pct = person.battery?.int32Value {
+                    let low = pct <= Safety.lowBattery && person.charging?.boolValue != true
+                    Text("\(pct)% battery" + (person.charging?.boolValue == true ? ", charging" : "") + (low ? ", low" : ""))
+                        .font(.caption)
+                        .foregroundStyle(low ? Color.red : Color.secondary)
+                }
+                if let status {
+                    Text(status).font(.caption).foregroundStyle(person.sos != nil ? Color.red : Brand.tangerine)
+                }
                 if person.watchedByMe {
                     Text("You'll hear if their phone goes quiet.").font(.caption)
                 }
             }
             Spacer()
-            if !person.isMe {
+            // A live view needs the person to share exactly (§8.2); otherwise their phone won't answer.
+            if !person.isMe && person.sharing != "paused" && person.sharing != "approx" {
                 Button("Refresh") { model.app.askForLive(account: person.accountId) }
                     .buttonStyle(.bordered)
             }
@@ -155,11 +196,20 @@ struct PersonRow: View {
             }
             return "No position yet"
         }
-        var parts = [FamilyMap.Coordinator.ago(now - Double(s.ts)) + " ago", "±\(s.accM) m"]
-        if let bat = s.bat {
-            parts.append("\(bat.int64Value)% battery" + (s.charging?.boolValue == true ? ", charging" : ""))
+        return [FamilyMap.Coordinator.ago(now - Double(s.ts)) + " ago", "±\(s.accM) m"].joined(separator: " · ")
+    }
+
+    /** An SOS, and how the person shares if not exactly. */
+    private var status: String? {
+        let how = person.isMe ? model.family?.precision.flag : person.sharing
+        var parts: [String] = []
+        if person.sos != nil { parts.append("SOS") }
+        switch how {
+        case "paused": parts.append(person.isMe ? "Your location is paused" : "Paused sharing")
+        case "approx": parts.append("Approximate location")
+        default: break
         }
-        return parts.joined(separator: " · ")
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }
 

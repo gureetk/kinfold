@@ -35,6 +35,10 @@ final class NotificationService: UNNotificationServiceExtension {
                     self.content.title = title
                     self.content.body = text
                 }
+                // An SOS or a silence alert is time-sensitive, so a Focus that allows those lets it
+                // through; one person's SOS and its end group together.
+                if outcome.urgent { self.content.interruptionLevel = .timeSensitive }
+                if let group = outcome.group { self.content.threadIdentifier = group }
                 self.finish(outcome.kind)
             }
         }

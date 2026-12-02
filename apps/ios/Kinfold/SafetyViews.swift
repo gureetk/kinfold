@@ -1,0 +1,349 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
+//
+// Check-in, SOS, the alerts list and how precisely the phone shares (plan §17, Phase 2).
+
+import KinfoldCore
+import SwiftUI
+import UIKit
+
+/** How long the SOS button is held before the SOS starts. */
+private let holdSeconds = 3
+
+/**
+ * The SOS screen ("press-and-hold with countdown"). Before an SOS: a button held for three
+ * seconds, counting down, that starts nothing if let go. During one: whether the family has been
+ * told, ways to reach people without the server, and ending it.
+ */
+struct SosView: View {
+    @EnvironmentObject private var model: Model
+    @State private var starting = false
+    @State private var noPosition = false
+    @State private var confirmEnd = false
+
+    var body: some View {
+        let state = model.family
+        let started = state?.mySos?.int64Value
+        let me = state?.people.first { $0.isMe }
+        List {
+            if let started {
+                Section {
+                    Text("Started at \(Shared.timeOfDay(started))").font(.headline)
+                    if state?.mySosSent == true {
+                        Text("Your family has been told, and sees where you are as you move.")
+                    } else {
+                        Text("Your family hasn't been told yet: Kinfold can't reach your server. It keeps trying with each new position.").bold()
+                    }
+                }
+                .listRowBackground(Color.red.opacity(0.15))
+            } else {
+                Section {
+                    Text("Hold the button for \(holdSeconds) seconds. Everyone in your family is alerted at once with where you are, and sees you move until you end the SOS. Kinfold doesn't call emergency services for you.")
+                    HStack {
+                        Spacer()
+                        if starting {
+                            VStack(spacing: 12) {
+                                ProgressView()
+                                Text("Finding where you are and telling your family…")
+                            }
+                            .padding(.vertical, 40)
+                        } else {
+                            HoldButton {
+                                starting = true
+                                noPosition = false
+                                model.startSos { outcome in
+                                    starting = false
+                                    noPosition = outcome == .noPosition
+                                }
+                            }
+                            .padding(.vertical, 16)
+                        }
+                        Spacer()
+                    }
+                    if noPosition {
+                        Text("Kinfold couldn't tell where you are, so your family hasn't been told. Check that Location Services are on and try again, or reach someone another way.")
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+            Section {
+                Button(role: .destructive) {
+                    open(Safety.dialUrl())
+                } label: {
+                    Label("Call \(Safety.emergencyNumber())", systemImage: "phone.fill")
+                }
+                Button {
+                    open(Safety.textUrl(me?.seen))
+                } label: {
+                    Label("Text Someone Where You Are", systemImage: "message.fill")
+                }
+            } header: {
+                Text("Reach People Another Way")
+            } footer: {
+                Text("The call opens the Phone app with the number filled in, and the text opens Messages with where you were last. Neither goes through your family's server.")
+            }
+            if started != nil {
+                Section {
+                    Button("End the SOS", role: .destructive) { confirmEnd = true }
+                }
+            }
+        }
+        .navigationTitle(started != nil ? "SOS Is On" : "SOS")
+        .confirmationDialog("End the SOS?", isPresented: $confirmEnd, titleVisibility: .visible) {
+            Button("End It", role: .destructive) { model.endSos { _ in } }
+            Button("Keep It On", role: .cancel) {}
+        } message: {
+            Text("Your family is told that you ended it, and your location is shared as before.")
+        }
+    }
+
+    private func open(_ url: URL?) {
+        guard let url else { return }
+        UIApplication.shared.open(url)
+    }
+}
+
+/** A round button that runs [onHeld] once held for [holdSeconds], counting down; letting go starts again. */
+private struct HoldButton: View {
+    let onHeld: () -> Void
+    @State private var pressed = false
+    @State private var left = holdSeconds
+    @State private var timer: Timer?
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(Color.red.opacity(pressed ? 0.75 : 1))
+                .frame(width: 200, height: 200)
+            VStack {
+                Text(pressed ? "\(left)" : "SOS").font(.system(size: 56, weight: .bold))
+                Text(pressed ? "Keep Holding" : "Press and Hold")
+            }
+            .foregroundStyle(.white)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("SOS")
+        .accessibilityHint("Press and hold for \(holdSeconds) seconds to alert your family.")
+        .onLongPressGesture(minimumDuration: Double(holdSeconds), maximumDistance: 60) {
+            stop()
+            onHeld()
+        } onPressingChanged: { down in
+            if down { start() } else { stop() }
+        }
+    }
+
+    private func start() {
+        pressed = true
+        left = holdSeconds
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
+            if left > 1 { left -= 1 }
+        }
+    }
+
+    private func stop() {
+        pressed = false
+        left = holdSeconds
+        timer?.invalidate()
+        timer = nil
+    }
+}
+
+/** A check-in: an optional note, then the family is told where the phone is now. */
+struct CheckInView: View {
+    @EnvironmentObject private var model: Model
+    @Environment(\.dismiss) private var dismiss
+    @State private var note = ""
+    @State private var busy = false
+    @State private var problem: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Note (Optional)", text: $note, axis: .vertical)
+                        .lineLimit(1...4)
+                        .onChange(of: note) { _, now in
+                            if now.count > Safety.maxNote { note = String(now.prefix(Safety.maxNote)) }
+                        }
+                } footer: {
+                    Text("Everyone in your family gets a notification with where you are now.")
+                }
+                if busy {
+                    HStack {
+                        ProgressView()
+                        Text("Finding where you are…")
+                    }
+                }
+                if let problem {
+                    Text(problem).foregroundStyle(.red)
+                }
+            }
+            .navigationTitle("Check In")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.disabled(busy)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(problem != nil ? "Try Again" : "Check In") {
+                        busy = true
+                        problem = nil
+                        model.checkIn(note: note) { outcome in
+                            busy = false
+                            switch outcome {
+                            case .sent: dismiss()
+                            case .noPosition: problem = "Kinfold couldn't tell where you are. Check that Location Services are on, and try again outside if you can."
+                            case .notSent: problem = "Couldn't reach your server. Try again in a moment."
+                            }
+                        }
+                    }
+                    .disabled(busy)
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+}
+
+/** Everyone whose SOS is on, at the top of the home screen; and this phone's own, which opens the SOS screen. */
+struct SosBanners: View {
+    let state: FamilyState
+    let onMine: () -> Void
+
+    var body: some View {
+        if let started = state.mySos?.int64Value {
+            Button(action: onMine) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Your SOS Is On").font(.headline)
+                    Text(state.mySosSent ? "Started at \(Shared.timeOfDay(started)). Your family has been told. Tap to end it or to call for help." : "Your family hasn't been told yet. Tap to reach someone another way.")
+                        .font(.subheadline)
+                }
+                .foregroundStyle(.white)
+                .padding()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.red, in: RoundedRectangle(cornerRadius: 12))
+            }
+            .buttonStyle(.plain)
+        }
+        ForEach(state.people.filter { !$0.isMe && $0.sos != nil }, id: \.self) { p in
+            if let sos = p.sos {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("\(p.name ?? "Someone") needs help").font(.headline)
+                    Text("SOS since \(Shared.timeOfDay(sos.startedAt)) · last position \(Safety.ago(sos.ts)), ±\(sos.accM) m")
+                        .font(.subheadline)
+                    if let note = sos.note { Text(note).font(.subheadline) }
+                }
+                .padding()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.red.opacity(0.15), in: RoundedRectangle(cornerRadius: 12))
+            }
+        }
+    }
+}
+
+/** The alerts list (plan §17, Alerts): newest first. Opening it marks every alert seen. */
+struct AlertsView: View {
+    @EnvironmentObject private var model: Model
+
+    var body: some View {
+        let alerts = model.family?.alerts ?? []
+        List {
+            if alerts.isEmpty {
+                Text("Nothing yet. Check-ins, SOS, low batteries and changes in how people share show up here.")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(alerts, id: \.id) { a in
+                HStack(alignment: .top, spacing: 12) {
+                    Circle().fill(Self.colour(a.kind.wire)).frame(width: 10, height: 10).padding(.top, 6)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(a.title).font(.headline)
+                        Text(a.text).font(.subheadline)
+                        Text(SettingsView.when(a.at)).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .navigationTitle("Alerts")
+        .onAppear { model.app.alertsSeen() }
+        .onChange(of: alerts.first?.id) { _, _ in model.app.alertsSeen() }
+    }
+
+    private static func colour(_ kind: String) -> Color {
+        switch kind {
+        case "sos", "silence": return .red
+        case "battery": return .orange
+        default: return Brand.tangerine
+        }
+    }
+}
+
+/** How precisely the phone shares (plan §17, You): exact, approximate on a 2 km grid, or paused. A teen's guardians choose theirs. */
+struct PrecisionSection: View {
+    let state: FamilyState
+    @EnvironmentObject private var model: Model
+
+    var body: some View {
+        Section {
+            if state.canChoosePrecision {
+                Picker("How Precisely You Share", selection: Binding(
+                    get: { state.precision.wire },
+                    set: { model.setPrecision($0) }
+                )) {
+                    Text("Exact").tag("exact")
+                    Text("Approximate").tag("approx")
+                    Text("Paused").tag("paused")
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            } else {
+                Text("Your guardians choose how precisely you share.")
+            }
+        } header: {
+            Text("How Precisely You Share")
+        } footer: {
+            Text("Exact: your family sees where you are. Approximate: the area you're in, about 2 km across, at most every 15 minutes. Paused: that you paused, not where you are. An SOS always shares your exact location.")
+        }
+    }
+}
+
+/** What the screens need besides the core: the emergency number, the text message, and how long ago. */
+enum Safety {
+    /** The longest note a check-in carries (the core's Family.MAX_NOTE). */
+    static let maxNote = 200
+
+    /** A battery at or below this, not charging, is low (the core's Family.LOW_BATTERY). */
+    static let lowBattery: Int32 = 15
+
+    /**
+     * 911 in Canada and the United States, 112 elsewhere. Phones treat both as emergency numbers
+     * wherever they are (3GPP TS 22.101), so the familiar one is shown and neither fails abroad.
+     */
+    static func emergencyNumber() -> String {
+        let region = (Locale.current.region?.identifier ?? "").uppercased()
+        return ["CA", "US", "PR", "VI", "GU", "AS", "MP"].contains(region) ? "911" : "112"
+    }
+
+    static func dialUrl() -> URL? { URL(string: "tel:" + emergencyNumber()) }
+
+    /** Messages with a text to choose recipients for, and where the phone was last. Nothing is sent until the person sends it. */
+    static func textUrl(_ seen: Seen?) -> URL? {
+        let body: String
+        if let seen {
+            let lat = String(format: "%.5f", locale: Locale(identifier: "en_US_POSIX"), Double(seen.latE7) / 1e7)
+            let lon = String(format: "%.5f", locale: Locale(identifier: "en_US_POSIX"), Double(seen.lonE7) / 1e7)
+            body = "I need help. I'm near \(lat), \(lon) (within \(seen.accM) m) as of \(Shared.timeOfDay(seen.ts)): https://www.openstreetmap.org/?mlat=\(lat)&mlon=\(lon)#map=17/\(lat)/\(lon)"
+        } else {
+            body = "I need help. (Sent from Kinfold, which couldn't tell where I am.)"
+        }
+        var c = URLComponents()
+        c.scheme = "sms"
+        c.path = ""
+        c.queryItems = [URLQueryItem(name: "body", value: body)]
+        // Messages reads "sms:&body=…" as a message without recipients.
+        return c.url.flatMap { URL(string: $0.absoluteString.replacingOccurrences(of: "sms:?", with: "sms:&")) }
+    }
+
+    static func ago(_ ms: Int64) -> String {
+        FamilyMap.Coordinator.ago(Date().timeIntervalSince1970 * 1000 - Double(ms)) + " ago"
+    }
+}

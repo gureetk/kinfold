@@ -81,6 +81,50 @@ final class Locator: NSObject, CLLocationManagerDelegate {
         }
     }
 
+    /** Ends live updates now: the SOS ended. */
+    func endLive() {
+        liveUntil = .distantPast
+        liveTimer?.invalidate()
+        liveTimer = nil
+    }
+
+    /**
+     * Where the phone is now, for a check-in or an SOS: the fix Core Location already has if it is
+     * recent and accurate, otherwise the first new one within [timeout] seconds, otherwise the one
+     * it has if no older than [maxAge] seconds. Nil without permission or a fix. On the main thread.
+     */
+    func here(timeout: TimeInterval, maxAge: TimeInterval, done: @escaping (CLLocation?) -> Void) {
+        let known = manager.location
+        if let known, -known.timestamp.timeIntervalSinceNow <= 60, known.horizontalAccuracy >= 0, known.horizontalAccuracy <= 50 {
+            return done(known)
+        }
+        guard manager.authorizationStatus == .authorizedAlways || manager.authorizationStatus == .authorizedWhenInUse else {
+            return done(nil)
+        }
+        var answered = false
+        let finish: (CLLocation?) -> Void = { location in
+            if answered { return }
+            answered = true
+            done(location ?? known.flatMap { -$0.timestamp.timeIntervalSinceNow <= maxAge ? $0 : nil })
+        }
+        let task = Task {
+            do {
+                for try await update in CLLocationUpdate.liveUpdates() {
+                    if Task.isCancelled { break }
+                    guard let location = update.location, location.horizontalAccuracy >= 0 else { continue }
+                    await MainActor.run { finish(location) }
+                    break
+                }
+            } catch {
+                // No fix; the timeout answers.
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeout) {
+            task.cancel()
+            finish(nil)
+        }
+    }
+
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let location = locations.last else { return }
         onFix?(location)

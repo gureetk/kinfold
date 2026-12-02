@@ -27,6 +27,8 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
     @Published var flowError: String?
     @Published private(set) var joining = false
     @Published private(set) var authorization: CLAuthorizationStatus = .notDetermined
+    /** Whether the alerts list shows: the person tapped a notification of one. */
+    @Published var showAlerts = false
 
     let log = Shared.log
     let locator = Locator()
@@ -64,8 +66,8 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
 
     /** At launch, with a screen or without one: sharing goes on where it was. */
     func launched(byLocation: Bool) {
-        app.log(event: "launch", keys: ["by_location", "sharing"], values: [KotlinBoolean(value: byLocation), KotlinBoolean(value: sharingOn)])
-        if sharingOn {
+        app.log(event: "launch", keys: ["by_location", "sharing", "sos"], values: [KotlinBoolean(value: byLocation), KotlinBoolean(value: sharingOn), KotlinBoolean(value: app.sosOn)])
+        if sharingOn || app.sosOn {
             locator.start()
             app.connect()
         }
@@ -82,7 +84,7 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
         case .background:
             // Sharing keeps the app running in the background; without it, iOS suspends the app
             // soon, and the stream would only die there.
-            if !sharingOn { app.disconnect() }
+            if !sharingOn && !app.sosOn { app.disconnect() }
         default:
             break
         }
@@ -173,6 +175,87 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
         app.sharingChanged(on: false, why: "turned off in the app")
     }
 
+    // ---- check-in and SOS ----
+
+    /** What a check-in or an SOS came to, for the screen. */
+    enum Outcome { case sent, noPosition, notSent }
+
+    /**
+     * Checks in from where the phone is now (§8.2 `checkin`): a fix no older than 10 minutes, or
+     * nothing, rather than mislead the family.
+     */
+    func checkIn(note: String, done: @escaping (Outcome) -> Void) {
+        locator.here(timeout: 20, maxAge: 600) { [weak self] location in
+            guard let self else { return }
+            guard let location else {
+                self.app.log(event: "here", keys: ["state"], values: ["none"])
+                return done(.noPosition)
+            }
+            self.logHere(location)
+            let (pct, charging) = Self.battery()
+            self.app.checkIn(
+                atMs: Self.ms(location), latE7: Self.e7(location.coordinate.latitude), lonE7: Self.e7(location.coordinate.longitude),
+                accM: max(1, Int64(location.horizontalAccuracy.rounded())), batPct: pct, charging: charging, note: note
+            ) { sent in done(sent.boolValue ? .sent : .notSent) }
+        }
+    }
+
+    /**
+     * Starts an SOS from where the phone is now, or the newest fix it has however old: the family
+     * is better told late than not at all. Location keeps going until the SOS ends, sharing or not.
+     */
+    func startSos(done: @escaping (Outcome) -> Void) {
+        locator.requestPermission()
+        locator.here(timeout: 15, maxAge: .infinity) { [weak self] location in
+            guard let self else { return }
+            guard let location else {
+                self.app.log(event: "sos", keys: ["state"], values: ["no_position"])
+                return done(.noPosition)
+            }
+            self.logHere(location)
+            self.locator.start()
+            let (pct, charging) = Self.battery()
+            self.app.startSos(
+                atMs: Self.ms(location), latE7: Self.e7(location.coordinate.latitude), lonE7: Self.e7(location.coordinate.longitude),
+                accM: max(1, Int64(location.horizontalAccuracy.rounded())), batPct: pct, charging: charging
+            ) { sent in done(sent.boolValue ? .sent : .notSent) }
+            self.askForNotifications()
+        }
+    }
+
+    /** Ends this phone's SOS; location stops again unless the person shares. */
+    func endSos(done: @escaping (Bool) -> Void) {
+        app.endSos { [weak self] told in
+            guard let self else { return }
+            self.locator.endLive()
+            if !self.sharingOn { self.locator.stop() }
+            done(told.boolValue)
+        }
+    }
+
+    func setPrecision(_ wire: String) {
+        let (pct, charging) = Self.battery()
+        app.setPrecision(wire: wire, batPct: pct, charging: charging)
+    }
+
+    private func logHere(_ location: CLLocation) {
+        app.log(
+            event: "here", keys: ["state", "age_ms", "acc_m"],
+            values: ["found", KotlinLong(value: Int64(-location.timestamp.timeIntervalSinceNow * 1000)), KotlinLong(value: Int64(location.horizontalAccuracy.rounded()))]
+        )
+    }
+
+    private static func ms(_ location: CLLocation) -> Int64 { Int64(location.timestamp.timeIntervalSince1970 * 1000) }
+
+    private static func e7(_ degrees: Double) -> Int64 { Int64((degrees * 1e7).rounded()) }
+
+    /** The battery as a percentage, -1 when unknown, and whether it charges. */
+    private static func battery() -> (Int32, Bool) {
+        let device = UIDevice.current
+        let level = device.batteryLevel
+        return (level >= 0 ? Int32((level * 100).rounded()) : -1, device.batteryState == .charging || device.batteryState == .full)
+    }
+
     /** One fix from Core Location, for the core's engine to decide on. */
     private func fix(_ location: CLLocation) {
         guard location.horizontalAccuracy >= 0 else { return }
@@ -223,7 +306,11 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
     }
 
     func silenceAlert(id: Int32, title: String, text: String) {
-        notify(id: "silence-\(id)", title: title, text: text)
+        notify(id: "silence-\(id)", title: title, text: text, urgent: true)
+    }
+
+    func alert(tag: String, kind: String, title: String, text: String, urgent: Bool) {
+        notify(id: tag, title: title, text: text, urgent: urgent, thread: tag)
     }
 
     func joinRequest(name: String) {
@@ -335,11 +422,18 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
         }
     }
 
-    private func notify(id: String, title: String, text: String) {
+    /**
+     * Shows a notification; one with the same [id] replaces it. An [urgent] one is time-sensitive,
+     * so a Focus that allows those lets it through. Critical alerts, which sound through silent
+     * mode, wait for Apple's answer on the entitlement.
+     */
+    private func notify(id: String, title: String, text: String, urgent: Bool = false, thread: String? = nil) {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = text
         content.sound = .default
+        if urgent { content.interruptionLevel = .timeSensitive }
+        if let thread { content.threadIdentifier = thread }
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
     }
 

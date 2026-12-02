@@ -61,6 +61,14 @@ interface IosHooks {
 
     fun silenceAlert(id: Int, title: String, text: String)
 
+    /**
+     * Shows an alert about the family as a notification: an SOS, its end, a check-in or a low
+     * battery. [tag] is the same for alerts that replace each other's notification, such as one
+     * person's SOS and its end; [kind] is [AlertKind.wire]; an [urgent] one should reach the
+     * person through Focus where iOS allows.
+     */
+    fun alert(tag: String, kind: String, title: String, text: String, urgent: Boolean)
+
     fun joinRequest(name: String)
 
     /** The stream to the server opened or closed. */
@@ -98,6 +106,10 @@ class IosApp(dir: String, sealer: IosSealer, private val ios: IosPlatform, priva
 
         override fun silenceAlert(id: Int, title: String, text: String) {
             scope.launch { hooks.silenceAlert(id, title, text) }
+        }
+
+        override fun alert(alert: Alert) {
+            scope.launch { hooks.alert(alert.tag, alert.kind.wire, alert.title, alert.text, alert.kind.urgent) }
         }
 
         override fun joinRequest(name: String) {
@@ -462,6 +474,76 @@ class IosApp(dir: String, sealer: IosSealer, private val ios: IosPlatform, priva
         scope.launch { family.setMyName(name) }
     }
 
+    // ---- check-in, SOS and precision ----
+
+    /**
+     * Checks in from a fix Core Location gave: taken at [atMs] on the phone's clock. [done] gets
+     * true once the server has it.
+     */
+    fun checkIn(atMs: Long, latE7: Long, lonE7: Long, accM: Long, batPct: Int, charging: Boolean, note: String?, done: (Boolean) -> Unit) {
+        scope.launch {
+            done(attempt("checking in") { family.checkIn(seen(atMs, latE7, lonE7, accM, batPct, charging), note) })
+        }
+    }
+
+    /**
+     * Starts an SOS from a fix Core Location gave, taken at [atMs]: the engine stays live until
+     * [endSos], whatever the precision. [done] gets true once the server has the start; if it
+     * hasn't, each new fix tries again.
+     */
+    fun startSos(atMs: Long, latE7: Long, lonE7: Long, accM: Long, batPct: Int, charging: Boolean, done: (Boolean) -> Unit) {
+        scope.launch {
+            val sent = attempt("starting an SOS") { family.startSos(seen(atMs, latE7, lonE7, accM, batPct, charging)) }
+            sosLive()
+            connect()
+            done(sent)
+        }
+    }
+
+    /** Ends this phone's SOS and its live updates; [done] gets true once the family has been told. */
+    fun endSos(done: (Boolean) -> Unit) {
+        scope.launch {
+            val told = attempt("ending the SOS") { family.endSos() }
+            if (motion.endLive(wallMillis())) log("engine", "mode" to motion.mode.name.lowercase(), "why" to "sos_end")
+            done(told)
+        }
+    }
+
+    /** Whether this phone's SOS is on: the app keeps the location going for it, sharing or not. */
+    val sosOn: Boolean get() = family.sosOn()
+
+    /** The person chose how precisely to share: `exact`, `approx` or `paused` ([Precision.wire]). [batPct] is -1 when unknown. */
+    fun setPrecision(wire: String, batPct: Int, charging: Boolean) {
+        scope.launch {
+            attempt("changing the precision") { family.setPrecision(Precision.of(wire), if (batPct >= 0) Battery(batPct, charging) else null) }
+        }
+    }
+
+    /** The person has seen the alerts list. */
+    fun alertsSeen() {
+        scope.launch { family.alertsSeen() }
+    }
+
+    /** Live updates for an SOS on this phone, if one is on and they aren't already. */
+    private fun sosLive() {
+        if (family.sosOn() && motion.mode != Mode.LIVE) startLive(Family.SOS_LASTS_MS)
+    }
+
+    /** A fix taken at [atMs] on the phone's clock, by trusted time. */
+    private fun seen(atMs: Long, latE7: Long, lonE7: Long, accM: Long, batPct: Int, charging: Boolean): Seen {
+        val age = (wallMillis() - atMs).coerceAtLeast(0)
+        return Seen(now() - age, latE7, lonE7, accM.coerceAtLeast(1), batPct.takeIf { it >= 0 }?.toLong(), if (batPct >= 0) charging else null, null)
+    }
+
+    private suspend fun attempt(what: String, block: suspend () -> Boolean): Boolean = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        log("failed", "what" to what, "error" to describe(e))
+        false
+    }
+
     private fun act(what: String, done: (String?) -> Unit, block: suspend () -> Unit) {
         scope.launch {
             try {
@@ -500,6 +582,8 @@ class IosApp(dir: String, sealer: IosSealer, private val ios: IosPlatform, priva
         val interval = motion.mode.intervalMs
         if (interval > 0 && takenAtMs != 0L && atMs >= takenAtMs && atMs - takenAtMs < interval * 9 / 10) return
         takenAtMs = atMs
+        // After a relaunch the engine starts afresh: an SOS that is still on makes it live again.
+        sosLive()
         val f = Fix(atMs, latE7, lonE7, accM.coerceAtLeast(1), spdCms.takeIf { it >= 0 })
         val step = motion.add(f)
         val now = wallMillis()

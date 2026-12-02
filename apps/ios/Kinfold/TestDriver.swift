@@ -21,7 +21,9 @@
      * - `-KinfoldTestExtension YES`: once the test writes Documents/run-extension, run the
      *   extensions' core (IosExtension) inside the app, on the app's files, as an extension would:
      *   a push that isn't one, then a fix. The simulator starts no extension for a push it didn't
-     *   get from Apple, so this is as close as CI comes.
+     *   get from Apple, so this is as close as CI comes;
+     * - `-KinfoldTestSafety YES`: once the test writes Documents/run-safety, check in, keep an SOS on
+     *   for 40 seconds, end it, then share approximately and, 10 seconds later, exactly again.
      *
      * Once in, the home screen shows, as for a person, so the map is drawn.
      */
@@ -63,18 +65,37 @@
             if d.bool(forKey: "KinfoldTestShare") { model.startSharing(why: "test") }
             if d.bool(forKey: "KinfoldTestAdmit") { admit(model) }
             if d.bool(forKey: "KinfoldTestRegion") { region(model, attempt: 1) }
-            if d.bool(forKey: "KinfoldTestExtension") { waitForExtensionRun(model) }
+            if d.bool(forKey: "KinfoldTestExtension") { waitFor("run-extension") { runExtension(model) } }
+            if d.bool(forKey: "KinfoldTestSafety") { waitFor("run-safety") { runSafety(model) } }
         }
 
         private static var documents: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }
 
-        private static func waitForExtensionRun(_ model: Model) {
-            let file = documents.appendingPathComponent("run-extension")
+        /** Runs [then] once the test has written Documents/[name]. */
+        private static func waitFor(_ name: String, then: @escaping () -> Void) {
+            let file = documents.appendingPathComponent(name)
             Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { timer in
                 guard FileManager.default.fileExists(atPath: file.path) else { return }
                 timer.invalidate()
                 try? FileManager.default.removeItem(at: file)
-                runExtension(model)
+                then()
+            }
+        }
+
+        /** Phase 2 as the screens start it: a check-in, an SOS and its end, approximate sharing and back. */
+        private static func runSafety(_ model: Model) {
+            model.checkIn(note: "Test check-in") { outcome in
+                model.app.log(event: "test", keys: ["state", "outcome"], values: ["checkin", "\(outcome)"])
+                model.startSos { outcome in
+                    model.app.log(event: "test", keys: ["state", "outcome"], values: ["sos", "\(outcome)"])
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 40) {
+                        model.endSos { told in
+                            model.app.log(event: "test", keys: ["state", "told"], values: ["sos_ended", KotlinBoolean(value: told)])
+                            model.setPrecision("approx")
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 10) { model.setPrecision("exact") }
+                        }
+                    }
+                }
             }
         }
 
