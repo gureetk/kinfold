@@ -38,11 +38,17 @@ import ca.gureet.kinfold.core.wire.Reader
 import ca.gureet.kinfold.core.wire.concat
 import ca.gureet.kinfold.core.wire.encode
 import ca.gureet.kinfold.core.wire.readAll
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.concurrent.Volatile
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.random.Random
 
 /** An envelope that passed every check of PROTOCOL.md §7.6, and what the app needs to act on it. */
 class Delivery(
@@ -735,6 +741,8 @@ class Client private constructor(
             is Receipt.Accepted -> {
                 val t = receipt.payload.string("t")
                 if (t == "welcome" || t == "refresh") takeEpochSecrets(circleId, receipt.payload)
+                if (t == "refresh") lock.withLock { refreshHeardAt[circleId] = monotonicMillis() }
+                if (t == "refresh_req") answerRefreshSoon(circleId, receipt.payload)
                 val h = receipt.envelope.header
                 listener.delivered(Delivery(circleId, receipt.sender, h.kind, receipt.payload, h.sentAt, h.seq, receivedAt, clock.now()))
             }
@@ -762,6 +770,62 @@ class Client private constructor(
                     return
                 }
             }
+        }
+    }
+
+    // ---- refresh (§8.5) ----
+
+    /** Answers to `refresh_req`, sent after a random wait so that one device answers, not all. */
+    private val background = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /** When this device last asked each circle for secrets, and last heard a `refresh` in it, on the monotonic clock. Under [lock]. */
+    private val refreshAskedAt = HashMap<Bytes, Long>()
+    private val refreshHeardAt = HashMap<Bytes, Long>()
+
+    /** The longest a phone or tablet waits before it answers a `refresh_req` (§8.5). */
+    internal var refreshWithinMs = REFRESH_WITHIN_MS
+
+    /**
+     * Asks [circleId] for the epoch secrets this device lacks (§8.5): those the log commits to that
+     * it doesn't hold, as when a wrap didn't open, at most 256 at a time and at most every
+     * [REFRESH_ASK_EVERY_MS]. A device still waiting for its welcome shouldn't ask. The epochs it
+     * asked for, or none.
+     */
+    suspend fun askForMissingSecrets(circleId: Bytes): List<Long> {
+        val missing = lock.withLock {
+            val v = views[circleId] ?: return emptyList()
+            if (v.state.device(keys.deviceId) == null) return emptyList()
+            val missing = v.state.commits.keys.filter { it !in v.secrets }.sorted().take(Payloads.MAX_EPOCHS)
+            val askedAt = refreshAskedAt[circleId]
+            if (missing.isEmpty() || askedAt != null && monotonicMillis() - askedAt < REFRESH_ASK_EVERY_MS) return emptyList()
+            refreshAskedAt[circleId] = monotonicMillis()
+            missing
+        }
+        send(circleId, Payloads.refreshRequest(missing))
+        return missing
+    }
+
+    /**
+     * A device asked [circleId] for secrets: a phone or tablet that holds any of them answers with
+     * a `refresh` after a random wait of up to [refreshWithinMs], unless another device's `refresh`
+     * arrives first (§8.5). Every member's device is entitled to every epoch secret, so the answer
+     * goes to the whole circle, and discloses nothing.
+     */
+    private fun answerRefreshSoon(circleId: Bytes, request: Json.Obj) {
+        if (keys.kind != DeviceKind.PHONE && keys.kind != DeviceKind.TABLET) return
+        val asked = (request.fields["epochs"] as? Json.Arr)?.items?.mapNotNull { (it as? Json.Num)?.value?.takeIf { e -> e >= 0 } } ?: return
+        if (asked.isEmpty()) return
+        val heard = monotonicMillis()
+        val wait = Random.nextLong(refreshWithinMs + 1)
+        background.launch {
+            delay(wait)
+            val answer = lock.withLock {
+                if ((refreshHeardAt[circleId] ?: Long.MIN_VALUE) >= heard) return@launch
+                val v = views[circleId] ?: return@launch
+                if (v.state.device(keys.deviceId) == null) return@launch
+                Payloads.refresh(v.secrets, asked, v.state.head)
+            } ?: return@launch
+            attempt { send(circleId, answer) }.exceptionOrNull()?.let { listener.failed("answering a refresh_req", it) }
         }
     }
 
@@ -922,6 +986,10 @@ class Client private constructor(
 
         private const val CLOCK_SAVE_MS = 60_000L
         private const val APPEND_TRIES = 3
+
+        /** A device asks for missing secrets at most every 10 minutes; a phone answers within 5 seconds (§8.5). */
+        const val REFRESH_ASK_EVERY_MS = 600_000L
+        const val REFRESH_WITHIN_MS = 5_000L
 
         /** `sender[16] ‖ u64 seq ‖ u64 sent_at`. */
         private const val REPLAY_ENTRY = 32

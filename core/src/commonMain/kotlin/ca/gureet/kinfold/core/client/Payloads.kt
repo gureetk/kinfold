@@ -60,12 +60,34 @@ object Payloads {
         val last = secrets.keys.maxOrNull() ?: error("no epoch secrets to send")
         var first = last
         while (first - 1 in secrets && last - (first - 1) < MAX_EPOCHS) first--
+        return epochRun("welcome", secrets, first, last, head)
+    }
+
+    /** `refresh_req` (§8.5): the epochs whose secrets the sending device lacks, at most 256. */
+    fun refreshRequest(epochs: List<Long>): Json.Obj {
+        require(epochs.size in 1..MAX_EPOCHS) { "a refresh_req names 1 to 256 epochs" }
+        return obj("t" to str("refresh_req"), "epochs" to Json.Arr(epochs.map { Json.Num(it) }))
+    }
+
+    /**
+     * `refresh` (§8.5), in answer to a `refresh_req` for [asked]: the run of consecutive [secrets]
+     * from the oldest asked-for epoch this device holds, at most 256, which the asking device checks
+     * against [head]. Null if this device holds none of them.
+     */
+    fun refresh(secrets: Map<Long, ByteArray>, asked: Collection<Long>, head: Bytes): Json.Obj? {
+        val first = asked.filter { it in secrets }.minOrNull() ?: return null
+        var last = first
+        while (last + 1 in secrets && last + 1 - first < MAX_EPOCHS) last++
+        return epochRun("refresh", secrets, first, last, head)
+    }
+
+    private fun epochRun(t: String, secrets: Map<Long, ByteArray>, first: Long, last: Long, head: Bytes): Json.Obj {
         val epochs = (first..last).map { str(Base64Url.encode(secrets.getValue(it))) }
-        return obj("t" to str("welcome"), "epochs" to Json.Arr(epochs), "first" to Json.Num(first), "head" to str(Base64Url.encode(head.toByteArray())))
+        return obj("t" to str(t), "epochs" to Json.Arr(epochs), "first" to Json.Num(first), "head" to str(Base64Url.encode(head.toByteArray())))
     }
 
     /** The most items in a payload's array (§8.1). */
-    private const val MAX_EPOCHS = 256
+    internal const val MAX_EPOCHS = 256
 
     private fun obj(vararg fields: Pair<String, Json>, extra: Map<String, Json> = emptyMap()): Json.Obj {
         val all = LinkedHashMap<String, Json>()
