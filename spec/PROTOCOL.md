@@ -1424,7 +1424,7 @@ All prefixed with `kinfold/v0/`.
 | Envelopes | `malformed`, `bad_version`, `bad_kind`, `wrong_circle`, `sender_not_active`, `bad_signature`, `unknown_log_head`, `expired`, `bad_time`, `replay`, `bad_wraps`, `not_a_recipient`, `unknown_key`, `bad_wrap`, `bad_ciphertext`, `bad_padding`, `bad_payload`, `not_allowed` |
 | Envelopes, server only | `bad_ttl`, `stale_head`, and `bad_wraps` for wraps that name a device that isn't a receiving device or, in a circle envelope, don't name them all |
 | Stored objects | `malformed`, `bad_version`, `wrong_circle`, `sender_not_active`, `bad_signature`, `unknown_log_head`, `stale_rev`, `bad_epoch`, `bad_ciphertext`, `bad_padding`, `bad_payload`, `wrong_object`, `not_allowed` |
-| Stored objects, server only | `rekey_pending`; `bad_epoch` for an epoch that isn't the current one; `stale_rev` for a `rev` that isn't one more than the server's |
+| Stored objects, server only | `rekey_pending`; `bad_epoch` for an epoch that isn't the current one; `stale_rev` for a revision that isn't the next one the server expects |
 
 Implementations need not use these strings internally, but their test harnesses MUST map their failures onto them so the vectors can be checked.
 

@@ -27,6 +27,7 @@ enum class Label(purpose: String) {
     PLACE_ID("place-id"),
     OBJECT_KEY("object-key"),
     OBJECT("object"),
+    OBJECT_ID("object-id"),
     INVITE_ID("invite-id"),
     JOIN_KEY("join-key"),
     JOIN_RESULT_KEY("join-result-key"),
