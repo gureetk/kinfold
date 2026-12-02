@@ -17,7 +17,8 @@ import ca.gureet.kinfold.ui.MainActivity
 
 /**
  * The sharing notification the foreground service needs, which also tells the person how their
- * location is being shared; SOS alerts, which sound as an alarm; check-ins and low batteries; the
+ * location is being shared; SOS alerts, which sound as an alarm; check-ins, low batteries and a
+ * share link's first view; the
  * alerts that a family member's phone has gone quiet; and the notice that someone is asking to join.
  */
 object Notifications {
@@ -54,7 +55,7 @@ object Notifications {
                 lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             },
         )
-        nm.createNotificationChannel(NotificationChannel(UPDATES, "Check-ins and low batteries", NotificationManager.IMPORTANCE_DEFAULT))
+        nm.createNotificationChannel(NotificationChannel(UPDATES, "Check-ins, low batteries and share links", NotificationManager.IMPORTANCE_DEFAULT))
     }
 
     /** Whether an SOS can sound while Do Not Disturb is on: the person allowed the channel to, or Do Not Disturb lets alarms through. */

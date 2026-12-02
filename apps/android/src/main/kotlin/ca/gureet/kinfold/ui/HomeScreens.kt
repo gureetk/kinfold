@@ -76,6 +76,7 @@ fun HomeScreen(
     onJoin: () -> Unit,
     onAlerts: () -> Unit,
     onSos: () -> Unit,
+    onLinks: () -> Unit,
 ) {
     val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
@@ -102,6 +103,7 @@ fun HomeScreen(
                     Box {
                         TextButton(onClick = { menu = true }) { Text("More") }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            if (family.circleId != null) DropdownMenuItem(text = { Text("Share by link") }, onClick = { menu = false; onLinks() })
                             DropdownMenuItem(text = { Text("Sharing health") }, onClick = { menu = false; onHealth() })
                             DropdownMenuItem(text = { Text("Map of your area") }, onClick = { menu = false; onMaps() })
                             DropdownMenuItem(text = { Text("Settings") }, onClick = { menu = false; onSettings() })
@@ -137,6 +139,7 @@ fun HomeScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 SosBanners(family, now, onMine = onSos)
+                LinksBanner(family, onLinks)
                 if (!Kinfold.sharing || !healthy) {
                     Card(
                         onClick = onHealth,

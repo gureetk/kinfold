@@ -777,6 +777,8 @@ class Client private constructor(
 
     internal fun storageDelete(name: String) = storage.delete(name)
 
+    internal fun storageNext(name: String, first: ULong): ULong = storage.next(name, first)
+
     // ---- loading ----
 
     /** Reads back everything a previous run kept. */
@@ -907,6 +909,8 @@ internal object Names {
     const val PUSH = "push"
     const val WATCHING = "watching"
     const val INVITES = "invites"
+    const val SHARES = "shares"
+    const val SHARE_SEQ = "share-seq"
 
     fun log(circleId: Bytes): String = "log-" + circleId.hex
 

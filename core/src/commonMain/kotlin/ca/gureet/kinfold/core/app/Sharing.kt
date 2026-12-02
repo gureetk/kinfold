@@ -17,9 +17,10 @@ class FixDetails(val headingDeg: Long?, val battery: Battery?, val activity: Str
 
 /**
  * Sends [fix] to the family's circle as a `loc` (§8.2), with the fixes held back since the last
- * upload as its `prev`, and keeps it as this phone's own position. [Fix.atMs] is measured on the
- * phone's elapsed clock, which reads [elapsedNowMs] now. [via] is what the log says it went by.
- * True once the server has it.
+ * upload as its `prev`, and keeps it as this phone's own position. Open share links get it too
+ * ([Family.linkFix]). [Fix.atMs] is measured on the phone's elapsed clock, which reads
+ * [elapsedNowMs] now. [via] is what the log says it went by. True once the server has the family's
+ * copy.
  */
 suspend fun Home.sendFix(fix: Fix, prev: List<Fix>, elapsedNowMs: Long, details: FixDetails, via: String): Boolean {
     val c = loadClient() ?: return false
@@ -28,10 +29,14 @@ suspend fun Home.sendFix(fix: Fix, prev: List<Fix>, elapsedNowMs: Long, details:
     fun ts(f: Fix): ULong = now - (elapsedNowMs - f.atMs).coerceAtLeast(0).toULong()
     val seen = Seen(ts(fix).toLong(), fix.latE7, fix.lonE7, fix.accM, details.battery?.pct?.toLong(), details.battery?.charging, details.activity)
     // During an SOS each fix goes up exact, whatever the precision (§8.2 `sos`).
+    // Share links get each fix as precisely as the phone shares, SOS or not (§12).
     if (family.sosOn()) {
         val sent = family.sosFix(seen)
         log("upload", listOf("type" to "sos", "via" to via, "sent" to sent))
         family.mine(seen)
+        // While approximate, links get no cell during an SOS: taking one would use up the family's
+        // next approximate update (§8.3), which the SOS doesn't send.
+        family.linkFix(seen, null)
         return sent
     }
     when (family.precision()) {
@@ -52,7 +57,9 @@ suspend fun Home.sendFix(fix: Fix, prev: List<Fix>, elapsedNowMs: Long, details:
             }
             if (details.mock) extra["mock"] = Json.Bool(true)
             val payload = Payloads.loc(ts(fix), cell.lat, cell.lon, maxOf(fix.accM, Approx.MIN_ACCURACY_M.toLong()), prec = "approx", extra = extra)
-            return upload(c, id, "loc", payload, via, listOf("age_ms" to elapsedNowMs - fix.atMs, "prec" to "approx"))
+            val sent = upload(c, id, "loc", payload, via, listOf("age_ms" to elapsedNowMs - fix.atMs, "prec" to "approx"))
+            family.linkFix(seen, cell)
+            return sent
         }
         Precision.EXACT -> {}
     }
@@ -71,6 +78,7 @@ suspend fun Home.sendFix(fix: Fix, prev: List<Fix>, elapsedNowMs: Long, details:
     val payload = Payloads.loc(ts(fix), fix.latE7, fix.lonE7, fix.accM, extra = extra)
     val sent = upload(c, id, "loc", payload, via, listOf("age_ms" to elapsedNowMs - fix.atMs, "prev" to prev.size))
     family.mine(seen)
+    family.linkFix(seen, null)
     return sent
 }
 

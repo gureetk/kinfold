@@ -14,6 +14,7 @@ struct HomeView: View {
     @State private var showMaps = false
     @State private var showSettings = false
     @State private var showSos = false
+    @State private var showLinks = false
     @State private var checkingIn = false
 
     private var current: FamilyState { model.family ?? state }
@@ -47,6 +48,7 @@ struct HomeView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         SosBanners(state: current) { showSos = true }
+                        LinksBanner(state: current) { showLinks = true }
                         cards
                         ForEach(state.people, id: \.self) { p in
                             PersonRow(person: p)
@@ -76,6 +78,9 @@ struct HomeView: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
+                        if current.circleId != nil {
+                            Button("Share by link") { showLinks = true }
+                        }
                         Button("Map of your area") { showMaps = true }
                         Button("Settings") { showSettings = true }
                     } label: {
@@ -86,6 +91,7 @@ struct HomeView: View {
             .navigationDestination(isPresented: $showMaps) { MapsView() }
             .navigationDestination(isPresented: $showSettings) { SettingsView(state: state) }
             .navigationDestination(isPresented: $showSos) { SosView() }
+            .navigationDestination(isPresented: $showLinks) { LinksView() }
             .navigationDestination(isPresented: $model.showAlerts) { AlertsView() }
             .sheet(isPresented: $inviting) {
                 InviteView()

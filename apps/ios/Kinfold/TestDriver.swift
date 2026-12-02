@@ -23,7 +23,10 @@
      *   a push that isn't one, then a fix. The simulator starts no extension for a push it didn't
      *   get from Apple, so this is as close as CI comes;
      * - `-KinfoldTestSafety YES`: once the test writes Documents/run-safety, check in, keep an SOS on
-     *   for 40 seconds, end it, then share approximately and, 10 seconds later, exactly again.
+     *   for 40 seconds, end it, then share approximately and, 10 seconds later, exactly again;
+     * - `-KinfoldTestLink YES`: once the test writes Documents/run-link, make a share link lasting an
+     *   hour and write its address to Documents/test-link.txt; once it writes Documents/run-endlinks,
+     *   end every open link.
      *
      * Once in, the home screen shows, as for a person, so the map is drawn.
      */
@@ -67,6 +70,10 @@
             if d.bool(forKey: "KinfoldTestRegion") { region(model, attempt: 1) }
             if d.bool(forKey: "KinfoldTestExtension") { waitFor("run-extension") { runExtension(model) } }
             if d.bool(forKey: "KinfoldTestSafety") { waitFor("run-safety") { runSafety(model) } }
+            if d.bool(forKey: "KinfoldTestLink") {
+                waitFor("run-link") { makeLink(model) }
+                waitFor("run-endlinks") { endLinks(model) }
+            }
         }
 
         private static var documents: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }
@@ -95,6 +102,23 @@
                             DispatchQueue.main.asyncAfter(deadline: .now() + 10) { model.setPrecision("exact") }
                         }
                     }
+                }
+            }
+        }
+
+        /** A share link as the screen makes it, its address where the test finds it. */
+        private static func makeLink(_ model: Model) {
+            model.createLink(hours: 1) { link in
+                guard let link else { return failed(model, "no share link") }
+                try? link.url.write(to: documents.appendingPathComponent("test-link.txt"), atomically: true, encoding: .utf8)
+                model.app.log(event: "test", keys: ["state"], values: ["link_made"])
+            }
+        }
+
+        private static func endLinks(_ model: Model) {
+            for link in model.family?.links ?? [] {
+                model.endLink(link) { ended in
+                    model.app.log(event: "test", keys: ["state", "ended"], values: ["link_ended", KotlinBoolean(value: ended)])
                 }
             }
         }

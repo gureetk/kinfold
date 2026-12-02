@@ -6,6 +6,7 @@ import android.util.Log
 import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.app.Battery
 import ca.gureet.kinfold.core.app.Precision
+import ca.gureet.kinfold.family.Links
 import ca.gureet.kinfold.family.Safety
 import ca.gureet.kinfold.core.rendezvous.Invite
 import ca.gureet.kinfold.map.Maps
@@ -31,9 +32,11 @@ import kotlinx.coroutines.withContext
  * - `--ez share true`: turn sharing on;
  * - `--ez checkin true`: check in, with a note;
  * - `--ez sos true`: start an SOS, keep it on for [SOS_TEST_MS], then end it;
- * - `--es precision exact|approx|paused`: share that precisely.
+ * - `--es precision exact|approx|paused`: share that precisely;
+ * - `--ez link true`: make a share link lasting an hour, and print its address to logcat;
+ * - `--ez endlinks true`: end every open share link.
  *
- * The last three work on a phone already in, sent to the running app (`am start` again).
+ * The last five work on a phone already in, sent to the running app (`am start` again).
  *
  * Once in, it shows the home screen, so that the map is drawn.
  *
@@ -53,9 +56,11 @@ object TestDriver {
         val checkIn = intent.getBooleanExtra("checkin", false)
         val sos = intent.getBooleanExtra("sos", false)
         val precision = intent.getStringExtra("precision")
+        val link = intent.getBooleanExtra("link", false)
+        val endLinks = intent.getBooleanExtra("endlinks", false)
         // Read once: an intent handed to the activity again must not repeat its steps.
         intent.replaceExtras(android.os.Bundle())
-        if (setup == null && invite == null && !share && !checkIn && !sos && precision == null) return
+        if (setup == null && invite == null && !share && !checkIn && !sos && precision == null && !link && !endLinks) return
         Kinfold.scope.launch {
             try {
                 if (setup != null) {
@@ -106,6 +111,10 @@ object TestDriver {
                     val b = Probes.battery(activity)
                     Log.i(TAG, "precision $precision ${Kinfold.family.setPrecision(Precision.of(precision), Battery(b.pct, b.charging))}")
                     withContext(Dispatchers.Main) { SharingService.show() }
+                }
+                if (link) Log.i(TAG, "link ${Links.make(activity.applicationContext, 3_600_000L)?.url}")
+                if (endLinks) {
+                    for (l in Kinfold.family.ui.value.links) Log.i(TAG, "link ended ${Kinfold.family.endLink(l.linkId)}")
                 }
             } catch (e: Exception) {
                 Kinfold.log.write("test", "state" to "failed", "error" to Kinfold.describe(e))

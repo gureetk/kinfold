@@ -59,6 +59,8 @@ sealed interface Screen {
     data object Sos : Screen
 
     data object Alerts : Screen
+
+    data object Links : Screen
 }
 
 /**
@@ -166,6 +168,7 @@ class MainActivity : ComponentActivity() {
                 onJoin = { go(Screen.JoinScan) },
                 onAlerts = { go(Screen.Alerts) },
                 onSos = { go(Screen.Sos) },
+                onLinks = { go(Screen.Links) },
             )
             Screen.ShowInvite -> InviteScreen(family, onBack = ::back)
             Screen.Health -> HealthScreen(resumed, onBack = ::back, onFix = ::fix, onSharing = ::toggleSharing)
@@ -179,6 +182,7 @@ class MainActivity : ComponentActivity() {
             Screen.Maps -> MapsScreen(onBack = ::back)
             Screen.Sos -> SosScreen(family, onBack = ::back)
             Screen.Alerts -> AlertsScreen(family, onBack = ::back)
+            Screen.Links -> LinksScreen(family, onBack = ::back)
         }
     }
 

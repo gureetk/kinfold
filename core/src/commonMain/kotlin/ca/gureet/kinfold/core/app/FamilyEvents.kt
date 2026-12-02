@@ -37,6 +37,7 @@ class FamilyEvents(private val family: Family, private val host: FamilyHost, pri
                 if (asks.isNotEmpty()) hooks.joinRequest(asks.first().ask.name)
             }
             is ServerEvent.WatchEnded -> family.watchEnded(event.watchedDevice, event.reason)
+            is ServerEvent.ShareView -> family.linkViewed(event.linkId, event.views)
             is ServerEvent.Removed -> {
                 log("removed", "seq" to event.seq)
                 family.refresh()

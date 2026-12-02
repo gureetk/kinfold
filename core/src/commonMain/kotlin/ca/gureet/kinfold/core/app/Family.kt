@@ -1,33 +1,44 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 package ca.gureet.kinfold.core.app
 
+import ca.gureet.kinfold.core.client.ApiException
 import ca.gureet.kinfold.core.client.Client
 import ca.gureet.kinfold.core.client.Delivery
+import ca.gureet.kinfold.core.client.DeviceShare
 import ca.gureet.kinfold.core.client.JoinAsk
 import ca.gureet.kinfold.core.client.Payloads
 import ca.gureet.kinfold.core.client.PendingInvite
+import ca.gureet.kinfold.core.client.ShareInfo
+import ca.gureet.kinfold.core.client.Shares
 import ca.gureet.kinfold.core.client.SilenceAlert
 import ca.gureet.kinfold.core.client.Wake
 import ca.gureet.kinfold.core.client.admit
 import ca.gureet.kinfold.core.client.createCircle
+import ca.gureet.kinfold.core.client.createShare
 import ca.gureet.kinfold.core.client.decline
 import ca.gureet.kinfold.core.client.endInvite
+import ca.gureet.kinfold.core.client.endShare
 import ca.gureet.kinfold.core.client.endWatch
 import ca.gureet.kinfold.core.client.grantOf
 import ca.gureet.kinfold.core.client.grantWatch
 import ca.gureet.kinfold.core.client.invite
 import ca.gureet.kinfold.core.client.joinAsks
 import ca.gureet.kinfold.core.client.pendingInvites
+import ca.gureet.kinfold.core.client.postShare
 import ca.gureet.kinfold.core.client.registerWatch
+import ca.gureet.kinfold.core.client.shareInfo
+import ca.gureet.kinfold.core.client.shares
 import ca.gureet.kinfold.core.client.watches
 import ca.gureet.kinfold.core.identity.SafetyCode
 import ca.gureet.kinfold.core.log.CircleState
 import ca.gureet.kinfold.core.log.Role
+import ca.gureet.kinfold.core.payload.Approx
 import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.payload.PositionE7
 import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -76,6 +87,12 @@ data class Ask(val pending: PendingInvite, val ask: JoinAsk, val safetyCode: Str
 /** A live-view request this phone received, kept where its person can see who asked and when (§8.2). */
 data class LiveAsk(val from: Bytes, val at: Long, val honored: Boolean)
 
+/**
+ * A share link this phone made (PROTOCOL.md §12), while it lasts: the address to give out, when it
+ * was made and ends, and how often it was opened, as the server last said. Times are trusted time.
+ */
+data class SharedLink(val linkId: Bytes, val url: String, val createdAt: Long, val expiresAt: Long, val views: Long, val lastViewAt: Long)
+
 /** What the screens show. */
 data class FamilyState(
     val setUp: Boolean = false,
@@ -97,6 +114,8 @@ data class FamilyState(
     /** When this phone's own SOS started, while it lasts, and whether the server has its start. */
     val mySos: Long? = null,
     val mySosSent: Boolean = false,
+    /** This phone's open share links, oldest first. */
+    val links: List<SharedLink> = emptyList(),
 )
 
 /**
@@ -142,6 +161,7 @@ class Family(private val host: FamilyHost) {
     suspend fun started(c: Client) {
         refresh()
         maintain("start")
+        refreshLinks()
     }
 
     /** Sets the phone up from the server's setup code, then founds the family's circle. */
@@ -466,6 +486,7 @@ class Family(private val host: FamilyHost) {
             }
             c.send(id, Payloads.heartbeat(c.clock.now(), listOf(to.flag), extra))
         }
+        if (to == Precision.APPROX) coarsenLinks(c)
         return true
     }
 
@@ -482,6 +503,184 @@ class Family(private val host: FamilyHost) {
     } catch (e: Exception) {
         log("failed", "what" to what, "error" to describe(e))
         false
+    }
+
+    // ---- share links ----
+
+    /** The open links, read from the client's storage when first needed; null to read them again. */
+    @Volatile
+    private var openLinks: List<DeviceShare>? = null
+
+    /** Each link's views as the server last said, and when this phone last posted to it. In memory only. */
+    private val linkViews = HashMap<Bytes, ShareInfo>()
+    private val linkSentAt = HashMap<Bytes, Long>()
+
+    private suspend fun links(c: Client): List<DeviceShare> {
+        val all = openLinks ?: c.shares().also { openLinks = it }
+        val now = host.now()
+        return all.filter { it.expiresAt > now }
+    }
+
+    /**
+     * Makes a share link lasting [lastsMs], at most a day (§12), and sends it [at], the phone's
+     * position now, as precisely as the phone shares with the family: exactly; as the grid cell the
+     * family last got, while approximate; or nothing while paused. After that each fix goes to it
+     * the same way ([linkFix]). Null if the server didn't take the link: no connection, or five
+     * links open already.
+     */
+    suspend fun createLink(lastsMs: Long, at: Seen?): SharedLink? {
+        val c = client() ?: return null
+        val link = try {
+            c.createShare(lastsMs)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log("failed", "what" to "making a share link", "error" to describe(e))
+            openLinks = null
+            refresh()
+            return null
+        }
+        openLinks = null
+        log("link", "state" to "made", "lasts_min" to lastsMs / 60_000, "open" to links(c).size)
+        val first = when (rec.precision) {
+            Precision.EXACT -> at?.let { it to "exact" }
+            Precision.APPROX -> lock.withLock {
+                rec.approx.reported?.let { cell -> Seen(rec.approx.sentAt, cell.lat, cell.lon, Approx.MIN_ACCURACY_M.toLong(), null, null, null) to "approx" }
+            }
+            Precision.PAUSED -> null
+        }
+        first?.let { (pos, prec) -> postLink(c, link, pos, prec) }
+        refresh()
+        return linkOf(link)
+    }
+
+    /** Ends a share link at once (API.md §11). True once the server has ended it. */
+    suspend fun endLink(linkId: Bytes): Boolean {
+        val c = client() ?: return false
+        val link = links(c).firstOrNull { it.linkId == linkId } ?: return true
+        val ended = attemptSend("ending a share link") { c.endShare(link) }
+        if (ended) log("link", "state" to "ended_here")
+        openLinks = null
+        lock.withLock {
+            linkViews.remove(linkId)
+            linkSentAt.remove(linkId)
+        }
+        refresh()
+        return ended
+    }
+
+    /**
+     * A new fix [at] for the open links, as precisely as the phone shares: exact, or [cell], the
+     * grid cell the family got with this fix while approximate, or nothing. Each link gets at most
+     * one update every 5 seconds (API.md §11).
+     */
+    internal suspend fun linkFix(at: Seen, cell: PositionE7?) {
+        val c = client() ?: return
+        val pos = when (rec.precision) {
+            Precision.EXACT -> at to "exact"
+            Precision.APPROX -> cell?.let { at.copy(latE7 = it.lat, lonE7 = it.lon, accM = maxOf(at.accM, Approx.MIN_ACCURACY_M.toLong())) to "approx" }
+            Precision.PAUSED -> null
+        } ?: return
+        postLinks(c, pos.first, pos.second)
+    }
+
+    /**
+     * Posts [at] to every open link. A link that had an update less than [LINK_EVERY_MS] ago waits
+     * out the rest, at most that long, rather than lose the fix: the phone may send no other for
+     * minutes once it stops moving.
+     */
+    private suspend fun postLinks(c: Client, at: Seen, prec: String) {
+        for (link in links(c)) {
+            val last = lock.withLock { linkSentAt[link.linkId] } ?: 0L
+            val wait = last + LINK_EVERY_MS - host.now().toLong()
+            if (wait > 0) delay(minOf(wait, LINK_EVERY_MS))
+            postLink(c, link, at, prec)
+        }
+    }
+
+    /**
+     * The person now shares approximately: the open links, which showed exact positions, get the
+     * grid cell of the last one at once. That tells a viewer less than the exact position they
+     * saw a moment ago; the family's own updates wait for §8.3's rules as before.
+     */
+    private suspend fun coarsenLinks(c: Client) {
+        val last = lock.withLock { rec.seen[b64(c.keys.accountId)] } ?: return
+        if (links(c).isEmpty()) return
+        val cell = Approx.snap(PositionE7(last.latE7, last.lonE7))
+        postLinks(c, last.copy(latE7 = cell.lat, lonE7 = cell.lon, accM = maxOf(last.accM, Approx.MIN_ACCURACY_M.toLong())), "approx")
+    }
+
+    /** Posts [at] to [link] as a `loc` with the person's name (§12). */
+    private suspend fun postLink(c: Client, link: DeviceShare, at: Seen, prec: String) {
+        val extra = LinkedHashMap<String, Json>()
+        lock.withLock { rec.myName }?.let { extra["name"] = Json.Str(it) }
+        val payload = Payloads.loc(at.ts.toULong(), at.latE7, at.lonE7, at.accM, prec = prec, extra = extra)
+        lock.withLock { linkSentAt[link.linkId] = host.now().toLong() }
+        try {
+            if (!c.postShare(link, payload)) {
+                log("link", "state" to "ended_on_server")
+                openLinks = null
+                refresh()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ApiException) {
+            // On an iPhone the app and its location extension each post, and neither knows when the
+            // other last did: the second within 5 seconds is refused, and the next fix goes instead.
+            if (e.status == 429) log("link", "state" to "rate_limited") else log("failed", "what" to "updating a share link", "error" to describe(e))
+        } catch (e: Exception) {
+            log("failed", "what" to "updating a share link", "error" to describe(e))
+        }
+    }
+
+    /** The server says a link was opened ([ServerEvent.ShareView]): [views] in all. */
+    suspend fun linkViewed(linkId: Bytes, views: Long) {
+        val c = client() ?: return
+        val link = links(c).firstOrNull { it.linkId == linkId } ?: return
+        lock.withLock { linkViews[linkId] = ShareInfo(link.expiresAt, views, host.now()) }
+        opened(link, views)
+        refresh()
+    }
+
+    /** Asks the server how often each open link was opened; links that ended there are forgotten. */
+    suspend fun refreshLinks() {
+        val c = client() ?: return
+        for (link in links(c)) {
+            attempt("reading a share link's views") {
+                val info = c.shareInfo(link)
+                if (info == null) {
+                    openLinks = null
+                } else {
+                    lock.withLock { linkViews[link.linkId] = info }
+                    opened(link, info.views)
+                }
+            }
+        }
+        // Links that have ended need no alert any more.
+        val keep = links(c).map { b64(it.linkId) }.toSet()
+        lock.withLock { if (rec.linksOpened.retainAll(keep)) save() }
+        refresh()
+    }
+
+    /** The first time a link has been opened, an alert says so. */
+    private suspend fun opened(link: DeviceShare, views: Long) {
+        if (views <= 0) return
+        val first = lock.withLock {
+            rec.linksOpened.add(b64(link.linkId)).also { if (it) save() }
+        }
+        if (!first) return
+        log("link", "state" to "opened")
+        addAlert(
+            AlertKind.LINK_OPENED,
+            null,
+            "Your share link was opened",
+            "Someone with the link can see your location until ${host.timeOfDay(link.expiresAt.toLong())}. You can end it sooner.",
+        )
+    }
+
+    private suspend fun linkOf(link: DeviceShare): SharedLink {
+        val info = lock.withLock { linkViews[link.linkId] }
+        return SharedLink(link.linkId, link.url, link.createdAt.toLong(), link.expiresAt.toLong(), info?.views ?: 0, info?.lastViewAt?.toLong() ?: 0)
     }
 
     // ---- what comes in ----
@@ -854,6 +1053,7 @@ class Family(private val host: FamilyHost) {
             }?.sortedWith(compareBy({ !it.isMe }, { it.name?.lowercase() ?: "￿" })) ?: emptyList()
         }
         val watchers = lock.withLock { rec.grants.keys.mapNotNull { k -> Base64Url.decode(k)?.let { Bytes.of(it) } } }
+        val links = links(c).map { linkOf(it) }
         state.value = state.value.copy(
             setUp = true,
             circleId = id,
@@ -868,6 +1068,7 @@ class Family(private val host: FamilyHost) {
             canChoosePrecision = st?.members?.get(me)?.role != Role.TEEN,
             mySos = rec.mySos?.startedAt,
             mySosSent = rec.mySos?.delivered == true,
+            links = links,
         )
     }
 
@@ -899,6 +1100,7 @@ class Family(private val host: FamilyHost) {
             rec = host.storage.read(FILE)?.let { Records.decode(it) } ?: Records()
             dirtySince = 0
         }
+        openLinks = null
         refresh()
     }
 
@@ -941,6 +1143,9 @@ class Family(private val host: FamilyHost) {
 
         /** An SOS with nothing new from it for this long is no longer shown as going on. */
         const val SOS_LASTS_MS = 12 * 3_600_000L
+
+        /** A share link's updates go at most this often: the server's 5 seconds (API.md §11), with room for the network. */
+        const val LINK_EVERY_MS = Shares.EVERY_MS + 500
 
         /** During this phone's SOS, an update goes up at most this often. */
         const val SOS_EVERY_MS = 15_000L
@@ -994,6 +1199,9 @@ internal class Records {
     /** This phone's own SOS, while it lasts. */
     var mySos: MySos? = null
 
+    /** The open share links whose first view has been alerted, by link ID. */
+    val linksOpened = HashSet<String>()
+
     fun encode(): ByteArray {
         val o = LinkedHashMap<String, Json>()
         myName?.let { o["name"] = Json.Str(it) }
@@ -1039,6 +1247,7 @@ internal class Records {
                 Json.Num(approx.cellSince),
             ),
         )
+        o["links_opened"] = Json.Arr(linksOpened.sorted().map { Json.Str(it) })
         mySos?.let { m ->
             o["my_sos"] = Json.Arr(listOf(Json.Num(m.startedAt), Json.Bool(m.delivered), Json.Num(m.sentAt), Json.Num(m.last.latE7), Json.Num(m.last.lonE7), Json.Num(m.last.accM), Json.Num(m.last.ts)))
         }
@@ -1097,6 +1306,7 @@ internal class Records {
                 r.approx.cell = pos(a.getOrNull(2))
                 r.approx.cellSince = num(a.getOrNull(3)) ?: 0
             }
+            arr(o.fields["links_opened"])?.forEach { (it as? Json.Str)?.let { s -> r.linksOpened.add(s.value) } }
             arr(o.fields["my_sos"])?.let { a ->
                 val n = a.map { (it as? Json.Num)?.value }
                 val delivered = (a.getOrNull(1) as? Json.Bool)?.value ?: false

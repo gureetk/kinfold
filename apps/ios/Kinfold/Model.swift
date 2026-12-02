@@ -238,6 +238,38 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
         app.setPrecision(wire: wire, batPct: pct, charging: charging)
     }
 
+    // ---- share links ----
+
+    /**
+     * Makes a share link lasting `hours` (spec §12), with where the phone is now if it can tell
+     * within ten seconds from a fix at most five minutes old; otherwise the link waits for the next
+     * fix. `done` gets the link, or nil if the server didn't take it.
+     */
+    func createLink(hours: Int, done: @escaping (SharedLink?) -> Void) {
+        locator.here(timeout: 10, maxAge: 300) { [weak self] location in
+            guard let self else { return }
+            if let location { self.logHere(location) }
+            self.app.createLink(
+                lastsMs: Int64(hours) * 3_600_000,
+                hasFix: location != nil,
+                atMs: location.map { Self.ms($0) } ?? 0,
+                latE7: location.map { Self.e7($0.coordinate.latitude) } ?? 0,
+                lonE7: location.map { Self.e7($0.coordinate.longitude) } ?? 0,
+                accM: location.map { max(1, Int64($0.horizontalAccuracy.rounded())) } ?? 1
+            ) { link in done(link) }
+        }
+    }
+
+    /** Ends a share link at once; `done` gets whether the server has ended it. */
+    func endLink(_ link: SharedLink, done: @escaping (Bool) -> Void) {
+        app.endLink(linkId: link.linkId) { ended in done(ended.boolValue) }
+    }
+
+    /** Asks the server how often each open link was opened. */
+    func refreshLinks() {
+        app.refreshLinks()
+    }
+
     private func logHere(_ location: CLLocation) {
         app.log(
             event: "here", keys: ["state", "age_ms", "acc_m"],

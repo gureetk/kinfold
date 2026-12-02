@@ -27,6 +27,9 @@ enum class AlertKind(val wire: String, val notifies: Boolean, val urgent: Boolea
 
     /** Someone shares exactly again. Listed only. */
     RESUMED("resumed", notifies = false, urgent = false),
+
+    /** A share link this phone made was opened for the first time (§12). */
+    LINK_OPENED("link_opened", notifies = true, urgent = false),
     ;
 
     companion object {
