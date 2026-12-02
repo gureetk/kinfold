@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: CC0-1.0
+#
+# The Kinfold server as a systemd service: started at boot, restarted if it stops, and fenced in.
+# It can write only its data and backup folders, and can't gain privileges.
+#
+# Install it as /etc/systemd/system/kinfold.service, change --url to your server's address,
+# then: systemctl daemon-reload && systemctl enable --now kinfold
+#
+# Leave out ProtectClock=: it blocks the call the server makes to ask the kernel whether the clock
+# is synchronized, and the server then refuses to serve.
+
+[Unit]
+Description=Kinfold server
+Wants=network-online.target time-sync.target
+After=network-online.target time-sync.target
+
+[Service]
+User=kinfold
+Group=kinfold
+# --url: the address phones use, https and no trailing slash.
+# --listen: the loopback interface, where only the reverse proxy reaches the server.
+# --trusted-proxy: the proxy, the only machine whose X-Forwarded-For the server believes.
+ExecStart=/usr/local/bin/kinfold serve \
+    --url https://kinfold.example.org \
+    --data /var/lib/kinfold \
+    --listen 127.0.0.1:8080 \
+    --trusted-proxy 127.0.0.1,::1
+# For an iPhone app the family builds itself (server/README.md, "Apple push keys"), add:
+#   --apple-team TEAM_ID --apple-app BUNDLE_ID --apple-sandbox /etc/kinfold/AuthKey_KEYID.p8
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+# What the server may touch
+StateDirectory=kinfold
+StateDirectoryMode=0700
+ReadWritePaths=/var/backups/kinfold
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

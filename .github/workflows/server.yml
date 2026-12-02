@@ -79,3 +79,29 @@ jobs:
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
           "$(go env GOPATH)/bin/govulncheck" ./...
+
+  # The server installed from server/deploy on a fresh machine: the systemd unit, then Caddy and
+  # nginx in front with the files as shipped, each checked as the install steps check them.
+  install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: server/go.mod
+          cache: false
+
+      # Caddy built from its module at a pinned version, checked against the Go checksum
+      # database like the tools above; it is a test tool, not a dependency of the server.
+      - name: Caddy
+        run: GOBIN="$RUNNER_TEMP/bin" go install github.com/caddyserver/caddy/v2/cmd/caddy@v2.11.9
+
+      - name: nginx
+        run: command -v nginx || { sudo apt-get update && sudo apt-get install -y --no-install-recommends nginx; }
+
+      - name: Install and check
+        run: server/deploy/check.sh "$RUNNER_TEMP/bin/caddy"

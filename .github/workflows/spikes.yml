@@ -10,9 +10,9 @@ on:
   # Branches are tested through their pull requests; pushes only on main.
   push:
     branches: [main]
-    paths: ["spikes/**", "core/**", "server/**", ".github/workflows/spikes.yml"]
+    paths: ["spikes/**", "core/**", "server/**", "!server/deploy/**", "!server/**/*.md", ".github/workflows/spikes.yml"]
   pull_request:
-    paths: ["spikes/**", "core/**", "server/**", ".github/workflows/spikes.yml"]
+    paths: ["spikes/**", "core/**", "server/**", "!server/deploy/**", "!server/**/*.md", ".github/workflows/spikes.yml"]
 
 permissions:
   contents: read

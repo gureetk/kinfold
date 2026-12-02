@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: CC0-1.0
+#
+# A backup every night at 03:17, keeping two weeks of them. Install as /etc/cron.d/kinfold-backup.
+# A backup holds the server's keys, so copy it off the machine only encrypted.
+17 3 * * * kinfold /usr/local/bin/kinfold backup /var/backups/kinfold/kinfold-$(date +\%F).tar && find /var/backups/kinfold -name 'kinfold-*.tar' -mtime +14 -delete

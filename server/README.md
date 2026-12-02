@@ -16,6 +16,16 @@ go build -trimpath -o kinfold ./cmd/kinfold
 
 `serve` keeps everything in the data directory, readable only by its user: its key (`server.key`), its Web Push key (`vapid.key`, not made with `--no-webpush`), the SQLite database (`kinfold.db`, with the `-wal` and `-shm` files SQLite keeps next to it), the map files (`tiles/`) and the admin socket (`admin.sock`). Give it `--tls-cert` and `--tls-key` to serve TLS 1.3 itself. Behind a reverse proxy, name the proxy with `--trusted-proxy`, such as `--trusted-proxy 127.0.0.1,::1` for one on the same machine: on its connections the server takes each client's address from `X-Forwarded-For`, which Caddy sets by default, for the per-address limits of API.md §3, and it ignores that header from anyone else. Without it, every client counts as the proxy, so one client could use up a limit for all of them, and the server says so when it starts. `kinfold limits` shows the rate limits of API.md §3, and `kinfold limits set NAME N` changes one at once and for later starts. `--relay` names the iOS relay (API.md §14); `--push-hosts` lists Web Push hosts allowed on private addresses, `--push-hosts-only` refuses every other, and `--no-webpush` takes no Web Push registrations at all. The `--apple-` flags give the server Apple push keys of its own, for an iOS app the family builds itself (below). It refuses to answer anything but `/healthz` while the kernel reports the clock unsynchronized (`--no-clock-check` skips the check). At start and then every minute it deletes what has run out (API.md §15), drops a circle's oldest envelopes while they hold more than 512 MB (§3), logs how many of each kind, nothing more, and runs the silence check (§8).
 
+### Installing it
+
+`deploy/` holds what a machine that runs the server needs, the same files the install steps use:
+
+- `kinfold.service`, the systemd unit: the server as its own user, restarted if it stops, able to write only its data and backup folders;
+- `Caddyfile` and `nginx.conf`, for the reverse proxy in front of it on the same machine: TLS 1.3 only, no access log, WebSockets passed through and kept open, map downloads streamed, and the phone's address added to `X-Forwarded-For`. The Caddyfile says how to get the certificate by DNS when the phones reach the server only over a VPN;
+- `kinfold-backup.cron`, a backup every night, kept for two weeks.
+
+Each has the server's address as `kinfold.example.org`; change it to yours. CI installs the server from these files on a fresh machine (`deploy/check.sh`): the unit under systemd, then Caddy and nginx in front, each checked for health, the discovery document, a WebSocket upgrade that reaches the server, TLS 1.2 refused and no request in its log, then the cron file's backup.
+
 ### Apple push keys
 
 An iPhone app installed from the App Store is reached through the iOS relay. A family that builds the app itself, with its own Apple developer account, can have its server send to Apple directly instead (API.md §12):
