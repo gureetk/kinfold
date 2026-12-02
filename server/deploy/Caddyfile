@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: CC0-1.0
+#
+# Caddy in front of the Kinfold server, on the same machine (API.md §1). Change the site's name
+# to your server's, the host name of its --url.
+#
+# What it does, and why:
+# - TLS 1.3 only, which the API asks for. Caddy gets and renews the certificate itself.
+# - No access log: Caddy writes one only for a site with a `log` directive, and this one has
+#   none. A log would record when each phone talks to the server, and from where. If your
+#   Caddyfile turns logging on for every site, leave this one out.
+# - Everything goes to the server, which serves its API, the stream, the map files and the
+#   share-link viewer on one port. Caddy passes WebSocket upgrades through without a timeout,
+#   streams responses (map regions run to gigabytes, resumed with Range), leaves the Kinfold
+#   headers alone and adds the phone's address to X-Forwarded-For.
+#
+# A server the phones reach only over a VPN can't answer Let's Encrypt's HTTP challenge. Get the
+# certificate by DNS instead: build Caddy with your DNS provider's module (Caddy's download page lists
+# them; `xcaddy build --with github.com/caddy-dns/PROVIDER` builds one), then give the `tls`
+# block a `dns` line, as in the comment below, with the provider's API token in Caddy's environment.
+
+kinfold.example.org {
+	tls {
+		protocols tls1.3
+		# dns PROVIDER {env.DNS_API_TOKEN}
+	}
+	header Strict-Transport-Security "max-age=31536000"
+	reverse_proxy 127.0.0.1:8080
+}
