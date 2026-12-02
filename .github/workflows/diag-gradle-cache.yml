@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: CC0-1.0
+# Temporary: what the Client workflow's kept Gradle downloads hold, and what Gradle still fetches.
+name: Diagnose the Gradle cache
+on:
+  push:
+    branches: [diag-gradle-cache]
+permissions:
+  contents: read
+jobs:
+  diag:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: gradle-Client-android-${{ runner.os }}-${{ hashFiles('**/gradle/verification-metadata.xml') }}
+      - name: Gradle 9.9.1, checked against its published SHA-256
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-9.9.1-bin.zip
+          echo "d8a18a7a841dd5df825d35a685fad6f2d7f12ac0c280e57b67c27b4a520ba228  $RUNNER_TEMP/gradle.zip" | sha256sum -c
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/gradle-9.9.1/bin" >> "$GITHUB_PATH"
+      - name: What the cache holds
+        run: |
+          m=~/.gradle/caches/modules-2
+          ls -la "$m" || true
+          du -sh "$m"/* || true
+          echo "--- files: the Kotlin plugin marker"
+          find "$m/files-2.1/org.jetbrains.kotlin.multiplatform" "$m/files-2.1/org.jetbrains.kotlin/kotlin-gradle-plugin" -maxdepth 3 2>&1 | head -20
+          echo "--- descriptors"
+          ls "$m"/metadata-*/descriptors/ 2>&1 | grep -E "kotlin.multiplatform|^org.jetbrains.kotlin$|com.android" | head
+          find "$m"/metadata-*/descriptors/org.jetbrains.kotlin.multiplatform -maxdepth 4 2>&1 | head -20
+          echo "--- Maven Central's answer for the marker"
+          curl -sS -o /dev/null -w '%{http_code}\n' https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/multiplatform/org.jetbrains.kotlin.multiplatform.gradle.plugin/2.4.21/org.jetbrains.kotlin.multiplatform.gradle.plugin-2.4.21.pom
+      - name: Gradle offline
+        working-directory: core
+        run: gradle --no-daemon --offline --console=plain help 2>&1 | grep -v "^\s*at " | tail -30 || true
+      - name: Gradle online, what it fetches
+        working-directory: core
+        run: |
+          gradle --no-daemon --info --console=plain help > "$RUNNER_TEMP/info.log" 2>&1 || true
+          grep -E "Download|download|Resource missing|Could not|Cached|repo.maven|dl.google|Found locally|cache" "$RUNNER_TEMP/info.log" | head -150
+          tail -15 "$RUNNER_TEMP/info.log"
