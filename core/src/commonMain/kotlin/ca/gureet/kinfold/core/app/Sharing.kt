@@ -34,8 +34,9 @@ suspend fun Home.sendFix(fix: Fix, prev: List<Fix>, elapsedNowMs: Long, details:
         val sent = family.sosFix(seen)
         log("upload", listOf("type" to "sos", "via" to via, "sent" to sent))
         family.mine(seen)
-        val cell = if (family.precision() == Precision.APPROX && family.hasLinks()) family.approxCell(seen) else null
-        family.linkFix(seen, cell)
+        // While approximate, links get no cell during an SOS: taking one would use up the family's
+        // next approximate update (§8.3), which the SOS doesn't send.
+        family.linkFix(seen, null)
         return sent
     }
     when (family.precision()) {

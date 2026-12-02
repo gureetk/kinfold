@@ -6,6 +6,7 @@ import ca.gureet.kinfold.core.rendezvous.ShareLinks
 import ca.gureet.kinfold.core.wire.Bytes
 import ca.gureet.kinfold.core.wire.Reader
 import ca.gureet.kinfold.core.wire.encode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.withLock
 
 /**
@@ -32,6 +33,12 @@ object Shares {
  * Makes a share link lasting [lastsMs], at most a day, and registers it with the server. The secret
  * is kept with the device's other secrets until the link ends; the link carries nothing until the
  * first [postShare].
+ *
+ * The secret is kept before the server hears of the link: were it kept after, a lost answer or a
+ * process killed in between would leave a link open on the server, counting against the device's
+ * five, that the device could not end. If registering fails, the link is ended on the server in
+ * case it was made there after all, and forgotten here once the server says it isn't open; if the
+ * server can't be reached to say so, the link stays listed, to be ended or to run out.
  */
 suspend fun Client.createShare(lastsMs: Long): DeviceShare {
     require(lastsMs > 0 && lastsMs <= Shares.MAX_MS) { "a share link lasts at most a day" }
@@ -39,9 +46,23 @@ suspend fun Client.createShare(lastsMs: Long): DeviceShare {
     val linkId = ShareLinks.linkId(p, secret)
     val now = clock.now()
     val expiresAt = now + minOf(lastsMs, Shares.MAX_MS - Shares.MARGIN_MS).toULong()
-    authed { api.createShare(linkId, expiresAt) }
+    val link = DeviceShare(secret, linkId, now, expiresAt, ShareLinks.url(p, serverUrl, secret))
     lock.withLock { storageWrite(Names.SHARES, encodeShares(readShares(now) + Kept(secret, now, expiresAt))) }
-    return DeviceShare(secret, linkId, now, expiresAt, ShareLinks.url(p, serverUrl, secret))
+    try {
+        authed { api.createShare(linkId, expiresAt) }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        try {
+            endShare(link)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
+            // Still listed; the next look at the link's views (404) or its end forgets it.
+        }
+        throw e
+    }
+    return link
 }
 
 /** The links this device made that haven't ended, oldest first. */

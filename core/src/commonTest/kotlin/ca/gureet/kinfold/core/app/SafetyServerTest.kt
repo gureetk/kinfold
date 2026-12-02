@@ -6,7 +6,6 @@ import ca.gureet.kinfold.core.blocking
 import ca.gureet.kinfold.core.client.ApiException
 import ca.gureet.kinfold.core.client.HttpRequest
 import ca.gureet.kinfold.core.client.MemoryStorage
-import ca.gureet.kinfold.core.client.Shares
 import ca.gureet.kinfold.core.client.StreamChange
 import ca.gureet.kinfold.core.client.join
 import ca.gureet.kinfold.core.crypto.Primitives
@@ -189,22 +188,30 @@ class SafetyServerTest {
         until { a.family.ui.value.links.singleOrNull()?.views == 1L }
         assertEquals(AlertKind.LINK_OPENED, alex.notified.last().kind)
 
-        // Approximate: the link gets the cell the family got with the fix, once 5 seconds have passed.
+        // Approximate: the exact position the viewer saw is replaced at once by its grid cell, as
+        // soon as the server takes another update, without waiting for a fix.
+        a.family.mine(here(492_829_000))
         assertTrue(a.family.setPrecision(Precision.APPROX))
-        delay(Shares.EVERY_MS + 300)
-        val cell = Approx.snap(PositionE7(492_830_000, -1_231_207_000))
-        a.family.linkFix(here(492_830_000), cell)
-        val second = ShareLinks.open(p, secret, ac.api.latestShare(link.linkId, first.seq, 0) ?: error("no second update"))
+        val second = ShareLinks.open(p, secret, ac.api.latestShare(link.linkId, first.seq, 0) ?: error("no coarser update"))
+        val was = Approx.snap(PositionE7(492_829_000, -1_231_207_000))
         assertEquals("approx", second.payload.string("prec"))
-        assertEquals(cell.lat, second.payload.long("lat"))
-        assertEquals(cell.lon, second.payload.long("lon"))
+        assertEquals(was.lat, second.payload.long("lat"))
+        assertEquals(was.lon, second.payload.long("lon"))
         assertTrue((second.payload.long("acc") ?: 0) >= Approx.MIN_ACCURACY_M)
+
+        // A fix moments later waits for the server's 5 seconds instead of being lost, and goes as
+        // the cell the family got with it.
+        val cell = Approx.snap(PositionE7(492_840_000, -1_231_207_000))
+        a.family.linkFix(here(492_840_000), cell)
+        val third = ShareLinks.open(p, secret, ac.api.latestShare(link.linkId, second.seq, 0) ?: error("no third update"))
+        assertEquals("approx", third.payload.string("prec"))
+        assertEquals(cell.lat, third.payload.long("lat"))
+        assertEquals(cell.lon, third.payload.long("lon"))
 
         // Paused: nothing more goes to the link.
         assertTrue(a.family.setPrecision(Precision.PAUSED))
-        delay(Shares.EVERY_MS + 300)
-        a.family.linkFix(here(492_831_000), null)
-        assertEquals(null, ac.api.latestShare(link.linkId, second.seq, 0))
+        a.family.linkFix(here(492_841_000), null)
+        assertEquals(null, ac.api.latestShare(link.linkId, third.seq, 0))
 
         // Ended: the viewer is told at once, and the phone forgets the link.
         assertTrue(a.family.endLink(link.linkId))
@@ -215,7 +222,7 @@ class SafetyServerTest {
         // Neither phone's log holds a coordinate, the note or the link's key.
         val key = link.url.substringAfter('#')
         for (line in alex.lines + maya.lines) {
-            assertTrue(listOf("library", "492827", "492828", "492829", "492830", "1231207", key).none { it in line }, line)
+            assertTrue(listOf("library", "492827", "492828", "492829", "492840", "492841", "1231207", key).none { it in line }, line)
         }
         streams.forEach { it.cancelAndJoin() }
     }

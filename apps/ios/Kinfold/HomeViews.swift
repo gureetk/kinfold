@@ -78,7 +78,9 @@ struct HomeView: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        Button("Share by link") { showLinks = true }
+                        if current.circleId != nil {
+                            Button("Share by link") { showLinks = true }
+                        }
                         Button("Map of your area") { showMaps = true }
                         Button("Settings") { showSettings = true }
                     } label: {

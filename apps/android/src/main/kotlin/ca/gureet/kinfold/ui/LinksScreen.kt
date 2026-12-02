@@ -54,7 +54,7 @@ private val DURATIONS = listOf(
 )
 
 /**
- * Share links (plan §17, PROTOCOL.md §12): a link for someone without Kinfold, who sees where the
+ * Share links (PROTOCOL.md §12, API.md §11): a link for someone without Kinfold, who sees where the
  * person is on a web page until it ends. The screen says what a link trusts before one is made, as
  * the spec requires, and lists the open links with how often each was opened.
  */

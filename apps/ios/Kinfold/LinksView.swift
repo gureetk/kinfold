@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 //
-// Share links (plan §17, spec §12): a link for someone without Kinfold, who sees where the person
+// Share links (PROTOCOL.md §12, API.md §11): a link for someone without Kinfold, who sees where the person
 // is on a web page until it ends.
 
 import KinfoldCore
@@ -24,7 +24,7 @@ struct LinksView: View {
 
     var body: some View {
         let state = model.family
-        let links = LinksView.open(state)
+        let links = LinksView.open(state, now: model.app.now())
         List {
             Section {
                 Text("Send a link to someone without Kinfold, such as a friend who is picking you up. They see where you are on a web page until the link ends, or until you end it.")
@@ -133,10 +133,9 @@ struct LinksView: View {
         }
     }
 
-    /** The links that haven't ended, oldest first. */
-    static func open(_ state: FamilyState?) -> [SharedLink] {
-        let now = Int64(Date().timeIntervalSince1970 * 1000)
-        return (state?.links ?? []).filter { $0.expiresAt > now }
+    /** The links that haven't ended by [now], trusted time like the links' own, oldest first. */
+    static func open(_ state: FamilyState?, now: Int64) -> [SharedLink] {
+        (state?.links ?? []).filter { $0.expiresAt > now }
     }
 
     /** "6:30 PM" today, "tomorrow, 6:30 PM" after. */
@@ -157,11 +156,12 @@ struct LinksView: View {
 
 /** A line about the open links on the home screen, which opens the links screen. */
 struct LinksBanner: View {
+    @EnvironmentObject private var model: Model
     let state: FamilyState
     let onTap: () -> Void
 
     var body: some View {
-        let links = LinksView.open(state)
+        let links = LinksView.open(state, now: model.app.now())
         if let last = links.map(\.expiresAt).max() {
             Button(action: onTap) {
                 VStack(alignment: .leading, spacing: 4) {

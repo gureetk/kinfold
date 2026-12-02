@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 package ca.gureet.kinfold.core.app
 
+import ca.gureet.kinfold.core.client.ApiException
 import ca.gureet.kinfold.core.client.Client
 import ca.gureet.kinfold.core.client.Delivery
 import ca.gureet.kinfold.core.client.DeviceShare
@@ -37,6 +38,7 @@ import ca.gureet.kinfold.core.payload.PositionE7
 import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -484,6 +486,7 @@ class Family(private val host: FamilyHost) {
             }
             c.send(id, Payloads.heartbeat(c.clock.now(), listOf(to.flag), extra))
         }
+        if (to == Precision.APPROX) coarsenLinks(c)
         return true
     }
 
@@ -518,9 +521,6 @@ class Family(private val host: FamilyHost) {
         return all.filter { it.expiresAt > now }
     }
 
-    /** Whether this phone has a share link open. */
-    suspend fun hasLinks(): Boolean = client()?.let { links(it).isNotEmpty() } == true
-
     /**
      * Makes a share link lasting [lastsMs], at most a day (§12), and sends it [at], the phone's
      * position now, as precisely as the phone shares with the family: exactly; as the grid cell the
@@ -536,6 +536,8 @@ class Family(private val host: FamilyHost) {
             throw e
         } catch (e: Exception) {
             log("failed", "what" to "making a share link", "error" to describe(e))
+            openLinks = null
+            refresh()
             return null
         }
         openLinks = null
@@ -579,12 +581,33 @@ class Family(private val host: FamilyHost) {
             Precision.APPROX -> cell?.let { at.copy(latE7 = it.lat, lonE7 = it.lon, accM = maxOf(at.accM, Approx.MIN_ACCURACY_M.toLong())) to "approx" }
             Precision.PAUSED -> null
         } ?: return
-        val now = host.now().toLong()
+        postLinks(c, pos.first, pos.second)
+    }
+
+    /**
+     * Posts [at] to every open link. A link that had an update less than [LINK_EVERY_MS] ago waits
+     * out the rest, at most that long, rather than lose the fix: the phone may send no other for
+     * minutes once it stops moving.
+     */
+    private suspend fun postLinks(c: Client, at: Seen, prec: String) {
         for (link in links(c)) {
             val last = lock.withLock { linkSentAt[link.linkId] } ?: 0L
-            if (now - last < Shares.EVERY_MS) continue
-            postLink(c, link, pos.first, pos.second)
+            val wait = last + LINK_EVERY_MS - host.now().toLong()
+            if (wait > 0) delay(minOf(wait, LINK_EVERY_MS))
+            postLink(c, link, at, prec)
         }
+    }
+
+    /**
+     * The person now shares approximately: the open links, which showed exact positions, get the
+     * grid cell of the last one at once. That tells a viewer less than the exact position they
+     * saw a moment ago; the family's own updates wait for §8.3's rules as before.
+     */
+    private suspend fun coarsenLinks(c: Client) {
+        val last = lock.withLock { rec.seen[b64(c.keys.accountId)] } ?: return
+        if (links(c).isEmpty()) return
+        val cell = Approx.snap(PositionE7(last.latE7, last.lonE7))
+        postLinks(c, last.copy(latE7 = cell.lat, lonE7 = cell.lon, accM = maxOf(last.accM, Approx.MIN_ACCURACY_M.toLong())), "approx")
     }
 
     /** Posts [at] to [link] as a `loc` with the person's name (§12). */
@@ -593,12 +616,20 @@ class Family(private val host: FamilyHost) {
         lock.withLock { rec.myName }?.let { extra["name"] = Json.Str(it) }
         val payload = Payloads.loc(at.ts.toULong(), at.latE7, at.lonE7, at.accM, prec = prec, extra = extra)
         lock.withLock { linkSentAt[link.linkId] = host.now().toLong() }
-        attemptSend("updating a share link") {
+        try {
             if (!c.postShare(link, payload)) {
                 log("link", "state" to "ended_on_server")
                 openLinks = null
                 refresh()
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ApiException) {
+            // On an iPhone the app and its location extension each post, and neither knows when the
+            // other last did: the second within 5 seconds is refused, and the next fix goes instead.
+            if (e.status == 429) log("link", "state" to "rate_limited") else log("failed", "what" to "updating a share link", "error" to describe(e))
+        } catch (e: Exception) {
+            log("failed", "what" to "updating a share link", "error" to describe(e))
         }
     }
 
@@ -627,11 +658,11 @@ class Family(private val host: FamilyHost) {
         }
         // Links that have ended need no alert any more.
         val keep = links(c).map { b64(it.linkId) }.toSet()
-        val pruned = lock.withLock { rec.linksOpened.retainAll(keep).also { if (it) save() } }
-        if (pruned || keep.isNotEmpty()) refresh()
+        lock.withLock { if (rec.linksOpened.retainAll(keep)) save() }
+        refresh()
     }
 
-    /** The first time a link has been opened, an alert says so (plan §10). */
+    /** The first time a link has been opened, an alert says so. */
     private suspend fun opened(link: DeviceShare, views: Long) {
         if (views <= 0) return
         val first = lock.withLock {
@@ -1112,6 +1143,9 @@ class Family(private val host: FamilyHost) {
 
         /** An SOS with nothing new from it for this long is no longer shown as going on. */
         const val SOS_LASTS_MS = 12 * 3_600_000L
+
+        /** A share link's updates go at most this often: the server's 5 seconds (API.md §11), with room for the network. */
+        const val LINK_EVERY_MS = Shares.EVERY_MS + 500
 
         /** During this phone's SOS, an update goes up at most this often. */
         const val SOS_EVERY_MS = 15_000L
