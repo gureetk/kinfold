@@ -12,6 +12,10 @@ import ca.gureet.kinfold.core.wire.Bytes
 
 /** What the client tells an app, sent on to [family], the log, and the app's own [hooks]. */
 class FamilyEvents(private val family: Family, private val host: FamilyHost, private val hooks: FamilyHooks) : ClientListener {
+    init {
+        family.onAlert = { hooks.alert(it) }
+    }
+
     override suspend fun delivered(delivery: Delivery) {
         val live = family.onDelivery(delivery, sharing = hooks.sharing())
         if (live != null) hooks.live(live)

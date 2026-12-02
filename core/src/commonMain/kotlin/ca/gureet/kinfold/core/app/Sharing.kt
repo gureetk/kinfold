@@ -3,6 +3,7 @@ package ca.gureet.kinfold.core.app
 
 import ca.gureet.kinfold.core.client.Client
 import ca.gureet.kinfold.core.client.Payloads
+import ca.gureet.kinfold.core.payload.Approx
 import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.wire.Bytes
 import kotlinx.coroutines.CancellationException
@@ -25,6 +26,36 @@ suspend fun Home.sendFix(fix: Fix, prev: List<Fix>, elapsedNowMs: Long, details:
     val id = c.circles().firstOrNull() ?: return false
     val now = c.clock.now()
     fun ts(f: Fix): ULong = now - (elapsedNowMs - f.atMs).coerceAtLeast(0).toULong()
+    val seen = Seen(ts(fix).toLong(), fix.latE7, fix.lonE7, fix.accM, details.battery?.pct?.toLong(), details.battery?.charging, details.activity)
+    // During an SOS each fix goes up exact, whatever the precision (§8.2 `sos`).
+    if (family.sosOn()) {
+        val sent = family.sosFix(seen)
+        log("upload", listOf("type" to "sos", "via" to via, "sent" to sent))
+        family.mine(seen)
+        return sent
+    }
+    when (family.precision()) {
+        // Paused: nothing goes up but heartbeats that say so (§8.4).
+        Precision.PAUSED -> {
+            family.mine(seen)
+            return false
+        }
+        // Approximate: the grid cell's centre, at most every 15 minutes, a new cell only after
+        // 5 minutes inside it, and no speed, heading, activity or earlier fixes (§8.3).
+        Precision.APPROX -> {
+            family.mine(seen)
+            val cell = family.approxCell(seen) ?: return false
+            val extra = LinkedHashMap<String, Json>()
+            details.battery?.let {
+                extra["bat"] = Json.Num(it.pct.toLong())
+                extra["chg"] = Json.Bool(it.charging)
+            }
+            if (details.mock) extra["mock"] = Json.Bool(true)
+            val payload = Payloads.loc(ts(fix), cell.lat, cell.lon, maxOf(fix.accM, Approx.MIN_ACCURACY_M.toLong()), prec = "approx", extra = extra)
+            return upload(c, id, "loc", payload, via, listOf("age_ms" to elapsedNowMs - fix.atMs, "prec" to "approx"))
+        }
+        Precision.EXACT -> {}
+    }
     val extra = LinkedHashMap<String, Json>()
     fix.spdCms?.let { extra["spd"] = Json.Num(it) }
     details.headingDeg?.let { extra["hdg"] = Json.Num(((it % 360) + 360) % 360) }
@@ -39,11 +70,14 @@ suspend fun Home.sendFix(fix: Fix, prev: List<Fix>, elapsedNowMs: Long, details:
     }
     val payload = Payloads.loc(ts(fix), fix.latE7, fix.lonE7, fix.accM, extra = extra)
     val sent = upload(c, id, "loc", payload, via, listOf("age_ms" to elapsedNowMs - fix.atMs, "prev" to prev.size))
-    family.mine(Seen(ts(fix).toLong(), fix.latE7, fix.lonE7, fix.accM, details.battery?.pct?.toLong(), details.battery?.charging, details.activity))
+    family.mine(seen)
     return sent
 }
 
-/** Sends a heartbeat to the family's circle (§8.4): the phone shares, but has no new position to send. True once the server has it. */
+/**
+ * Sends a heartbeat to the family's circle (§8.4): the phone has no new position to send, and says
+ * whether it shares exactly, approximately or not at all. True once the server has it.
+ */
 suspend fun Home.sendHeartbeat(battery: Battery?, why: String, via: String): Boolean {
     val c = loadClient() ?: return false
     val id = c.circles().firstOrNull() ?: return false
@@ -52,7 +86,8 @@ suspend fun Home.sendHeartbeat(battery: Battery?, why: String, via: String): Boo
         extra["bat"] = Json.Num(it.pct.toLong())
         extra["chg"] = Json.Bool(it.charging)
     }
-    return upload(c, id, "hb", Payloads.heartbeat(c.clock.now(), listOf("sharing"), extra), via, listOf("why" to why))
+    val flag = if (family.sosOn()) Precision.EXACT.flag else family.precision().flag
+    return upload(c, id, "hb", Payloads.heartbeat(c.clock.now(), listOf(flag), extra), via, listOf("why" to why, "flag" to flag))
 }
 
 /** Uploads one envelope to the circle, on the stream when it is open, and logs how it went. */
