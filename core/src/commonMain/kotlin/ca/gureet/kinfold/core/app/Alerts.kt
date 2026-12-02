@@ -30,6 +30,21 @@ enum class AlertKind(val wire: String, val notifies: Boolean, val urgent: Boolea
 
     /** A share link this phone made was opened for the first time (§12). */
     LINK_OPENED("link_opened", notifies = true, urgent = false),
+
+    /** A teen this person guards asks to pause or share approximately (§8.4 `pause_req`). */
+    PAUSE_ASK("pause_ask", notifies = true, urgent = false),
+
+    /** A guardian allowed or declined this teen's ask. */
+    PAUSE_ANSWER("pause_answer", notifies = true, urgent = false),
+
+    /** A teen's phone says it pauses or shares approximately when nothing allows it (§8.4). */
+    TAMPER("tamper", notifies = true, urgent = true),
+
+    /** A guardian's own check: a teen's phone has sent nothing for longer than their rules allow (§8.4). */
+    QUIET("quiet", notifies = true, urgent = true),
+
+    /** A teen this person guarded is an adult in the circle now (§6.5 `END_TEEN`). */
+    TEEN_ENDED("teen_ended", notifies = true, urgent = false),
     ;
 
     companion object {

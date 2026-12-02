@@ -6,9 +6,12 @@ import ca.gureet.kinfold.core.blocking
 import ca.gureet.kinfold.core.client.ApiException
 import ca.gureet.kinfold.core.client.HttpRequest
 import ca.gureet.kinfold.core.client.MemoryStorage
+import ca.gureet.kinfold.core.client.Payloads
 import ca.gureet.kinfold.core.client.StreamChange
 import ca.gureet.kinfold.core.client.join
 import ca.gureet.kinfold.core.crypto.Primitives
+import ca.gureet.kinfold.core.log.Role
+import ca.gureet.kinfold.core.log.Rules
 import ca.gureet.kinfold.core.payload.Approx
 import ca.gureet.kinfold.core.payload.PositionE7
 import ca.gureet.kinfold.core.platformCrypto
@@ -19,6 +22,7 @@ import ca.gureet.kinfold.core.testServer
 import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -28,15 +32,17 @@ import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.time.TimeSource
 
 /**
- * Check-ins, SOS, precision and share links between two phones' cores through a real server, as
- * the apps use them: what one phone sends reaches the other's family, alerts list and
- * notifications, and a share link's viewer, who has nothing but the link. The family
- * is its own, from the server's spare setup code, since the client test spends the first. Skipped
- * without them (`core/test-with-server.sh` starts the server and makes both).
+ * Check-ins, SOS, precision, share links and teens between phones' cores through a real server, as
+ * the apps use them: what one phone sends reaches the others' family, alerts list and
+ * notifications, and a share link's viewer, who has nothing but the link; a teen asks to pause and
+ * their guardian answers. The family is its own, from the server's spare setup code, since the
+ * client test spends the first. Skipped without them (`core/test-with-server.sh` starts the server
+ * and makes both).
  */
 class SafetyServerTest {
     private class Phone(name: String) : Platform, FamilyHooks {
@@ -87,7 +93,7 @@ class SafetyServerTest {
     fun checkInsAndSosReachTheFamily() {
         val server = testServer() ?: return skip("no server: core/test-with-server.sh starts one")
         val code = server.spareSetupCode ?: return skip("no spare setup code: core/test-with-server.sh makes one for the JVM")
-        blocking { withTimeout(120_000) { run(server, code) } }
+        blocking { withTimeout(180_000) { run(server, code) } }
     }
 
     private suspend fun CoroutineScope.run(server: TestServer, setupCode: String) {
@@ -219,13 +225,115 @@ class SafetyServerTest {
         assertEquals(410, assertFailsWith<ApiException> { ac.api.latestShare(link.linkId, 0UL, 0) }.status)
         assertTrue(a.family.setPrecision(Precision.EXACT))
 
-        // Neither phone's log holds a coordinate, the note or the link's key.
+        val sam = Phone("Sam")
+        val teenStream = teens(p, server, a, alex, m, maya, sam)
+
+        // No phone's log holds a coordinate, a note or the link's key.
         val key = link.url.substringAfter('#')
-        for (line in alex.lines + maya.lines) {
-            assertTrue(listOf("library", "492827", "492828", "492829", "492840", "492841", "1231207", key).none { it in line }, line)
+        for (line in alex.lines + maya.lines + sam.lines) {
+            assertTrue(listOf("library", "practice", "tonight", "492827", "492828", "492829", "492840", "492841", "1231207", key).none { it in line }, line)
         }
-        streams.forEach { it.cancelAndJoin() }
+        (streams + teenStream).forEach { it.cancelAndJoin() }
     }
+
+    /**
+     * Teens (§5.5, §6.5, §8.4, §14.1). Alex invites Sam as a teen with Alex as guardian, and Sam's
+     * phone gives Alex a silence watch without being asked. Sam may not pause alone, so asks;
+     * Alex is notified and allows it, and Sam's phone pauses by itself, its heartbeats carrying
+     * the pause's ID, which Alex's phone takes as honest. Sam shares again early. An ask declined
+     * with a note reaches Sam with it. A heartbeat that claims what nothing allows gets Alex, but
+     * not Maya, a tamper alert. Last, Alex ends Sam's teen settings.
+     */
+    private suspend fun CoroutineScope.teens(p: Primitives, server: TestServer, a: Home, alex: Phone, m: Home, maya: Phone, sam: Phone): Job {
+        val ac = a.loadClient() ?: error("no client")
+        val s = Home(p, server.transport, MemoryStorage(), sam, sam)
+        val terms = TeenTerms(a.now().toLong() + 365 * 86_400_000L, listOf(ac.keys.accountId), Rules.DEFAULT)
+        val pending = a.family.invite(terms) ?: error("no teen invite")
+        val invite = Invite.fromCode(pending.code)
+        assertEquals(Role.TEEN.code, invite.terms.role)
+        assertEquals(listOf("Alex"), invite.guardianNames)
+        s.family.setMyName(sam.myName)
+        val sc = s.forInvite(invite)
+        s.family.joining = true
+        val joining = async { sc.join(invite, sam.myName, timeoutMs = 60_000) }
+        var asks = a.family.pollAsks()
+        while (asks.isEmpty()) {
+            delay(200)
+            asks = a.family.pollAsks()
+        }
+        a.family.allow(asks.single())
+        assertTrue(joining.await().detailsMatched)
+        s.family.joining = false
+        s.family.started(sc)
+        val stream = launch { sc.runStream(pingIntervalMs = 2_000) }
+        until { sam.connected }
+        until { samOn(a)?.teen != null && samOn(m)?.teen != null }
+        assertTrue(samOn(a)!!.teen!!.guardedByMe)
+        assertFalse(samOn(m)!!.teen!!.guardedByMe)
+        until { samOn(a)!!.watchedByMe }
+        assertFalse(samOn(m)!!.watchedByMe, "only guardians watch a teen without being asked")
+
+        // Sam's own view: no pausing alone, but asking.
+        val view = s.family.ui.value.teen ?: error("Sam doesn't see their teen settings")
+        assertFalse(view.canPause)
+        assertTrue(view.mayAskPause)
+        assertFalse(s.family.ui.value.canChoosePrecision)
+        assertFalse(s.family.setPrecision(Precision.PAUSED), "a teen can't pause without leave")
+
+        // Sam asks to pause for an hour; Alex is notified and allows it. Maya isn't asked.
+        val now = s.now().toLong()
+        assertTrue(s.family.teens.askToPause(TeenRules.PAUSE, now, now + 3_600_000L, "At practice"))
+        until { a.family.ui.value.pauseAsks.isNotEmpty() }
+        val ask = a.family.ui.value.pauseAsks.single()
+        assertEquals("At practice", ask.note)
+        val asked = alex.notified.last()
+        assertEquals(AlertKind.PAUSE_ASK, asked.kind)
+        assertEquals("Sam asks to pause sharing", asked.title)
+        assertTrue(a.family.teens.allow(ask))
+        assertTrue(a.family.ui.value.pauseAsks.isEmpty())
+        assertTrue(m.family.ui.value.pauseAsks.isEmpty())
+
+        // Sam's phone finds the grant in the log, and pauses by itself.
+        until { s.family.ui.value.teen?.asks?.firstOrNull()?.answer == PauseAnswer.ALLOWED }
+        assertEquals("Your pause was allowed", sam.notified.last().title)
+        assertEquals(Precision.PAUSED, s.family.teens.sharingNow().precision)
+        assertEquals(Precision.PAUSED, s.family.ui.value.precision)
+        assertEquals(ask.id, s.family.teens.sharingNow().pauseId)
+
+        // Its heartbeat says so, with the pause's ID, and Alex's phone takes it as honest.
+        assertTrue(s.sendHeartbeat(null, "test", "test"))
+        until { samOn(a)?.sharing == "paused" }
+        assertTrue(alex.notified.none { it.kind == AlertKind.TAMPER })
+
+        // Sam shares again before the hour is up.
+        assertTrue(s.family.setPrecision(Precision.EXACT))
+        until { samOn(a)?.sharing == "sharing" }
+
+        // An ask for approximate location tonight, declined with a note.
+        assertTrue(s.family.teens.askToPause(TeenRules.APPROX, now + 7_200_000L, now + 10_800_000L, null))
+        until { a.family.ui.value.pauseAsks.isNotEmpty() }
+        assertTrue(a.family.teens.decline(a.family.ui.value.pauseAsks.single(), "Not tonight"))
+        until { s.family.ui.value.teen?.asks?.firstOrNull()?.answer == PauseAnswer.DECLINED }
+        val no = sam.notified.last()
+        assertEquals("Alex didn't allow your approximate location", no.title)
+        assertEquals("Not tonight", no.text)
+
+        // A phone that claims to share approximately with nothing allowing it: Alex, its
+        // guardian, gets a tamper alert; Maya doesn't.
+        sc.send(sc.circles().first(), Payloads.heartbeat(sc.clock.now(), listOf("approx"), emptyMap()))
+        until { alex.notified.any { it.kind == AlertKind.TAMPER } && samOn(m)?.sharing == "approx" }
+        assertEquals("Sam's phone says it shares an approximate location", alex.notified.last { it.kind == AlertKind.TAMPER }.title)
+        assertTrue(maya.notified.none { it.kind == AlertKind.TAMPER })
+
+        // Alex ends Sam's teen settings: Sam chooses freely now.
+        assertTrue(a.family.teens.end(samOn(a)!!.accountId))
+        until { s.family.ui.value.canChoosePrecision && s.family.ui.value.teen == null }
+        assertTrue(s.family.setPrecision(Precision.PAUSED))
+        assertTrue(s.family.setPrecision(Precision.EXACT))
+        return stream
+    }
+
+    private fun samOn(h: Home): Person? = h.family.ui.value.people.firstOrNull { it.name == "Sam" }
 
     private fun alexOn(m: Home): Person = m.family.ui.value.people.first { it.name == "Alex" }
 

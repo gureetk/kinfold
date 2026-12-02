@@ -12,6 +12,7 @@ import ca.gureet.kinfold.core.log.EntryType
 import ca.gureet.kinfold.core.log.LogEntry
 import ca.gureet.kinfold.core.log.MemberLog
 import ca.gureet.kinfold.core.log.MemberTerms
+import ca.gureet.kinfold.core.log.PolicyChange
 import ca.gureet.kinfold.core.log.Role
 import ca.gureet.kinfold.core.log.Rules
 import ca.gureet.kinfold.core.payload.Json
@@ -72,9 +73,29 @@ suspend fun Client.createCircle(name: String): Bytes {
 }
 
 /**
+ * Appends a `POLICY` entry (PROTOCOL.md §5.3, §6.5) that makes [change]: a teen's rules or
+ * guardians, a pause granted or revoked, teen settings ended, or the circle's name. Every phone
+ * checks it against the private rules; one they refuse stays in the log, flagged, and changes
+ * nothing. A device that lacks an epoch secret may not author one (§6.5).
+ */
+suspend fun Client.policy(circleId: Bytes, change: PolicyChange) {
+    appendEntry(circleId) { state, secrets ->
+        if (state.privateUnknownFrom != null) throw ClientException("this device can't change the circle's settings until it has every epoch secret")
+        val secret = secrets[state.epoch] ?: throw ClientException("this device lacks the circle's current epoch secret")
+        val header = EntryHeader(
+            Protocol.VERSION, Protocol.SUITE, EntryType.POLICY.code, circleId, (state.seq + 1).toULong(), state.head,
+            clock.now(), keys.deviceId, state.epoch,
+        )
+        val details = Details.seal(p, secret, header.encode(), change.encode())
+        LogEntry.build(p, keys.signing, header, Body.Policy(details).encode())
+    }
+}
+
+/**
  * Makes an invite to [circleId] (§9.1) offering [terms], and registers it with the server, which
- * mints a registration token with it where the operator allows that. [circleName] and
- * [inviterName] are hints for the join screen. The invite is kept until it is used or ends.
+ * mints a registration token with it where the operator allows that. [circleName], [inviterName]
+ * and [guardianNames] (one for each guardian in [terms], in order) are hints for the join screen.
+ * The invite is kept until it is used or ends.
  */
 suspend fun Client.invite(
     circleId: Bytes,
@@ -82,7 +103,10 @@ suspend fun Client.invite(
     inviterName: String,
     validForMs: ULong = 86_400_000UL,
     terms: MemberTerms = adultTerms(),
+    guardianNames: List<String> = emptyList(),
 ): PendingInvite {
+    require(guardianNames.isEmpty() || guardianNames.size == terms.guardians.size) { "one name for each guardian, or none" }
+    require(guardianNames.none { '\n' in it }) { "a guardian's name has no line breaks" }
     val secret = Bytes.of(p.random(16))
     val salt = Bytes.of(p.random(16))
     val inviteId = Joining.inviteId(p, secret)
@@ -90,7 +114,7 @@ suspend fun Client.invite(
     val token = authed { api.createInvite(circleId, inviteId, expiresAt, regToken = true) } ?: Bytes.of(ByteArray(0))
     val invite = Invite(
         serverUrl, serverKey, circleId, secret, Bytes.of(keys.identity.publicKey), expiresAt, token, salt,
-        Bytes.of(terms.encode()), circleName, inviterName, emptyList(),
+        Bytes.of(terms.encode()), circleName, inviterName, guardianNames,
     )
     lock.withLock {
         storageWrite(Names.invite(inviteId), invite.encode())

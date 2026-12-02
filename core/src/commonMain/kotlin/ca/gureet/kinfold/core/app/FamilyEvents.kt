@@ -49,6 +49,7 @@ class FamilyEvents(private val family: Family, private val host: FamilyHost, pri
 
     override suspend fun stream(change: StreamChange) {
         reach.stream(change)
+        family.teens.streamUp(change is StreamChange.Connected)
         hooks.stream(change)
     }
 

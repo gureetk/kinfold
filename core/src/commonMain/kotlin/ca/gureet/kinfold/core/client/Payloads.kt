@@ -34,6 +34,20 @@ object Payloads {
             extra = note?.let { mapOf("note" to str(it)) } ?: emptyMap(),
         )
 
+    /** `pause_req` (§8.2, §8.4): a teen asks their guardians for a pause of [kind] (1 pause, 2 approximate) from [start] to [end]. [id] becomes the pause's ID. */
+    fun pauseRequest(id: Bytes, kind: Int, start: ULong, end: ULong, note: String? = null): Json.Obj =
+        obj(
+            "t" to str("pause_req"), "id" to str(Base64Url.encode(id.toByteArray())), "kind" to Json.Num(kind.toLong()), "start" to num(start), "end" to num(end),
+            extra = note?.let { mapOf("note" to str(it)) } ?: emptyMap(),
+        )
+
+    /** `pause_deny` (§8.2): a guardian turns down the pause [id] that [teen] asked for. */
+    fun pauseDeny(id: Bytes, teen: Bytes, note: String? = null): Json.Obj =
+        obj(
+            "t" to str("pause_deny"), "id" to str(Base64Url.encode(id.toByteArray())), "teen" to str(Base64Url.encode(teen.toByteArray())),
+            extra = note?.let { mapOf("note" to str(it)) } ?: emptyMap(),
+        )
+
     /** `watch_grant`, carrying a grant from the sending device (§14.1). */
     fun watchGrant(grant: WatchGrant): Json.Obj = obj("t" to str("watch_grant"), "grant" to str(Base64Url.encode(grant.encode())))
 
