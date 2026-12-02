@@ -200,7 +200,7 @@ internal class StreamRunner(private val c: Client, private val pingIntervalMs: L
                 StreamMessage.LOG -> {
                     val (circleId, seq) = readAll(body) { (Bytes.of(bytes(16)) to u64().toLong()).also { bytes(32) } }
                     val held = c.heldSeq(circleId)
-                    if (held != null && held < seq) c.sync(circleId)
+                    if (held != null && held < seq) c.syncHeld(circleId)
                 }
                 StreamMessage.PUSH -> push(body)
                 StreamMessage.EVENT -> event(body)
@@ -229,7 +229,7 @@ internal class StreamRunner(private val c: Client, private val pingIntervalMs: L
             ?: throw ClientException("a stream event is malformed")
         val event = when (o.string("type")) {
             "removed" -> ServerEvent.Removed(id("circle_id"), o.long("seq") ?: -1).also {
-                if (c.heldSeq(it.circleId) != null) c.sync(it.circleId)
+                if (c.heldSeq(it.circleId) != null) c.syncHeld(it.circleId)
             }
             "join_request" -> ServerEvent.JoinRequest(id("invite_id"))
             "share_view" -> ServerEvent.ShareView(id("link_id"), o.long("views") ?: 0)

@@ -14,12 +14,14 @@ import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.core.identity.IdentityChain
 import ca.gureet.kinfold.core.log.Body
 import ca.gureet.kinfold.core.log.CircleState
+import ca.gureet.kinfold.core.log.Details
 import ca.gureet.kinfold.core.log.Device
 import ca.gureet.kinfold.core.log.EntryHeader
 import ca.gureet.kinfold.core.log.EntryType
 import ca.gureet.kinfold.core.log.LogEntry
 import ca.gureet.kinfold.core.log.MemberLog
 import ca.gureet.kinfold.core.log.Outcome
+import ca.gureet.kinfold.core.log.Result as LogResult
 import ca.gureet.kinfold.core.payload.EpochSecrets
 import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.push.PushMessage
@@ -378,6 +380,19 @@ class Client private constructor(
         if (now > before) listener.logChanged(circleId, now)
     }
 
+    /**
+     * [sync], for a circle this device may have just left or failed to join, as when the server
+     * tells of an entry at the moment the device drops the circle: nothing if it holds the circle
+     * no longer.
+     */
+    internal suspend fun syncHeld(circleId: Bytes) {
+        try {
+            sync(circleId)
+        } catch (e: ClientException) {
+            if (heldSeq(circleId) != null) throw e
+        }
+    }
+
     /** Applies a page of entries; whether the device has caught up with the head the server reports. */
     private suspend fun applyPage(v: CircleView, page: LogPage): Boolean {
         for (raw in page.entries) {
@@ -390,9 +405,12 @@ class Client private constructor(
             when (val o = MemberLog.apply(p, v.state, raw, v.secrets)) {
                 is Outcome.Fatal -> throw ClientException("the circle's log breaks at entry $seq: ${o.reason.code}")
                 is Outcome.Applied -> {
+                    val epoch = v.state.epoch
                     v.state = o.state
                     v.entries.add(raw)
                     storage.append(Names.log(v.id), frames(raw))
+                    // Before the next entry, which may need the new epoch's secret.
+                    if (o.state.epoch > epoch && o.state.epoch !in v.secrets) takeWrap(v, raw)
                 }
             }
         }
@@ -402,6 +420,22 @@ class Client private constructor(
             v.state.head != page.head -> throw ClientException("the server reports a head the log it served doesn't have")
             else -> true
         }
+    }
+
+    /**
+     * This device's wrap of the new epoch's secret in [raw], an entry that started an epoch (§5.6):
+     * kept if it opens and matches the log's commitment. A device with no wrap there, such as one
+     * catching up on the log from before it joined, has the secret from its welcome. One whose
+     * wrap fails is locked out of the epoch: it goes without the secret, and §6.5's rule for
+     * missing secrets freezes its private state from the next entry that needs it, until a
+     * `refresh` brings the secret (§8.5).
+     */
+    private suspend fun takeWrap(v: CircleView, raw: ByteArray) {
+        val epoch = v.state.epoch
+        val opened = EpochWraps.open(p, raw, keys.deviceId, keys.hpkeKeys) as? EpochWraps.Opened.Secret ?: return
+        if (Details.epochCommit(p, epoch, opened.secret) != v.state.commits[epoch]) return
+        v.secrets[epoch] = opened.secret
+        storage.write(Names.secrets(v.id), encodeSecrets(v.secrets))
     }
 
     /** Starts keeping [id] as a circle this device is a member of, with any epoch secrets it already holds. */
@@ -418,13 +452,14 @@ class Client private constructor(
         }
     }
 
-    /** Forgets [id] and everything kept for it. */
-    internal suspend fun dropCircle(id: Bytes) {
+    /** Forgets [id] and everything kept for it; false if this device held nothing for it. */
+    internal suspend fun dropCircle(id: Bytes): Boolean {
         lock.withLock {
-            if (views.remove(id) == null) return
+            if (views.remove(id) == null) return false
             for (name in listOf(Names.log(id), Names.secrets(id), Names.replay(id))) storage.delete(name)
             storage.write(Names.CIRCLES, frames(*views.keys.map { it.toByteArray() }.toTypedArray()))
         }
+        return true
     }
 
     /** The raw entries of [circleId]'s verified log, from `GENESIS`. */
@@ -455,15 +490,19 @@ class Client private constructor(
      * fetches it back and verifies it like any other. When another entry got there first, catches
      * up and builds it again. The entry's bytes.
      */
-    internal suspend fun appendEntry(circleId: Bytes, build: suspend (CircleState, Map<Long, ByteArray>) -> ByteArray): ByteArray {
+    internal suspend fun appendEntry(
+        circleId: Bytes,
+        syncAfter: Boolean = true,
+        build: suspend (CircleState, Map<Long, ByteArray>) -> ByteArray,
+    ): ByteArray {
         repeat(APPEND_TRIES) {
             val raw = lock.withLock {
                 val v = views[circleId] ?: notMember()
-                build(v.state, v.secrets)
+                build(v.state, v.secrets).also { checkOwn(v, it) }
             }
             try {
                 authed { api.append(circleId, raw) }
-                sync(circleId)
+                if (syncAfter) sync(circleId)
                 return raw
             } catch (e: ApiException) {
                 if (e.status != 409 || e.error != "conflict") throw e
@@ -471,6 +510,25 @@ class Client private constructor(
             }
         }
         throw ClientException("the circle's log kept moving while this device appended to it")
+    }
+
+    /**
+     * §6.7: a client validates an entry it authors with the full rules before posting, and posts
+     * none that would break the log or be refused; nor, while its private state is frozen, a
+     * `POLICY` or `ADD_MEMBER` (§6.5).
+     */
+    private suspend fun checkOwn(v: CircleView, raw: ByteArray) {
+        when (val o = MemberLog.apply(p, v.state, raw, v.secrets)) {
+            is Outcome.Fatal -> throw ClientException("this device would write an entry the log refuses: ${o.reason.code}")
+            is Outcome.Applied -> when (o.result) {
+                LogResult.REJECTED -> throw ClientException("this device would write an entry the rules refuse: ${o.reason?.code}")
+                LogResult.DEFERRED -> {
+                    val type = EntryType.of(LogEntry.parse(raw).header.typeCode)
+                    if (type == EntryType.POLICY || type == EntryType.ADD_MEMBER) throw ClientException("this device doesn't hold the circle's current secrets")
+                }
+                LogResult.ACCEPTED -> {}
+            }
+        }
     }
 
     // ---- keys ----
@@ -665,10 +723,10 @@ class Client private constructor(
             return listener.refused(null, e.reason)
         }
         val held = heldSeq(circleId) ?: return listener.refused(circleId, Reason.WRONG_CIRCLE)
-        if (held < 0) sync(circleId) // a circle being joined: its log comes first
+        if (held < 0) syncHeld(circleId) // a circle being joined: its log comes first
         var receipt = lock.withLock { open(circleId, raw) } ?: return listener.refused(circleId, Reason.WRONG_CIRCLE)
         if (receipt is Receipt.Refused && receipt.reason in RESYNC) {
-            sync(circleId)
+            syncHeld(circleId)
             receipt = lock.withLock { open(circleId, raw) } ?: return listener.refused(circleId, Reason.WRONG_CIRCLE)
         }
         when (receipt) {

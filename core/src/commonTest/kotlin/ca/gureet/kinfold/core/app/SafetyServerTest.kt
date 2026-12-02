@@ -37,12 +37,13 @@ import kotlin.test.assertTrue
 import kotlin.time.TimeSource
 
 /**
- * Check-ins, SOS, precision, share links and teens between phones' cores through a real server, as
- * the apps use them: what one phone sends reaches the others' family, alerts list and
- * notifications, and a share link's viewer, who has nothing but the link; a teen asks to pause and
- * their guardian answers. The family is its own, from the server's spare setup code, since the
- * client test spends the first. Skipped without them (`core/test-with-server.sh` starts the server
- * and makes both).
+ * Check-ins, SOS, precision, share links, teens and who is in the family, between phones' cores
+ * through a real server, as the apps use them: what one phone sends reaches the others' family,
+ * alerts list and notifications, and a share link's viewer, who has nothing but the link; a teen
+ * asks to pause and their guardian answers; then a fourth phone joins and leaves, and one admin
+ * removes another, whose phone forgets the family. The family is its own, from the server's spare
+ * setup code, since the client test spends the first. Skipped without them
+ * (`core/test-with-server.sh` starts the server and makes both).
  */
 class SafetyServerTest {
     private class Phone(name: String) : Platform, FamilyHooks {
@@ -227,10 +228,12 @@ class SafetyServerTest {
 
         val sam = Phone("Sam")
         val teenStream = teens(p, server, a, alex, m, maya, sam)
+        val jo = Phone("Jo")
+        membership(p, server, a, alex, m, jo)
 
         // No phone's log holds a coordinate, a note or the link's key.
         val key = link.url.substringAfter('#')
-        for (line in alex.lines + maya.lines + sam.lines) {
+        for (line in alex.lines + maya.lines + sam.lines + jo.lines) {
             assertTrue(listOf("library", "practice", "tonight", "492827", "492828", "492829", "492840", "492841", "1231207", key).none { it in line }, line)
         }
         (streams + teenStream).forEach { it.cancelAndJoin() }
@@ -334,6 +337,62 @@ class SafetyServerTest {
     }
 
     private fun samOn(h: Home): Person? = h.family.ui.value.people.firstOrNull { it.name == "Sam" }
+
+    /**
+     * Who is in the family (§6.4), with Sam an adult by now. Jo joins. Alex makes Maya an admin,
+     * and Jo leaves: Jo's phone forgets the family, and an admin's phone, Alex's or Maya's, hands
+     * out a new key soon after. Then Maya removes Alex, with a new key Alex's phone doesn't get;
+     * Alex's phone finds itself out of the family, forgets it, and says who removed it.
+     */
+    private suspend fun CoroutineScope.membership(p: Primitives, server: TestServer, a: Home, alex: Phone, m: Home, jo: Phone) {
+        val ac = a.loadClient() ?: error("no client")
+        val mc = m.loadClient() ?: error("no client")
+        val j = Home(p, server.transport, MemoryStorage(), jo, jo)
+        val joInvite = Invite.fromCode((a.family.invite() ?: error("no invite")).code)
+        j.family.setMyName(jo.myName)
+        val jc = j.forInvite(joInvite)
+        j.family.joining = true
+        val joJoining = async { jc.join(joInvite, jo.myName, timeoutMs = 60_000) }
+        var joAsks = a.family.pollAsks()
+        while (joAsks.isEmpty()) {
+            delay(200)
+            joAsks = a.family.pollAsks()
+        }
+        a.family.allow(joAsks.single())
+        joJoining.await()
+        j.family.joining = false
+        j.family.started(jc)
+        until { j.family.ui.value.people.size == 4 && m.family.ui.value.people.size == 4 }
+        // Maya's phone sent its profile to Jo while handling the log on its stream, and so by HTTP:
+        // on the stream itself, the answer would have waited behind that handling for half a minute.
+        a.family.setAdmin(mc.keys.accountId, true)
+        withTimeout(10_000) { until { m.family.ui.value.people.single { it.isMe }.admin } }
+        a.family.rekeyWithinMs = 1_000
+        m.family.rekeyWithinMs = 1_000
+        val circle = ac.circles().single()
+        val epoch = ac.state(circle)!!.epoch
+        j.family.leave()
+        assertEquals(null, j.family.ui.value.circleId)
+        assertEquals(emptyList(), j.family.ui.value.people)
+        assertEquals(emptyList(), jc.circles())
+        while (ac.state(circle)!!.epoch != epoch + 1 || mc.state(circle)!!.epoch != epoch + 1) delay(100)
+        assertTrue(!ac.state(circle)!!.rekeyPending)
+        assertEquals(3, a.family.ui.value.people.size)
+
+        // Maya removes Alex, with a new key Alex's phone doesn't get. Alex's phone finds itself out
+        // of the family, forgets it, and says who removed it.
+        m.family.remove(ac.keys.accountId)
+        assertEquals(epoch + 2, mc.state(circle)!!.epoch)
+        assertEquals(setOf("Maya", "Sam"), m.family.ui.value.people.map { it.name }.toSet())
+        until { a.family.ui.value.circleId == null }
+        assertEquals(emptyList(), a.family.ui.value.people)
+        val out = a.family.ui.value.alerts.first()
+        assertEquals(AlertKind.OUT_OF_FAMILY, out.kind)
+        assertEquals("You're no longer in the family", out.title)
+        assertEquals("Maya removed you.", out.text)
+        assertEquals(AlertKind.OUT_OF_FAMILY, alex.notified.last().kind)
+        assertEquals(emptyList(), ac.circles())
+    }
 
     private fun alexOn(m: Home): Person = m.family.ui.value.people.first { it.name == "Alex" }
 
