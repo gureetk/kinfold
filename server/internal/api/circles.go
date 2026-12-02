@@ -274,6 +274,10 @@ func (s *Server) afterAppend(q *request, tx store.Tx, circle []byte, old, ns *me
 				if err := tx.PutRemoval(store.Removal{Circle: circle, Device: d.ID, Seq: ns.Seq, At: q.now}); err != nil {
 					return err
 				}
+				// What it wrote last is cleared in 30 days, unless a phone writes it again.
+				if err := tx.OrphanObjects(circle, d.ID, q.now); err != nil {
+					return err
+				}
 			}
 		}
 	}

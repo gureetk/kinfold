@@ -40,6 +40,8 @@ type Store struct {
 	heard      map[string]heardAt     // circle ‖ device
 	shares     map[string]store.Share
 	pushes     map[string]store.PushReg
+	objects    map[string]store.Object // circle ‖ object ID
+	objectSeq  uint64                  // the last object Seq given
 }
 
 type heardAt struct {
@@ -54,7 +56,7 @@ func New() *Store {
 		sessions: map[string]store.Session{}, circles: map[string]*circleLog{},
 		removals: map[string]store.Removal{}, seen: map[string]seenRecord{}, invites: map[string]store.Invite{},
 		watches: map[string]store.Watch{}, heard: map[string]heardAt{}, shares: map[string]store.Share{},
-		pushes: map[string]store.PushReg{}, nextSeq: 1}
+		pushes: map[string]store.PushReg{}, objects: map[string]store.Object{}, nextSeq: 1}
 }
 
 // tx records how to undo each write, so that a failed Update leaves nothing behind.
@@ -456,6 +458,61 @@ func (t *tx) PutPush(v store.PushReg) error             { set(t, t.s.pushes, str
 func (t *tx) Push(device []byte) (store.PushReg, error) { return get(t.s.pushes, device) }
 func (t *tx) DeletePush(device []byte) error            { del(t, t.s.pushes, string(device)); return nil }
 
+// ---- stored objects ----
+
+func (t *tx) PutObject(v store.Object, now uint64) (uint64, error) {
+	t.writing()
+	old := t.s.objectSeq
+	v.Seq = max(old+1, now*1000)
+	t.s.objectSeq = v.Seq
+	t.undo = append(t.undo, func() { t.s.objectSeq = old })
+	set(t, t.s.objects, cat(v.Circle, v.ID), v)
+	return v.Seq, nil
+}
+
+func (t *tx) Object(circle, id []byte) (store.Object, error) {
+	return get(t.s.objects, []byte(cat(circle, id)))
+}
+
+func (t *tx) Objects(circle []byte, after uint64, limit, maxBytes int) ([]store.Object, bool, error) {
+	var all []store.Object
+	for _, o := range t.s.objects {
+		if bytes.Equal(o.Circle, circle) && o.Seq > after && o.Raw != nil {
+			all = append(all, o)
+		}
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].Seq < all[j].Seq })
+	size := 0
+	for i, o := range all {
+		if i == limit || (i > 0 && size+len(o.Raw) > maxBytes) {
+			return all[:i], true, nil
+		}
+		size += len(o.Raw)
+	}
+	return all, false, nil
+}
+
+func (t *tx) ObjectUsage(circle, owner []byte) (int, int, error) {
+	n, size := 0, 0
+	for _, o := range t.s.objects {
+		if bytes.Equal(o.Circle, circle) && (owner == nil || bytes.Equal(o.Owner, owner)) && o.Raw != nil {
+			n++
+			size += len(o.Raw)
+		}
+	}
+	return n, size, nil
+}
+
+func (t *tx) OrphanObjects(circle, device []byte, at uint64) error {
+	for k, o := range t.s.objects {
+		if bytes.Equal(o.Circle, circle) && bytes.Equal(o.Author, device) && o.Raw != nil && o.Orphaned == 0 {
+			o.Orphaned = at
+			set(t, t.s.objects, k, o)
+		}
+	}
+	return nil
+}
+
 // ---- sweeping ----
 
 // sweep deletes the entries of m for which gone is true, and counts them.
@@ -498,6 +555,14 @@ func (t *tx) Sweep(now uint64, r store.Retention) (store.Swept, error) {
 		n.Seen += sweep(t, t.s.seen, func(v seenRecord) bool { return gone[v.circle] })
 		n.Watches += sweep(t, t.s.watches, func(v store.Watch) bool { return gone[string(v.Circle)] })
 		sweep(t, t.s.heard, func(v heardAt) bool { return gone[v.circle] })
+		n.Objects = sweep(t, t.s.objects, func(v store.Object) bool { return gone[string(v.Circle)] })
+	}
+	for k, o := range t.s.objects {
+		if o.Orphaned != 0 && now >= o.Orphaned+r.Orphans {
+			o.Raw, o.Orphaned = nil, 0
+			set(t, t.s.objects, k, o)
+			n.Cleared++
+		}
 	}
 	// Envelopes are a slice in order of arrival.
 	old := t.s.envelopes
