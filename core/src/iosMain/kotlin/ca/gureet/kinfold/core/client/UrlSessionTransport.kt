@@ -63,6 +63,23 @@ class UrlSessionTransport private constructor(anchors: CFArrayRef?) : Transport 
     private val session: NSURLSession = NSURLSession.sessionWithConfiguration(configuration(), events, null)
 
     override suspend fun exchange(request: HttpRequest): HttpResponse {
+        val response = withTimeoutOrNull(request.timeoutMs) {
+            try {
+                once(request)
+            } catch (e: Unsent) {
+                // The TLS handshake failed, as on a busy or changing network now and then, so the
+                // request never reached the server: it goes once more, within the same deadline.
+                try {
+                    once(request)
+                } catch (again: Unsent) {
+                    throw again.failure
+                }
+            }
+        }
+        return response ?: throw TransportException("${request.method} took longer than ${request.timeoutMs} ms")
+    }
+
+    private suspend fun once(request: HttpRequest): HttpResponse {
         val r = urlRequest(request.url, request.headers, request.timeoutMs / 1000.0)
         // URLSession would otherwise ask for compression and unpack it itself.
         if (request.headers.keys.none { it.equals("Accept-Encoding", ignoreCase = true) }) {
@@ -72,14 +89,11 @@ class UrlSessionTransport private constructor(anchors: CFArrayRef?) : Transport 
         val body = request.body ?: if (request.method in NEEDS_BODY) ByteArray(0) else null
         if (body != null) r.HTTPBody = body.toNSData()
         val task = session.dataTaskWithRequest(r)
-        val response = withTimeoutOrNull(request.timeoutMs) {
-            suspendCancellableCoroutine<HttpResponse> { cont ->
-                events.add(task, Exchange(request.method, request.maxResponseBytes, cont))
-                cont.invokeOnCancellation { task.cancel() }
-                task.resume()
-            }
+        return suspendCancellableCoroutine { cont ->
+            events.add(task, Exchange(request.method, request.maxResponseBytes, cont))
+            cont.invokeOnCancellation { task.cancel() }
+            task.resume()
         }
-        return response ?: throw TransportException("${request.method} took longer than ${request.timeoutMs} ms")
     }
 
     override suspend fun connect(url: String, headers: Map<String, String>, pingIntervalMs: Long): WebSocket {
@@ -265,6 +279,8 @@ private class Exchange(
         when {
             tooLong -> cont.resumeWithException(TransportException("a response longer than $max bytes"))
             refusal != null -> cont.resumeWithException(TransportException("$method failed: the server's certificate isn't trusted: $refusal"))
+            error != null && error.domain == NSURLErrorDomain && error.code == NSURLErrorSecureConnectionFailed ->
+                cont.resumeWithException(Unsent(TransportException("$method failed: ${describe(error)}")))
             error != null || response == null -> cont.resumeWithException(TransportException("$method failed: ${describe(error)}"))
             else -> {
                 val headers = response.allHeaderFields.entries.associate { (name, value) -> name.toString() to value.toString() }
@@ -273,6 +289,9 @@ private class Exchange(
         }
     }
 }
+
+/** An exchange whose TLS handshake failed, so that the server never saw it; [UrlSessionTransport.exchange] tries once more. */
+private class Unsent(val failure: TransportException) : Exception(failure.message)
 
 /** A URLSession WebSocket as a [WebSocket]: whole binary messages in order, and the close code at the end. */
 private class Socket(private val task: NSURLSessionWebSocketTask, private val pingIntervalMs: Long) : WebSocket {
