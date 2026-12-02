@@ -18,6 +18,8 @@ struct HomeView: View {
     @State private var historyOf: Person?
     @State private var checkingIn = false
     @State private var showServer = false
+    @State private var askingPause = false
+    @State private var rulesOf: Person?
 
     private var current: FamilyState { model.family ?? state }
 
@@ -51,10 +53,12 @@ struct HomeView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         SosBanners(state: current) { showSos = true }
                         ReachBanner { showServer = true }
+                        PauseAsksCards(state: current)
+                        TeenCard(state: current, onAsk: { askingPause = true }, onRules: { rulesOf = current.people.first { $0.isMe } })
                         LinksBanner(state: current) { showLinks = true }
                         cards
                         ForEach(state.people, id: \.self) { p in
-                            PersonRow(person: p)
+                            PersonRow(person: p) { rulesOf = p }
                                 .contentShape(Rectangle())
                                 .onTapGesture { historyOf = p }
                                 .accessibilityAction(named: "Show the history") { historyOf = p }
@@ -100,6 +104,8 @@ struct HomeView: View {
             .navigationDestination(isPresented: $showLinks) { LinksView() }
             .navigationDestination(isPresented: $showServer) { ServerView() }
             .navigationDestination(item: $historyOf) { HistoryView(person: $0) }
+            .navigationDestination(isPresented: $askingPause) { AskPauseView() }
+            .navigationDestination(item: $rulesOf) { TeenRulesView(account: $0.accountId) }
             .navigationDestination(isPresented: $model.showAlerts) { AlertsView() }
             .sheet(isPresented: $inviting) {
                 InviteView()
@@ -133,7 +139,8 @@ struct HomeView: View {
                     .font(.subheadline)
             }
         }
-        if model.watchConsent() < 0 {
+        // A teen's phone lets their guardians know without asking (§14.1); the question is an adult's.
+        if model.watchConsent() < 0 && current.teen == nil {
             Card {
                 Text("Tell the family if your phone goes quiet?").font(.headline)
                 Text("After an hour without an update from this phone, your server tells the family's other adults, so someone checks. Your server learns only that the phone went quiet.")
@@ -168,6 +175,8 @@ struct Card<Content: View>: View {
 
 struct PersonRow: View {
     let person: Person
+    /** Opens a teen's rules, for their guardians. */
+    var onRules: () -> Void = {}
     @EnvironmentObject private var model: Model
 
     var body: some View {
@@ -192,8 +201,15 @@ struct PersonRow: View {
                 if person.watchedByMe {
                     Text("You'll hear if their phone goes quiet.").font(.caption)
                 }
+                if let teen = person.teen {
+                    Text(teen.guardedByMe ? "Teen · you're a guardian" : "Teen").font(.caption)
+                }
             }
             Spacer()
+            if person.teen?.guardedByMe == true {
+                Button("Rules", action: onRules)
+                    .buttonStyle(.bordered)
+            }
             // A live view needs the person to share exactly (§8.2); otherwise their phone won't answer.
             if !person.isMe && person.sharing != "paused" && person.sharing != "approx" {
                 Button("Refresh") { model.app.askForLive(account: person.accountId) }
@@ -228,62 +244,36 @@ struct PersonRow: View {
 }
 
 /**
- * An invite as a QR code for another phone to scan (§9.1), and the people asking to join with it,
- * each with the safety code to compare before letting them in.
+ * An invite as a QR code for another phone to scan (§9.1), for an adult or, with the terms chosen
+ * here, a teen; and the people asking to join with it, each with the safety code to compare
+ * before letting them in.
  */
 struct InviteView: View {
     @EnvironmentObject private var model: Model
     @Environment(\.dismiss) private var dismiss
     @State private var pending: PendingInvite?
     @State private var failed = false
+    @State private var making = false
+    /** Who the invite is for, once the person has chosen. */
+    @State private var who: Who?
     private let poll = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
+
+    private enum Who { case adult, teen }
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 16) {
-                    let asks = model.family?.asks ?? []
-                    ForEach(asks, id: \.self) { ask in
-                        Card {
-                            Text("\(ask.ask.name) asks to join").font(.headline)
-                            Text("Check that their phone shows this safety code:")
-                            Text(ask.safetyCode).font(.system(.title3, design: .monospaced).weight(.medium))
-                            HStack {
-                                Button("Allow") {
-                                    model.app.allow(ask: ask) { _ in dismiss() }
-                                }
-                                .buttonStyle(.borderedProminent)
-                                Button("Decline", role: .destructive) {
-                                    model.app.decline(ask: ask) { _ in dismiss() }
-                                }
-                                .buttonStyle(.bordered)
-                            }
+            Group {
+                if who == .teen && pending == nil && !making && !failed, let state = model.family {
+                    TeenInviteForm(state: state) { terms in make(terms) }
+                } else {
+                    ScrollView {
+                        VStack(spacing: 16) {
+                            asks
+                            invite
                         }
-                    }
-                    if let pending {
-                        if let image = QR.image(pending.code) {
-                            Image(uiImage: image)
-                                .interpolation(.none)
-                                .resizable()
-                                .scaledToFit()
-                                .frame(maxWidth: 280)
-                        }
-                        Text("Scan this with Kinfold on the other phone, from \"Join your family with an invite\". It works for a day.")
-                            .multilineTextAlignment(.center)
-                        ShareLink(item: pending.code) {
-                            Label("Send the invite as text", systemImage: "square.and.arrow.up")
-                        }
-                        Button("End this invite", role: .destructive) {
-                            model.app.endInvite(pending: pending)
-                            dismiss()
-                        }
-                    } else if failed {
-                        Text("The invite couldn't be made. Check the connection and try again.").foregroundStyle(.red)
-                    } else {
-                        ProgressView()
+                        .padding()
                     }
                 }
-                .padding()
             }
             .navigationTitle("Invite")
             .toolbar {
@@ -296,14 +286,88 @@ struct InviteView: View {
             }
         }
         .onAppear {
-            if pending == nil {
-                model.app.invite { p in
-                    pending = p
-                    failed = p == nil
+            // An invite still showing from before, until it is ended or Done is tapped.
+            if pending == nil, let open = model.family?.invite { pending = open }
+        }
+        .onReceive(poll) { _ in model.app.pollAsks() }
+    }
+
+    @ViewBuilder private var asks: some View {
+        ForEach(model.family?.asks ?? [], id: \.self) { ask in
+            Card {
+                Text("\(ask.ask.name) asks to join").font(.headline)
+                Text("Check that their phone shows this safety code:")
+                Text(ask.safetyCode).font(.system(.title3, design: .monospaced).weight(.medium))
+                HStack {
+                    Button("Allow") {
+                        model.app.allow(ask: ask) { _ in dismiss() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Button("Decline", role: .destructive) {
+                        model.app.decline(ask: ask) { _ in dismiss() }
+                    }
+                    .buttonStyle(.bordered)
                 }
             }
         }
-        .onReceive(poll) { _ in model.app.pollAsks() }
+    }
+
+    @ViewBuilder private var invite: some View {
+        if let pending {
+            if let image = QR.image(pending.code) {
+                Image(uiImage: image)
+                    .interpolation(.none)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: 280)
+            }
+            Text("Scan this with Kinfold on the other phone, from \"Join your family with an invite\". It works for a day.")
+                .multilineTextAlignment(.center)
+            ShareLink(item: pending.code) {
+                Label("Send the invite as text", systemImage: "square.and.arrow.up")
+            }
+            Button("End this invite", role: .destructive) {
+                model.app.endInvite(pending: pending)
+                dismiss()
+            }
+        } else if failed {
+            Text(who == .teen ? "The invite couldn't be made. Check the guardians, the date and the connection, and try again." : "The invite couldn't be made. Check the connection and try again.")
+                .foregroundStyle(.red)
+            Button("Try again") {
+                failed = false
+                who = nil
+            }
+        } else if making {
+            ProgressView()
+        } else {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Who are you inviting?").font(.headline)
+                Button {
+                    who = .adult
+                    make(nil)
+                } label: {
+                    Text("An adult").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                Text("Adults choose how they share, and see everyone.").font(.footnote).foregroundStyle(.secondary)
+                Button {
+                    who = .teen
+                } label: {
+                    Text("A teen").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                Text("A teen shares with the family under rules their guardians set: they ask before they pause.").font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func make(_ terms: TeenTerms?) {
+        making = true
+        model.app.invite(teen: terms) { p in
+            making = false
+            pending = p
+            failed = p == nil
+        }
     }
 }
 

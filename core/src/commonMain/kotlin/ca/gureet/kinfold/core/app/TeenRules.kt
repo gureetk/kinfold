@@ -2,6 +2,7 @@
 package ca.gureet.kinfold.core.app
 
 import ca.gureet.kinfold.core.log.Member
+import ca.gureet.kinfold.core.log.MemberTerms
 import ca.gureet.kinfold.core.log.Pause
 import ca.gureet.kinfold.core.log.Role
 import ca.gureet.kinfold.core.log.Rules
@@ -30,6 +31,14 @@ object TeenRules {
 
     /** How long a heartbeat may wait on the teen's phone before it goes up, and still be judged by the time it says it was made. */
     const val HELD_MS = 10 * 60_000L
+
+    /**
+     * Whether a teen invite's [terms] can be agreed to at [nowMs]: a teen's, with 1 to 8 guardians,
+     * valid rules and an end still to come. The join screen shows all of these before the teen
+     * agrees (§9), so terms it couldn't show in full are refused.
+     */
+    fun termsOk(terms: MemberTerms, nowMs: Long): Boolean =
+        terms.role == Role.TEEN.code && terms.guardians.size in 1..8 && terms.rules.isValid && terms.teenUntil.toLong() > nowMs
 
     /** [epochMs] in the zone [tz]: the day of the week (0 Monday … 6 Sunday) and the minute of the day. Null if the zone is unknown. */
     fun zoned(epochMs: Long, tz: String): Pair<Int, Int>? {
