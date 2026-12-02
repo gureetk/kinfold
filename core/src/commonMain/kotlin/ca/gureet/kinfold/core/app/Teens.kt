@@ -571,14 +571,13 @@ class Teens internal constructor(private val f: Family) {
 
     /**
      * After the log changed: a teen's asks that a guardian granted are allowed; a guardian's list
-     * keeps only asks still waiting, for teens they still guard; and a guardian hears when a teen
-     * they guarded is an adult now.
+     * keeps only asks still waiting, for teens they still guard. [CircleAlerts] tells everyone
+     * when a teen's settings end.
      */
     internal suspend fun logChanged() {
         val h = here() ?: return
         val nowMs = now()
         val allowed = ArrayList<PauseAsk>()
-        val grownUp = ArrayList<Bytes>()
         f.lock.withLock {
             val t = f.rec.teens
             var changed = false
@@ -601,10 +600,6 @@ class Teens internal constructor(private val f: Family) {
                 changed = true
             }
             val guarded = h.st.members.values.filter { it.role == Role.TEEN && h.me in it.guardians }.map { Family.b64(it.accountId) }.toSet()
-            for (key in t.guarded - guarded) {
-                val account = Base64Url.decode(key)?.let { Bytes.of(it) } ?: continue
-                if (h.st.members[account]?.role == Role.ADULT) grownUp.add(account)
-            }
             if (t.guarded != guarded) {
                 t.guarded.clear()
                 t.guarded.addAll(guarded)
@@ -621,10 +616,6 @@ class Teens internal constructor(private val f: Family) {
             f.log("pause", "state" to "allowed_for_me", "kind" to a.kind)
             val what = if (a.kind == TeenRules.PAUSE) "pause" else "approximate location"
             f.addAlert(AlertKind.PAUSE_ANSWER, null, "Your $what was allowed", span(a.start, a.end, nowMs))
-        }
-        for (account in grownUp) {
-            val name = f.nameOrSomeone(account)
-            f.addAlert(AlertKind.TEEN_ENDED, account, "$name's teen settings ended", "They choose how they share, like any adult in the family.")
         }
     }
 
