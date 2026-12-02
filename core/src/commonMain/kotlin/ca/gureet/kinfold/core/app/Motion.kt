@@ -63,6 +63,12 @@ class Motion(mode: Mode = Mode.MOVING) {
     /** Ends live updates once their time is up. True if that changed the mode. */
     fun tick(nowMs: Long): Boolean = mode == Mode.LIVE && nowMs >= liveUntilMs && set(Mode.MOVING)
 
+    /** Ends live updates now, as when an SOS ends. True if that changed the mode. */
+    fun endLive(nowMs: Long): Boolean {
+        liveUntilMs = minOf(liveUntilMs, nowMs)
+        return tick(nowMs)
+    }
+
     /** The motion sensor fired. True if that changed the mode. */
     fun motionDetected(): Boolean = mode == Mode.STILL && leave(Mode.MOVING)
 

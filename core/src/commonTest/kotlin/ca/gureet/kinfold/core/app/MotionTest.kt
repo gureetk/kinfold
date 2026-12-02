@@ -74,4 +74,14 @@ class MotionTest {
         assertTrue(m.tick(310_000))
         assertEquals(Mode.MOVING, m.mode)
     }
+
+    @Test
+    fun liveEndsEarlyWhenAskedTo() {
+        val m = Motion()
+        assertTrue(m.live(nowMs = 0, forMs = 12 * 3_600_000L))
+        assertFalse(m.tick(60_000))
+        assertTrue(m.endLive(60_000))
+        assertEquals(Mode.MOVING, m.mode)
+        assertFalse(m.endLive(61_000))
+    }
 }

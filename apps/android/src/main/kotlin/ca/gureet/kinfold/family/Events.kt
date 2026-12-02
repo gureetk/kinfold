@@ -2,6 +2,7 @@
 package ca.gureet.kinfold.family
 
 import ca.gureet.kinfold.Kinfold
+import ca.gureet.kinfold.core.app.Alert
 import ca.gureet.kinfold.core.app.FamilyHooks
 import ca.gureet.kinfold.core.client.StreamChange
 import ca.gureet.kinfold.share.Connection
@@ -16,6 +17,8 @@ object Events : FamilyHooks {
     override fun live(forMs: Long) = SharingService.live(forMs)
 
     override fun silenceAlert(id: Int, title: String, text: String) = Notifications.alert(Kinfold.context, id, title, text)
+
+    override fun alert(alert: Alert) = Notifications.family(Kinfold.context, alert)
 
     override fun joinRequest(name: String) {
         if (!MainActivity.visible) Notifications.joinRequest(Kinfold.context, name)

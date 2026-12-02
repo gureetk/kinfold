@@ -21,7 +21,7 @@ class Watchdog : BroadcastReceiver() {
         // Awake until the service has taken over; the lock lapses by itself.
         Wakelocks.hold(context, "watchdog", 60_000)
         schedule(context)
-        if (Kinfold.sharing) SharingService.start(context, SharingService.KEEPALIVE, intent.getLongExtra(AT, 0L))
+        if (Kinfold.sharing || Kinfold.sosActive) SharingService.start(context, SharingService.KEEPALIVE, intent.getLongExtra(AT, 0L))
     }
 
     companion object {
@@ -48,7 +48,7 @@ class Watchdog : BroadcastReceiver() {
     }
 }
 
-/** Starts sharing again after a reboot or an update of the app, if the person had it on. */
+/** Starts sharing again after a reboot or an update of the app, if the person had it on or an SOS is on. */
 class Restart : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val why = when (intent.action) {
@@ -56,8 +56,8 @@ class Restart : BroadcastReceiver() {
             Intent.ACTION_MY_PACKAGE_REPLACED -> "updated"
             else -> return
         }
-        Kinfold.log.write("restart", "why" to why, "sharing" to Kinfold.sharing)
-        if (!Kinfold.sharing) return
+        Kinfold.log.write("restart", "why" to why, "sharing" to Kinfold.sharing, "sos" to Kinfold.sosActive)
+        if (!Kinfold.sharing && !Kinfold.sosActive) return
         Watchdog.schedule(context)
         SharingService.start(context, why)
     }

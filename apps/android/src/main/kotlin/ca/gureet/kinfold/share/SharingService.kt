@@ -11,6 +11,7 @@ import android.os.IBinder
 import android.os.SystemClock
 import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.app.Battery
+import ca.gureet.kinfold.core.app.Family
 import ca.gureet.kinfold.core.app.Fix
 import ca.gureet.kinfold.core.app.FixDetails
 import ca.gureet.kinfold.core.app.Step
@@ -103,7 +104,10 @@ class SharingService : Service() {
         }
         Connection.acquire(OWNER)
         watcher = Probes.Watcher(this)
-        locator = Locator(this, ::onFix).also { it.start() }
+        locator = Locator(this, ::onFix).also {
+            it.start()
+            if (Kinfold.sosActive) it.liveUntilEnded(Family.SOS_LASTS_MS)
+        }
         Watchdog.schedule(this)
         log.write("state", *Probes.state(this))
         update()
@@ -195,7 +199,7 @@ class SharingService : Service() {
         getSystemService(NotificationManager::class.java).notify(Notifications.SHARING_ID, notification())
     }
 
-    private fun notification() = Notifications.sharing(this, Kinfold.family.ui.value.circleName, status)
+    private fun notification() = Notifications.sharing(this, Kinfold.family.ui.value.circleName, Kinfold.family.precision(), Kinfold.sosActive, status)
 
     companion object {
         const val WHY = "why"
@@ -225,6 +229,31 @@ class SharingService : Service() {
             val s = instance ?: return
             Wakelocks.hold(s, "live", forMs + 15_000)
             s.locator?.live(forMs)
+        }
+
+        /**
+         * An SOS started or ended: live updates until it ends, with the service running for it
+         * even while sharing is off; once it ends, the service stops again unless sharing is on.
+         */
+        fun sos(context: Context, on: Boolean) {
+            val s = instance
+            Kinfold.log.write("service", "state" to if (on) "sos" else "sos_end", "running" to (s != null), "sharing" to Kinfold.sharing)
+            if (on) {
+                if (s != null) {
+                    s.locator?.liveUntilEnded(Family.SOS_LASTS_MS)
+                    s.update()
+                } else {
+                    start(context, "sos")
+                }
+                Watchdog.schedule(context)
+            } else {
+                s?.locator?.endLive()
+                s?.update()
+                if (!Kinfold.sharing) {
+                    Watchdog.cancel(context)
+                    context.stopService(Intent(context, SharingService::class.java))
+                }
+            }
         }
 
         /** Shows the service's state again, after the stream changed. */

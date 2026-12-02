@@ -134,6 +134,14 @@ object Kinfold {
         set(v) = prefs.edit().putBoolean("sharing", v).apply()
 
     /**
+     * Whether this phone's SOS is on: the sharing service runs for it, sharing or not, and the
+     * watchdog and a reboot keep it going until the person ends it.
+     */
+    var sosActive: Boolean
+        get() = prefs.getBoolean("sos", false)
+        set(v) = prefs.edit().putBoolean("sos", v).apply()
+
+    /**
      * Whether the person agreed that the circle's other adults may be told when this phone goes
      * quiet (PROTOCOL.md §14.1): null until they have answered.
      */

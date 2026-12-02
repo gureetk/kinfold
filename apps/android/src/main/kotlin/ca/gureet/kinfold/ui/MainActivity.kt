@@ -24,6 +24,7 @@ import ca.gureet.kinfold.core.rendezvous.Invite
 import ca.gureet.kinfold.log.Export
 import ca.gureet.kinfold.share.Connection
 import ca.gureet.kinfold.share.Health
+import ca.gureet.kinfold.share.Notifications
 import ca.gureet.kinfold.share.SharingService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -54,6 +55,10 @@ sealed interface Screen {
     data object LiveAsks : Screen
 
     data object Maps : Screen
+
+    data object Sos : Screen
+
+    data object Alerts : Screen
 }
 
 /**
@@ -78,7 +83,24 @@ class MainActivity : ComponentActivity() {
         Kinfold.log.write("app", "state" to "opened", "why" to (intent?.action ?: "unknown"), "restored" to (savedInstanceState != null))
         if (stack.isEmpty()) stack.add(if (Kinfold.storage.hasDevice()) Screen.Home else Screen.Start)
         setContent { KinfoldTheme { App() } }
-        if (savedInstanceState == null) TestDriver.run(this, intent)
+        if (savedInstanceState == null) {
+            opened(intent)
+            TestDriver.run(this, intent)
+        }
+    }
+
+    /** The app was in front already, or a notification brought it there. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        opened(intent)
+        TestDriver.run(this, intent)
+    }
+
+    /** A notification of an alert opens the alerts list. */
+    private fun opened(intent: Intent?) {
+        if (intent?.getStringExtra(Notifications.OPEN) != Notifications.OPEN_ALERTS) return
+        if (stack.lastOrNull() == Screen.Home) go(Screen.Alerts)
     }
 
     override fun onStart() {
@@ -142,6 +164,8 @@ class MainActivity : ComponentActivity() {
                 onLive = { Kinfold.scope.launch { Kinfold.family.askForLive(it) } },
                 onWatchAnswer = { on -> Kinfold.scope.launch { Kinfold.family.setWatchConsent(on) } },
                 onJoin = { go(Screen.JoinScan) },
+                onAlerts = { go(Screen.Alerts) },
+                onSos = { go(Screen.Sos) },
             )
             Screen.ShowInvite -> InviteScreen(family, onBack = ::back)
             Screen.Health -> HealthScreen(resumed, onBack = ::back, onFix = ::fix, onSharing = ::toggleSharing)
@@ -153,6 +177,8 @@ class MainActivity : ComponentActivity() {
             )
             Screen.LiveAsks -> LiveAsksScreen(family, onBack = ::back)
             Screen.Maps -> MapsScreen(onBack = ::back)
+            Screen.Sos -> SosScreen(family, onBack = ::back)
+            Screen.Alerts -> AlertsScreen(family, onBack = ::back)
         }
     }
 
@@ -201,6 +227,11 @@ class MainActivity : ComponentActivity() {
             Health.Fix.BATTERY -> startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
             Health.Fix.APP_INFO -> startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
             Health.Fix.SHARING -> toggleSharing(true)
+            Health.Fix.SOS_ALERTS -> startActivity(
+                Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                    .putExtra(Settings.EXTRA_CHANNEL_ID, Notifications.SOS),
+            )
         }
     }
 

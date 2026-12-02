@@ -49,8 +49,12 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
-/** A server to test the client layer against, and the platform's transport, set to trust it. */
-class TestServer(val url: String, val setupCode: String, val transport: Transport)
+/**
+ * A server to test the client layer against, and the platform's transport, set to trust it.
+ * [spareSetupCode] is a second setup code, for a test that needs a family of its own; only the
+ * JVM gets one.
+ */
+class TestServer(val url: String, val setupCode: String, val transport: Transport, val spareSetupCode: String? = null)
 
 /**
  * The server `test-with-server.sh` started, if it did: it passes the server's URL, a setup code and

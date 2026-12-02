@@ -98,6 +98,8 @@ fun SettingsScreen(family: FamilyState, onBack: () -> Unit, onLiveAsks: () -> Un
             onClick = { scope.launch { tryHard("changing the name") { Kinfold.family.setMyName(name.trim()) } } },
         ) { Text("Save the name") }
         HorizontalDivider()
+        PrecisionChoice(family)
+        HorizontalDivider()
         Text("Silence alerts", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {

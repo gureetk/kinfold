@@ -1,0 +1,402 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
+package ca.gureet.kinfold.ui
+
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import ca.gureet.kinfold.Kinfold
+import ca.gureet.kinfold.core.app.Alert
+import ca.gureet.kinfold.core.app.AlertKind
+import ca.gureet.kinfold.core.app.Battery
+import ca.gureet.kinfold.core.app.Family
+import ca.gureet.kinfold.core.app.FamilyState
+import ca.gureet.kinfold.core.app.Person
+import ca.gureet.kinfold.core.app.Precision
+import ca.gureet.kinfold.family.Safety
+import ca.gureet.kinfold.share.Probes
+import ca.gureet.kinfold.share.SharingService
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+
+/** How long the SOS button is held before the SOS starts. */
+private const val HOLD_SECONDS = 3
+
+/**
+ * The SOS screen (plan §17, "press-and-hold with countdown"). Before an SOS: a button held for
+ * three seconds, counting down, that starts nothing if let go. During one: whether the family has
+ * been told, ways to reach people without the server, and ending it.
+ */
+@Composable
+fun SosScreen(family: FamilyState, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var starting by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf<Safety.Outcome?>(null) }
+    var confirmEnd by remember { mutableStateOf(false) }
+    val started = family.mySos
+    val me = family.people.firstOrNull { it.isMe }
+    Page(if (started != null) "SOS is on" else "SOS", onBack) {
+        if (started == null) {
+            Text(
+                "Hold the button for $HOLD_SECONDS seconds. Everyone in your family is alerted at once with where you are, " +
+                    "and sees you move until you end the SOS. Kinfold doesn't call emergency services for you.",
+            )
+            Box(Modifier.fillMaxWidth().padding(vertical = 16.dp), contentAlignment = Alignment.Center) {
+                if (starting) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        CircularProgressIndicator()
+                        Text("Finding where you are and telling your family…")
+                    }
+                } else {
+                    HoldButton(onHeld = {
+                        starting = true
+                        failed = null
+                        scope.launch {
+                            // In the app's scope, so that leaving the screen doesn't stop it.
+                            val outcome = Kinfold.scope.async { Safety.startSos(context.applicationContext) }.await()
+                            if (outcome != Safety.Outcome.SENT) failed = outcome
+                            starting = false
+                        }
+                    })
+                }
+            }
+            if (failed == Safety.Outcome.NO_POSITION) {
+                Text(
+                    "Kinfold couldn't tell where you are, so your family hasn't been told. Check that location is on, and try again, " +
+                        "or reach someone another way:",
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        } else {
+            Card(
+                Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer),
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Started at ${Kinfold.timeOfDay(started)}", style = MaterialTheme.typography.titleMedium)
+                    if (family.mySosSent) {
+                        Text("Your family has been told, and sees where you are as you move.")
+                    } else {
+                        Text("Your family hasn't been told yet: Kinfold can't reach your server. It keeps trying with each new position.", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+        Text("Reach people another way", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+        Button(
+            onClick = { startOther(context, Safety.dialIntent(context)) },
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
+        ) { Text("Call ${Safety.emergencyNumber(context)}") }
+        OutlinedButton(onClick = { startOther(context, Safety.textIntent(me?.seen)) }, modifier = Modifier.fillMaxWidth()) {
+            Text("Text someone where you are")
+        }
+        Text(
+            "The call opens your phone's dialer with the number filled in, and the text opens your messaging app with where you were last. Neither goes through your family's server.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        if (started != null) {
+            HorizontalDivider()
+            OutlinedButton(onClick = { confirmEnd = true }, modifier = Modifier.fillMaxWidth()) { Text("End the SOS") }
+        }
+    }
+    if (confirmEnd) {
+        AlertDialog(
+            onDismissRequest = { confirmEnd = false },
+            title = { Text("End the SOS?") },
+            text = { Text("Your family is told that you ended it, and your location is shared as before.") },
+            confirmButton = {
+                Button(onClick = {
+                    confirmEnd = false
+                    scope.launch { tryHard("ending the SOS") { Safety.endSos(context.applicationContext) } }
+                }) { Text("End it") }
+            },
+            dismissButton = { TextButton(onClick = { confirmEnd = false }) { Text("Keep it on") } },
+        )
+    }
+}
+
+/** A round button that does [onHeld] once held for [HOLD_SECONDS], counting down; letting go starts again. */
+@Composable
+private fun HoldButton(onHeld: () -> Unit) {
+    var pressed by remember { mutableStateOf(false) }
+    var left by remember { mutableIntStateOf(HOLD_SECONDS) }
+    val held by rememberUpdatedState(onHeld)
+    LaunchedEffect(pressed) {
+        left = HOLD_SECONDS
+        if (!pressed) return@LaunchedEffect
+        while (left > 0) {
+            delay(1_000)
+            left--
+        }
+        pressed = false
+        held()
+    }
+    Box(
+        Modifier
+            .size(200.dp)
+            .background(if (pressed) MaterialTheme.colorScheme.error.copy(alpha = 0.75f) else MaterialTheme.colorScheme.error, CircleShape)
+            .semantics(mergeDescendants = true) { contentDescription = "SOS. Press and hold for $HOLD_SECONDS seconds to alert your family." }
+            .pointerInput(Unit) {
+                detectTapGestures(onPress = {
+                    pressed = true
+                    tryAwaitRelease()
+                    pressed = false
+                })
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(if (pressed) "$left" else "SOS", color = MaterialTheme.colorScheme.onError, style = MaterialTheme.typography.displayMedium)
+            Text(if (pressed) "Keep holding" else "Press and hold", color = MaterialTheme.colorScheme.onError)
+        }
+    }
+}
+
+/** A check-in: an optional note, then the family is told where the phone is now. */
+@Composable
+fun CheckInDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var note by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("Check in") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Everyone in your family gets a notification with where you are now.")
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it.take(Family.MAX_NOTE) },
+                    label = { Text("Note (optional)") },
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (busy) Text("Finding where you are…")
+                problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            Button(enabled = !busy, onClick = {
+                busy = true
+                problem = null
+                scope.launch {
+                    // In the app's scope, so that closing the dialog doesn't stop it.
+                    val outcome = Kinfold.scope.async {
+                        try {
+                            Safety.checkIn(context.applicationContext, note)
+                        } catch (e: Exception) {
+                            Kinfold.log.write("failed", "what" to "checking in", "error" to Kinfold.describe(e))
+                            Safety.Outcome.NOT_SENT
+                        }
+                    }.await()
+                    busy = false
+                    when (outcome) {
+                        Safety.Outcome.SENT -> {
+                            Toast.makeText(context, "Checked in", Toast.LENGTH_SHORT).show()
+                            onDismiss()
+                        }
+                        Safety.Outcome.NO_POSITION -> problem = "Kinfold couldn't tell where you are. Check that location is on, and try again outside if you can."
+                        Safety.Outcome.NOT_SENT -> problem = "Couldn't reach your server. Try again in a moment."
+                    }
+                }
+            }) { Text(if (problem != null) "Try again" else "Check in") }
+        },
+        dismissButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/** Everyone whose SOS is on, at the top of the home screen; and this phone's own, which opens the SOS screen. */
+@Composable
+fun SosBanners(family: FamilyState, nowMs: Long, onMine: () -> Unit) {
+    val mine = family.mySos
+    if (mine != null) {
+        Card(
+            onClick = onMine,
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Your SOS is on", style = MaterialTheme.typography.titleMedium)
+                Text(if (family.mySosSent) "Your family has been told. Tap to end it or to call for help." else "Your family hasn't been told yet. Tap to reach someone another way.")
+            }
+        }
+    }
+    for (p in family.people) {
+        val sos = p.sos ?: continue
+        if (p.isMe) continue
+        Card(
+            Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer),
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("${p.name ?: "Someone"} needs help", style = MaterialTheme.typography.titleMedium)
+                Text("SOS since ${Kinfold.timeOfDay(sos.startedAt)} · last position ${ago(nowMs, sos.ts)}, ±${sos.accM} m")
+                sos.note?.let { Text(it) }
+            }
+        }
+    }
+}
+
+/** The person's state beyond their position, for their row: SOS, how they share, a low battery. */
+fun statusLine(p: Person, precision: Precision): String? {
+    val how = if (p.isMe) precision.flag else p.sharing
+    return listOfNotNull(
+        if (p.sos != null) "SOS" else null,
+        when (how) {
+            "paused" -> if (p.isMe) "Your location is paused" else "Paused sharing"
+            "approx" -> "Approximate location"
+            else -> null
+        },
+    ).joinToString(" · ").ifEmpty { null }
+}
+
+/** Whether [p]'s battery is low and not charging. */
+fun lowBattery(p: Person): Boolean = (p.battery ?: 101) <= Family.LOW_BATTERY && p.charging != true
+
+/** The alerts list (plan §17, Alerts): newest first. Opening it marks every alert seen. */
+@Composable
+fun AlertsScreen(family: FamilyState, onBack: () -> Unit) {
+    LaunchedEffect(family.alerts.firstOrNull()?.id) {
+        if (family.unseenAlerts > 0) Kinfold.family.alertsSeen()
+    }
+    Page("Alerts", onBack) {
+        if (family.alerts.isEmpty()) {
+            Text("Nothing yet. Check-ins, SOS, low batteries and changes in how people share show up here.")
+        }
+        for (a in family.alerts) AlertRow(a)
+    }
+}
+
+@Composable
+private fun AlertRow(a: Alert) {
+    val colour = when (a.kind) {
+        AlertKind.SOS, AlertKind.SILENCE -> MaterialTheme.colorScheme.error
+        AlertKind.BATTERY -> Brand.warn
+        else -> MaterialTheme.colorScheme.primary
+    }
+    Row(verticalAlignment = Alignment.Top) {
+        Box(Modifier.padding(top = 6.dp).size(10.dp).background(colour, CircleShape))
+        Column(Modifier.padding(start = 12.dp).weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(a.title, style = MaterialTheme.typography.titleSmall)
+            Text(a.text, style = MaterialTheme.typography.bodyMedium)
+            Text(whenText(a.at), style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+/** "3:41 PM" today, "Mon 3:41 PM" or a date before. */
+private fun whenText(ms: Long): String {
+    val zone = ZoneId.systemDefault()
+    val day = Instant.ofEpochMilli(ms).atZone(zone).toLocalDate()
+    val today = LocalDate.now(zone)
+    return when {
+        day == today -> Kinfold.timeOfDay(ms)
+        day == today.minusDays(1) -> "Yesterday, " + Kinfold.timeOfDay(ms)
+        else -> "$day, " + Kinfold.timeOfDay(ms)
+    }
+}
+
+/**
+ * How precisely the phone shares (plan §17, You): exact, approximate on a 2 km grid, or paused.
+ * A teen's guardians choose theirs.
+ */
+@Composable
+fun PrecisionChoice(family: FamilyState) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    Text("How precisely you share", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+    if (!family.canChoosePrecision) {
+        Text("Your guardians choose how precisely you share.")
+        return
+    }
+    val options = listOf(
+        Precision.EXACT to ("Exact" to "Your family sees where you are."),
+        Precision.APPROX to ("Approximate" to "Your family sees the area you're in, about 2 km across, at most every 15 minutes."),
+        Precision.PAUSED to ("Paused" to "Your family sees that you paused, not where you are."),
+    )
+    Column(Modifier.selectableGroup()) {
+        for ((p, text) in options) {
+            Row(
+                Modifier.fillMaxWidth().selectable(
+                    selected = family.precision == p,
+                    role = Role.RadioButton,
+                    onClick = {
+                        val b = Probes.battery(context)
+                        scope.launch {
+                            tryHard("changing the precision") { Kinfold.family.setPrecision(p, Battery(b.pct, b.charging)) }
+                            SharingService.show()
+                        }
+                    },
+                ).padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(selected = family.precision == p, onClick = null)
+                Column(Modifier.padding(start = 12.dp)) {
+                    Text(text.first)
+                    Text(text.second, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+    }
+    Text("An SOS always shares your exact location, whatever you choose here.", style = MaterialTheme.typography.bodySmall)
+}
+
+/** Starts [intent] in another app; a phone without one says so instead of crashing. */
+private fun startOther(context: Context, intent: Intent) {
+    try {
+        context.startActivity(intent)
+    } catch (_: ActivityNotFoundException) {
+        Toast.makeText(context, "No app on this phone can do that.", Toast.LENGTH_LONG).show()
+    }
+}

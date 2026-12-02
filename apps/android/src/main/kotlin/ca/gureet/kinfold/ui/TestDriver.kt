@@ -4,8 +4,12 @@ package ca.gureet.kinfold.ui
 import android.content.Intent
 import android.util.Log
 import ca.gureet.kinfold.Kinfold
+import ca.gureet.kinfold.core.app.Battery
+import ca.gureet.kinfold.core.app.Precision
+import ca.gureet.kinfold.family.Safety
 import ca.gureet.kinfold.core.rendezvous.Invite
 import ca.gureet.kinfold.map.Maps
+import ca.gureet.kinfold.share.Probes
 import ca.gureet.kinfold.share.SharingService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -24,7 +28,12 @@ import kotlinx.coroutines.withContext
  * - `--es name NAME` and `--es circle NAME`: the names to use;
  * - `--ez watch true`: agree to silence watches;
  * - `--ez region true`: download the first map region the server offers;
- * - `--ez share true`: turn sharing on.
+ * - `--ez share true`: turn sharing on;
+ * - `--ez checkin true`: check in, with a note;
+ * - `--ez sos true`: start an SOS, keep it on for [SOS_TEST_MS], then end it;
+ * - `--es precision exact|approx|paused`: share that precisely.
+ *
+ * The last three work on a phone already in, sent to the running app (`am start` again).
  *
  * Once in, it shows the home screen, so that the map is drawn.
  *
@@ -41,7 +50,12 @@ object TestDriver {
         val watch = intent.getBooleanExtra("watch", false)
         val share = intent.getBooleanExtra("share", false)
         val region = intent.getBooleanExtra("region", false)
-        if (setup == null && invite == null && !share) return
+        val checkIn = intent.getBooleanExtra("checkin", false)
+        val sos = intent.getBooleanExtra("sos", false)
+        val precision = intent.getStringExtra("precision")
+        // Read once: an intent handed to the activity again must not repeat its steps.
+        intent.replaceExtras(android.os.Bundle())
+        if (setup == null && invite == null && !share && !checkIn && !sos && precision == null) return
         Kinfold.scope.launch {
             try {
                 if (setup != null) {
@@ -82,6 +96,17 @@ object TestDriver {
                     val first = (offer as? Maps.State.Offer)?.regions?.firstOrNull() ?: error("no region on offer")
                     Maps.download(first)
                 }
+                if (checkIn) Log.i(TAG, "checkin ${Safety.checkIn(activity.applicationContext, "Test check-in")}")
+                if (sos) {
+                    Log.i(TAG, "sos ${Safety.startSos(activity.applicationContext)}")
+                    delay(SOS_TEST_MS)
+                    Log.i(TAG, "sos ended ${Safety.endSos(activity.applicationContext)}")
+                }
+                if (precision != null) {
+                    val b = Probes.battery(activity)
+                    Log.i(TAG, "precision $precision ${Kinfold.family.setPrecision(Precision.of(precision), Battery(b.pct, b.charging))}")
+                    withContext(Dispatchers.Main) { SharingService.show() }
+                }
             } catch (e: Exception) {
                 Kinfold.log.write("test", "state" to "failed", "error" to Kinfold.describe(e))
             }
@@ -97,4 +122,7 @@ object TestDriver {
     }
 
     private const val TAG = "kinfold-test"
+
+    /** Long enough for the SOS to send updates as the phone walks: one every 15 seconds. */
+    private const val SOS_TEST_MS = 40_000L
 }

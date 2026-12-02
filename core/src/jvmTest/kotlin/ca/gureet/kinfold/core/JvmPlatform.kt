@@ -22,7 +22,7 @@ actual fun testServer(): TestServer? {
     val url = System.getProperty("kinfold.server") ?: return null
     val code = System.getProperty("kinfold.setup") ?: return null
     val cert = System.getProperty("kinfold.cacert") ?: return null
-    return TestServer(url, code, JdkTransport.trusting(File(cert).readBytes()))
+    return TestServer(url, code, JdkTransport.trusting(File(cert).readBytes()), System.getProperty("kinfold.setup.spare")?.takeIf { it.isNotEmpty() })
 }
 
 actual fun <T> blocking(block: suspend CoroutineScope.() -> T): T = runBlocking(block = block)

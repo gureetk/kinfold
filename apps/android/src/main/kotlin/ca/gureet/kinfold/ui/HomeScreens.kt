@@ -16,11 +16,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -39,6 +42,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.painter.BitmapPainter
@@ -48,6 +52,7 @@ import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.app.Ask
 import ca.gureet.kinfold.core.app.FamilyState
 import ca.gureet.kinfold.core.app.Person
+import ca.gureet.kinfold.core.app.Precision
 import ca.gureet.kinfold.core.wire.Bytes
 import ca.gureet.kinfold.map.FamilyMap
 import ca.gureet.kinfold.map.Maps
@@ -69,9 +74,12 @@ fun HomeScreen(
     onLive: (Bytes) -> Unit,
     onWatchAnswer: (Boolean) -> Unit,
     onJoin: () -> Unit,
+    onAlerts: () -> Unit,
+    onSos: () -> Unit,
 ) {
     val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
+    var checkIn by remember { mutableStateOf(false) }
     val me = family.people.firstOrNull { it.isMe }
     val healthy = remember(resumed, family) { Health.allGood(context) }
     val now by ticking()
@@ -83,6 +91,13 @@ fun HomeScreen(
             TopAppBar(
                 title = { Text(family.circleName ?: "Kinfold") },
                 actions = {
+                    if (family.circleId != null) {
+                        TextButton(onClick = onAlerts) {
+                            BadgedBox(badge = { if (family.unseenAlerts > 0) Badge { Text(if (family.unseenAlerts > 99) "99+" else "${family.unseenAlerts}") } }) {
+                                Text("Alerts")
+                            }
+                        }
+                    }
                     if (me?.admin == true) TextButton(onClick = onInvite) { Text("Invite") }
                     Box {
                         TextButton(onClick = { menu = true }) { Text("More") }
@@ -103,11 +118,25 @@ fun HomeScreen(
                 }
                 return@Column
             }
-            FamilyMap(family.people, now, Modifier.fillMaxWidth().weight(1f))
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                FamilyMap(family.people, now, Modifier.fillMaxSize())
+                // Plan §17: an extended Check in button in the brand's tangerine, and SOS in the error colour.
+                Row(Modifier.align(Alignment.BottomEnd).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    ExtendedFloatingActionButton(onClick = { checkIn = true }, containerColor = Brand.burnt, contentColor = Color.White) {
+                        Text("Check in")
+                    }
+                    ExtendedFloatingActionButton(
+                        onClick = onSos,
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ) { Text("SOS") }
+                }
+            }
             Column(
                 Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                SosBanners(family, now, onMine = onSos)
                 if (!Kinfold.sharing || !healthy) {
                     Card(
                         onClick = onHealth,
@@ -143,7 +172,7 @@ fun HomeScreen(
                         }
                     }
                 }
-                for (p in family.people) PersonCard(p, now, onLive)
+                for (p in family.people) PersonCard(p, family.precision, now, onLive)
                 if (family.people.size <= 1 && me?.admin == true) {
                     Text("Nobody else is here yet. Tap Invite and have them scan the code with Kinfold.", style = MaterialTheme.typography.bodyMedium)
                 }
@@ -151,6 +180,7 @@ fun HomeScreen(
         }
     }
     AsksDialog(family.asks)
+    if (checkIn) CheckInDialog(onDismiss = { checkIn = false })
 }
 
 /** A phone that is set up but in no circle: one that left, or whose setup or join stopped half way. */
@@ -191,7 +221,7 @@ fun ticking(): androidx.compose.runtime.State<Long> {
 }
 
 @Composable
-private fun PersonCard(p: Person, nowMs: Long, onLive: (Bytes) -> Unit) {
+private fun PersonCard(p: Person, precision: Precision, nowMs: Long, onLive: (Bytes) -> Unit) {
     Card(Modifier.fillMaxWidth()) {
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(44.dp).background(MaterialTheme.colorScheme.primary, CircleShape), contentAlignment = Alignment.Center) {
@@ -204,11 +234,23 @@ private fun PersonCard(p: Person, nowMs: Long, onLive: (Bytes) -> Unit) {
                     val heard = p.heardAt
                     Text(if (heard != null) "No position yet · heard from ${ago(nowMs, heard)}" else "No position yet")
                 } else {
-                    Text(listOfNotNull(ago(nowMs, s.ts), "±${s.accM} m", s.bat?.let { "$it% battery" + if (s.charging == true) ", charging" else "" }).joinToString(" · "))
+                    Text(listOfNotNull(ago(nowMs, s.ts), "±${s.accM} m").joinToString(" · "))
+                }
+                p.battery?.let { pct ->
+                    val low = lowBattery(p)
+                    Text(
+                        "$pct% battery" + (if (p.charging == true) ", charging" else "") + (if (low) ", low" else ""),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (low) MaterialTheme.colorScheme.error else Color.Unspecified,
+                    )
+                }
+                statusLine(p, precision)?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = if (p.sos != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
                 }
                 if (p.watchedByMe) Text("You'll hear if their phone goes quiet.", style = MaterialTheme.typography.bodySmall)
             }
-            if (!p.isMe) TextButton(onClick = { onLive(p.accountId) }) { Text("Refresh") }
+            // A live view needs the person to share exactly (§8.2); otherwise their phone won't answer.
+            if (!p.isMe && p.sharing != "paused" && p.sharing != "approx") TextButton(onClick = { onLive(p.accountId) }) { Text("Refresh") }
         }
     }
 }
@@ -284,7 +326,7 @@ fun InviteScreen(family: FamilyState, onBack: () -> Unit) {
         Text("On the other phone, open Kinfold, choose Join a family, and scan this code.")
         if (invite != null) {
             val bitmap = remember(invite.code) { Qr.bitmap(invite.code, 720).asImageBitmap() }
-            Box(Modifier.fillMaxWidth().background(androidx.compose.ui.graphics.Color.White).padding(12.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxWidth().background(Color.White).padding(12.dp), contentAlignment = Alignment.Center) {
                 Image(BitmapPainter(bitmap, filterQuality = FilterQuality.None), contentDescription = "The invite as a QR code", modifier = Modifier.fillMaxWidth())
             }
             Text("It works once, for the next 24 hours. When they scan it, you'll compare safety codes before letting them in.", style = MaterialTheme.typography.bodySmall)
