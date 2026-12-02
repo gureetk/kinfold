@@ -42,7 +42,11 @@ object Maps {
     private val version = MutableStateFlow(0)
     val changed: StateFlow<Int> get() = version
 
-    private var job: Job? = null
+    // Listing and downloading are separate jobs. A listing sets its offer as its last step, so
+    // a download asked for the moment the offer shows can find the listing job not quite ended;
+    // with one job for both, that download was refused without a word.
+    private var listing: Job? = null
+    private var downloading: Job? = null
 
     private val dir: File get() = File(Kinfold.context.filesDir, "maps").apply { mkdirs() }
 
@@ -52,9 +56,9 @@ object Maps {
     private fun part(): File = File(dir, "$FILE.part")
 
     fun list() {
-        if (job?.isActive == true) return
+        if (listing?.isActive == true || downloading?.isActive == true) return
         state.value = State.Listing
-        job = Kinfold.scope.launch {
+        listing = Kinfold.scope.launch {
             state.value = try {
                 val c = Kinfold.loadClient() ?: error("this phone isn't set up")
                 State.Offer(c.regions().regions)
@@ -69,9 +73,9 @@ object Maps {
 
     /** Downloads [region], resuming a part already on the phone if it was the same file. */
     fun download(region: Region) {
-        if (job?.isActive == true) return
+        if (downloading?.isActive == true) return
         state.value = State.Downloading(region, 0, region.size)
-        job = Kinfold.scope.launch {
+        downloading = Kinfold.scope.launch {
             val sha = Base64Url.encode(region.sha256.toByteArray())
             val part = part()
             // A part from another region, or from a version the server has since replaced, can't be resumed.
@@ -111,12 +115,13 @@ object Maps {
 
     /** Stops a download; what came so far stays, to resume. */
     fun pause() {
-        job?.cancel()
+        downloading?.cancel()
     }
 
     /** Takes the region off the phone; the map falls back to the world map inside the app. */
     fun remove() {
-        job?.cancel()
+        listing?.cancel()
+        downloading?.cancel()
         File(dir, FILE).delete()
         part().delete()
         Kinfold.regionId = null
