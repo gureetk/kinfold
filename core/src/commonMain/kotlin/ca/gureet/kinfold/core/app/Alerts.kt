@@ -43,11 +43,35 @@ enum class AlertKind(val wire: String, val notifies: Boolean, val urgent: Boolea
     /** A guardian's own check: a teen's phone has sent nothing for longer than their rules allow (§8.4). */
     QUIET("quiet", notifies = true, urgent = true),
 
-    /** A teen this person guarded is an adult in the circle now (§6.5 `END_TEEN`). */
+    /** A teen's teen settings ended: they are an adult in the circle now (§6.5 `END_TEEN`, §6.6). */
     TEEN_ENDED("teen_ended", notifies = true, urgent = false),
 
     /** This phone is out of the family: someone removed it or its person (PROTOCOL.md §6.4), and it has forgotten the family. */
     OUT_OF_FAMILY("out", notifies = true, urgent = false),
+
+    /** Someone joined, left or was removed, or became or stopped being an admin (§6.8). */
+    FAMILY("family", notifies = true, urgent = false),
+
+    /** A device or a recovery kit added to someone's account, or removed (§6.8). */
+    DEVICE("device", notifies = true, urgent = false),
+
+    /** Someone's identity key was replaced, so their safety code changed (§6.8, §11). */
+    SAFETY_CODE("safety_code", notifies = true, urgent = false),
+
+    /** An identity key that was replaced is someone's current key again (§6.8). */
+    OLD_KEY("old_key", notifies = true, urgent = true),
+
+    /** The circle's options changed: which kinds of device it allows (§16.7). */
+    SETTINGS("settings", notifies = true, urgent = false),
+
+    /** A teen's guardians or rules changed. */
+    GUARDIANS("guardians", notifies = true, urgent = false),
+
+    /** The circle's name changed. Listed only. */
+    NAME("name", notifies = false, urgent = false),
+
+    /** For admins: an entry the rules refused, or a new member whose terms didn't hold (§6.8). */
+    REFUSED("refused", notifies = true, urgent = false),
     ;
 
     companion object {

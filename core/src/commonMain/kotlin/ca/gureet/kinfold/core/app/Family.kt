@@ -181,6 +181,9 @@ class Family(internal val host: FamilyHost) {
     /** Teens and guardians: asking to pause, answering, the rules. */
     val teens = Teens(this)
 
+    /** Tells the person of each change to the circle (§6.8). */
+    private val changes = CircleAlerts(this)
+
     /** Called with each new alert worth a notification; the alerts list gets every one ([FamilyState.alerts]). */
     @Volatile
     var onAlert: ((Alert) -> Unit)? = null
@@ -195,6 +198,7 @@ class Family(internal val host: FamilyHost) {
     /** The client has started: show the circle as it is, and send what the others need from this phone. */
     @Suppress("UNUSED_PARAMETER")
     suspend fun started(c: Client) {
+        changes.check()
         refresh()
         maintain("start")
         refreshLinks()
@@ -1272,9 +1276,10 @@ class Family(internal val host: FamilyHost) {
         refresh()
     }
 
-    /** Whether [circleId]'s log grew while this phone was a member: someone may have joined. */
+    /** The circle's log grew: tells of what changed (§6.8), and someone may have joined. */
     suspend fun logChanged() {
         if (client()?.let { outOfFamily(it) } == true) return
+        changes.check()
         teens.logChanged()
         refresh()
         if (!admitting) maintain("log changed")
@@ -1530,6 +1535,13 @@ internal class Records {
     /** Teens and guardians ([Teens]). */
     var teens = TeenRec()
 
+    /** The circle whose changes were last told of, and its last entry told of ([CircleAlerts]). */
+    var changesCircle: String? = null
+    var changesSeq = -1L
+
+    /** Identity keys that rotations in the circle retired, to warn if one comes back (§6.8). */
+    val retiredKeys = HashSet<String>()
+
     fun encode(): ByteArray {
         val o = LinkedHashMap<String, Json>()
         myName?.let { o["name"] = Json.Str(it) }
@@ -1579,6 +1591,8 @@ internal class Records {
         o["history_days"] = Json.Num(historyDays.toLong())
         o["grant_min"] = Json.Obj(grantMin.mapValues { Json.Num(it.value.toLong()) })
         o["teens"] = teens.encode()
+        changesCircle?.let { o["changes"] = Json.Arr(listOf(Json.Str(it), Json.Num(changesSeq))) }
+        o["retired_keys"] = Json.Arr(retiredKeys.sorted().map { Json.Str(it) })
         mySos?.let { m ->
             o["my_sos"] = Json.Arr(listOf(Json.Num(m.startedAt), Json.Bool(m.delivered), Json.Num(m.sentAt), Json.Num(m.last.latE7), Json.Num(m.last.lonE7), Json.Num(m.last.accM), Json.Num(m.last.ts)))
         }
@@ -1641,6 +1655,15 @@ internal class Records {
             r.historyDays = o.long("history_days")?.takeIf { it in 1..History.MAX_DAYS.toLong() }?.toInt() ?: History.DEFAULT_DAYS
             (o.fields["grant_min"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.grantMin[k] = it.toInt() } }
             r.teens = TeenRec.decode(o.fields["teens"])
+            arr(o.fields["changes"])?.let { a ->
+                val circle = (a.getOrNull(0) as? Json.Str)?.value
+                val seq = num(a.getOrNull(1))
+                if (circle != null && seq != null) {
+                    r.changesCircle = circle
+                    r.changesSeq = seq
+                }
+            }
+            arr(o.fields["retired_keys"])?.forEach { (it as? Json.Str)?.let { s -> r.retiredKeys.add(s.value) } }
             arr(o.fields["my_sos"])?.let { a ->
                 val n = a.map { (it as? Json.Num)?.value }
                 val delivered = (a.getOrNull(1) as? Json.Bool)?.value ?: false

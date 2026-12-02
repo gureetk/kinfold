@@ -229,7 +229,7 @@ class SafetyServerTest {
         val sam = Phone("Sam")
         val teenStream = teens(p, server, a, alex, m, maya, sam)
         val jo = Phone("Jo")
-        membership(p, server, a, alex, m, jo)
+        membership(p, server, a, alex, m, maya, jo)
 
         // No phone's log holds a coordinate, a note or the link's key.
         val key = link.url.substringAfter('#')
@@ -245,7 +245,8 @@ class SafetyServerTest {
      * Alex is notified and allows it, and Sam's phone pauses by itself, its heartbeats carrying
      * the pause's ID, which Alex's phone takes as honest. Sam shares again early. An ask declined
      * with a note reaches Sam with it. A heartbeat that claims what nothing allows gets Alex, but
-     * not Maya, a tamper alert. Last, Alex ends Sam's teen settings.
+     * not Maya, a tamper alert. Last, Alex ends Sam's teen settings. Maya is told when Sam joins
+     * and when their teen settings end, and Sam of the end; Alex made both changes, so isn't (§6.8).
      */
     private suspend fun CoroutineScope.teens(p: Primitives, server: TestServer, a: Home, alex: Phone, m: Home, maya: Phone, sam: Phone): Job {
         val ac = a.loadClient() ?: error("no client")
@@ -273,6 +274,11 @@ class SafetyServerTest {
         until { samOn(a)?.teen != null && samOn(m)?.teen != null }
         assertTrue(samOn(a)!!.teen!!.guardedByMe)
         assertFalse(samOn(m)!!.teen!!.guardedByMe)
+        until { maya.notified.any { it.kind == AlertKind.FAMILY } }
+        val joined = maya.notified.single { it.kind == AlertKind.FAMILY }
+        assertTrue(joined.title.endsWith(" joined the family"), joined.title)
+        assertEquals("Alex let them in as a teen, with Alex as guardian.", joined.text)
+        assertTrue(alex.notified.none { it.kind == AlertKind.FAMILY })
         until { samOn(a)!!.watchedByMe }
         assertFalse(samOn(m)!!.watchedByMe, "only guardians watch a teen without being asked")
 
@@ -331,6 +337,10 @@ class SafetyServerTest {
         // Alex ends Sam's teen settings: Sam chooses freely now.
         assertTrue(a.family.teens.end(samOn(a)!!.accountId))
         until { s.family.ui.value.canChoosePrecision && s.family.ui.value.teen == null }
+        until { sam.notified.any { it.kind == AlertKind.TEEN_ENDED } && maya.notified.any { it.kind == AlertKind.TEEN_ENDED } }
+        assertEquals("Your teen settings ended", sam.notified.single { it.kind == AlertKind.TEEN_ENDED }.title)
+        assertEquals("Sam's teen settings ended", maya.notified.single { it.kind == AlertKind.TEEN_ENDED }.title)
+        assertTrue(alex.notified.none { it.kind == AlertKind.TEEN_ENDED })
         assertTrue(s.family.setPrecision(Precision.PAUSED))
         assertTrue(s.family.setPrecision(Precision.EXACT))
         return stream
@@ -342,9 +352,10 @@ class SafetyServerTest {
      * Who is in the family (§6.4), with Sam an adult by now. Jo joins. Alex makes Maya an admin,
      * and Jo leaves: Jo's phone forgets the family, and an admin's phone, Alex's or Maya's, hands
      * out a new key soon after. Then Maya removes Alex, with a new key Alex's phone doesn't get;
-     * Alex's phone finds itself out of the family, forgets it, and says who removed it.
+     * Alex's phone finds itself out of the family, forgets it, and says who removed it, rather
+     * than telling of the removal as of anyone else's (§6.8).
      */
-    private suspend fun CoroutineScope.membership(p: Primitives, server: TestServer, a: Home, alex: Phone, m: Home, jo: Phone) {
+    private suspend fun CoroutineScope.membership(p: Primitives, server: TestServer, a: Home, alex: Phone, m: Home, maya: Phone, jo: Phone) {
         val ac = a.loadClient() ?: error("no client")
         val mc = m.loadClient() ?: error("no client")
         val j = Home(p, server.transport, MemoryStorage(), jo, jo)
@@ -378,6 +389,7 @@ class SafetyServerTest {
         while (ac.state(circle)!!.epoch != epoch + 1 || mc.state(circle)!!.epoch != epoch + 1) delay(100)
         assertTrue(!ac.state(circle)!!.rekeyPending)
         assertEquals(3, a.family.ui.value.people.size)
+        until { maya.notified.any { it.kind == AlertKind.FAMILY && it.title == "Jo left the family" } }
 
         // Maya removes Alex, with a new key Alex's phone doesn't get. Alex's phone finds itself out
         // of the family, forgets it, and says who removed it.
@@ -391,6 +403,7 @@ class SafetyServerTest {
         assertEquals("You're no longer in the family", out.title)
         assertEquals("Maya removed you.", out.text)
         assertEquals(AlertKind.OUT_OF_FAMILY, alex.notified.last().kind)
+        assertTrue(alex.notified.none { it.title == "Alex is no longer in the family" })
         assertEquals(emptyList(), ac.circles())
     }
 
