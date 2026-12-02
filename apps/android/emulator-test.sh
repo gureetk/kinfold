@@ -11,9 +11,10 @@
 #
 # Either way the phone names itself, agrees to a silence watch, and shares while the emulator walks
 # north; it downloads the map region the server offers (KINFOLD_TEST_REGION, which test-with-server.sh
-# hands the server) and draws the map from it; it answers the harness's live-view requests, awake and
-# then in deep Doze. The harness's log must show all of it, and the phone's own log must hold no
-# coordinate.
+# hands the server) and draws the map from it; it answers the harness's live-view requests; it checks
+# in, keeps an SOS on for a while as it walks, then ends it, and shares approximately, then exactly
+# again; and it answers a live-view request in deep Doze. The harness's log must show all of it, and
+# the phone's own log must hold no coordinate.
 #
 # Run it through core/test-with-server.sh, which builds and starts the server, from apps/android/:
 #
@@ -143,6 +144,20 @@ await journal '"e":"profile"' 120
 await journal '"e":"watch"' 120
 await journal '"e":"loc".*"moved_m"' 180
 await journal '"e":"loc".*"answer_ms"' 240
+
+# Phase 2, as the screens would start it: a check-in; an SOS that sends its start, updates as the
+# phone walks, and its end; approximate sharing, then exact again, each told with a heartbeat.
+adb shell am start -n "$pkg/.ui.MainActivity" --ez checkin true
+await journal '"e":"payload".*"type":"checkin"' 90
+adb shell am start -n "$pkg/.ui.MainActivity" --ez sos true
+await journal '"e":"payload".*"type":"sos"' 150 3
+await applog '"e":"sos".*"state":"ended_here"' 60
+approx=$(journal | grep -c '"e":"hb".*"flags":\["approx"\]' || true)
+adb shell am start -n "$pkg/.ui.MainActivity" --es precision approx
+await journal '"e":"hb".*"flags":\["approx"\]' 60 $((approx + 1))
+exact=$(journal | grep -c '"e":"hb".*"flags":\["sharing"\]' || true)
+adb shell am start -n "$pkg/.ui.MainActivity" --es precision exact
+await journal '"e":"hb".*"flags":\["sharing"\]' 60 $((exact + 1))
 
 # Deep Doze: unplugged, screen off, forced idle. The next live-view request must still reach the
 # phone on its stream.

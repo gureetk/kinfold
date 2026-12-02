@@ -66,6 +66,16 @@ class Locator(private val context: Context, private val onFix: (Fix, Step, Locat
         }
     }
 
+    /** Live updates until [endLive], with no lock held: an SOS, which may last hours. */
+    fun liveUntilEnded(maxMs: Long) {
+        handler.post { if (motion.live(SystemClock.elapsedRealtime(), maxMs)) apply("sos") }
+    }
+
+    /** Ends live updates now: the SOS ended. */
+    fun endLive() {
+        handler.post { if (motion.endLive(SystemClock.elapsedRealtime())) apply("sos_end") }
+    }
+
     /** Ends live updates whose time is up, whether or not a fix came. */
     fun tick() {
         handler.post { if (motion.tick(SystemClock.elapsedRealtime())) apply("live_end") }

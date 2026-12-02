@@ -29,14 +29,20 @@ Codes come only from the app's scanner or the keyboard, never from a link or ano
 
 **The map** (`map/`) shows each person's latest position as a dot with their initials, with their name and how long ago beside it. MapLibre Native draws it from files on the phone and nothing else: the world map inside the app (`../maps`), drawn at every zoom so the map is never blank, and the family's region on top of it from zoom 7. The person downloads the region under More › Map of your area: the app lists what the server offers (API.md §13), downloads one region whole, resuming after a break with `Range` and `If-Range`, and keeps it only once its SHA-256 matches the list's. No style, tile or font is fetched while the map is drawn, so no server learns where anyone looks.
 
-**Sharing health** (plan §17) lists every permission and setting sharing depends on, green or red, with a tap to fix each red one: location on, precise location, location all the time, notifications, no battery optimization for the app, background activity allowed (with a note on Samsung's sleeping apps), sharing on, the connection, and battery saver.
+**Check-in and SOS** (plan §17, Phase 2). Under the map, **Check in** sends where the phone is now to the whole family, with an optional note, and wakes their phones with a notification (`checkin`, §8.2). **SOS** opens a screen with a button held for three seconds, counting down, that starts nothing if let go. An SOS (`sos`) goes to the whole family at once and keeps the location engine live until the person ends it: an exact update every 15 seconds at most, whatever the precision, sharing or not, kept going by the watchdog and after a reboot. The screen says whether the server has the start, and offers ways that don't need it: the phone's dialer with 911 filled in (112 outside Canada and the United States; phones treat both as emergency numbers anywhere) and a text message to choose recipients for, with the last position. Kinfold never calls or texts by itself.
+
+**Alerts.** An SOS from someone sounds as an alarm on its own notification channel, so it is heard on a phone set to vibrate, and Do Not Disturb lets it through where it lets alarms through (the default); its end replaces it. Check-ins and a phone falling to 15 % battery without charging notify on a quieter channel. **Alerts** at the top lists them all, with pauses and changes in how people share, which don't notify; a badge counts the unseen ones. Each person's row shows their battery, an SOS, and whether they share approximately or paused.
+
+**How precisely you share** (Settings): exact; approximate, on PROTOCOL.md §8.3's 2 km grid, at most every 15 minutes and a new cell only after 5 minutes in it, with no speed, heading or earlier fixes; or paused, with heartbeats that say so (§8.4). The family sees the change at once. The sharing notification says which, and **Refresh** is offered only on people who share exactly, since their phones don't answer otherwise.
+
+**Sharing health** (plan §17) lists every permission and setting sharing depends on, green or red, with a tap to fix each red one: location on, precise location, location all the time, notifications, no battery optimization for the app, background activity allowed (with a note on Samsung's sleeping apps), sharing on, the connection, battery saver, and whether an SOS can sound in Do Not Disturb.
 
 ## What the phone keeps
 
 In the app's private files, which no backup or transfer to a new phone takes (`res/xml/no_backup.xml`):
 
 - the core's storage: the device's keys, the server it trusts, each circle's verified log and epoch secrets, its replay record, its place in the inbox and its sequence number;
-- `app-family`: names from profiles, each person's latest position, the watches, and the live-view requests;
+- `app-family`: names from profiles, each person's latest position, battery, SOS and how they share, the watches, the live-view requests, the alerts list, this phone's precision and its own SOS;
 - `maps/region.pmtiles`: the downloaded region. It isn't sealed: anyone with a session on the server can download the same file.
 
 The keys, the epoch secrets and `app-family` are sealed with AES-256-GCM under a key in Android's Keystore (StrongBox where the phone has one), bound to each file's name (`store/`). The key can't leave the phone, so a copy of the files is unreadable elsewhere. The rest is what the server holds already. Asking for the passcode before each use of the identity key (plan §8) waits for Phase 2: the core keeps that key with the device's own keys.
@@ -55,6 +61,7 @@ JSON lines, a file per UTC day, kept for 30 days, in the format of the harness's
 | `upload` | What went up, by stream or HTTPS, and how long it took |
 | `position` | A family member's position arriving: its age, how long it was in transit, its accuracy |
 | `live_req`, `profile`, `watch`, `silence`, `log` | Live-view requests both ways, profiles, watches, silence alerts, and the circle's log growing |
+| `checkin`, `sos`, `alert`, `precision`, `here` | Check-ins and SOS both ways (whether a note came, never the note), alerts listed, the precision chosen, and the fix found for a check-in or an SOS (its age and accuracy) |
 | `keepalive`, `state`, `doze`, `saver`, `screen`, `export` | The phone's state: battery, Doze, power saving, the battery exemption, the standby bucket, background restrictions, the network, and how late the watchdog was |
 | `region`, `map` | The region's download (its size and how far it got) and the map: when it is ready to draw, its style loading, and how many features it drew from the world map and from the region at which zoom level |
 | `refused`, `failed`, `push_dropped`, `notice` | What went wrong. Error messages lose any URL, host name or IP address in them (`log/EventLog.kt`) |

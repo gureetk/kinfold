@@ -17,7 +17,7 @@ import ca.gureet.kinfold.Kinfold
  * red, with what to do about a red one.
  */
 object Health {
-    enum class Fix { LOCATION_SETTINGS, LOCATION, BACKGROUND_LOCATION, NOTIFICATIONS, BATTERY, APP_INFO, SHARING }
+    enum class Fix { LOCATION_SETTINGS, LOCATION, BACKGROUND_LOCATION, NOTIFICATIONS, BATTERY, APP_INFO, SHARING, SOS_ALERTS }
 
     /** One row: whether it's as sharing needs, and what tapping it does when it isn't. */
     class Check(val title: String, val ok: Boolean, val detail: String, val fix: Fix?, val warningOnly: Boolean = false)
@@ -70,6 +70,17 @@ object Health {
             ),
             Check("Sharing is on", Kinfold.sharing && SharingService.running, if (Kinfold.sharing) SharingService.status else "Sharing is off: your family doesn't see where you are.", Fix.SHARING),
             Check("Connected to your server", Connection.connected.value, if (Connection.connected.value) "Updates go to your family as they happen." else "Not connected right now. Kinfold keeps trying.", null),
+            Check(
+                "SOS alerts sound in Do Not Disturb",
+                notifications && Notifications.sosBreaksThrough(context),
+                if (notifications && Notifications.sosBreaksThrough(context)) {
+                    "An SOS from your family sounds like an alarm, even in Do Not Disturb."
+                } else {
+                    "Do Not Disturb may silence an SOS from your family. Tap, then allow SOS alerts to override Do Not Disturb."
+                },
+                Fix.SOS_ALERTS,
+                warningOnly = true,
+            ),
             Check(
                 "Battery saver off",
                 !pm.isPowerSaveMode,

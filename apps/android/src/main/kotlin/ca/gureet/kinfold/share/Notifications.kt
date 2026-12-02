@@ -7,36 +7,101 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import ca.gureet.kinfold.R
+import ca.gureet.kinfold.core.app.Alert
+import ca.gureet.kinfold.core.app.AlertKind
+import ca.gureet.kinfold.core.app.Precision
 import ca.gureet.kinfold.ui.MainActivity
 
 /**
- * The sharing notification the foreground service needs, which also tells the person that their
- * location is being shared; the alerts that a family member's phone has gone quiet; and the
- * notice that someone is asking to join.
+ * The sharing notification the foreground service needs, which also tells the person how their
+ * location is being shared; SOS alerts, which sound as an alarm; check-ins and low batteries; the
+ * alerts that a family member's phone has gone quiet; and the notice that someone is asking to join.
  */
 object Notifications {
     const val SHARING = "sharing"
     const val ALERTS = "alerts"
     const val JOINS = "joins"
+    const val SOS = "sos"
+    const val UPDATES = "updates"
     const val SHARING_ID = 1
     private const val JOIN_ID = 2
+    private const val FAMILY_ID = 3
+
+    /** What tapping a notification opens: the alerts list. */
+    const val OPEN = "open"
+    const val OPEN_ALERTS = "alerts"
 
     fun channels(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(SHARING, "Sharing your location", NotificationManager.IMPORTANCE_LOW))
         nm.createNotificationChannel(NotificationChannel(ALERTS, "Alerts about your family", NotificationManager.IMPORTANCE_HIGH))
         nm.createNotificationChannel(NotificationChannel(JOINS, "People asking to join", NotificationManager.IMPORTANCE_DEFAULT))
+        // An SOS sounds as an alarm, so it is heard on a phone set to vibrate, and Do Not Disturb
+        // lets it through wherever it lets alarms through (by default it does).
+        nm.createNotificationChannel(
+            NotificationChannel(SOS, "SOS from your family", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "When someone in your family asks for help. Sounds like an alarm."
+                setSound(
+                    RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM),
+                    AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build(),
+                )
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0, 800, 400, 800, 400, 800)
+                setBypassDnd(true)
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+            },
+        )
+        nm.createNotificationChannel(NotificationChannel(UPDATES, "Check-ins and low batteries", NotificationManager.IMPORTANCE_DEFAULT))
     }
 
-    fun sharing(context: Context, circle: String?, text: String): Notification =
-        Notification.Builder(context, SHARING)
+    /** Whether an SOS can sound while Do Not Disturb is on: the person allowed the channel to, or Do Not Disturb lets alarms through. */
+    fun sosBreaksThrough(context: Context): Boolean {
+        val nm = context.getSystemService(NotificationManager::class.java)
+        val channel = nm.getNotificationChannel(SOS) ?: return false
+        if (channel.importance < NotificationManager.IMPORTANCE_HIGH) return false
+        if (channel.canBypassDnd()) return true
+        return runCatching { nm.notificationPolicy.priorityCategories and NotificationManager.Policy.PRIORITY_CATEGORY_ALARMS != 0 }.getOrDefault(false)
+    }
+
+    fun sharing(context: Context, circle: String?, precision: Precision, sos: Boolean, text: String): Notification {
+        val with = if (circle != null) " with $circle" else ""
+        val title = when {
+            sos -> "SOS is on: sharing your exact location$with"
+            precision == Precision.PAUSED -> "Your location is paused"
+            precision == Precision.APPROX -> "Sharing an approximate location$with"
+            else -> "Sharing your location$with"
+        }
+        return Notification.Builder(context, SHARING)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(if (circle != null) "Sharing your location with $circle" else "Sharing your location")
+            .setContentTitle(title)
             .setContentText(text)
             .setOngoing(true)
             .setContentIntent(openApp(context))
             .build()
+    }
+
+    /**
+     * An alert about the family: an SOS on the alarm channel, everything else on the quieter one.
+     * Alerts with the same [Alert.tag] replace each other, so an SOS's end takes its place.
+     */
+    fun family(context: Context, alert: Alert) {
+        val sos = alert.kind == AlertKind.SOS
+        val n = Notification.Builder(context, if (sos) SOS else UPDATES)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(alert.title)
+            .setContentText(alert.text)
+            .setStyle(Notification.BigTextStyle().bigText(alert.text))
+            .setCategory(if (sos) Notification.CATEGORY_ALARM else Notification.CATEGORY_STATUS)
+            .setWhen(alert.at)
+            .setShowWhen(true)
+            .setAutoCancel(true)
+            .setContentIntent(openAlerts(context))
+            .build()
+        context.getSystemService(NotificationManager::class.java).notify(alert.tag, FAMILY_ID, n)
+    }
 
     /** A family member's phone has been quiet for a while (PROTOCOL.md §14.1); [id] keeps one per phone. */
     fun alert(context: Context, id: Int, title: String, text: String) {
@@ -73,5 +138,13 @@ object Notifications {
             0,
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE,
+        )
+
+    private fun openAlerts(context: Context): PendingIntent =
+        PendingIntent.getActivity(
+            context,
+            1,
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra(OPEN, OPEN_ALERTS),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 }

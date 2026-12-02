@@ -94,8 +94,9 @@ data class FamilyState(
     /** How precisely this phone shares (§8.3, §8.4), and whether the person may choose: adults may, a teen's guardians decide. */
     val precision: Precision = Precision.EXACT,
     val canChoosePrecision: Boolean = true,
-    /** When this phone's own SOS started, while it lasts. */
+    /** When this phone's own SOS started, while it lasts, and whether the server has its start. */
     val mySos: Long? = null,
+    val mySosSent: Boolean = false,
 )
 
 /**
@@ -432,6 +433,7 @@ class Family(private val host: FamilyHost) {
                 save()
             }
             log("sos", "state" to "start_sent")
+            refresh()
         }
     }
 
@@ -823,6 +825,7 @@ class Family(private val host: FamilyHost) {
                 unseenAlerts = unseen,
                 precision = rec.precision,
                 mySos = rec.mySos?.startedAt,
+                mySosSent = rec.mySos?.delivered == true,
             )
             return
         }
@@ -864,6 +867,7 @@ class Family(private val host: FamilyHost) {
             precision = rec.precision,
             canChoosePrecision = st?.members?.get(me)?.role != Role.TEEN,
             mySos = rec.mySos?.startedAt,
+            mySosSent = rec.mySos?.delivered == true,
         )
     }
 
