@@ -139,6 +139,13 @@ interface ClientListener {
      */
     suspend fun logChanged(circleId: Bytes, seq: Long) {}
 
+    /**
+     * A heartbeat from [sender] carried a state hash (PROTOCOL.md §6.9) that differs from this
+     * device's at the same head of [circleId]'s log: the two see the circle differently. Nothing
+     * changes because of it; the app records it and tells the circle's admins.
+     */
+    suspend fun stateDiffers(circleId: Bytes, sender: Device) {}
+
     /** A push was dropped without telling anyone (PROTOCOL.md §14.2); the reason is only for logs. */
     suspend fun pushDropped(reason: PushReceipt.Drop) {}
 
@@ -637,7 +644,33 @@ class Client private constructor(
         if (recipients.isEmpty()) return null
         val kind = if (to == null) EnvelopeHeader.CIRCLE else EnvelopeHeader.DIRECT
         val header = EnvelopeHeader(kind, circleId, keys.deviceId, nextSeq(), clock.now(), ttlS, v.state.head)
-        return Envelope.seal(p, keys.signing, header, recipients, payload.encode())
+        return Envelope.seal(p, keys.signing, header, recipients, withStateHash(payload, v.state).encode())
+    }
+
+    /**
+     * A heartbeat carries the state hash at the head its envelope names (§6.9), so it is added
+     * here, under the lock, from the same state. None while the private state is frozen.
+     */
+    private suspend fun withStateHash(payload: Json.Obj, state: CircleState): Json.Obj {
+        if (payload.string("t") != "hb" || "sh" in payload.fields) return payload
+        val sh = state.stateHash(p) ?: return payload
+        return Json.Obj(payload.fields + ("sh" to Json.Str(Base64Url.encode(sh.toByteArray()))))
+    }
+
+    /**
+     * Whether [payload], a heartbeat sent at [head], carries a state hash other than this device's
+     * own at that head. Only compared at the head this device is at now; an older head would need
+     * the log replayed, and heads rarely move between heartbeats.
+     */
+    private suspend fun stateDiffers(circleId: Bytes, head: Bytes, payload: Json.Obj): Boolean {
+        if (payload.string("t") != "hb") return false
+        val theirs = payload.string("sh")?.let { Base64Url.decode(it) } ?: return false
+        val mine = lock.withLock {
+            val st = views[circleId]?.state ?: return false
+            if (st.head != head) return false
+            st.stateHash(p) ?: return false
+        }
+        return !mine.toByteArray().contentEquals(theirs)
     }
 
     /**
@@ -744,6 +777,7 @@ class Client private constructor(
                 if (t == "refresh") lock.withLock { refreshHeardAt[circleId] = monotonicMillis() }
                 if (t == "refresh_req") answerRefreshSoon(circleId, receipt.payload)
                 val h = receipt.envelope.header
+                if (stateDiffers(circleId, h.logHead, receipt.payload)) listener.stateDiffers(circleId, receipt.sender)
                 listener.delivered(Delivery(circleId, receipt.sender, h.kind, receipt.payload, h.sentAt, h.seq, receivedAt, clock.now()))
             }
         }

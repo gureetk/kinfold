@@ -12,6 +12,7 @@ import ca.gureet.kinfold.core.client.join
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.log.Role
 import ca.gureet.kinfold.core.log.Rules
+import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.payload.Approx
 import ca.gureet.kinfold.core.payload.PositionE7
 import ca.gureet.kinfold.core.platformCrypto
@@ -126,6 +127,12 @@ class SafetyServerTest {
         until { alex.connected && maya.connected }
         // Each knows the other's name once their profiles have arrived.
         until { m.family.ui.value.people.any { !it.isMe && it.name == "Alex" } && a.family.ui.value.people.any { !it.isMe && it.name == "Maya" } }
+
+        // A heartbeat whose state hash isn't Alex's own at the same head (§6.9) gets Alex, an
+        // admin, one alert, however many come.
+        repeat(2) { mc.send(mc.circles().first(), Payloads.heartbeat(mc.clock.now(), listOf("sharing"), mapOf("sh" to Json.Str("AAAAAAAAAAA")))) }
+        until { alex.lines.count { "\"state_differs\"" in it } == 2 }
+        assertEquals(listOf("Maya's phone sees the family differently"), alex.notified.filter { it.kind == AlertKind.DISAGREE }.map { it.title })
 
         fun here(lat: Long) = Seen(a.now().toLong(), lat, -1_231_207_000, 12, null, null, null)
 

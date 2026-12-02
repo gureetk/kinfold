@@ -37,6 +37,8 @@ import ca.gureet.kinfold.core.envelope.EnvelopeHeader
 import ca.gureet.kinfold.core.envelope.Envelopes
 import ca.gureet.kinfold.core.identity.SafetyCode
 import ca.gureet.kinfold.core.log.Details
+import ca.gureet.kinfold.core.log.Device
+import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.rendezvous.Invite
 import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
@@ -106,6 +108,7 @@ class ClientServerTest {
         val connected = Channel<Unit>(Channel.UNLIMITED)
         val failures = Channel<String>(Channel.UNLIMITED)
         val logs = Channel<Long>(Channel.UNLIMITED)
+        val differs = Channel<Device>(Channel.UNLIMITED)
 
         /** What the device does with each delivery as it comes, from the coroutine that read it. */
         @kotlin.concurrent.Volatile
@@ -122,6 +125,10 @@ class ClientServerTest {
 
         override suspend fun stream(change: StreamChange) {
             if (change is StreamChange.Connected) connected.send(Unit)
+        }
+
+        override suspend fun stateDiffers(circleId: Bytes, sender: Device) {
+            differs.send(sender)
         }
 
         override suspend fun failed(what: String, error: Throwable) {
@@ -235,6 +242,15 @@ class ClientServerTest {
         assertTrue(fromA.openedAt + 1_000UL >= fromA.receivedAt)
         assertNotNull(b.send(circle, Payloads.loc(b.clock.now(), 491_000_000, -1_230_000_000, 30)))
         assertEquals(b.keys.deviceId, aSaw.delivery { it.payload.long("lat") == 491_000_000L }.sender.id)
+
+        // A heartbeat carries the state hash at its head (§6.9), and B's own is the same. B is
+        // told of one that differs, which changes nothing else.
+        a.send(circle, Payloads.heartbeat(a.clock.now(), listOf("sharing")))
+        val hb = bSaw.delivery { it.payload.string("t") == "hb" }
+        assertContentEquals(b.state(circle)!!.stateHash(p)!!.toByteArray(), Base64Url.decode(hb.payload.string("sh")!!))
+        assertTrue(bSaw.differs.tryReceive().isFailure)
+        a.send(circle, Payloads.heartbeat(a.clock.now(), listOf("sharing"), mapOf("sh" to Json.Str("AAAAAAAAAAA"))))
+        assertEquals(a.keys.deviceId, withTimeout(WAIT_MS) { bSaw.differs.receive() }.id)
 
         // B answers while handling a delivery, as an app does. Its stream reads nothing more until
         // the answer is sent, so the answer goes by HTTP at once: on the stream, it would wait for

@@ -35,8 +35,10 @@ import ca.gureet.kinfold.core.client.shareInfo
 import ca.gureet.kinfold.core.client.shares
 import ca.gureet.kinfold.core.client.watches
 import ca.gureet.kinfold.core.log.MemberTerms
+import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.core.identity.SafetyCode
 import ca.gureet.kinfold.core.log.CircleState
+import ca.gureet.kinfold.core.log.Device
 import ca.gureet.kinfold.core.log.LogEntry
 import ca.gureet.kinfold.core.log.Role
 import ca.gureet.kinfold.core.payload.Approx
@@ -1276,6 +1278,38 @@ class Family(internal val host: FamilyHost) {
         refresh()
     }
 
+    /**
+     * [sender]'s heartbeat says it sees the circle differently from this device at the same head
+     * of the log (§6.9). Nothing changes because of it. It is logged, and an admin's phone lists
+     * it, at most once a day for each device, so that someone who can act knows.
+     */
+    suspend fun stateDiffers(sender: Device) {
+        val c = client() ?: return
+        val id = c.circles().firstOrNull() ?: return
+        val admin = c.state(id)?.members?.get(c.keys.accountId)?.admin == true
+        val key = b64(sender.id)
+        val nowMs = host.now().toLong()
+        val due = lock.withLock {
+            rec.differsAt.values.removeAll { nowMs - it >= DIFFERS_EVERY_MS }
+            (key !in rec.differsAt).also {
+                if (it) {
+                    rec.differsAt[key] = nowMs
+                    save()
+                }
+            }
+        }
+        log("state_differs", "device" to key, "told" to (due && admin))
+        if (!due || !admin) return
+        val device = if (sender.kind == DeviceKind.TABLET) "tablet" else "phone"
+        addAlert(
+            AlertKind.DISAGREE,
+            sender.accountId,
+            "${nameOrSomeone(sender.accountId)}'s $device sees the family differently",
+            "It and this device agree on the family's log but not on what it says, such as who guards whom. Nothing changes because of it. " +
+                "Updating Kinfold on both usually fixes it; if it keeps happening, report it.",
+        )
+    }
+
     /** The circle's log grew: tells of what changed (§6.8), and someone may have joined. */
     suspend fun logChanged() {
         if (client()?.let { outOfFamily(it) } == true) return
@@ -1447,6 +1481,9 @@ class Family(internal val host: FamilyHost) {
         /** At most one low-battery alert for a person this often. */
         const val BATTERY_ALERT_EVERY_MS = 6 * 3_600_000L
 
+        /** At most one alert this often for each device whose state hash differs (§6.9). */
+        const val DIFFERS_EVERY_MS = 86_400_000L
+
         /** A report older than this when it arrives raises no alert of its own (a phone catching up on its inbox). */
         const val FRESH_MS = 3_600_000L
 
@@ -1542,6 +1579,9 @@ internal class Records {
     /** Identity keys that rotations in the circle retired, to warn if one comes back (§6.8). */
     val retiredKeys = HashSet<String>()
 
+    /** When each device whose state hash differed from this one's was last alerted (§6.9), by device ID. */
+    val differsAt = HashMap<String, Long>()
+
     fun encode(): ByteArray {
         val o = LinkedHashMap<String, Json>()
         myName?.let { o["name"] = Json.Str(it) }
@@ -1593,6 +1633,7 @@ internal class Records {
         o["teens"] = teens.encode()
         changesCircle?.let { o["changes"] = Json.Arr(listOf(Json.Str(it), Json.Num(changesSeq))) }
         o["retired_keys"] = Json.Arr(retiredKeys.sorted().map { Json.Str(it) })
+        o["differs_at"] = Json.Obj(differsAt.mapValues { Json.Num(it.value) })
         mySos?.let { m ->
             o["my_sos"] = Json.Arr(listOf(Json.Num(m.startedAt), Json.Bool(m.delivered), Json.Num(m.sentAt), Json.Num(m.last.latE7), Json.Num(m.last.lonE7), Json.Num(m.last.accM), Json.Num(m.last.ts)))
         }
@@ -1664,6 +1705,7 @@ internal class Records {
                 }
             }
             arr(o.fields["retired_keys"])?.forEach { (it as? Json.Str)?.let { s -> r.retiredKeys.add(s.value) } }
+            (o.fields["differs_at"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.differsAt[k] = it } }
             arr(o.fields["my_sos"])?.let { a ->
                 val n = a.map { (it as? Json.Num)?.value }
                 val delivered = (a.getOrNull(1) as? Json.Bool)?.value ?: false
