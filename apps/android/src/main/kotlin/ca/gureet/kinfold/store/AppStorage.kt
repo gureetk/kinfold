@@ -12,8 +12,8 @@ import java.io.IOException
  * One file per name; a write goes to a new file that replaces the old one once it is on disk.
  *
  * The files that hold secrets are sealed by [sealer]: the device's keys (`device`), each circle's
- * epoch secrets (`secrets-…`), and the app's own records (`app-…`), which hold names and the
- * family's latest positions. Copied off the phone, they are unreadable without the key in this
+ * epoch secrets (`secrets-…`), the keys of the phone's open share links (`shares`), and the app's
+ * own records (`app-…`), which hold names and the family's latest positions. Copied off the phone, they are unreadable without the key in this
  * phone's Keystore (plan §8). The rest (the verified logs, the replay record, the inbox cursor,
  * the sequence number) are what the server already holds or could work out, and stay plain.
  */
@@ -63,8 +63,9 @@ class AppStorage(private val dir: File, private val sealer: Sealer) : Storage {
     companion object {
         private val NAME = Regex("[a-z0-9-]{1,80}")
         private const val DEVICE = "device"
+        private const val SHARES = "shares"
 
         /** The names whose content is secret. */
-        fun sealed(name: String): Boolean = name == DEVICE || name.startsWith("secrets-") || name.startsWith("app-")
+        fun sealed(name: String): Boolean = name == DEVICE || name == SHARES || name.startsWith("secrets-") || name.startsWith("app-")
     }
 }

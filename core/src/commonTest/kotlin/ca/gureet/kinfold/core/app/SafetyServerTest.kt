@@ -3,14 +3,22 @@ package ca.gureet.kinfold.core.app
 
 import ca.gureet.kinfold.core.TestServer
 import ca.gureet.kinfold.core.blocking
+import ca.gureet.kinfold.core.client.ApiException
+import ca.gureet.kinfold.core.client.HttpRequest
 import ca.gureet.kinfold.core.client.MemoryStorage
-import ca.gureet.kinfold.core.client.join
+import ca.gureet.kinfold.core.client.Shares
 import ca.gureet.kinfold.core.client.StreamChange
+import ca.gureet.kinfold.core.client.join
 import ca.gureet.kinfold.core.crypto.Primitives
+import ca.gureet.kinfold.core.payload.Approx
+import ca.gureet.kinfold.core.payload.PositionE7
 import ca.gureet.kinfold.core.platformCrypto
 import ca.gureet.kinfold.core.rendezvous.Invite
+import ca.gureet.kinfold.core.rendezvous.ShareLinks
 import ca.gureet.kinfold.core.skip
 import ca.gureet.kinfold.core.testServer
+import ca.gureet.kinfold.core.wire.Base64Url
+import ca.gureet.kinfold.core.wire.Bytes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -20,12 +28,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import kotlin.time.TimeSource
 
 /**
- * Check-ins, SOS and precision between two phones' cores through a real server, as the apps use
- * them: what one phone sends reaches the other's family, alerts list and notifications. The family
+ * Check-ins, SOS, precision and share links between two phones' cores through a real server, as
+ * the apps use them: what one phone sends reaches the other's family, alerts list and
+ * notifications, and a share link's viewer, who has nothing but the link. The family
  * is its own, from the server's spare setup code, since the client test spends the first. Skipped
  * without them (`core/test-with-server.sh` starts the server and makes both).
  */
@@ -163,9 +173,49 @@ class SafetyServerTest {
         m.family.alertsSeen()
         assertEquals(0, m.family.ui.value.unseenAlerts)
 
-        // Neither phone's log holds a coordinate or the note.
+        // A share link (§12), made with Alex's position: a viewer opens it with nothing but the
+        // address, and loading its page shows up on Alex's phone as a view and an alert.
+        val link = a.family.createLink(3_600_000, here(492_829_000)) ?: error("no link")
+        assertEquals(listOf(link.linkId), a.family.ui.value.links.map { it.linkId })
+        assertTrue(link.url.startsWith(server.url + "/s/"), "the address is the server's")
+        val secret = Bytes.of(Base64Url.decode(link.url.substringAfter('#')) ?: error("no key in the address"))
+        assertEquals(link.linkId, ShareLinks.linkId(p, secret))
+        val first = ShareLinks.open(p, secret, ac.api.latestShare(link.linkId, 0UL, 0) ?: error("no first update"))
+        assertEquals(492_829_000L, first.payload.long("lat"))
+        assertEquals("exact", first.payload.string("prec"))
+        assertEquals("Alex", first.payload.string("name"))
+        val pageUrl = server.url + "/s/" + Base64Url.encode(link.linkId.toByteArray())
+        assertEquals(200, server.transport.exchange(HttpRequest("GET", pageUrl, emptyMap(), null, 1 shl 16, 30_000)).status)
+        until { a.family.ui.value.links.singleOrNull()?.views == 1L }
+        assertEquals(AlertKind.LINK_OPENED, alex.notified.last().kind)
+
+        // Approximate: the link gets the cell the family got with the fix, once 5 seconds have passed.
+        assertTrue(a.family.setPrecision(Precision.APPROX))
+        delay(Shares.EVERY_MS + 300)
+        val cell = Approx.snap(PositionE7(492_830_000, -1_231_207_000))
+        a.family.linkFix(here(492_830_000), cell)
+        val second = ShareLinks.open(p, secret, ac.api.latestShare(link.linkId, first.seq, 0) ?: error("no second update"))
+        assertEquals("approx", second.payload.string("prec"))
+        assertEquals(cell.lat, second.payload.long("lat"))
+        assertEquals(cell.lon, second.payload.long("lon"))
+        assertTrue((second.payload.long("acc") ?: 0) >= Approx.MIN_ACCURACY_M)
+
+        // Paused: nothing more goes to the link.
+        assertTrue(a.family.setPrecision(Precision.PAUSED))
+        delay(Shares.EVERY_MS + 300)
+        a.family.linkFix(here(492_831_000), null)
+        assertEquals(null, ac.api.latestShare(link.linkId, second.seq, 0))
+
+        // Ended: the viewer is told at once, and the phone forgets the link.
+        assertTrue(a.family.endLink(link.linkId))
+        assertTrue(a.family.ui.value.links.isEmpty())
+        assertEquals(410, assertFailsWith<ApiException> { ac.api.latestShare(link.linkId, 0UL, 0) }.status)
+        assertTrue(a.family.setPrecision(Precision.EXACT))
+
+        // Neither phone's log holds a coordinate, the note or the link's key.
+        val key = link.url.substringAfter('#')
         for (line in alex.lines + maya.lines) {
-            assertTrue(listOf("library", "492827", "492828", "1231207").none { it in line }, line)
+            assertTrue(listOf("library", "492827", "492828", "492829", "492830", "1231207", key).none { it in line }, line)
         }
         streams.forEach { it.cancelAndJoin() }
     }

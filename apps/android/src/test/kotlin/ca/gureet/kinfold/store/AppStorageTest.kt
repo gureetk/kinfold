@@ -63,7 +63,7 @@ class AppStorageTest {
         val dir = Files.createTempDirectory("storage").toFile()
         val s = AppStorage(dir, JdkSealer())
         val secret = "the device's keys".encodeToByteArray()
-        for (name in listOf("device", "secrets-00ff", "app-family")) {
+        for (name in listOf("device", "secrets-00ff", "shares", "app-family")) {
             s.write(name, secret)
             val onDisk = File(dir, name).readBytes()
             assertFalse(onDisk.toList().windowed(secret.size).any { it == secret.toList() }, "$name is sealed on disk")

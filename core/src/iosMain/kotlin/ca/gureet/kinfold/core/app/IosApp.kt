@@ -524,6 +524,36 @@ class IosApp(dir: String, sealer: IosSealer, private val ios: IosPlatform, priva
         scope.launch { family.alertsSeen() }
     }
 
+    // ---- share links ----
+
+    /**
+     * Makes a share link lasting [lastsMs] (§12), with the fix Core Location gave if [hasFix]:
+     * taken at [atMs] on the phone's clock. [done] gets the link, or null if the server didn't take it.
+     */
+    fun createLink(lastsMs: Long, hasFix: Boolean, atMs: Long, latE7: Long, lonE7: Long, accM: Long, done: (SharedLink?) -> Unit) {
+        scope.launch {
+            val link = try {
+                family.createLink(lastsMs, if (hasFix) seen(atMs, latE7, lonE7, accM, -1, false) else null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("failed", "what" to "making a share link", "error" to describe(e))
+                null
+            }
+            done(link)
+        }
+    }
+
+    /** Ends a share link at once; [done] gets true once the server has ended it. */
+    fun endLink(linkId: Bytes, done: (Boolean) -> Unit) {
+        scope.launch { done(attempt("ending a share link") { family.endLink(linkId) }) }
+    }
+
+    /** Asks the server how often each open link was opened. */
+    fun refreshLinks() {
+        scope.launch { family.refreshLinks() }
+    }
+
     /** Live updates for an SOS on this phone, if one is on and they aren't already. */
     private fun sosLive() {
         if (family.sosOn() && motion.mode != Mode.LIVE) startLive(Family.SOS_LASTS_MS)

@@ -33,6 +33,8 @@ Codes come only from the app's scanner or the keyboard, never from a link or ano
 
 **Alerts.** An SOS from someone sounds as an alarm on its own notification channel, so it is heard on a phone set to vibrate, and Do Not Disturb lets it through where it lets alarms through (the default); its end replaces it. Check-ins and a phone falling to 15 % battery without charging notify on a quieter channel. **Alerts** at the top lists them all, with pauses and changes in how people share, which don't notify; a badge counts the unseen ones. Each person's row shows their battery, an SOS, and whether they share approximately or paused.
 
+**Share by link** (More › Share by link, spec §12). A link for someone without Kinfold, such as a friend picking the person up, lasting an hour to a day: the phone's share sheet sends its address, whose key is in the part after `#`, so the server never gets it from an honest page. Before a link is made, the screen says what a link trusts: the viewer page comes from the server, which could change it to read the key, and its map shows the server roughly where the person is. The link gets each fix the family gets, as precisely: exact, the 2 km cell while approximate, and nothing new while paused. The screen lists the open links (five at most) with how often each was opened, from the server's count and its `share_view` event; the first view raises an alert. **End** ends a link at once. A card on the home screen says while any link is open.
+
 **How precisely you share** (Settings): exact; approximate, on PROTOCOL.md §8.3's 2 km grid, at most every 15 minutes and a new cell only after 5 minutes in it, with no speed, heading or earlier fixes; or paused, with heartbeats that say so (§8.4). The family sees the change at once. The sharing notification says which, and **Refresh** is offered only on people who share exactly, since their phones don't answer otherwise.
 
 **Sharing health** (plan §17) lists every permission and setting sharing depends on, green or red, with a tap to fix each red one: location on, precise location, location all the time, notifications, no battery optimization for the app, background activity allowed (with a note on Samsung's sleeping apps), sharing on, the connection, battery saver, and whether an SOS can sound in Do Not Disturb.
@@ -41,11 +43,11 @@ Codes come only from the app's scanner or the keyboard, never from a link or ano
 
 In the app's private files, which no backup or transfer to a new phone takes (`res/xml/no_backup.xml`):
 
-- the core's storage: the device's keys, the server it trusts, each circle's verified log and epoch secrets, its replay record, its place in the inbox and its sequence number;
+- the core's storage: the device's keys, the server it trusts, each circle's verified log and epoch secrets, its replay record, its place in the inbox and its sequence number, and the secrets of its open share links until they end;
 - `app-family`: names from profiles, each person's latest position, battery, SOS and how they share, the watches, the live-view requests, the alerts list, this phone's precision and its own SOS;
 - `maps/region.pmtiles`: the downloaded region. It isn't sealed: anyone with a session on the server can download the same file.
 
-The keys, the epoch secrets and `app-family` are sealed with AES-256-GCM under a key in Android's Keystore (StrongBox where the phone has one), bound to each file's name (`store/`). The key can't leave the phone, so a copy of the files is unreadable elsewhere. The rest is what the server holds already. Asking for the passcode before each use of the identity key (plan §8) waits for Phase 2: the core keeps that key with the device's own keys.
+The keys, the epoch secrets, the share links' keys (`shares`) and `app-family` are sealed with AES-256-GCM under a key in Android's Keystore (StrongBox where the phone has one), bound to each file's name (`store/`). The key can't leave the phone, so a copy of the files is unreadable elsewhere. The rest is what the server holds already. Asking for the passcode before each use of the identity key (plan §8) waits for Phase 2: the core keeps that key with the device's own keys.
 
 ## The log
 
@@ -61,7 +63,8 @@ JSON lines, a file per UTC day, kept for 30 days, in the format of the harness's
 | `upload` | What went up, by stream or HTTPS, and how long it took |
 | `position` | A family member's position arriving: its age, how long it was in transit, its accuracy |
 | `live_req`, `profile`, `watch`, `silence`, `log` | Live-view requests both ways, profiles, watches, silence alerts, and the circle's log growing |
-| `checkin`, `sos`, `alert`, `precision`, `here` | Check-ins and SOS both ways (whether a note came, never the note), alerts listed, the precision chosen, and the fix found for a check-in or an SOS (its age and accuracy) |
+| `checkin`, `sos`, `alert`, `precision`, `here` | Check-ins and SOS both ways (whether a note came, never the note), alerts listed, the precision chosen, and the fix found for a check-in, an SOS or a new share link (its age and accuracy) |
+| `link` | A share link made (how long it lasts, how many are open), opened for the first time, ended here or found ended on the server. Never its address or ID |
 | `keepalive`, `state`, `doze`, `saver`, `screen`, `export` | The phone's state: battery, Doze, power saving, the battery exemption, the standby bucket, background restrictions, the network, and how late the watchdog was |
 | `region`, `map` | The region's download (its size and how far it got) and the map: when it is ready to draw, its style loading, and how many features it drew from the world map and from the region at which zoom level |
 | `refused`, `failed`, `push_dropped`, `notice` | What went wrong. Error messages lose any URL, host name or IP address in them (`log/EventLog.kt`) |
@@ -87,7 +90,7 @@ Install the APK (allow installing from the app that opens it) and open **Kinfold
 
 ## Testing
 
-`gradle testDebugUnitTest` runs the storage's tests, sealing included. The rules both apps share, for what comes in from the family and for when and what the phone sends, live in the core (`core/`, package `app`) and are tested there. CI's `apps` workflow runs those and Android Lint, builds the release APK, and runs `emulator-test.sh` in Android 10 and 16 emulators against a server built from `../../server`, with the spikes' harness as the other member. On Android 10 the phone joins the harness's family; on Android 16 it sets up from the setup code, founds the family and lets the harness in. Either way it downloads the map region the server offers (the world map stands in for one) and draws the map from it, names itself, grants a watch and shares while the emulator walks north, answers live-view requests awake and in deep Doze, and keeps a log without a coordinate in it. Locally, with an emulator running:
+`gradle testDebugUnitTest` runs the storage's tests, sealing included. The rules both apps share, for what comes in from the family and for when and what the phone sends, live in the core (`core/`, package `app`) and are tested there. CI's `apps` workflow runs those and Android Lint, builds the release APK, and runs `emulator-test.sh` in Android 10 and 16 emulators against a server built from `../../server`, with the spikes' harness as the other member. On Android 10 the phone joins the harness's family; on Android 16 it sets up from the setup code, founds the family and lets the harness in. Either way it downloads the map region the server offers (the world map stands in for one) and draws the map from it, names itself, grants a watch and shares while the emulator walks north, checks in, keeps an SOS on for a while, shares approximately and exactly again, makes a share link that the script opens as a viewer would and then ends, answers live-view requests awake and in deep Doze, and keeps a log without a coordinate or a link in it. Locally, with an emulator running:
 
 ```sh
 adb reverse tcp:8443 tcp:8443

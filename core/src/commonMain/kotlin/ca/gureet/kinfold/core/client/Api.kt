@@ -72,6 +72,9 @@ class InboxPage(val records: List<ByteArray>, val cursor: String?, val more: Boo
 
 class CircleHead(val circleId: Bytes, val seq: Long, val head: Bytes)
 
+/** A share link as the server reports it to the account that made it (API.md §11). `lastViewAt` is 0 before the first view. */
+class ShareInfo(val expiresAt: ULong, val views: Long, val lastViewAt: ULong)
+
 /** A silence watch as the server lists it (API.md §8). */
 class WatchInfo(val watchedDevice: Bytes, val watcherAccount: Bytes, val afterMin: Long, val issuedAt: ULong, val notAfter: ULong)
 
@@ -226,6 +229,37 @@ class ServerApi(private val transport: Transport, val url: String, private val c
         call("DELETE", "/v1/invites/${b64(inviteId)}")
     }
 
+    /** Registers a share link (API.md §11) that ends at [expiresAt], at most 24 hours on. The same link again succeeds. */
+    suspend fun createShare(linkId: Bytes, expiresAt: ULong) {
+        val body = Json.Obj(mapOf("link_id" to Json.Str(b64(linkId)), "expires_at" to Json.Num(expiresAt.toLong()))).encode()
+        call("POST", "/v1/shares", body, JSON)
+    }
+
+    /** Posts a sealed `ShareUpdate` (PROTOCOL.md §12) to a link this device made. */
+    suspend fun postShareUpdate(linkId: Bytes, update: ByteArray) {
+        call("POST", "/v1/shares/${b64(linkId)}/updates", update, OCTETS)
+    }
+
+    suspend fun share(linkId: Bytes): ShareInfo {
+        val o = obj(call("GET", "/v1/shares/${b64(linkId)}"))
+        return ShareInfo(time(o, "expires_at") ?: malformedAnswer("share"), o.long("views")?.coerceAtLeast(0) ?: 0, time(o, "last_view_at") ?: 0UL)
+    }
+
+    /** Ends a share link at once; its update is dropped. */
+    suspend fun deleteShare(linkId: Bytes) {
+        call("DELETE", "/v1/shares/${b64(linkId)}")
+    }
+
+    /**
+     * What a viewer asks for (API.md §11), without a session: the link's newest update if its `seq`
+     * is above [after], waiting up to [waitS] seconds for one; null when none is newer. An ended
+     * link is 410, an unknown one 404.
+     */
+    suspend fun latestShare(linkId: Bytes, after: ULong, waitS: Int): ByteArray? {
+        val r = call("GET", "/v1/shares/${b64(linkId)}/latest?after=$after&wait=$waitS", max = SHARE_UPDATE_MAX, waitS = waitS, auth = false)
+        return if (r.status == 204) null else r.body
+    }
+
     /** The regions the server offers (API.md §13), as the JSON it answered: [Regions.parse] reads it. */
     suspend fun tiles(): ByteArray = call("GET", "/v1/tiles").body
 
@@ -276,6 +310,9 @@ class ServerApi(private val transport: Transport, val url: String, private val c
 
         /** A page of the log or the inbox: 4 MB of entries or records, and their frames. */
         private const val PAGE_MAX = 4 * 1024 * 1024 + 64 * 1024
+
+        /** The largest `ShareUpdate` a server takes (API.md §11). */
+        private const val SHARE_UPDATE_MAX = 2048
 
         /** How long a call may take, beyond any wait it asks the server for. */
         private const val TIMEOUT_MS = 30_000L

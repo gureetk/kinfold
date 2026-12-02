@@ -13,7 +13,8 @@
 # north; it downloads the map region the server offers (KINFOLD_TEST_REGION, which test-with-server.sh
 # hands the server) and draws the map from it; it answers the harness's live-view requests; it checks
 # in, keeps an SOS on for a while as it walks, then ends it, and shares approximately, then exactly
-# again; and it answers a live-view request in deep Doze. The harness's log must show all of it, and
+# again; it makes a share link that a viewer opens, then ends it; and it answers a live-view
+# request in deep Doze. The harness's log must show all of it, and
 # the phone's own log must hold no coordinate.
 #
 # Run it through core/test-with-server.sh, which builds and starts the server, from apps/android/:
@@ -158,6 +159,38 @@ await journal '"e":"hb".*"flags":\["approx"\]' 60 $((approx + 1))
 exact=$(journal | grep -c '"e":"hb".*"flags":\["sharing"\]' || true)
 adb shell am start -n "$pkg/.ui.MainActivity" --es precision exact
 await journal '"e":"hb".*"flags":\["sharing"\]' 60 $((exact + 1))
+
+# A share link (spec §12): the server gets an update for it, a load of its page shows up on the
+# phone as a view, and once the phone ends it the viewer's call answers 410. Only the test build
+# prints the link's address, on its own logcat tag.
+adb shell am start -n "$pkg/.ui.MainActivity" --ez link true
+waited=0
+link=
+until [ -n "$link" ]; do
+    link=$(adb logcat -d -s kinfold-test:I 2> /dev/null | grep -o 'link https://[^ ]*#[A-Za-z0-9_-]*' | tail -n 1 | cut -c 6- || true)
+    waited=$((waited + 2))
+    [ "$waited" -gt 60 ] && fail "the phone made no share link"
+    sleep 2
+done
+id=$(printf '%s' "$link" | sed 's|^.*/s/||; s|#.*$||')
+latest() {
+    curl -s -o /dev/null -w '%{http_code}' --cacert "$KINFOLD_CACERT" -H 'Kinfold-Api: 1' "$KINFOLD_SERVER/v1/shares/$id/latest?after=0&wait=$1" || true
+}
+got=
+for attempt in 1 2 3 4 5 6; do
+    got=$(latest 25)
+    [ "$got" = 200 ] && break
+done
+[ "$got" = 200 ] || fail "the share link got no update: $got"
+curl -fsS -o /dev/null --cacert "$KINFOLD_CACERT" "$KINFOLD_SERVER/s/$id" || fail "the viewer page didn't load"
+await applog '"e":"link".*"state":"opened"' 60
+adb shell am start -n "$pkg/.ui.MainActivity" --ez endlinks true
+await applog '"e":"link".*"state":"ended_here"' 60
+got=$(latest 0)
+[ "$got" = 410 ] || fail "the ended link answers $got, not 410"
+if applog | grep -q -e "$id" -e "${link#*#}"; then
+    fail "the phone's log holds the link"
+fi
 
 # Deep Doze: unplugged, screen off, forced idle. The next live-view request must still reach the
 # phone on its stream.

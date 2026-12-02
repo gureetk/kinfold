@@ -14,8 +14,9 @@
 # north; it downloads the map region the server offers (KINFOLD_TEST_REGION, which test-with-server.sh
 # hands the server) and draws the map from it; it answers the harness's live-view requests, in front
 # and then in the background; it checks in, keeps an SOS on for a while as it walks, then ends it,
-# and shares approximately, then exactly again. The harness's log must show all of it, and the
-# phone's own log must hold no coordinate.
+# and shares approximately, then exactly again; and it makes a share link that the test opens as a
+# viewer would, then ends it. The harness's log must show all of it, and the phone's own log must
+# hold no coordinate and no link.
 #
 # Run it through core/test-with-server.sh, which builds and starts the server, from apps/ios/:
 #
@@ -96,7 +97,7 @@ run_harness() {
 }
 
 launch() {
-    xcrun simctl launch "$sim" "$bundle" -KinfoldTestName Test-iPhone -KinfoldTestWatch YES -KinfoldTestShare YES -KinfoldTestRegion YES -KinfoldTestExtension YES -KinfoldTestSafety YES "$@"
+    xcrun simctl launch "$sim" "$bundle" -KinfoldTestName Test-iPhone -KinfoldTestWatch YES -KinfoldTestShare YES -KinfoldTestRegion YES -KinfoldTestExtension YES -KinfoldTestSafety YES -KinfoldTestLink YES "$@"
 }
 
 # The app carries both extensions, for the extension points iOS starts them for.
@@ -185,6 +186,37 @@ await journal '"e":"payload".*"type":"sos"' 150 3
 await applog '"e":"test".*"state":"sos_ended".*"told":true' 60
 await journal '"e":"hb".*"flags":\["approx"\]' 60 $((approx + 1))
 await journal '"e":"hb".*"flags":\["sharing"\]' 60 $((exact + 1))
+
+# A share link (spec §12): the server gets an update for it, a load of its page shows up on the
+# phone as a view, and once the phone ends it the viewer's call answers 410. Only the test build
+# writes the link's address, to a file the test reads.
+touch "$container/Documents/run-link"
+waited=0
+until [ -s "$container/Documents/test-link.txt" ]; do
+    waited=$((waited + 2))
+    [ "$waited" -gt 60 ] && fail "the phone made no share link"
+    sleep 2
+done
+link=$(cat "$container/Documents/test-link.txt")
+id=$(printf '%s' "$link" | sed 's|^.*/s/||; s|#.*$||')
+latest() {
+    curl -s -o /dev/null -w '%{http_code}' --cacert "$KINFOLD_CACERT" -H 'Kinfold-Api: 1' "$KINFOLD_SERVER/v1/shares/$id/latest?after=0&wait=$1" || true
+}
+got=
+for attempt in 1 2 3 4 5 6; do
+    got=$(latest 25)
+    [ "$got" = 200 ] && break
+done
+[ "$got" = 200 ] || fail "the share link got no update: $got"
+curl -fsS -o /dev/null --cacert "$KINFOLD_CACERT" "$KINFOLD_SERVER/s/$id" || fail "the viewer page didn't load"
+await applog '"e":"link".*"state":"opened"' 60
+touch "$container/Documents/run-endlinks"
+await applog '"e":"link".*"state":"ended_here"' 60
+got=$(latest 0)
+[ "$got" = 410 ] || fail "the ended link answers $got, not 410"
+if applog | grep -q -e "$id" -e "${link#*#}"; then
+    fail "the phone's log holds the link"
+fi
 
 # The engine sends no faster than the server takes: no upload was refused for its rate.
 if applog | grep -q '"e":"upload".*rate_limited'; then

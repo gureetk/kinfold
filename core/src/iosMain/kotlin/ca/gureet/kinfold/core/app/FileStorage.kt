@@ -42,8 +42,8 @@ interface IosSealer {
  * that sharing works while it is locked. A write replaces the file whole, atomically.
  *
  * The files that hold secrets are sealed by [sealer]: the device's keys (`device`), each circle's
- * epoch secrets (`secrets-…`), and the app's own records (`app-…`), which hold names and the
- * family's latest positions. The rest (the verified logs, the replay record, the inbox cursor, the
+ * epoch secrets (`secrets-…`), the keys of the phone's open share links (`shares`), and the app's
+ * own records (`app-…`), which hold names and the family's latest positions. The rest (the verified logs, the replay record, the inbox cursor, the
  * sequence number) are what the server already holds or could work out, and stay plain.
  *
  * The app's extensions open the same directory, in the app group's container, from processes of
@@ -120,9 +120,10 @@ class FileStorage(private val dir: String, private val sealer: IosSealer) : Stor
         /** Read and write for this app alone (0600). */
         private const val LOCK_MODE = 0x180
         private const val DEVICE = "device"
+        private const val SHARES = "shares"
         private val PROTECTED: Map<Any?, *> = mapOf(NSFileProtectionKey to NSFileProtectionCompleteUntilFirstUserAuthentication)
 
         /** The names whose content is secret. */
-        fun sealed(name: String): Boolean = name == DEVICE || name.startsWith("secrets-") || name.startsWith("app-")
+        fun sealed(name: String): Boolean = name == DEVICE || name == SHARES || name.startsWith("secrets-") || name.startsWith("app-")
     }
 }
