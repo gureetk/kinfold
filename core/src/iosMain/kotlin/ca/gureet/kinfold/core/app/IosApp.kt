@@ -517,6 +517,20 @@ class IosApp(dir: String, sealer: IosSealer, private val ios: IosPlatform, priva
 
     fun decline(ask: Ask, done: (String?) -> Unit) = act("declining", done) { family.decline(ask) }
 
+    // ---- who is in the family (PROTOCOL.md §6.4) ----
+
+    /** As an admin: removes [account] from the family. [done] gets null, or why it didn't work. */
+    fun removePerson(account: Bytes, done: (String?) -> Unit) = act("removing someone", done) { family.remove(account) }
+
+    /** As an admin: makes [account] an admin, or not. */
+    fun setAdmin(account: Bytes, admin: Boolean, done: (String?) -> Unit) = act("changing who is an admin", done) { family.setAdmin(account, admin) }
+
+    /** Removes one of this person's devices, such as a lost phone. */
+    fun removeDevice(deviceId: Bytes, done: (String?) -> Unit) = act("removing a device", done) { family.removeDevice(deviceId) }
+
+    /** This person leaves the family, and this phone forgets it. */
+    fun leaveFamily(done: (String?) -> Unit) = act("leaving the family", done) { family.leave() }
+
     fun askForLive(account: Bytes) {
         scope.launch { family.askForLive(account) }
     }

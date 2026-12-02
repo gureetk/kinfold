@@ -383,8 +383,12 @@ class SafetyServerTest {
         until { j.family.ui.value.people.size == 4 && m.family.ui.value.people.size == 4 }
         // Maya's phone sent its profile to Jo while handling the log on its stream, and so by HTTP:
         // on the stream itself, the answer would have waited behind that handling for half a minute.
+        assertEquals(listOf(true), j.family.ui.value.myDevices.map { it.thisPhone })
+        assertFalse(a.family.ui.value.canLeave, "the only admin can't leave while others stay")
+        assertTrue(m.family.ui.value.canLeave)
         a.family.setAdmin(mc.keys.accountId, true)
         withTimeout(10_000) { until { m.family.ui.value.people.single { it.isMe }.admin } }
+        until { a.family.ui.value.canLeave }
         a.family.rekeyWithinMs = 1_000
         m.family.rekeyWithinMs = 1_000
         val circle = ac.circles().single()
