@@ -167,17 +167,19 @@ def server_check(raw: bytes, state, now: int, seen: dict) -> str:
 # --- payloads (section 8) -------------------------------------------------------------------
 
 MAX_DEPTH, MAX_STRING, MAX_AVATAR, MAX_ARRAY, MAX_INT = 8, 4096, 43_700, 256, 2**53 - 1
-CIRCLE_TYPES = frozenset(("loc", "hb", "evt", "checkin", "sos", "place", "profile", "chat", "pause_req",
-                          "pause_deny", "watch_grant", "refresh_req", "refresh"))
+CIRCLE_TYPES = frozenset(("loc", "hb", "evt", "checkin", "sos", "profile", "chat", "pause_req", "pause_deny",
+                          "watch_grant", "refresh_req", "refresh"))
 DIRECT_TYPES = frozenset(("sig", "welcome", "ik"))
+OBJECT_TYPES = {"place": ("id", 8)}        # stored objects only (8.7): type -> identity field and its size in bytes
 KIND_MAY_SEND = {WEB: frozenset(("sig", "refresh_req")), HOME_ASSISTANT: frozenset(("refresh_req",))}
-ROLE_RULES = frozenset(("pause_req", "pause_deny", "place"))        # types whose sender rule needs roles
+ROLE_RULES = frozenset(("pause_req", "pause_deny"))        # types whose sender rule needs roles
 
 
 class Held(Exception):
-    """Step 15 needs roles this device doesn't know: its private state is frozen (6.5, 7.6).
-    The envelope is neither accepted nor refused; the caller keeps it and opens it again
-    once the device has caught up."""
+    """The last check needs roles this device doesn't know, because its private state is frozen
+    (6.5; step 15 of 7.6, step 10 of 8.7), or a stored object needs an epoch secret the device
+    lacks (step 8 of 8.7). The envelope or object is neither accepted nor refused; the caller
+    keeps it and opens it again once the device has caught up."""
 
 
 def payload_bytes(obj: dict) -> bytes:
@@ -274,7 +276,7 @@ def sender_may_send(obj: dict, kind: int, sender, state, me: bytes) -> bool:
     t = obj["t"]
     if sender.kind in KIND_MAY_SEND and t not in KIND_MAY_SEND[sender.kind]:
         return False
-    if (t in CIRCLE_TYPES and kind != CIRCLE) or (t in DIRECT_TYPES and kind != DIRECT):
+    if (t in CIRCLE_TYPES and kind != CIRCLE) or (t in DIRECT_TYPES and kind != DIRECT) or t in OBJECT_TYPES:
         return False
     if t in ROLE_RULES and state.private_unknown_from is not None:
         raise Held()
@@ -294,11 +296,6 @@ def sender_may_send(obj: dict, kind: int, sender, state, me: bytes) -> bool:
         mine, seed = state.device(me), _b64_field(obj, "ik", 32)
         return (mine is not None and seed is not None and mine.account_id == sender.account_id
                 and ed25519_public(seed) == member.ik_pub)
-    if t == "place":
-        creator, n, pid = _b64_field(obj, "creator", 16), _b64_field(obj, "n", 8), _b64_field(obj, "id", 8)
-        if creator is None or n is None or pid != place_id(creator, n):
-            return False
-        return member.role != TEEN or creator == sender.account_id
     return True
 
 

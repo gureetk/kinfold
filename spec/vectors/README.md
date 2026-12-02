@@ -10,7 +10,7 @@ node reference/js/verify.mjs spec/vectors/kinfold-v0.json
 python3 reference/python/gen_vectors.py spec/vectors/kinfold-v0.json path/to/test-vectors.json
 ```
 
-The file is about 1.3 MB. Most of that is a handful of vectors that test size limits.
+The file is about 1.7 MB. Most of that is a handful of vectors that test size limits.
 
 ## Conventions
 
@@ -23,7 +23,7 @@ The file is about 1.3 MB. Most of that is a handful of vectors that test size li
 
 ## What a server must pass, and what a client must pass
 
-A client passes everything. A server passes `primitives`, `hpke_rfc9180`, `ed25519`, `x25519`, `identities`, the log in public mode (`public_result`, `public_reason` and the public state), the `server_error` of every envelope, `server_repost`, `watch_grants`, building the `push` vectors and the relay signature, `setup`, `server_moves` and `auth`. Rebuilding a sealed object byte for byte needs a fixed HPKE ephemeral key (`ikm`, `wrap_ikm`, `response_ikm`), which many platforms can't inject; those checks are optional, and opening is not (§3.5). Likewise, rebuilding a signed object byte for byte needs a platform that signs deterministically, as RFC 8032 does; one that adds randomness, as CryptoKit does, checks that its signatures verify instead (§3.3).
+A client passes everything. A server passes `primitives`, `hpke_rfc9180`, `ed25519`, `x25519`, `identities`, the log in public mode (`public_result`, `public_reason` and the public state), the `server_error` of every envelope, `server_repost`, the `server_error` of every stored object with `server_sequences` and `server_rejects`, `watch_grants`, building the `push` vectors and the relay signature, `setup`, `server_moves` and `auth`. Rebuilding a sealed object byte for byte needs a fixed HPKE ephemeral key (`ikm`, `wrap_ikm`, `response_ikm`), which many platforms can't inject; those checks are optional, and opening is not (§3.5). Likewise, rebuilding a signed object byte for byte needs a platform that signs deterministically, as RFC 8032 does; one that adds randomness, as CryptoKit does, checks that its signatures verify instead (§3.3).
 
 ## Groups
 
@@ -74,11 +74,23 @@ The **public state** a server keeps is the same object without `name`, `flags`, 
 ### `envelopes`
 
 - `receiver_now`: the clock (ms) that receivers and servers use for every envelope check here. The receiver's log is the main log through the vector's `log_seq` (13 or 20), with every epoch secret.
-- `valid`: `sender`, `kind`, `seq`, `sent_at`, `ttl_s`, `log_head`, `message_secret`, `wrap_ikm`, `payload_bytes` (the exact JSON bytes before padding), `padded_length`, `raw`, `payload` (the JSON object every recipient must get) and `recipients`, each `{device, device_id, keys}`, where `keys` maps key IDs to the X25519 private keys that device holds. A server stores every one of them. Between them they carry every payload type of §8.2.
+- `valid`: `sender`, `kind`, `seq`, `sent_at`, `ttl_s`, `log_head`, `message_secret`, `wrap_ikm`, `payload_bytes` (the exact JSON bytes before padding), `padded_length`, `raw`, `payload` (the JSON object every recipient must get) and `recipients`, each `{device, device_id, keys}`, where `keys` maps key IDs to the X25519 private keys that device holds. A server stores every one of them. Between them they carry every payload type of §8.2 that travels in envelopes. Places are stored objects (`stored_objects`), and a place in an envelope is refused.
 - `invalid`: `raw`, `receiver`, `receiver_device_id`, `receiver_keys`, the `error` the receiver must report, and `server_error`: what a server answers, or null when a server has no grounds to refuse and stores the envelope. Faults deeper than the signature (a bad wrap, a wrong message secret, bad padding, a payload outside the limits, a payload the sender may not send) are in envelopes the sender signed correctly.
 - `replay`: one receiver processes `sequence` in order with a shared replay record; expect `results`.
 - `server_repost`: one server processes `sequence` in order: the first post is `stored`, the same bytes again are a `duplicate` (a success), and different bytes under the same sender and `seq` are a `replay` (§7.5).
 - `server_rejects`: envelopes a server must refuse with `server_error` but that the `receiver` can still open to `payload`.
+
+### `stored_objects`
+
+Read against the main log through `log_seq` (20) with every epoch secret, at the receiver clock of `envelopes` (§8.7).
+
+- `valid`: `author`, `rev`, `epoch`, `log_head`, `nonce`, `object_id`, `payload_bytes`, `padded_length`, `raw` and the `payload` every device must get. `server_holds` is the revision a server holds before this one (null for none) and `server_error` what it answers on the normal path, null when it stores it. `o5` was written in epoch 1: devices read it, and a server takes it only on the repair path.
+- `invalid`: `raw`, the `error` a device must report given `accepted_rev` (the revision it has accepted, 0 for none), and the `server_error` a server answers holding `server_holds`, or null when a server has no grounds to refuse. Faults past the signature are in objects the author signed correctly.
+- `sequences`: one device processes `sequence` in order, keeping what it accepts; expect `results`.
+- `server_sequences`: one server, starting from the revisions in `holds` and in repair mode when `repair` is true, processes `sequence` in order; expect `stored`, `duplicate` or a reason in `results`.
+- `server_rejects`: objects a server must refuse with `server_error` once it has also taken `extra_entries` onto the main log, which devices can still open to `payload`.
+
+The largest object isn't in the file; see below.
 
 ### `welcomes`
 
@@ -121,5 +133,6 @@ Each has `direction`, `link`, `code_text` (`KFL0…`), `secret`, `link_id`, `lin
 ## Not in the file
 
 - The avatar limit of §8.1 (43,700 bytes): a vector would add a quarter of a megabyte. Each checker tests both sides of it by hand, along with the other payload limits.
-- `bad_time` for log entries: it depends on the server's clock (§6.7).
+- The largest stored object of §8.7 (65,725 bytes), for the same reason. It is a 65,535-byte payload in the largest bucket, whose edge `padding` covers; the generator builds one and checks that it opens.
+- `bad_time` for log entries: it depends on the server's clock (§6.7). So does clearing the stored objects of removed devices (§8.7).
 - Anything about the HTTP API.

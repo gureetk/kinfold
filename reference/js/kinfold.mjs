@@ -1514,9 +1514,11 @@ export function parsePayloadJSON(bytes) {
 }
 
 // §8.2 who may send what
-const CIRCLE_TYPES = new Set(['loc', 'hb', 'evt', 'checkin', 'sos', 'place', 'profile', 'chat', 'pause_req', 'pause_deny',
+const CIRCLE_TYPES = new Set(['loc', 'hb', 'evt', 'checkin', 'sos', 'profile', 'chat', 'pause_req', 'pause_deny',
   'watch_grant', 'refresh_req', 'refresh']);
 const DIRECT_TYPES = new Set(['sig', 'welcome', 'ik']);
+// Stored objects only (§8.7): type -> its identity field and that field's size in bytes.
+export const OBJECT_TYPES = new Map([['place', { name: 'id', size: 8 }]]);
 const KIND_MAY_SEND = new Map([[KIND.WEB, new Set(['sig', 'refresh_req'])], [KIND.HOME_ASSISTANT, new Set(['refresh_req'])]]);
 
 export const placeId = async (creator, n) => (await H('place-id', creator, n)).slice(0, 8);
@@ -1558,7 +1560,7 @@ export async function epochSecretsFrom(payload, state) {
 }
 
 // The types whose sender rule needs roles, which a client with frozen private state doesn't know (§6.5).
-const ROLE_RULES = new Set(['pause_req', 'pause_deny', 'place']);
+const ROLE_RULES = new Set(['pause_req', 'pause_deny']);
 
 /**
  * §7.6 step 15: the Kind and Sent by columns of §8.2 and the rules under the table.
@@ -1570,7 +1572,7 @@ export async function senderMaySend(payload, kind, sender, state, me) {
   const t = payload.t;
   const allowed = KIND_MAY_SEND.get(sender.device.kind);
   if (allowed && !allowed.has(t)) return false;
-  if ((CIRCLE_TYPES.has(t) && kind !== 1) || (DIRECT_TYPES.has(t) && kind !== 2)) return false;
+  if ((CIRCLE_TYPES.has(t) && kind !== 1) || (DIRECT_TYPES.has(t) && kind !== 2) || OBJECT_TYPES.has(t)) return false;
   if (ROLE_RULES.has(t) && state.locked) return 'hold';
   const senderAcc = toHex(sender.member.account_id);
   switch (t) {
@@ -1594,11 +1596,6 @@ export async function senderMaySend(payload, kind, sender, state, me) {
       const seed = b64Field(payload, 'ik', 32);
       return !!mine && !!seed && toHex(mine.member.account_id) === senderAcc
         && bytesEqual(await ed25519PublicFromSeed(seed), sender.member.ik_pub);
-    }
-    case 'place': {
-      const creator = b64Field(payload, 'creator', 16), n = b64Field(payload, 'n', 8), id = b64Field(payload, 'id', 8);
-      if (!creator || !n || !id || !bytesEqual(id, await placeId(creator, n))) return false;
-      return sender.member.role !== 'teen' || toHex(creator) === senderAcc;
     }
     default:
       return true;
@@ -1693,6 +1690,121 @@ export async function serverCheckEnvelope(ctx, raw) {
   }
   ctx.replay.set(replayKey, { sentAt: v.sent_at, digest });
   return { ok: true, stored: true, envelope: v };
+}
+
+// ---------------------------------------------------------------------------
+// §8.7 Stored objects
+// ---------------------------------------------------------------------------
+
+export const OBJECT_HEADER_LEN = 93;         // the AEAD's associated data: version to log_head
+export const MAX_OBJECT = 65725;             // 93 + 12 + 4 + 65,552 + 64: a payload in the largest bucket
+export const REPAIR_MAX_JUMP = 1n << 32n;    // how far one revision may raise rev in repair mode
+export const objectKey = epochSecret => KDF(epochSecret, 'object-key', 32);
+/** object_id = H("object-id", t ‖ 0x00 ‖ key)[0:16]: the payload's type and its identity field. */
+export const objectId = async (type, key) => (await H('object-id', utf8(type), u8(0), key)).slice(0, 16);
+
+export function serializeObjectHeader(h) {
+  return concat(u8(h.version ?? 0), h.circle_id, h.object_id, u64(h.rev), h.author_device_id, u32(h.epoch), h.log_head);
+}
+
+export function parseObject(raw) {
+  const r = new Reader(raw);
+  const o = { raw: raw.slice() };
+  o.version = r.u8(); o.circle_id = r.bytes(16); o.object_id = r.bytes(16); o.rev = r.u64();
+  o.author_device_id = r.bytes(16); o.epoch = r.u32(); o.log_head = r.bytes(32); o.nonce = r.bytes(12);
+  o.ct = r.vec32();
+  o.sig = r.bytes(64);
+  r.end();
+  o.header = raw.slice(0, OBJECT_HEADER_LEN);
+  o.signed = raw.slice(0, raw.length - 64);
+  return o;
+}
+
+/** Build a revision. `nonce` is only for byte-exact test vectors; leave it out otherwise. */
+export async function sealObject({ header, payload, epochSecret, signer, nonce = randomBytes(12) }) {
+  const hdr = serializeObjectHeader(header);
+  const ct = await aeadSeal(await objectKey(epochSecret), nonce, pad(payload), hdr);
+  const unsigned = concat(hdr, nonce, vec32(ct));
+  return concat(unsigned, await sign(signer, 'object', unsigned));
+}
+
+/** §8.7 steps 1-6, shared by devices and servers. */
+async function objectSteps1to6(state, raw) {
+  let o;
+  try { o = parseObject(raw); } catch (x) { if (x instanceof ParseError) return { error: 'malformed' }; throw x; }   // 1
+  if (o.version !== 0) return { error: 'bad_version' };                                                               // 2
+  if (!bytesEqual(o.circle_id, state.circle_id)) return { error: 'wrong_circle' };                                    // 3
+  const author = findDevice(state, o.author_device_id);                                                               // 4
+  if (!author || !isPhoneOrTablet(author.device.kind)) return { error: 'sender_not_active' };
+  if (!await verify(author.device.dsk_pub, 'object', o.signed, o.sig)) return { error: 'bad_signature' };             // 5
+  if (!state.hashes.has(toHex(o.log_head))) return { error: 'unknown_log_head' };                                     // 6
+  return { o, author };
+}
+
+/** §8.7 step 10: the rules of §8.2 for the object's type. `author` = { member, device } from findDevice. */
+async function objectMayWrite(payload, author) {
+  if (payload.t !== 'place') return false;
+  const creator = b64Field(payload, 'creator', 16), n = b64Field(payload, 'n', 8), id = b64Field(payload, 'id', 8);
+  if (!creator || !n || !id || !bytesEqual(id, await placeId(creator, n))) return false;
+  return author.member.role !== 'teen' || bytesEqual(creator, author.member.account_id);
+}
+
+/**
+ * §8.7 Receive a stored object. ctx = { state (verified log state, with its private fields), secrets: Map epoch ->
+ * epoch secret this device holds, accepted: { rev, raw } of the latest revision of this object it has accepted, or
+ * null }. Returns { ok: true, payload, object }, { ok: false, error }, or { ok: false, held: true } for an object
+ * that must wait for an epoch secret (ask with refresh_req, §8.5) or for this client's private state.
+ * Steps 4 and 6's "fetch new log entries first" is the caller's job.
+ */
+export async function receiveObject(ctx, raw) {
+  const fail = error => ({ ok: false, error });
+  const pre = await objectSteps1to6(ctx.state, raw);
+  if (pre.error) return fail(pre.error);
+  const { o, author } = pre;
+  const acc = ctx.accepted ?? { rev: 0n, raw: null };                                                                 // 7
+  if (!(acc.raw && bytesEqual(acc.raw, raw)) && o.rev <= acc.rev) return fail('stale_rev');
+  if (o.epoch > ctx.state.epoch) return fail('bad_epoch');                                                            // 8
+  const secret = ctx.secrets.get(o.epoch), commit = ctx.state.commits.get(o.epoch);
+  if (!secret || !commit || !bytesEqual(await epochCommit(o.epoch, secret), commit)) return { ok: false, held: true };
+  const padded = await aeadOpen(await objectKey(secret), o.nonce, o.ct, o.header);
+  if (!padded) return fail('bad_ciphertext');
+  const payloadBytes = unpad(padded);
+  if (!payloadBytes) return fail('bad_padding');
+  const payload = parsePayloadJSON(payloadBytes);
+  if (!payload) return fail('bad_payload');
+  const field = OBJECT_TYPES.get(payload.t);                                                                          // 9
+  const key = field ? b64Field(payload, field.name, field.size) : null;
+  if (!key || !bytesEqual(await objectId(payload.t, key), o.object_id)) return fail('wrong_object');
+  if (ctx.state.locked) return { ok: false, held: true };   // 10: every object type's rule needs roles
+  if (!await objectMayWrite(payload, author)) return fail('not_allowed');
+  return { ok: true, payload, payloadBytes, object: o };
+}
+
+/**
+ * §8.7 The server's checks before storing a revision: the same bytes as the revision it holds are a success;
+ * otherwise steps 1-6 with the server's log, then the epoch, a pending rekey and exactly one more rev. On the
+ * repair path (repair mode only) any older epoch and any higher rev up to 2^32 above the one it holds.
+ * ctx = { state, store: Map objectIdHex -> raw of the revision held, repair }. Returns { ok: true, stored |
+ * duplicate } or { ok: false, error }.
+ */
+export async function serverCheckObject(ctx, raw) {
+  const held = ctx.store.get(toHex(raw.slice(17, 33)));
+  if (held && bytesEqual(held, raw)) return { ok: true, duplicate: true };
+  const pre = await objectSteps1to6(ctx.state, raw);
+  if (pre.error) return { ok: false, error: pre.error };
+  const { o } = pre;
+  const heldRev = held ? parseObject(held).rev : 0n;
+  const fail = error => ({ ok: false, error });
+  if (ctx.repair) {
+    if (o.epoch > ctx.state.epoch) return fail('bad_epoch');
+    if (o.rev <= heldRev || o.rev > heldRev + REPAIR_MAX_JUMP) return fail('stale_rev');
+  } else {
+    if (o.epoch !== ctx.state.epoch) return fail('bad_epoch');
+    if (ctx.state.rekey_pending) return fail('rekey_pending');
+    if (o.rev !== heldRev + 1n) return fail('stale_rev');
+  }
+  ctx.store.set(toHex(o.object_id), raw);
+  return { ok: true, stored: true, object: o };
 }
 
 // ---------------------------------------------------------------------------

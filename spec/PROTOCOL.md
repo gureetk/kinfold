@@ -45,7 +45,7 @@ This document specifies the bytes that Kinfold apps, servers and web devices exc
 
 ### 1.2 What the server learns
 
-The server is given: account IDs and identity public keys; device IDs, device kinds, public keys, and the protocol version and features each device advertises; which accounts are in which circle; **which members are circle admins** (§6.4 explains why this flag is public); each circle's public options and the invite IDs it has used (§6.4); when membership changes and when a new key epoch starts; envelope sizes (padded to buckets), timing, kind, sender device, recipient devices and time-to-live; which uploads ask for a wake-up (§14.3); silence-watch grants and registrations (§14.1); IP addresses at connection time.
+The server is given: account IDs and identity public keys; device IDs, device kinds, public keys, and the protocol version and features each device advertises; which accounts are in which circle; **which members are circle admins** (§6.4 explains why this flag is public); each circle's public options and the invite IDs it has used (§6.4); when membership changes and when a new key epoch starts; envelope sizes (padded to buckets), timing, kind, sender device, recipient devices and time-to-live; which uploads ask for a wake-up (§14.3); silence-watch grants and registrations (§14.1); for stored objects, their IDs, padded sizes, revision numbers and authors, and the account that wrote each one first (§8.7); IP addresses at connection time.
 
 The server is never given: positions, names, avatars, places, chat, check-ins, SOS details, the circle's name, who is a teen, who guards whom, teen rules, pauses, or the content of any policy change.
 
@@ -624,7 +624,7 @@ This keeps the rule "a teen always has at least one guardian" true even when the
 - A new member's welcome (§8.5) carries the head it was sent at; the joining device fetches and verifies the log from genesis to at least that head.
 - Servers limit how often one device may append (API.md). A junk `POLICY` entry is rejected by clients but stays in the chain, so the limit is what keeps a member from bloating the log.
 
-**Repair after a server loses entries.** A server restored from a backup holds logs that are prefixes of what clients hold. Clients keep their own verified logs and never adopt the shorter one. While the operator has switched on repair mode (API.md), a client whose verified log extends the server's re-posts the missing entries in order, and the server takes no new entries, so that a phone that has been offline since the backup can't start a second branch. The server checks each with §6.3 steps 1–9 and appends it; in repair mode `created_at` may be older than the server's clock by any amount but still MUST NOT be more than 10 minutes ahead of it. Outside repair mode, a shorter log from the server is a rollback attempt, as before.
+**Repair after a server loses entries.** A server restored from a backup holds logs that are prefixes of what clients hold. Clients keep their own verified logs and never adopt the shorter one. While the operator has switched on repair mode (API.md), a client whose verified log extends the server's re-posts the missing entries in order, and the server takes no new entries, so that a phone that has been offline since the backup can't start a second branch. The server checks each with §6.3 steps 1–9 and appends it; in repair mode `created_at` may be older than the server's clock by any amount but still MUST NOT be more than 10 minutes ahead of it. Outside repair mode, a shorter log from the server is a rollback attempt, as before. Stored objects are repaired the same way, on a path of their own (§8.7).
 
 ### 6.8 Alerts
 
@@ -714,7 +714,7 @@ Pad(p)      = PadTo(p, the smallest bucket ≥ len(p) + 1)
 Unpad(x)    = strip trailing 0x00 bytes; the last byte left MUST be 0x80; remove it
 ```
 
-Before `Unpad`, the length of `x` MUST be a bucket size for envelopes and share updates, exactly 512 for log details (§5.4) and exactly 2,560 for pushes (§14.2).
+Before `Unpad`, the length of `x` MUST be a bucket size for envelopes, stored objects and share updates, exactly 512 for log details (§5.4) and exactly 2,560 for pushes (§14.2).
 
 ### 7.5 Sending
 
@@ -787,7 +787,7 @@ A malicious server could show different members different logs — for example, 
 | `sig` | direct | phone, tablet, web | Short control signal: `k` (`"live_req"`, `"live_end"`); optional `until` |
 | `checkin` | circle | phone, tablet | `ts`, `lat`, `lon`, `acc`; optional `place`, `note` |
 | `sos` | circle | phone, tablet | `ts`, `state` (`"start"`, `"update"`, `"cancel"`), `lat`, `lon`, `acc`; optional `note`. Always exact, even while paused |
-| `place` | circle | phone, tablet | `id`, `creator` (account ID), `n` (8 random bytes), `v` (version, integer), `name`, `lat`, `lon`, `r` (radius, m); optional `del` (true deletes). `id` MUST equal `H("place-id", creator ‖ n)[0:8]` |
+| `place` | object | phone, tablet | `id` (its identity field, §8.7), `creator` (account ID), `n` (8 random bytes), `name`, `lat`, `lon`, `r` (radius, m). A deletion carries `id`, `creator`, `n` and `del: true`. `id` MUST equal `H("place-id", creator ‖ n)[0:8]` |
 | `profile` | circle | phone, tablet | `name`; optional `color` (`"#rrggbb"`), `avatar` (WebP), `devices` (object: device ID in base64url → device name) |
 | `chat` | circle | phone, tablet | `id` (8 random bytes), `text`; optional `reply_to` |
 | `pause_req` | circle | a teen's phone or tablet | `id` (8 random bytes; becomes `pause_id`), `kind` (1 pause, 2 approximate), `start`, `end`; optional `note` |
@@ -798,7 +798,7 @@ A malicious server could show different members different logs — for example, 
 | `refresh` | circle | phone, tablet | Same fields as `welcome`, in answer to a `refresh_req` |
 | `ik` | direct | phone, tablet | To the account's own other phones and tablets after a rotation (§6.4): `ik` (the new identity key seed) and `chain` (the identity chain, §4.3), both base64url |
 
-**Who may send what.** The Kind and Sent by columns are rules, checked in §7.6 step 15: a payload in the wrong kind of envelope, or from a device that may not send it, is `not_allowed`. Phones and tablets may send every type, within the rules below. A web device may send only `sig` and `refresh_req`; a Home Assistant device only `refresh_req`. A type this document doesn't define is therefore `not_allowed` from a web or Home Assistant device; from a phone or tablet it passes this step in either kind of envelope, and the app ignores it (§8.1). Where a rule below needs a field, a payload in which that field is missing, is not a string, or doesn't decode to the right number of bytes is `not_allowed`.
+**Who may send what.** The Kind and Sent by columns are rules, checked in §7.6 step 15: a payload in the wrong kind of envelope, or from a device that may not send it, is `not_allowed`. A type whose Kind is *object* is a stored object (§8.7) and never travels in an envelope: there it is `not_allowed` from any device. For a stored object, step 10 of §8.7 applies the rules below, with the object's author as the sender. Phones and tablets may send every type, within the rules below. A web device may send only `sig` and `refresh_req`; a Home Assistant device only `refresh_req`. A type this document doesn't define is therefore `not_allowed` from a web or Home Assistant device; from a phone or tablet it passes this step in either kind of envelope, and the app ignores it (§8.1). Where a rule below needs a field, a payload in which that field is missing, is not a string, or doesn't decode to the right number of bytes is `not_allowed`.
 
 - `pause_req` counts only from a device of a teen, about that teen. `pause_deny` counts only from a guardian of the teen it names. Both go to the whole circle, so that who a teen's guardians are doesn't show in who receives them.
 - `welcome` counts only from a device of the account that authored the entry adding the receiver. A `refresh` needs no such rule: it goes to the whole circle, and every secret in it is tested against the log before use (§8.5).
@@ -863,35 +863,69 @@ A device that lacks an epoch secret — because a wrap didn't open, a welcome ne
 
 ### 8.6 Persistent data
 
-Envelopes expire, so data that should outlive them is re-sent:
+Envelopes expire, so a profile, which should outlive them, is re-sent: each device re-sends its member's latest `profile` whenever a member or device is added, and at least every 7 days.
 
-- each device re-sends its member's latest `profile` whenever a member or device is added, and at least every 7 days;
-- the device that added a member or device re-sends every current `place`; and
-- for places, the highest `v` wins; ties go to the higher sender device ID, compared bytewise. Deleted places are kept as tombstones for as long as the circle exists, so an old copy can't bring one back.
+Re-sending doesn't converge for a device that stays offline longer than the longest time-to-live. That is why places are stored objects (§8.7); profiles will follow.
 
-Re-sending doesn't converge for a device that stays offline longer than the longest time-to-live. The stored objects of §8.7 replace it before places ship.
+### 8.7 Stored objects
 
-### 8.7 Stored objects (outline)
-
-Long-lived data — places, profiles, emergency details — will live on the server as encrypted objects that any member can fetch at any time, new devices included.
+Data that every member should be able to read at any time, devices that join later included, lives on the server as **stored objects**: one encrypted, signed object per item, of which the server keeps only the latest revision. A payload type whose Kind in §8.2 is *object* travels only this way. Its row names an **identity field**, which says which item a payload is about for the item's whole life: for `place`, `id`.
 
 ```text
 object_key(e) = KDF(epoch_secret_e, "object-key", 32)
+object_id     = H("object-id", t ‖ 0x00 ‖ key)[0:16]   // t: the payload's type in UTF-8; key: its identity field's bytes
 
 struct StoredObject {
   u8    version = 0;
   bytes circle_id[16];
-  bytes object_id[16];              // random; names the object for its lifetime
-  u64   rev;                        // increases with every change to the object
+  bytes object_id[16];
+  u64   rev;                        // 1 for a new object, then one more for each revision
   bytes author_device_id[16];
-  u32   epoch;
-  bytes nonce[12];                  // random
-  vec32 ct;                         // AEAD-Seal(object_key(epoch), nonce, Pad(payload), aad = the first 61 bytes)
+  u32   epoch;                      // the circle's current epoch when written
+  bytes log_head[32];               // the author's verified log head
+  bytes nonce[12];                  // random, new for every revision
+  vec32 ct;                         // AEAD-Seal(object_key(epoch), nonce, Pad(payload), aad = the first 93 bytes)
   bytes sig[64];                    // Sign(author DSK, "object", everything before sig)
 }
 ```
 
-The payload is a §8.2 object, and the sender rules of §8.2 apply. The server keeps the highest `rev` of each object and its deletion marker until the circle closes. After a rekey, objects are rewritten under the new epoch as they change. This section is an outline: the API and vectors arrive with Phase 2.
+The object ID commits to the payload's type and identity, so no revision can turn an object into a different one, and the server, which never sees the type, can't tell what an object is. A deletion is a revision like any other whose payload is the type's own deletion (`del: true` for a place), so the server can't tell it from an edit either. `log_head` shows a forked log as it does in envelopes (§7.7). The largest object is 65,725 bytes.
+
+**Writing.** Only phones and tablets write stored objects. A device writes a revision with `rev` one more than the revision it last accepted (1 for a new object), the circle's current epoch, its own verified head and itself as author, and posts it (API.md §17). It MUST NOT write while a rekey is pending (§6.4), so that nothing new is sealed under an epoch secret a departed member holds. It keeps the bytes it signed until the server has answered, and after a lost reply sends the same bytes again: signing the same fields again can give different bytes (§3.3), and the server takes only the bytes it already holds as a repeat. A server that holds another revision answers `stale_rev` with its `rev`. The device then fetches that revision, checks it, and builds its change again on top of it, as for a log append (§6.7). If that revision fails step 4 or steps 8 to 10, or the server has cleared it (below), the device builds on its own accepted revision instead, with `rev` one more than the server's.
+
+**Receiving.** A device runs these checks in order before it shows an object; the first failure refuses it with the reason shown.
+
+1. It parses (§2), with nothing left over. → `malformed`
+2. `version == 0`. → `bad_version`
+3. `circle_id` is this circle. → `wrong_circle`
+4. The author is an active phone or tablet at this device's current head; if this device doesn't know the author, it fetches new log entries first and looks again. → `sender_not_active`
+5. `sig` verifies under the author's DSK (§3.3). → `bad_signature`
+6. `log_head` is an entry hash in this device's log; if not, the device fetches new log entries first and looks again, and if the head is still unknown §7.7 applies. → `unknown_log_head`
+7. `rev` is higher than that of the revision of this object the device last accepted, or than 0 if it has accepted none. The same bytes as that revision again are not an error. → `stale_rev`
+8. `epoch` is no later than this device's current epoch (→ `bad_epoch`). A device that lacks that epoch's secret asks for it (`refresh_req`, §8.5) and holds the object until it arrives. Then the ciphertext opens (→ `bad_ciphertext`), the result's length is a bucket size and it unpads (§7.4, → `bad_padding`), and the payload parses within the limits of §8.1 (→ `bad_payload`).
+9. The payload's type is an object type, its identity field is a base64url string of the right length (8 bytes for `place`), and `object_id` is the hash of the two. → `wrong_object`
+10. The author's account may write it, under the rules for its type in §8.2. → `not_allowed`
+
+A device whose private state is frozen (§6.5) can't run step 10, which needs roles. It holds the object until it has caught up, as it holds envelopes (§7.6). A device that asked for one object by its ID also checks that `object_id` is that ID. A new object type will come with a feature (§4.7), and authors won't write it until every receiving device advertises that feature, so only a faulty author can send a device a type it doesn't know.
+
+**What a device keeps.** A device keeps the revision it last accepted of every object, deletions included, with the bytes it received, for as long as it is in the circle. It never forgets an object because the server stops listing it, and it never takes a lower `rev` than the one it holds. Outside repair mode (below), a lower one from the server is a rollback attempt, and the device SHOULD tell the person that the server may be tampering with the circle. An object that passes step 5 really came from its author. If it then fails at step 8, 9 or 10, the author is faulty or is writing noise on purpose. A device SHOULD count such failures per author and tell the person when a device keeps producing them, as for envelopes (§7.6).
+
+A device lists the objects that changed since its last cursor whenever its stream opens and whenever the server says that objects have changed (API.md §17). Objects send no push. So a device that works out arrivals and departures (`evt`, §8.2) also lists them whenever it contacts the server in the background; otherwise a new place would do nothing until the app was opened.
+
+**Rewriting.** The server keeps only the latest revision and can't run steps 7 to 10. So a revision that every device refuses still replaces a good one on the server, and a device that joins later would never see the object. And once a device is removed, step 4 refuses everything it wrote, good revisions included. Devices that hold a good revision put it back:
+
+- A device that holds an accepted revision of an object, and finds after fetching the whole log that the server's latest revision of it fails step 4 or steps 8 to 10, writes the payload of its accepted revision again as a new revision, with `rev` one more than the server's, if step 10 lets it write that payload itself. It tells the person which device wrote the revision it replaced, unless that device has been removed.
+- When a device processes a log entry after which another device is no longer a receiving device, it does the same for every object whose accepted revision that device wrote.
+- A device rewrites only a revision it accepted itself, which is always one it accepted before it processed the removal of its author. It never signs bytes it first fetched after the removal: it couldn't tell those from a revision that a removed device wrote with the server's help.
+- A device about to remove another fetches the objects first, so that it holds their latest revisions, and rewrites them once the removal is in the log and no rekey is pending. Other devices wait a random delay of up to a minute, and don't rewrite an object whose newer revision has meanwhile passed every check. The server's rule that `rev` grows by exactly one lets one rewrite through; the others get `stale_rev`, fetch that rewrite, and accept it.
+
+**What the server checks and keeps.** Before storing a revision the server runs steps 1 to 6 with its own log, then checks that `epoch` is the circle's current epoch (→ `bad_epoch`), that no rekey is pending (→ `rekey_pending`), and that `rev` is exactly one more than that of the revision it holds, or 1 when it holds none (→ `stale_rev`). The last rule keeps a member from setting `rev` to the top of the u64 range, after which nobody could write the object again. The same bytes as the revision it holds are a success, with no further checks: they are a retry after a lost reply.
+
+The server keeps the latest revision of every object, deletions included, until the circle closes, and limits how many objects each account may own (API.md §3). The one exception is an object whose latest revision was written by a device that stopped being a receiving device at least 30 days ago. No device shows that revision unless it accepted it before then (step 4), and devices that did have had 30 days to rewrite it. So the server clears it: it keeps the object's ID and `rev`, so that a later revision continues from it, and stops serving it. A device that rewrites the object later still can: the server's `stale_rev` answer gives the `rev` to continue from, and there is no revision to fetch and check. This is how junk that a removed member left behind, which no device ever accepted, stops counting against the circle.
+
+**After a server loses objects.** A server restored from a backup holds older revisions than devices do, and lacks the objects written since the backup. While the operator has switched on repair mode (§6.7), the server takes no revision by the normal path. On the repair path it takes, from any phone or tablet of the circle, a revision that passes steps 1 to 6, whoever wrote it, whose `epoch` is any epoch up to the current one, and whose `rev` is higher than that of the revision it holds by at most 2^32. A device that has repaired the log lists every object. For each object whose accepted revision is newer than the server's, or that the server lacks, it posts on the repair path the bytes it accepted, or, where their author is no longer a receiving device, writes the payload again as above. The limit of 2^32 keeps a member from freezing an object during repair mode, and is far more than any object changes between two backups.
+
+**Who learns what.** The server learns how many objects a circle has, their padded sizes, the number, author and time of each revision, and which account wrote each object's first revision. It doesn't learn what they are. A server could guess how many places a family has by counting objects of about the same size; padding limits that, as for envelopes. A removed member, with the server's help, can still read revisions written before their removal, which they could read anyway; step 4 hides anything they write afterwards. A device that joins later sees the latest revision of each object and trusts the server not to hold back a newer one, as it does for envelopes (§15).
 
 ---
 
@@ -1263,7 +1297,7 @@ A phone with a live connection to its server gets every envelope at once. A slee
 
 | Value | Meaning | Used for |
 | --- | --- | --- |
-| *(none)* | Deliver when the recipient next connects | Positions, heartbeats, profiles, places |
+| *(none)* | Deliver when the recipient next connects | Positions, heartbeats, profiles |
 | `notify` | Wake offline recipients with a visible notification | Every alert alike: `sos`, `evt`, `checkin`, `chat`, `pause_req`, `pause_deny`, `welcome` |
 | `locate` | Wake offline recipients' location extension | `sig` with `live_req` |
 
@@ -1296,6 +1330,7 @@ The relay opens the capability, checks `relay_sig` against the server key inside
 - **Teen rules** are enforced by the teen's own phone and checked by everyone else's. The code is open, so a teen can build an app that ignores the rules; moving to it means new keys, which every guardian sees as a new device. After that the protocol guarantees notice, not obedience: a silence watch per phone, envelopes that must reach every device, guardians' own timers, and their checks on `paused` heartbeats (§8.4, §14.1). Nothing detects a phone left at home.
 - **Clocks.** `created_at` comes from the author's clock. An honest server holds it to ±10 minutes; a malicious one can accept any date, and so can let a teen's `END_TEEN` through early. Clients SHOULD alert guardians when a teen-authored `END_TEEN` is dated ahead of their own clock. Teen phones judge pauses by trusted time (§8.4), not the wall clock.
 - **Who runs the server.** The server is trusted to be available, to keep time and to fire silence watches. The person who runs it SHOULD be a guardian, and never someone under teen rules.
+- **Stored objects** (§8.7). The server keeps only the latest revision of each, so it can hold a newer one back from a device that joins later, as it can hold back envelopes; a device that holds a revision refuses a lower one. That `rev` grows by exactly one is the server's rule, which devices can't see: a dishonest server and a member together can still set an object's `rev` so high that nobody can write it again. And a server that holds a removal back from one adult's phone can get that phone to accept a revision the removed device wrote, and later to rewrite it as its own; such a server could already keep that phone sending envelopes to the removed person.
 - **Unusual keys and signatures** are settled by §3.3 and §3.5, so they can't be used to make honest devices disagree or to block sending.
 - **Post-quantum.** v0 is classical only. Suite 0x0002 is reserved for X-Wing (ML-KEM-768 + X25519) HPKE once enough phones support it.
 
@@ -1360,6 +1395,7 @@ All prefixed with `kinfold/v0/`.
 | `envelope` | Sign | 7.1 |
 | `place-id` | H | 8.2 |
 | `object-key` | KDF | 8.7 |
+| `object-id` | H | 8.7 |
 | `object` | Sign | 8.7 |
 | `invite-id` | H | 9.1 |
 | `join-key`, `join-result-key` | KDF | 9.1 |
@@ -1387,6 +1423,8 @@ All prefixed with `kinfold/v0/`.
 | Log, deferred | no reason code; the result is `deferred` |
 | Envelopes | `malformed`, `bad_version`, `bad_kind`, `wrong_circle`, `sender_not_active`, `bad_signature`, `unknown_log_head`, `expired`, `bad_time`, `replay`, `bad_wraps`, `not_a_recipient`, `unknown_key`, `bad_wrap`, `bad_ciphertext`, `bad_padding`, `bad_payload`, `not_allowed` |
 | Envelopes, server only | `bad_ttl`, `stale_head`, and `bad_wraps` for wraps that name a device that isn't a receiving device or, in a circle envelope, don't name them all |
+| Stored objects | `malformed`, `bad_version`, `wrong_circle`, `sender_not_active`, `bad_signature`, `unknown_log_head`, `stale_rev`, `bad_epoch`, `bad_ciphertext`, `bad_padding`, `bad_payload`, `wrong_object`, `not_allowed` |
+| Stored objects, server only | `rekey_pending`; `bad_epoch` for an epoch that isn't the current one; `stale_rev` for a revision that isn't the next one the server expects |
 
 Implementations need not use these strings internally, but their test harnesses MUST map their failures onto them so the vectors can be checked.
 
@@ -1407,6 +1445,8 @@ Every implementation applies the same limits, so that none accepts what another 
 | Schedule windows | 32 | `bad_details` or `bad_rules` |
 | Wraps in an envelope | 255 | `bad_wraps` |
 | Envelope | 92,232 bytes, which follows from the other limits | A larger one fails step 10 or step 13 of §7.6; a server refuses the upload by size (API.md) |
+| Stored object | 65,725 bytes, which follows from the other limits | A larger one fails step 8 of §8.7; a server refuses the upload by size (API.md) |
+| A revision's `rev` on the repair path | At most 2^32 above the server's | `stale_rev` |
 | Payload | 65,535 bytes; 8 levels; strings of 4,096 bytes (a top-level `avatar`: 43,700); arrays of 256 items; whole numbers up to 2^53 − 1 either side of zero | `bad_payload` |
 | Push body | 2,483 bytes | — |
 
@@ -1433,7 +1473,8 @@ The vectors hold:
 - identities for five people, two of whom have rotated an identity key, with their chains;
 - a main log of 21 entries that uses every entry type but `REMOVE_MEMBER`, with the full state and the state hash after each;
 - 206 log cases, each a short continuation of the main log or a log of its own: every fatal reason code except the clock-dependent `bad_time`, every rejection, flagged and deferred entries, every entry type from a web, a Home Assistant and a recovery author, the limits (an oversized entry, a 33rd member, a 9th device, a 17th pause, a 9th chain link), both sides of the limits on rules, pauses, guardians, member terms and names, wrap coverage, epoch secrets that are missing or don't match their commitment, details padding, identity chains, recovery devices, pending rekeys, guardian repair, and times at the top of the u64 range;
-- envelopes: a valid example of every payload type, the edges of the time limits (the top of the u64 range among them) and of the payload limits (all but the avatar's, which each checker tests by hand to keep the file small), each failure of §7.6, the sender rules of §8.2, a replay, and the server's own checks (`bad_ttl`, `stale_head`, wraps that name the wrong devices, the same bytes posted twice);
+- envelopes: a valid example of every payload type that travels in one, the edges of the time limits (the top of the u64 range among them) and of the payload limits (all but the avatar's, which each checker tests by hand to keep the file small), each failure of §7.6, the sender rules of §8.2, a replay, and the server's own checks (`bad_ttl`, `stale_head`, wraps that name the wrong devices, the same bytes posted twice);
+- stored objects: places written by an adult, by a teen and by an adult changing a teen's place, a deletion, and a place written before a rekey; each failure of §8.7 in an object built to fail there and nowhere earlier; revisions one device takes in turn; and the server's own rules: exactly one more, the same bytes twice, the repair path, and a pending rekey;
 - the secrets a device keeps from a `welcome` or `refresh`: runs that start after epoch 0, items that are dropped while the rest count, `first` values that give nothing, and a head the device hasn't verified;
 - padding, approximate positions and safety codes;
 - an invite with its join request and both join results; linking in both directions and after a rotation, with requests the existing device must refuse; recovery kits; a setup code; server moves; a share link; the server's identity document, its key's fingerprint and a login;
@@ -1442,7 +1483,7 @@ The vectors hold:
 | Implementation | MUST pass |
 | --- | --- |
 | Client (phone, web, Home Assistant) | Everything. Byte-exact HPKE "seal" rebuilds are optional (§3.5); a platform whose signatures don't repeat checks that the ones it makes verify, where the vectors compare bytes (§3.3) |
-| Server | Primitives, the Ed25519 and X25519 edge cases, identities, every log entry and case in public mode (`public_result`, `public_reason`, and the state without its private fields), the server's envelope checks (`server_error`, §7.5), watch grants, building pushes and relay signatures, the server's identity document, moves and login |
+| Server | Primitives, the Ed25519 and X25519 edge cases, identities, every log entry and case in public mode (`public_result`, `public_reason`, and the state without its private fields), the server's envelope checks (`server_error`, §7.5) and stored object checks (`server_error`, `server_sequences` and `server_rejects`, §8.7), watch grants, building pushes and relay signatures, the server's identity document, moves and login |
 
 Implementations SHOULD also be compared by differential fuzzing: random and mutated logs fed to each, with outcomes and state hashes (§6.9) compared. Fixed vectors show that implementations agree on the cases someone thought of; fuzzing finds the others.
 
@@ -1469,7 +1510,7 @@ Implementations SHOULD also be compared by differential fuzzing: random and muta
 
 ## Appendix B. Open questions
 
-1. **Stored objects.** §8.7 is an outline. The API, garbage collection after a rekey and the vectors are still to do, and places shouldn't ship on re-sending alone.
+1. **More stored objects.** Profiles are still re-sent as envelopes (§8.6). Emergency details, the next type planned, would be about one account, and an identity field that is an account ID would let the server compute their object ID and tell which object they are. Mixing a circle secret into that identity would keep it hidden.
 2. **What the server can infer** (§1.2). Watches and `POLICY` authorship show who guards whom; wake-ups show which uploads are alerts. Cover traffic, or grants that don't name the watcher, would hide more at a cost in battery and complexity.
 3. **History for new devices.** Today a new device sees only what is sent after it joins. A device-to-device history transfer during linking is possible.
 4. **Recovery of a circle of one** (§10.4). A kit could carry the epoch secrets, at the price of a kit that reads the log by itself.
@@ -1521,10 +1562,10 @@ Draft 0.3 applies the design review of November 2026. Nothing from draft 0.2 can
 | State | State hash for comparing clients | 6.9 |
 | Envelopes | Recipients are receiving devices; circle envelopes must name all of them (`stale_head`, `bad_wraps`); idempotent posts; fifteen receive steps with a sender check before the signature and `not_allowed` last | 7.2, 7.5, 7.6 |
 | Padding | `PadTo` for fixed sizes | 7.4 |
-| Payloads | Size and depth limits; image and text rules; sender rules are normative; heartbeat flags; new events; places name their creator; `watch_grant`, `refresh_req`, `ik`; pause requests and refreshes go to the whole circle; `welcome` and `refresh` name their first epoch, so a circle past epoch 255 can still hand over every secret | 8.1, 8.2, 8.5 |
+| Payloads | Size and depth limits; image and text rules; sender rules are normative; heartbeat flags; new events; places name their creator and are stored objects; `watch_grant`, `refresh_req`, `ik`; pause requests and refreshes go to the whole circle; `welcome` and `refresh` name their first epoch, so a circle past epoch 255 can still hand over every secret | 8.1, 8.2, 8.5 |
 | Approximate mode | No speed, heading, altitude, activity or trail; rate limit and dwell time; place alerts off unless chosen | 8.3 |
 | Time | Trusted time; guardians check pauses and silence themselves | 8.4 |
-| Stored data | Tombstones kept; stored objects outlined | 8.6, 8.7 |
+| Stored data | Profiles re-sent; stored objects: format, checks, rewriting after a removal or a refused revision, repair after a restore; places move to them | 8.6, 8.7 |
 | Invites | QR codes and one project link origin; no custom URL schemes; invite carries the terms | 9.1 |
 | Linking | Scanner only, never a link; commit before reveal; direction decides kinds and whether the identity key moves; shorter lifetimes | 10.1–10.3 |
 | Recovery | Recovery kit and recovery devices (`ADD_RECOVERY`, kind 5) | 10.4 |

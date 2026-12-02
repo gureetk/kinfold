@@ -18,12 +18,15 @@ object SenderRules {
 
     /** Types that travel only in circle envelopes. */
     val CIRCLE_TYPES: Set<String> = setOf(
-        "loc", "hb", "evt", "checkin", "sos", "place", "profile", "chat", "pause_req", "pause_deny", "watch_grant",
+        "loc", "hb", "evt", "checkin", "sos", "profile", "chat", "pause_req", "pause_deny", "watch_grant",
         "refresh_req", "refresh",
     )
 
     /** Types that travel only in direct envelopes. */
     val DIRECT_TYPES: Set<String> = setOf("sig", "welcome", "ik")
+
+    /** Types that are stored objects (§8.7) and never travel in an envelope. */
+    val OBJECT_TYPES: Set<String> = setOf("place")
 
     /** The only types a web or Home Assistant device may send. Phones and tablets may send every type. */
     private val LIMITED_KINDS: Map<DeviceKind, Set<String>> = mapOf(
@@ -32,7 +35,7 @@ object SenderRules {
     )
 
     /** Types whose rule depends on roles or guardians, which a frozen device doesn't know (§6.5). */
-    private val NEED_ROLES: Set<String> = setOf("pause_req", "pause_deny", "place")
+    private val NEED_ROLES: Set<String> = setOf("pause_req", "pause_deny")
 
     /**
      * Whether [sender] may send [payload] in an envelope of [kind] to device [me], given the
@@ -46,6 +49,7 @@ object SenderRules {
         if ((t in CIRCLE_TYPES && kind != EnvelopeHeader.CIRCLE) || (t in DIRECT_TYPES && kind != EnvelopeHeader.DIRECT)) {
             return Verdict.NOT_ALLOWED
         }
+        if (t in OBJECT_TYPES) return Verdict.NOT_ALLOWED
         if (t in NEED_ROLES && state.privateUnknownFrom != null) return Verdict.HELD
         val member = state.members.getValue(sender.accountId)
         val ok = when (t) {
@@ -66,13 +70,6 @@ object SenderRules {
                 val seed = bytesField(payload, "ik", 32)
                 state.device(me)?.accountId == sender.accountId && seed != null &&
                     Bytes.of(p.crypto.ed25519(seed.toByteArray()).publicKey) == member.ikPub
-            }
-            // a well-formed ID; a teen changes only places of their own
-            "place" -> {
-                val creator = bytesField(payload, "creator", 16)
-                val n = bytesField(payload, "n", 8)
-                creator != null && n != null && bytesField(payload, "id", 8) == placeId(p, creator, n) &&
-                    (member.role != Role.TEEN || creator == sender.accountId)
             }
             else -> true
         }

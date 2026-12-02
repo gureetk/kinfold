@@ -62,6 +62,8 @@ enum class Reason(val code: String) {
     NOT_ALLOWED("not_allowed"),
     BAD_TTL("bad_ttl"),
     STALE_HEAD("stale_head"),
+    STALE_REV("stale_rev"),
+    WRONG_OBJECT("wrong_object"),
     ;
 
     companion object {

@@ -708,8 +708,108 @@ await attempt('payload limits', async () => {
 });
 checkEq('the valid envelopes carry every payload type of §8.2, a type nobody knows and the limits test',
   [...typesSeen].sort(),
-  ['chat', 'checkin', 'evt', 'future_thing', 'hb', 'ik', 'loc', 'pause_deny', 'pause_req', 'place', 'profile', 'refresh',
+  ['chat', 'checkin', 'evt', 'future_thing', 'hb', 'ik', 'loc', 'pause_deny', 'pause_req', 'profile', 'refresh',
     'refresh_req', 'sig', 'sos', 'test_limits', 'watch_grant', 'welcome']);
+
+// ---------------------------------------------------------------------------
+// Stored objects (§8.7)
+// ---------------------------------------------------------------------------
+
+group('stored_objects');
+const SO = V.stored_objects;
+const objState = mainStates[SO.log_seq];
+const objOutcome = r => (r.ok ? 'ok' : r.held ? 'held' : r.error);
+const objServer = async (raw, { holds = null, state = objState.pub, repair = false } = {}) => {
+  const store = new Map(holds ? [[toHex(X(holds).slice(17, 33)), X(holds)]] : []);
+  const r = await K.serverCheckObject({ state, store, repair }, X(raw));
+  return r.ok ? (r.duplicate ? 'duplicate' : null) : r.error;
+};
+const objOpen = (raw, { state = objState.client, secrets = baseSecrets, accepted = null } = {}) =>
+  K.receiveObject({ state, secrets, accepted }, X(raw));
+for (const o of SO.valid) {
+  await attempt(`object ${o.name}`, async () => {
+    const res = await objOpen(o.raw);
+    if (check(`${o.name} opened (${o.description})`, res.ok, objOutcome(res))) {
+      checkEq(`${o.name} payload`, res.payload, o.payload);
+      checkEq(`${o.name} payload bytes`, toHex(res.payloadBytes), o.payload_bytes);
+    }
+    checkEq(`${o.name} server outcome`, await objServer(o.raw, { holds: o.server_holds }), o.server_error);
+    const parsed = K.parseObject(X(o.raw));
+    checkEq(`${o.name} fields`, { id: parsed.object_id, rev: parsed.rev, epoch: parsed.epoch, head: parsed.log_head, nonce: parsed.nonce },
+      { id: o.object_id, rev: o.rev, epoch: o.epoch, head: o.log_head, nonce: o.nonce });
+    checkEq(`${o.name} object ID from its type and id`, toHex(await K.objectId(o.payload.t, K.b64uDecode(o.payload.id))), o.object_id);
+    checkEq(`${o.name} padded_length`, K.pad(X(o.payload_bytes)).length, o.padded_length);
+    const author = devices.get(o.author);
+    const rebuilt = await K.sealObject({
+      header: { circle_id: X(L.circle_id), object_id: X(o.object_id), rev: BigInt(o.rev), author_device_id: X(author.device_id),
+        epoch: o.epoch, log_head: X(o.log_head) },
+      payload: X(o.payload_bytes), epochSecret: baseSecrets.get(o.epoch), signer: author.signer, nonce: X(o.nonce),
+    });
+    await checkSignedAgain(`${o.name} rebuilt byte-for-byte`, rebuilt, o.raw, async b => {
+      const v = K.parseObject(b);
+      return K.verify(author.signer.pub, 'object', v.signed, v.sig);
+    });
+  });
+}
+for (const o of SO.invalid) {
+  await attempt(`invalid object ${o.name}`, async () => {
+    const accepted = o.accepted_rev ? { rev: BigInt(o.accepted_rev), raw: null } : null;
+    checkEq(`invalid ${o.name} (${o.description})`, objOutcome(await objOpen(o.raw, { accepted })), o.error);
+    checkEq(`invalid ${o.name}: server outcome`, await objServer(o.raw, { holds: o.server_holds }), o.server_error);
+  });
+}
+for (const q of SO.sequences) {
+  await attempt(`object sequence ${q.name}`, async () => {
+    const accepted = new Map(), got = [];
+    for (const raw of q.sequence) {
+      const id = raw.slice(34, 66);   // object_id, bytes 17 to 33, in hex
+      const r = await objOpen(raw, { accepted: accepted.get(id) ?? null });
+      if (r.ok) accepted.set(id, { rev: r.object.rev, raw: X(raw) });
+      got.push(objOutcome(r));
+    }
+    checkEq(`sequence ${q.name} (${q.description})`, got, q.results);
+  });
+}
+for (const q of SO.server_sequences) {
+  await attempt(`object server sequence ${q.name}`, async () => {
+    const store = new Map(q.holds.map(h => [toHex(X(h).slice(17, 33)), X(h)]));
+    const got = [];
+    for (const raw of q.sequence) {
+      const r = await K.serverCheckObject({ state: objState.pub, store, repair: q.repair }, X(raw));
+      got.push(r.ok ? (r.duplicate ? 'duplicate' : 'stored') : r.error);
+    }
+    checkEq(`server sequence ${q.name} (${q.description})`, got, q.results);
+  });
+}
+for (const o of SO.server_rejects) {
+  await attempt(`object server_rejects ${o.name}`, async () => {
+    let { client, pub } = objState;
+    for (const raw of o.extra_entries) {
+      client = (await K.processEntry(client, X(raw), { mode: 'client', secrets: baseSecrets })).state;
+      pub = (await K.processEntry(pub, X(raw), { mode: 'public' })).state;
+    }
+    checkEq(`server_rejects ${o.name}: server`, await objServer(o.raw, { state: pub }), o.server_error);
+    const res = await objOpen(o.raw, { state: client });
+    if (check(`server_rejects ${o.name}: devices still open it`, res.ok, objOutcome(res))) checkEq(`server_rejects ${o.name}: payload`, res.payload, o.payload);
+  });
+}
+await attempt('objects held', async () => {
+  // Beyond the vectors: a device without the epoch's secret, or whose private state is frozen, holds an object.
+  const byName = name => [...SO.valid, ...SO.invalid].find(o => o.name === name);
+  const current = objState.client.epoch;
+  const without = new Map([...baseSecrets].filter(([e]) => e !== current));
+  checkEq('held without the epoch secret', objOutcome(await objOpen(byName('o1').raw, { secrets: without })), 'held');
+  checkEq("held with a secret that doesn't match the commitment",
+    objOutcome(await objOpen(byName('o1').raw, { secrets: new Map([...baseSecrets, [current, baseSecrets.get(0)]]) })), 'held');
+  checkEq("opened without a later epoch's secret", objOutcome(await objOpen(byName('o5').raw, { secrets: without })), 'ok');
+  let frozen = K.emptyState();
+  for (const ent of L.entries) frozen = (await K.processEntry(frozen, X(ent.raw), { mode: 'client', secrets: new Map([[0, baseSecrets.get(0)]]) })).state;
+  check('a state frozen from the first entry with details in epoch 1', frozen.locked !== null);
+  checkEq('held while frozen: a place', objOutcome(await objOpen(byName('o2').raw, { state: frozen })), 'held');
+  checkEq("held while frozen: a teen's change to another's place", objOutcome(await objOpen(byName('not_allowed_teen_changes_other').raw, { state: frozen })), 'held');
+  checkEq('refused while frozen: not an object type', objOutcome(await objOpen(byName('wrong_object_envelope_type').raw, { state: frozen })), 'wrong_object');
+  checkEq('the largest object', K.MAX_OBJECT, 93 + 12 + 4 + 65536 + 16 + 64);
+});
 
 // ---------------------------------------------------------------------------
 // The secrets a device keeps from a welcome or refresh (§8.5)
@@ -1316,8 +1416,7 @@ await attempt('missing secrets', async () => {
     const byName = name => [...V.envelopes.valid, ...V.envelopes.invalid].find(e => e.name === name);
     const open = async (state, ev, rcp) => K.receiveEnvelope(
       { state, now: NOW, deviceId: X(rcp.device_id ?? rcp.receiver_device_id), keys: await keysFor(rcp.keys ?? rcp.receiver_keys), replay: K.newReplayRecord() }, X(ev.raw));
-    for (const [name, what] of [['f9', 'pause_deny'], ['f8', 'place'], ['not_allowed_pause_request_from_adult', 'pause_req'],
-      ['not_allowed_place_id_mismatch', 'place with a wrong id']]) {
+    for (const [name, what] of [['f9', 'pause_deny'], ['not_allowed_pause_request_from_adult', 'pause_req']]) {
       const ev = byName(name);
       const r = await open(frozen, ev, ev.recipients ? ev.recipients[0] : ev);
       check(`frozen client holds a ${what} (${name})`, !r.ok && r.held === true && r.error === undefined);
@@ -1329,6 +1428,8 @@ await attempt('missing secrets', async () => {
     }
     const web = byName('not_allowed_web_sends_location');
     checkEq('frozen client still refuses a location from a web device', (await open(frozen, web, web)).error, 'not_allowed');
+    const place = byName('not_allowed_place_in_envelope');
+    checkEq('frozen client still refuses a place in an envelope', (await open(frozen, place, place)).error, 'not_allowed');
     const caughtUp = await K.resumePrivate(frozen, baseSecrets);
     const f9 = byName('f9'), bad = byName('not_allowed_pause_request_from_adult');
     check('once caught up, the held pause_deny is accepted', (await open(caughtUp, f9, f9.recipients[0])).ok);

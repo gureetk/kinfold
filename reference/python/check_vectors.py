@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from kinfold_ref import envelope as ev  # noqa: E402
 from kinfold_ref import identity as idn  # noqa: E402
 from kinfold_ref import log as lg  # noqa: E402
+from kinfold_ref import objects as ob  # noqa: E402
 from kinfold_ref import push as ps  # noqa: E402
 from kinfold_ref import rendezvous as rv  # noqa: E402
 from kinfold_ref.crypto import (aead_seal, ed25519_key_invalid, ed25519_public, hkdf_expand, hkdf_extract,  # noqa: E402
@@ -252,16 +253,102 @@ def held(name):
 
 
 check("envelopes", "frozen state", frozen.private_unknown_from is not None)
-for name in ("f9", "f8", "not_allowed_pause_request_from_adult", "not_allowed_place_id_mismatch"):
+for name in ("f9", "not_allowed_pause_request_from_adult"):
     check("envelopes", f"held while frozen: {name}", held(name))
 for name in ("f1", "f5", "f6", "f7", "f10"):
     t = by_name[name]
     r = t["recipients"][0]
     check("envelopes", f"opened while frozen: {name}",
           client(hx(t["raw"]), frozen, hx(r["device_id"]), keys(r["keys"])) == t["payload"])
-t = by_name["not_allowed_web_sends_location"]
-check("envelopes", "refused while frozen: a location from a web device",
-      client(hx(t["raw"]), frozen, hx(t["receiver_device_id"]), keys(t["receiver_keys"])) == "not_allowed")
+for name in ("not_allowed_web_sends_location", "not_allowed_place_in_envelope"):
+    t = by_name[name]
+    check("envelopes", f"refused while frozen: {name}",
+          client(hx(t["raw"]), frozen, hx(t["receiver_device_id"]), keys(t["receiver_keys"])) == "not_allowed")
+
+# --- stored objects (8.7) ------------------------------------------------------------------------
+SO = v["stored_objects"]
+SOS = state_at(SO["log_seq"])
+
+
+def obj_client(raw, state=SOS, held=secrets, accepted=None):
+    try:
+        return ob.open_object(raw, state, held, accepted)
+    except ob.ObjectError as e:
+        return e.reason
+
+
+def obj_server(raw, state=SOS, holds=None, repair=False):
+    try:
+        out = ob.server_check(raw, state, {} if holds is None else {holds[17:33]: holds}, repair)
+        return None if out == "stored" else out
+    except ob.ObjectError as e:
+        return e.reason
+
+
+for t in SO["valid"]:
+    raw, holds = hx(t["raw"]), t["server_holds"] and hx(t["server_holds"])
+    check("objects", t["name"], obj_client(raw) == t["payload"])
+    check("objects", t["name"] + " server", obj_server(raw, holds=holds) == t["server_error"])
+    hdr = ob.object_header(SOS.circle_id, hx(t["object_id"]), t["rev"], hx(devices[t["author"]]["device_id"]),
+                           t["epoch"], hx(t["log_head"]))
+    check("objects", t["name"] + " rebuild",
+          ob.build_object(hx(devices[t["author"]]["dsk_seed"]), hdr, secrets[t["epoch"]], hx(t["nonce"]),
+                          ev.pad(hx(t["payload_bytes"]))) == raw
+          and len(ev.pad(hx(t["payload_bytes"]))) == t["padded_length"])
+    p = t["payload"]
+    check("objects", t["name"] + " object ID", ob.object_id(p["t"], unb64u(p["id"])).hex() == t["object_id"])
+for t in SO["invalid"]:
+    raw, holds = hx(t["raw"]), t["server_holds"] and hx(t["server_holds"])
+    acc = (t["accepted_rev"], None) if t["accepted_rev"] else None
+    check("objects", t["name"], obj_client(raw, accepted=acc) == t["error"])
+    check("objects", t["name"] + " server", obj_server(raw, holds=holds) == t["server_error"])
+for t in SO["sequences"]:
+    accepted, got = {}, []
+    for raw in map(hx, t["sequence"]):
+        out = obj_client(raw, accepted=accepted.get(raw[17:33]))
+        if isinstance(out, dict):
+            accepted[raw[17:33]] = (ob.parse_object(raw)["rev"], raw)
+        got.append(out if isinstance(out, str) else "ok")
+    check("objects", "sequence " + t["name"], got == t["results"])
+for t in SO["server_sequences"]:
+    store, got = {hx(r)[17:33]: hx(r) for r in t["holds"]}, []
+    for raw in map(hx, t["sequence"]):
+        try:
+            got.append(ob.server_check(raw, SOS, store, t["repair"]))
+        except ob.ObjectError as e:
+            got.append(e.reason)
+    check("objects", "server sequence " + t["name"], got == t["results"])
+for t in SO["server_rejects"]:
+    st = lg.replay(raws[:SO["log_seq"] + 1] + [hx(r) for r in t["extra_entries"]], secrets)[0]
+    check("objects", t["name"] + " server", obj_server(hx(t["raw"]), st) == t["server_error"])
+    check("objects", t["name"] + " client", obj_client(hx(t["raw"]), st) == t["payload"])
+
+# Beyond the vector file: a device without the epoch secret, or whose private state is frozen, holds an
+# object; one whose type isn't an object type is refused all the same.
+by_obj = {t["name"]: t for t in SO["valid"] + SO["invalid"]}
+
+
+def obj_held(name, state=SOS, held=secrets):
+    try:
+        ob.open_object(hx(by_obj[name]["raw"]), state, held)
+        return False
+    except ev.Held:
+        return True
+    except ob.ObjectError:
+        return False
+
+
+no_current = {k: x for k, x in secrets.items() if k != SOS.epoch}
+check("objects", "held without the epoch secret", obj_held("o1", held=no_current))
+check("objects", "held with a secret that doesn't match the commitment",
+      obj_held("o1", held={**secrets, SOS.epoch: secrets[0]}))
+check("objects", "opened without a later epoch's secret", obj_client(hx(by_obj["o5"]["raw"]), held=no_current)
+      == by_obj["o5"]["payload"])
+check("objects", "held while frozen", obj_held("o2", state=frozen) and obj_held("not_allowed_teen_changes_other",
+                                                                              state=frozen))
+check("objects", "refused while frozen: not an object type",
+      obj_client(hx(by_obj["wrong_object_envelope_type"]["raw"]), frozen) == "wrong_object")
+check("objects", "largest object", ob.MAX_OBJECT == 65725)
 
 # The limits of 8.1 by hand, at both edges: these don't come from the vector file.
 
