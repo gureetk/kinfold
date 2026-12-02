@@ -15,13 +15,12 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -35,10 +34,9 @@ import ca.gureet.kinfold.core.app.FamilyState
 import ca.gureet.kinfold.core.app.Place
 import ca.gureet.kinfold.core.app.Places
 import kotlinx.coroutines.launch
-import kotlin.math.roundToLong
 
-/** The radii a place can have from this screen, in metres: the core takes 50 m to 5 km. */
-private const val SLIDER_MAX_M = 1_000f
+/** The radii the place dialog steps through, in metres; the core takes any from 50 m to 5 km. */
+private val RADII = longArrayOf(50, 75, 100, 150, 200, 250, 300, 400, 500, 750, 1_000)
 
 /**
  * The family's places (plan §8): each with its radius, whether this phone is there, and whether
@@ -141,11 +139,10 @@ fun PlacesScreen(family: FamilyState, onBack: () -> Unit) {
 fun PlaceDialog(place: Place?, latE7: Long, lonE7: Long, onDismiss: () -> Unit, onDone: (Boolean) -> Unit) {
     val scope = rememberCoroutineScope()
     var name by remember { mutableStateOf(place?.name ?: "") }
-    var radius by remember { mutableFloatStateOf((place?.radiusM ?: Places.DEFAULT_RADIUS_M).toFloat().coerceAtMost(SLIDER_MAX_M)) }
+    var radius by remember { mutableLongStateOf(place?.radiusM ?: Places.DEFAULT_RADIUS_M) }
     var busy by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     val canChange = place?.canChange ?: true
-    val r = (radius / 25f).roundToLong() * 25
     if (deleting && place != null) {
         AlertDialog(
             onDismissRequest = { deleting = false },
@@ -170,12 +167,16 @@ fun PlaceDialog(place: Place?, latE7: Long, lonE7: Long, onDismiss: () -> Unit, 
         title = { Text(if (place == null) "Add a place" else if (canChange) "Change ${place.name}" else place.name) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (canChange) {
+                if (canChange || place == null) {
                     OutlinedTextField(name, { name = it.take(Places.MAX_NAME) }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    Text("Radius: ${radiusText(r)}", style = MaterialTheme.typography.bodyMedium)
-                    Slider(value = radius, onValueChange = { radius = it }, valueRange = Places.MIN_RADIUS_M.toFloat()..SLIDER_MAX_M)
+                    // A radius set elsewhere, between two steps, stays as it is until changed.
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Radius: ${radiusText(radius)}", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        OutlinedButton(enabled = RADII.first() < radius, onClick = { radius = RADII.last { it < radius } }) { Text("Smaller") }
+                        OutlinedButton(enabled = radius < RADII.last(), onClick = { radius = RADII.first { it > radius } }) { Text("Larger") }
+                    }
                 } else {
-                    Text("${radiusText(place?.radiusM ?: 0)}. Only an adult, or the teen who made it, can change it.")
+                    Text("${radiusText(place.radiusM)}. Only an adult, or the teen who made it, can change it.")
                 }
             }
         },
@@ -187,9 +188,9 @@ fun PlaceDialog(place: Place?, latE7: Long, lonE7: Long, onDismiss: () -> Unit, 
                         var ok = false
                         tryHard("saving a place") {
                             ok = if (place == null) {
-                                Kinfold.family.places.add(name, latE7, lonE7, r) != null
+                                Kinfold.family.places.add(name, latE7, lonE7, radius) != null
                             } else {
-                                Kinfold.family.places.change(place, name, latE7, lonE7, r) != null
+                                Kinfold.family.places.change(place, name, latE7, lonE7, radius) != null
                             }
                         }
                         onDone(ok)
