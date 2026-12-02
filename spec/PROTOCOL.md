@@ -783,7 +783,7 @@ A malicious server could show different members different logs — for example, 
 | --- | --- | --- | --- |
 | `loc` | circle | phone, tablet | `ts`, `lat`, `lon`, `acc`, `prec` (`"exact"` or `"approx"`); optional `alt`, `spd`, `hdg` (degrees), `bat` (0–100), `chg` (bool), `act` (`"still"`, `"walk"`, `"run"`, `"cycle"`, `"drive"`), `mock` (bool), `prev` (up to 8 earlier fixes, oldest first, each `[ts, lat, lon, acc]`) |
 | `hb` | circle | phone, tablet | Heartbeat with no position: `ts`, `flags` (array, §8.4); optional `bat`, `chg`, `pause_id`, `tz` (the phone's UTC offset in minutes), `sh` (state hash, §6.9) |
-| `evt` | circle | phone, tablet | Something to alert on: `ts`, `k` (`"arrive"`, `"leave"`, `"drive_start"`, `"drive_end"`, `"loc_off"`, `"perm_low"`, `"precise_off"`, `"bg_off"`, `"mock"`, `"saver_on"`, `"saver_off"`, `"clock"`, `"tz"`, `"stopped"`, `"resume"`); optional `place`, `detail` |
+| `evt` | circle | phone, tablet | Something to alert on: `ts`, `k` (`"arrive"`, `"leave"`, `"drive_start"`, `"drive_end"`, `"loc_off"`, `"perm_low"`, `"precise_off"`, `"bg_off"`, `"mock"`, `"saver_on"`, `"saver_off"`, `"clock"`, `"tz"`, `"stopped"`, `"resume"`); optional `place` (with `arrive` and `leave`: the place's `id`, which each receiver looks up among the places it holds), `detail` |
 | `sig` | direct | phone, tablet, web | Short control signal: `k` (`"live_req"`, `"live_end"`); optional `until` |
 | `checkin` | circle | phone, tablet | `ts`, `lat`, `lon`, `acc`; optional `place`, `note` |
 | `sos` | circle | phone, tablet | `ts`, `state` (`"start"`, `"update"`, `"cancel"`), `lat`, `lon`, `acc`; optional `note`. Always exact, even while paused |

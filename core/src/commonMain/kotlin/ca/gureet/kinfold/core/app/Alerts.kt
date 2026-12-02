@@ -75,6 +75,12 @@ enum class AlertKind(val wire: String, val notifies: Boolean, val urgent: Boolea
 
     /** For admins: another device's state hash differs from this one's at the same head (§6.9). */
     DISAGREE("disagree", notifies = true, urgent = false),
+
+    /** Someone arrived at one of the family's places or left it (§8.2 `evt`). */
+    PLACE("place", notifies = true, urgent = false),
+
+    /** Something wrong with the family's places: a change put back, a phone writing noise, or a server that may hold places back (§8.7). */
+    PLACE_TROUBLE("place_trouble", notifies = true, urgent = false),
     ;
 
     companion object {

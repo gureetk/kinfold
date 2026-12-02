@@ -6,6 +6,7 @@ import ca.gureet.kinfold.core.client.ClientListener
 import ca.gureet.kinfold.core.client.Delivery
 import ca.gureet.kinfold.core.client.ServerEvent
 import ca.gureet.kinfold.core.client.SilenceAlert
+import ca.gureet.kinfold.core.client.StoredItem
 import ca.gureet.kinfold.core.client.StreamChange
 import ca.gureet.kinfold.core.log.Device
 import ca.gureet.kinfold.core.push.PushReceipt
@@ -44,6 +45,7 @@ class FamilyEvents(private val family: Family, private val host: FamilyHost, pri
                 family.refresh()
             }
             is ServerEvent.Notice -> log("notice", "code" to event.code)
+            is ServerEvent.Objects -> {}
             else -> log("event", "type" to event::class.simpleName)
         }
     }
@@ -65,6 +67,18 @@ class FamilyEvents(private val family: Family, private val host: FamilyHost, pri
 
     override suspend fun pushDropped(reason: PushReceipt.Drop) {
         log("push_dropped", "reason" to reason.toString())
+    }
+
+    override suspend fun objectChanged(item: StoredItem) {
+        if (item.type == "place") family.places.changed(item)
+    }
+
+    override suspend fun objectRewritten(item: StoredItem, replaced: Bytes?) {
+        if (item.type == "place") family.places.putBack(item, replaced)
+    }
+
+    override suspend fun objectRefused(circleId: Bytes, objectId: Bytes?, author: Bytes?, reason: Reason) {
+        family.places.refused(author, reason, repair = family.client()?.discovery?.repair == true)
     }
 
     override suspend fun failed(what: String, error: Throwable) {
