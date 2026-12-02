@@ -178,6 +178,21 @@ type PushReg struct {
 	Environment string
 }
 
+// Object is the latest revision of a stored object (API.md §17).
+type Object struct {
+	Circle []byte
+	ID     []byte
+	Rev    uint64
+	Raw    []byte // nil once cleared (§15): the ID and Rev stay
+	Owner  []byte // the account it belongs to (§17)
+	Author []byte // the device that wrote this revision
+	// Seq orders changes for the listing's cursor; set by PutObject.
+	Seq uint64
+	// Orphaned is when Author stopped being a receiving device of the circle; 0 while it
+	// is one, or once the object is cleared.
+	Orphaned uint64
+}
+
 // Tx is a transaction.
 type Tx interface {
 	Settings() (Settings, error)
@@ -236,6 +251,22 @@ type Tx interface {
 	Seen(circle, sender []byte, seq uint64) (SeenRecord, bool, error)
 	PutSeen(circle, sender []byte, seq uint64, r SeenRecord) error
 
+	// PutObject stores o in place of the revision held and returns its Seq: one more than
+	// the last, and at least now·1000, so that what a restored server stores comes after
+	// every cursor it issued before the backup was restored (API.md §17).
+	PutObject(o Object, now uint64) (uint64, error)
+	Object(circle, id []byte) (Object, error)
+	// Objects returns the circle's objects that changed after Seq `after` and aren't
+	// cleared, in order of Seq: at most limit, no more than maxBytes (but at least one),
+	// and whether more wait.
+	Objects(circle []byte, after uint64, limit, maxBytes int) ([]Object, bool, error)
+	// ObjectUsage counts the objects an account owns in a circle that aren't cleared, and
+	// their bytes; with a nil owner, those of the whole circle.
+	ObjectUsage(circle, owner []byte) (n, size int, err error)
+	// OrphanObjects marks, as of `at`, the circle's objects whose latest revision the device
+	// wrote, and that aren't cleared or marked already.
+	OrphanObjects(circle, device []byte, at uint64) error
+
 	PutInvite(Invite) error
 	Invite(id []byte) (Invite, error)
 	InvitesOf(circle []byte) ([]Invite, error)
@@ -272,6 +303,9 @@ type Retention struct {
 	Removals      uint64 // a removed device may read the log for this long (API.md §6)
 	Results       uint64 // a join result, after it is written (§9)
 	ClosedCircles uint64 // a closed circle, after its last member leaves (§6)
+	// Orphans: an object whose latest revision a device wrote that has stopped being a
+	// receiving device is cleared this long after (§15).
+	Orphans uint64
 	// CircleBytes is the most a circle's stored envelopes may hold, in bytes; past it the
 	// oldest are dropped (§3). 0 for no limit.
 	CircleBytes uint64
@@ -280,6 +314,8 @@ type Retention struct {
 // Swept counts what a sweep deleted.
 type Swept struct {
 	Challenges, Sessions, Tokens, Envelopes, Seen, Removals, Invites, Watches, Shares, Circles int
+	// Objects counts the objects deleted with their circle; Cleared, those cleared.
+	Objects, Cleared int
 	// Dropped counts envelopes dropped to keep a circle within CircleBytes, before they ran out.
 	Dropped int
 }

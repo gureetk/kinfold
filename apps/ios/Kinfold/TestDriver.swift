@@ -150,7 +150,7 @@
         }
 
         private static func admit(_ model: Model) {
-            model.app.invite { pending in
+            model.app.invite(teen: nil) { pending in
                 guard let pending else { return failed(model, "no invite") }
                 let file = documents.appendingPathComponent("test-invite.txt")
                 try? pending.code.write(to: file, atomically: true, encoding: .utf8)

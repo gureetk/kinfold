@@ -201,14 +201,21 @@ fun JoinTermsScreen(invite: Invite, myName: String?, onBack: () -> Unit, onJoin:
                 Text("These names are as the invite gives them. Check the safety code with them once you join.", style = MaterialTheme.typography.bodySmall)
             }
         }
-        if (adult) {
-            Text("You'll join as an adult.", style = MaterialTheme.typography.titleMedium)
-            Text("Everyone in the family sees where you are while you share, and you see where they are. You can turn sharing off at any time.")
-            NameField(name, { name = it }, "Your name")
-            Button(onClick = { onJoin(name.trim()) }, enabled = name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Join") }
-        } else {
-            Text(
-                "This invite asks you to join with a teen's rules. This version of Kinfold can't join that way yet; ask for an adult's invite.",
+        when {
+            adult -> {
+                Text("You'll join as an adult.", style = MaterialTheme.typography.titleMedium)
+                Text("Everyone in the family sees where you are while you share, and you see where they are. You can turn sharing off at any time.")
+                NameField(name, { name = it }, "Your name")
+                Button(onClick = { onJoin(name.trim()) }, enabled = name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Join") }
+            }
+            terms != null && teenTermsOk(terms) -> {
+                // Everything a teen agrees to, before they agree (PROTOCOL.md §9).
+                TeenTermsBlock(invite, terms)
+                NameField(name, { name = it }, "Your name")
+                Button(onClick = { onJoin(name.trim()) }, enabled = name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Agree and join") }
+            }
+            else -> Text(
+                "This invite can't be used: its terms are damaged or have ended. Ask for a new one.",
                 color = MaterialTheme.colorScheme.error,
             )
         }

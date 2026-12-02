@@ -356,9 +356,13 @@ fun PrecisionChoice(family: FamilyState) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     Text("How precisely you share", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-    if (!family.canChoosePrecision) {
+    val teen = family.teen
+    if (!family.canChoosePrecision && teen == null) {
         Text("Your guardians choose how precisely you share.")
         return
+    }
+    if (teen != null) {
+        Text("Your rules decide when you may pause or share approximately: when a guardian has allowed it, or during your schedule. You can always share exactly.")
     }
     val options = listOf(
         Precision.EXACT to ("Exact" to "Your family sees where you are."),
@@ -367,9 +371,11 @@ fun PrecisionChoice(family: FamilyState) {
     )
     Column(Modifier.selectableGroup()) {
         for ((p, text) in options) {
+            val allowed = teen == null || p == Precision.EXACT || (p == Precision.PAUSED && teen.canPause) || (p == Precision.APPROX && teen.canApprox)
             Row(
                 Modifier.fillMaxWidth().selectable(
                     selected = family.precision == p,
+                    enabled = allowed,
                     role = Role.RadioButton,
                     onClick = {
                         val b = Probes.battery(context)
@@ -381,7 +387,7 @@ fun PrecisionChoice(family: FamilyState) {
                 ).padding(vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                RadioButton(selected = family.precision == p, onClick = null)
+                RadioButton(selected = family.precision == p, onClick = null, enabled = allowed)
                 Column(Modifier.padding(start = 12.dp)) {
                     Text(text.first)
                     Text(text.second, style = MaterialTheme.typography.bodySmall)

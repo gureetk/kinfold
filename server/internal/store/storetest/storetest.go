@@ -29,6 +29,7 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 		{"Invites", invites},
 		{"Watches", watches},
 		{"Shares", shares},
+		{"Objects", objects},
 		{"Pushes", pushes},
 		{"FailedUpdateLeavesNothing", failedUpdate},
 		{"PanicLeavesNothing", panicking},
@@ -527,6 +528,132 @@ func shares(t *testing.T, s store.Store) {
 	})
 }
 
+func objects(t *testing.T, s store.Store) {
+	c1, c2 := id(1), id(2)
+	acc, bcc := id(3), id(4)
+	a := store.Object{Circle: c1, ID: id(1), Rev: 1, Raw: []byte("aaa"), Owner: acc, Author: id(5)}
+	b := store.Object{Circle: c1, ID: id(2), Rev: 1 << 63, Raw: []byte("bbbbb"), Owner: bcc, Author: id(6)}
+	c := store.Object{Circle: c2, ID: id(1), Rev: 7, Raw: []byte("c"), Owner: acc, Author: id(5)}
+	put := func(tx store.Tx, o *store.Object, now uint64) {
+		seq, err := tx.PutObject(*o, now)
+		must(t, err)
+		o.Seq = seq
+	}
+	update(t, s, func(tx store.Tx) error {
+		put(tx, &a, 5)
+		put(tx, &b, 5)
+		put(tx, &c, 5)
+		return nil
+	})
+	if a.Seq < 5000 || b.Seq != a.Seq+1 || c.Seq != b.Seq+1 {
+		t.Errorf("seqs %d %d %d: at least now·1000, then one more each", a.Seq, b.Seq, c.Seq)
+	}
+	view(t, s, func(tx store.Tx) error {
+		if got, err := tx.Object(c1, id(2)); err != nil || !reflect.DeepEqual(got, b) {
+			t.Errorf("object: %+v %v", got, err)
+		}
+		if _, err := tx.Object(c2, id(2)); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("a missing object: %v", err)
+		}
+		for _, tc := range []struct {
+			after      uint64
+			limit, max int
+			want       []store.Object
+			more       bool
+		}{
+			{0, 10, 1 << 20, []store.Object{a, b}, false},
+			{0, 1, 1 << 20, []store.Object{a}, true},
+			{a.Seq, 10, 1 << 20, []store.Object{b}, false},
+			{0, 10, 4, []store.Object{a}, true},
+			{0, 10, 1, []store.Object{a}, true}, // at least one
+			{b.Seq, 10, 1 << 20, nil, false},
+		} {
+			got, more, err := tx.Objects(c1, tc.after, tc.limit, tc.max)
+			if err != nil || more != tc.more || !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("objects after %d, %d, %d bytes: %+v %v %v", tc.after, tc.limit, tc.max, got, more, err)
+			}
+		}
+		for _, tc := range []struct {
+			circle, owner []byte
+			n, size       int
+		}{{c1, acc, 1, 3}, {c1, bcc, 1, 5}, {c1, nil, 2, 8}, {c2, acc, 1, 1}, {c2, bcc, 0, 0}} {
+			if n, size, err := tx.ObjectUsage(tc.circle, tc.owner); err != nil || n != tc.n || size != tc.size {
+				t.Errorf("usage of %x in %x: %d, %d bytes %v", tc.owner, tc.circle, n, size, err)
+			}
+		}
+		return nil
+	})
+	// A later revision replaces the one held, and comes after it even if the clock went back.
+	a2 := a
+	a2.Rev, a2.Raw, a2.Author = 2, []byte("aaaa"), id(6)
+	update(t, s, func(tx store.Tx) error { put(tx, &a2, 1); return nil })
+	if a2.Seq != c.Seq+1 {
+		t.Errorf("seq %d after the clock went back, want %d", a2.Seq, c.Seq+1)
+	}
+	// Orphans are marked once, only where the device wrote the latest revision.
+	update(t, s, func(tx store.Tx) error {
+		must(t, tx.OrphanObjects(c1, id(5), 100)) // wrote revision 1 of a only
+		must(t, tx.OrphanObjects(c1, id(6), 100))
+		return tx.OrphanObjects(c1, id(6), 200)
+	})
+	view(t, s, func(tx store.Tx) error {
+		ga, _ := tx.Object(c1, id(1))
+		gb, _ := tx.Object(c1, id(2))
+		gc, _ := tx.Object(c2, id(1))
+		if ga.Orphaned != 100 || gb.Orphaned != 100 || gc.Orphaned != 0 {
+			t.Errorf("orphaned at %d %d %d", ga.Orphaned, gb.Orphaned, gc.Orphaned)
+		}
+		return nil
+	})
+	// A failed update leaves nothing.
+	if err := s.Update(func(tx store.Tx) error {
+		if _, err := tx.PutObject(store.Object{Circle: c2, ID: id(9), Rev: 1, Raw: []byte("x"), Owner: acc, Author: id(5)}, 1<<40); err != nil {
+			return err
+		}
+		return errors.New("no")
+	}); err == nil {
+		t.Fatal("the update didn't fail")
+	}
+	view(t, s, func(tx store.Tx) error {
+		if _, err := tx.Object(c2, id(9)); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("an object from a failed update: %v", err)
+		}
+		return nil
+	})
+	update(t, s, func(tx store.Tx) error {
+		o := store.Object{Circle: c2, ID: id(8), Rev: 1, Raw: []byte("y"), Owner: acc, Author: id(5)}
+		put(tx, &o, 0)
+		if o.Seq != a2.Seq+1 {
+			t.Errorf("seq %d after a failed update, want %d", o.Seq, a2.Seq+1)
+		}
+		return nil
+	})
+	// Clearing keeps the ID and rev, and the object is no longer served or counted.
+	var n store.Swept
+	r := store.Retention{Orphans: 50}
+	update(t, s, func(tx store.Tx) (err error) { n, err = tx.Sweep(149, r); return })
+	if n.Cleared != 0 {
+		t.Errorf("cleared %d too early", n.Cleared)
+	}
+	update(t, s, func(tx store.Tx) (err error) { n, err = tx.Sweep(150, r); return })
+	if n.Cleared != 2 {
+		t.Errorf("cleared %d, want 2", n.Cleared)
+	}
+	view(t, s, func(tx store.Tx) error {
+		got, err := tx.Object(c1, id(2))
+		if err != nil || got.Raw != nil || got.Rev != 1<<63 || got.Orphaned != 0 || got.Seq != b.Seq {
+			t.Errorf("a cleared object: %+v %v", got, err)
+		}
+		if objs, _, _ := tx.Objects(c1, 0, 10, 1<<20); len(objs) != 0 {
+			t.Errorf("%d cleared objects listed", len(objs))
+		}
+		if k, size, _ := tx.ObjectUsage(c1, nil); k != 0 || size != 0 {
+			t.Errorf("cleared objects counted: %d, %d bytes", k, size)
+		}
+		return nil
+	})
+}
+
 func pushes(t *testing.T, s store.Store) {
 	relay := store.PushReg{Device: id(1), Kind: "relay", Notify: []byte("notify"), Locate: []byte("locate")}
 	web := store.PushReg{Device: id(2), Kind: "webpush", Endpoint: "https://push.example/x", P256dh: id(3), Auth: id(4)}
@@ -682,7 +809,7 @@ func panicking(t *testing.T, s store.Store) {
 
 func sweeping(t *testing.T, s store.Store) {
 	const now = 1_000_000
-	r := store.Retention{Removals: 1000, Results: 100, ClosedCircles: 5000}
+	r := store.Retention{Removals: 1000, Results: 100, ClosedCircles: 5000, Orphans: 2000}
 	raws := entries(t, "accepted_last_member_leaves")
 	closed := load(t, s, raws, now-6000)
 	closedAt := uint64(now-6000) + uint64(len(raws)-1) // when the last entry was appended
@@ -714,6 +841,17 @@ func sweeping(t *testing.T, s store.Store) {
 		must(t, tx.PutRemoval(store.Removal{Circle: cid, Device: id(1), At: now}))
 		must(t, tx.PutWatch(store.Watch{Circle: cid, Device: id(1), Watcher: id(2), Grant: []byte{1}, NotAfter: now + 9}))
 		must(t, tx.Heard(cid, id(1), now))
+		// Objects: the closed circle's go with it; an orphan is cleared when its time is up.
+		for i, o := range []store.Object{
+			{Circle: cid, ID: id(1), Rev: 1, Raw: []byte{1}, Owner: id(3), Author: id(1)},
+			{Circle: oid, ID: id(1), Rev: 1, Raw: []byte{1}, Owner: id(3), Author: id(1), Orphaned: now - r.Orphans},
+			{Circle: oid, ID: id(2), Rev: 1, Raw: []byte{1}, Owner: id(3), Author: id(1), Orphaned: now - r.Orphans + 1},
+			{Circle: oid, ID: id(3), Rev: 1, Raw: []byte{1}, Owner: id(3), Author: id(2)},
+		} {
+			if _, err := tx.PutObject(o, uint64(i)); err != nil {
+				return err
+			}
+		}
 		// A revoked watch goes when its grant would have run out; an active one is left to the
 		// silence check, which tells the watcher.
 		must(t, tx.PutWatch(store.Watch{Circle: oid, Device: id(1), Watcher: id(2), Grant: []byte{1}, NotAfter: now, Revoked: true}))
@@ -731,7 +869,7 @@ func sweeping(t *testing.T, s store.Store) {
 	}
 	update(t, s, func(tx store.Tx) (err error) { n, err = tx.Sweep(now, r); return })
 	want := store.Swept{Challenges: 1, Sessions: 1, Tokens: 1, Envelopes: 2, Seen: 2, Removals: 2, Invites: 3, Watches: 2, Shares: 1,
-		Circles: 1}
+		Circles: 1, Objects: 1, Cleared: 1}
 	if n != want {
 		t.Errorf("swept %+v, want %+v", n, want)
 	}
@@ -771,6 +909,12 @@ func sweeping(t *testing.T, s store.Store) {
 		}
 		if _, ok, _ := tx.LastHeard(cid, id(1)); ok {
 			t.Error("the closed circle's heard times stayed")
+		}
+		if _, err := tx.Object(cid, id(1)); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("the closed circle's object: %v", err)
+		}
+		if objs, _, _ := tx.Objects(oid, 0, 10, 1<<20); len(objs) != 2 {
+			t.Errorf("%d objects served, want the orphan not yet due and the other", len(objs))
 		}
 		return nil
 	})

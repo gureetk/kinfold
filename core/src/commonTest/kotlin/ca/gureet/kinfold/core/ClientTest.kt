@@ -71,6 +71,28 @@ class ClientTest {
         assertTrue(clock.hasHeard)
     }
 
+    /**
+     * A time heard behind trusted time, from an answer that took longer to be read than the last,
+     * never sets it back: a phone's reports must carry times that only go forward. One more than a
+     * minute behind means the server's clock went back, and is followed.
+     */
+    @Test
+    fun trustedTimeNeverStepsBackForALateAnswer() {
+        var mono = 0L
+        val clock = TrustedClock(monotonic = { mono }, wall = { 0L })
+        clock.observe(100_000UL)
+        mono += 1_000
+        assertEquals(101_000UL, clock.now())
+        clock.observe(100_700UL) // left the server earlier, read late
+        assertEquals(101_000UL, clock.now())
+        assertEquals(100_000UL, clock.lastServerTime)
+        clock.observe(101_200UL)
+        assertEquals(101_200UL, clock.now())
+        mono += 1_000
+        clock.observe(102_200UL - 60_001UL)
+        assertEquals(42_199UL, clock.now())
+    }
+
     @Test
     fun backoffDoublesToFiveMinutesWithJitter() {
         val b = Backoff(Random(1))
@@ -172,6 +194,26 @@ class ClientTest {
         val w3 = Payloads.welcome(many, head)
         assertEquals(44L, w3.long("first"))
         assertEquals(256, (w3["epochs"] as Json.Arr).items.size)
+    }
+
+    @Test
+    fun aRefreshCarriesTheRunFromTheOldestEpochAskedFor() {
+        val head = Bytes.of(ByteArray(32) { 3 })
+        val s = { b: Int -> ByteArray(32) { b.toByte() } }
+        val held = mapOf(0L to s(1), 1L to s(2), 2L to s(3), 4L to s(4))
+        val r = assertNotNull(Payloads.refresh(held, listOf(4L, 1L), head))
+        assertEquals("refresh", r.string("t"))
+        assertEquals(1L, r.long("first"))
+        assertEquals(listOf(s(2), s(3)).map { Base64Url.encode(it) }, (r["epochs"] as Json.Arr).items.map { (it as Json.Str).value })
+        assertNotNull(Json.parsePayload(r.encode()))
+        // Asked only for epochs it lacks, a device has nothing to answer.
+        assertNull(Payloads.refresh(held, listOf(3L, 5L), head))
+        val many = (0L until 300L).associateWith { s(it.toInt()) }
+        assertEquals(256, (Payloads.refresh(many, listOf(10L), head)!!["epochs"] as Json.Arr).items.size)
+
+        val req = Payloads.refreshRequest(listOf(3L, 5L))
+        assertEquals(listOf(3L, 5L), (req["epochs"] as Json.Arr).items.map { (it as Json.Num).value })
+        assertNotNull(Json.parsePayload(req.encode()))
     }
 
     @Test

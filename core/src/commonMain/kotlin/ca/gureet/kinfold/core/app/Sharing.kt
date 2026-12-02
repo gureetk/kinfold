@@ -39,7 +39,8 @@ suspend fun Home.sendFix(fix: Fix, prev: List<Fix>, elapsedNowMs: Long, details:
         family.linkFix(seen, null)
         return sent
     }
-    when (family.precision()) {
+    // A teen's phone shares as their rules allow now (§8.4).
+    when (family.teens.sharingNow().precision) {
         // Paused: nothing goes up but heartbeats that say so (§8.4).
         Precision.PAUSED -> {
             family.mine(seen)
@@ -84,7 +85,9 @@ suspend fun Home.sendFix(fix: Fix, prev: List<Fix>, elapsedNowMs: Long, details:
 
 /**
  * Sends a heartbeat to the family's circle (§8.4): the phone has no new position to send, and says
- * whether it shares exactly, approximately or not at all. True once the server has it.
+ * whether it shares exactly, approximately or not at all; a teen's also carries the granted pause's
+ * ID, and whether the phone can't read its rules' time zone or lacks an epoch secret. True once the
+ * server has it.
  */
 suspend fun Home.sendHeartbeat(battery: Battery?, why: String, via: String): Boolean {
     val c = loadClient() ?: return false
@@ -94,8 +97,13 @@ suspend fun Home.sendHeartbeat(battery: Battery?, why: String, via: String): Boo
         extra["bat"] = Json.Num(it.pct.toLong())
         extra["chg"] = Json.Bool(it.charging)
     }
-    val flag = if (family.sosOn()) Precision.EXACT.flag else family.precision().flag
-    return upload(c, id, "hb", Payloads.heartbeat(c.clock.now(), listOf(flag), extra), via, listOf("why" to why, "flag" to flag))
+    val now = family.teens.sharingNow()
+    // During an SOS the phone shares exactly, whatever it chose (§8.2 `sos`).
+    val flags = if (family.sosOn()) listOf(Precision.EXACT.flag) + now.flags else now.heartbeatFlags
+    if (!family.sosOn()) now.addTo(extra)
+    val sent = upload(c, id, "hb", Payloads.heartbeat(c.clock.now(), flags, extra), via, listOf("why" to why, "flag" to flags.first()))
+    if (sent && !family.sosOn()) family.teens.told(now)
+    return sent
 }
 
 /** Uploads one envelope to the circle, on the stream when it is open, and logs how it went. */

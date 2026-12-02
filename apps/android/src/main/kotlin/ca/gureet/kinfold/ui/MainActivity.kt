@@ -66,6 +66,13 @@ sealed interface Screen {
     data object Links : Screen
 
     data class History(val account: Bytes) : Screen
+
+    data object AskPause : Screen
+
+    data class TeenRules(val account: Bytes) : Screen
+
+    /** Who is in the family: roles, removing someone or a lost device, leaving (§6.4). */
+    data object Family : Screen
 }
 
 /**
@@ -176,6 +183,9 @@ class MainActivity : ComponentActivity() {
                 onLinks = { go(Screen.Links) },
                 onHistory = { go(Screen.History(it)) },
                 onServer = { go(Screen.Server) },
+                onAskPause = { go(Screen.AskPause) },
+                onTeenRules = { go(Screen.TeenRules(it)) },
+                onFamily = { go(Screen.Family) },
             )
             Screen.ShowInvite -> InviteScreen(family, onBack = ::back)
             Screen.Health -> HealthScreen(resumed, onBack = ::back, onFix = ::fix, onSharing = ::toggleSharing)
@@ -193,6 +203,9 @@ class MainActivity : ComponentActivity() {
             Screen.Alerts -> AlertsScreen(family, onBack = ::back)
             Screen.Links -> LinksScreen(family, onBack = ::back)
             is Screen.History -> HistoryScreen(family, screen.account, onBack = ::back)
+            Screen.AskPause -> AskPauseScreen(family, onBack = ::back)
+            is Screen.TeenRules -> TeenRulesScreen(family, screen.account, onBack = ::back)
+            Screen.Family -> FamilyScreen(family, onBack = ::back)
         }
     }
 

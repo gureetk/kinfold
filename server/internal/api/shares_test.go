@@ -4,6 +4,8 @@ package api_test
 
 import (
 	"bytes"
+	"compress/gzip"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -104,6 +106,60 @@ func TestShares(t *testing.T) {
 		t.Errorf("the script: %d %s", js.Code, js.Header().Get("Content-Type"))
 	}
 	expect(t, l.do(call{method: "GET", path: "/assets/share_test.mjs"}), http.StatusNotFound, "not_found")
+	// The map's files: MapLibre and its worker, PMTiles, the style and the glyphs, all from here.
+	for p, typ := range map[string]string{
+		"/assets/maplibre-gl.mjs":                        "text/javascript",
+		"/assets/maplibre-gl-worker.mjs":                 "text/javascript",
+		"/assets/maplibre-gl.css":                        "text/css",
+		"/assets/pmtiles.js":                             "text/javascript",
+		"/assets/map.js":                                 "text/javascript",
+		"/assets/mapstyle.js":                            "text/javascript",
+		"/assets/map-style.json":                         "application/json",
+		"/assets/glyphs/Noto%20Sans%20Regular/0-255.pbf": "application/x-protobuf",
+		"/assets/maplibre-gl.LICENSE.txt":                "text/plain",
+		"/assets/pmtiles.LICENSE.txt":                    "text/plain",
+	} {
+		if r := l.do(call{method: "GET", path: p}); r.Code != http.StatusOK || !strings.HasPrefix(r.Header().Get("Content-Type"), typ) ||
+			r.Header().Get("Content-Security-Policy") != page.Header().Get("Content-Security-Policy") || r.Body.Len() == 0 {
+			t.Errorf("%s: %d %s", p, r.Code, r.Header().Get("Content-Type"))
+		}
+	}
+	// The files come gzipped to a browser that takes it, and aren't sent again while they're
+	// the same; the page is never kept.
+	const mjs = "/assets/maplibre-gl.mjs"
+	plain := l.do(call{method: "GET", path: mjs})
+	gz := l.do(call{method: "GET", path: mjs, header: map[string]string{"Accept-Encoding": "br, gzip"}})
+	if gz.Header().Get("Content-Encoding") != "gzip" || gz.Header().Get("Vary") != "Accept-Encoding" ||
+		gz.Header().Get("Cache-Control") != "no-cache" || plain.Header().Get("Content-Encoding") != "" ||
+		gz.Body.Len() > plain.Body.Len()/2 || gz.Header().Get("ETag") == plain.Header().Get("ETag") {
+		t.Errorf("gzip: %v, %d bytes against %d", gz.Header(), gz.Body.Len(), plain.Body.Len())
+	}
+	if zr, err := gzip.NewReader(gz.Body); err != nil {
+		t.Error(err)
+	} else if b, err := io.ReadAll(zr); err != nil || !bytes.Equal(b, plain.Body.Bytes()) {
+		t.Errorf("gunzipped: %v, %d bytes", err, len(b))
+	}
+	for _, c := range []struct {
+		accept, etag string
+		code         int
+	}{{"gzip", gz.Header().Get("ETag"), http.StatusNotModified}, {"", plain.Header().Get("ETag"), http.StatusNotModified},
+		{"", gz.Header().Get("ETag"), http.StatusOK}, {"gzip", plain.Header().Get("ETag"), http.StatusOK}} {
+		r := l.do(call{method: "GET", path: mjs, header: map[string]string{"Accept-Encoding": c.accept, "If-None-Match": c.etag}})
+		if r.Code != c.code || (c.code == http.StatusNotModified) != (r.Body.Len() == 0) {
+			t.Errorf("%q with %s: %d, %d bytes", c.accept, c.etag, r.Code, r.Body.Len())
+		}
+	}
+	if again := l.do(call{method: "GET", path: "/s/AAAAAAAAAAAAAAAAAAAAAA", header: map[string]string{"Accept-Encoding": "gzip"}}); again.Header().Get("ETag") != "" ||
+		again.Header().Get("Content-Encoding") != "" || again.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("the page: %v", again.Header())
+	}
+	for _, p := range []string{"/assets/mapstyle_test.mjs", "/assets/vendor.py", "/assets/glyphs/Noto%20Sans%20Bold/0-255.pbf",
+		"/assets/glyphs/Noto%20Sans%20Regular/9999.pbf", "/assets/glyphs/..%2Fviewer.js/x.pbf"} {
+		expect(t, l.do(call{method: "GET", path: p}), http.StatusNotFound, "not_found")
+	}
+	if csp := page.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "worker-src 'self'") || !strings.Contains(csp, "img-src 'self' data:") {
+		t.Errorf("the page's CSP: %s", csp)
+	}
 
 	// Deleting ends it at once, for everyone.
 	expect(t, l.do(call{method: "DELETE", path: path, token: l.login(alex)}), http.StatusForbidden, "forbidden")
@@ -122,8 +178,8 @@ func TestShares(t *testing.T) {
 	expect(t, create(bytes.Repeat([]byte{9}, 16), expires, tok), http.StatusTooManyRequests, "rate_limited")
 }
 
-// The viewer's cryptography passes the vectors' share_link group, run by Node when it is
-// installed.
+// The viewer's cryptography passes the vectors' share_link group, and its map's style and
+// circles their checks, run by Node when it is installed.
 func TestViewerScript(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -134,21 +190,25 @@ func TestViewerScript(t *testing.T) {
 		t.Fatal(err)
 	}
 	vec, _ = filepath.Abs(vec)
-	cmd := exec.Command(node, "share_test.mjs", vec)
-	cmd.Dir = "viewer"
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("share_test.mjs: %v\n%s", err, out)
+	for _, args := range [][]string{{"share_test.mjs", vec}, {"mapstyle_test.mjs"}} {
+		cmd := exec.Command(node, args...)
+		cmd.Dir = "viewer"
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v\n%s", args[0], err, out)
+		}
 	}
-	// viewer.js at least parses as a module.
-	src, err := os.ReadFile("viewer/viewer.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	mod := filepath.Join(t.TempDir(), "viewer.mjs")
-	if err := os.WriteFile(mod, src, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if out, err := exec.Command(node, "--check", mod).CombinedOutput(); err != nil {
-		t.Fatalf("viewer.js: %v\n%s", err, out)
+	// viewer.js and map.js at least parse as modules.
+	for _, name := range []string{"viewer.js", "map.js"} {
+		src, err := os.ReadFile("viewer/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mod := filepath.Join(t.TempDir(), name+".mjs")
+		if err := os.WriteFile(mod, src, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command(node, "--check", mod).CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v\n%s", name, err, out)
+		}
 	}
 }
