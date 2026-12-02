@@ -13,6 +13,7 @@ import ca.gureet.kinfold.core.rendezvous.Invite
 import ca.gureet.kinfold.map.Maps
 import ca.gureet.kinfold.share.Probes
 import ca.gureet.kinfold.share.SharingService
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -73,12 +74,19 @@ object TestDriver {
                     val pending = Kinfold.family.invite() ?: error("no invite")
                     Log.i(TAG, "invite ${pending.code}")
                     if (admit) {
+                        // Every 2 seconds for 10 minutes; a call that fails is logged and tried again.
                         launch {
                             repeat(300) {
-                                val asks = Kinfold.family.pollAsks()
-                                if (asks.isNotEmpty()) {
-                                    Kinfold.family.allow(asks.first())
-                                    return@launch
+                                try {
+                                    val asks = Kinfold.family.pollAsks()
+                                    if (asks.isNotEmpty()) {
+                                        Kinfold.family.allow(asks.first())
+                                        return@launch
+                                    }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Kinfold.log.write("test", "state" to "admit_failed", "error" to Kinfold.describe(e))
                                 }
                                 delay(2_000)
                             }

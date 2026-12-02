@@ -125,7 +125,7 @@ creator)
     done
     code=$(grep -o 'KFI0[A-Za-z0-9_-]*' "$container/Documents/test-invite.txt" | head -n 1)
     echo "The phone's invite after $waited s"
-    "$harness" join "$code" --data "$data" --cacert "$KINFOLD_CACERT" --timeout 5m
+    "$harness" join "$code" --data "$data" --cacert "$KINFOLD_CACERT" --timeout 5m || fail "the phone didn't let the harness in"
     await journal '"e":"joined"' 10
     run_harness
     ;;
