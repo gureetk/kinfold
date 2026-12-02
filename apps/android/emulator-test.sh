@@ -117,7 +117,7 @@ creator)
         sleep 2
     done
     echo "The phone's invite after $waited s"
-    "$harness" join "$code" --data "$data" --cacert "$KINFOLD_CACERT" --timeout 5m
+    "$harness" join "$code" --data "$data" --cacert "$KINFOLD_CACERT" --timeout 5m || fail "the phone didn't let the harness in"
     await journal '"e":"joined"' 10
     run_harness
     ;;
@@ -159,6 +159,10 @@ await journal '"e":"hb".*"flags":\["approx"\]' 60 $((approx + 1))
 exact=$(journal | grep -c '"e":"hb".*"flags":\["sharing"\]' || true)
 adb shell am start -n "$pkg/.ui.MainActivity" --es precision exact
 await journal '"e":"hb".*"flags":\["sharing"\]' 60 $((exact + 1))
+
+# History: the phone kept its own walk, and its history screen draws it.
+adb shell am start -n "$pkg/.ui.MainActivity" --ez history true
+await applog '"e":"history".*"points":[1-9][0-9]*' 60
 
 # A share link (spec §12): the server gets an update for it, a load of its page shows up on the
 # phone as a view, and once the phone ends it the viewer's call answers 410. Only the test build

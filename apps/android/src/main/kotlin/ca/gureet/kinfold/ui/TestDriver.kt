@@ -6,12 +6,14 @@ import android.util.Log
 import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.app.Battery
 import ca.gureet.kinfold.core.app.Precision
+import ca.gureet.kinfold.core.app.Timeline
 import ca.gureet.kinfold.family.Links
 import ca.gureet.kinfold.family.Safety
 import ca.gureet.kinfold.core.rendezvous.Invite
 import ca.gureet.kinfold.map.Maps
 import ca.gureet.kinfold.share.Probes
 import ca.gureet.kinfold.share.SharingService
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -58,9 +60,10 @@ object TestDriver {
         val precision = intent.getStringExtra("precision")
         val link = intent.getBooleanExtra("link", false)
         val endLinks = intent.getBooleanExtra("endlinks", false)
+        val history = intent.getBooleanExtra("history", false)
         // Read once: an intent handed to the activity again must not repeat its steps.
         intent.replaceExtras(android.os.Bundle())
-        if (setup == null && invite == null && !share && !checkIn && !sos && precision == null && !link && !endLinks) return
+        if (setup == null && invite == null && !share && !checkIn && !sos && precision == null && !link && !endLinks && !history) return
         Kinfold.scope.launch {
             try {
                 if (setup != null) {
@@ -71,12 +74,19 @@ object TestDriver {
                     val pending = Kinfold.family.invite() ?: error("no invite")
                     Log.i(TAG, "invite ${pending.code}")
                     if (admit) {
+                        // Every 2 seconds for 10 minutes; a call that fails is logged and tried again.
                         launch {
                             repeat(300) {
-                                val asks = Kinfold.family.pollAsks()
-                                if (asks.isNotEmpty()) {
-                                    Kinfold.family.allow(asks.first())
-                                    return@launch
+                                try {
+                                    val asks = Kinfold.family.pollAsks()
+                                    if (asks.isNotEmpty()) {
+                                        Kinfold.family.allow(asks.first())
+                                        return@launch
+                                    }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Kinfold.log.write("test", "state" to "admit_failed", "error" to Kinfold.describe(e))
                                 }
                                 delay(2_000)
                             }
@@ -115,6 +125,16 @@ object TestDriver {
                 if (link) Log.i(TAG, "link ${Links.make(activity.applicationContext, 3_600_000L)?.url}")
                 if (endLinks) {
                     for (l in Kinfold.family.ui.value.links) Log.i(TAG, "link ended ${Kinfold.family.endLink(l.linkId)}")
+                }
+                if (history) {
+                    // The phone's own history of the last hour, as counts, and its screen drawn.
+                    val me = Kinfold.family.ui.value.people.firstOrNull { it.isMe } ?: error("no person for this phone")
+                    val now = Kinfold.now().toLong()
+                    val points = Kinfold.family.history(me.accountId, now - 3_600_000, now + 60_000)
+                    withContext(Dispatchers.Main) { activity.history(me.accountId) }
+                    delay(5_000)
+                    Kinfold.log.write("history", "points" to points.size, "segments" to Timeline.of(points).size)
+                    home(activity)
                 }
             } catch (e: Exception) {
                 Kinfold.log.write("test", "state" to "failed", "error" to Kinfold.describe(e))

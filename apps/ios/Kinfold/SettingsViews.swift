@@ -20,6 +20,7 @@ struct SettingsView: View {
                     .disabled(name.trimmed.isEmpty || name.trimmed == current.myName)
             }
             PrecisionSection(state: current)
+            HistorySection(state: current)
             Section {
                 Toggle("Share my location", isOn: Binding(
                     get: { model.sharing() },

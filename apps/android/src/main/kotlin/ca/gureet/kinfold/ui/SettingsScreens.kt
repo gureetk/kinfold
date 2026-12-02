@@ -100,6 +100,8 @@ fun SettingsScreen(family: FamilyState, onBack: () -> Unit, onLiveAsks: () -> Un
         HorizontalDivider()
         PrecisionChoice(family)
         HorizontalDivider()
+        HistoryChoice(family)
+        HorizontalDivider()
         Text("Silence alerts", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {

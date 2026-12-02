@@ -9,7 +9,8 @@ import ca.gureet.kinfold.core.wire.readAll
  * circle's verified log and epoch secrets, its place in the inbox. Each platform decides how the
  * files are protected; the keys must stay out of backups and off other devices.
  *
- * Names are short ASCII words. A client calls these one at a time, never two at once.
+ * Names are 1 to 80 lower-case letters, digits and hyphens, which every platform can use as a
+ * file name as it is ([STORAGE_NAME]). A client calls these one at a time, never two at once.
  */
 interface Storage {
     /** The whole content of [name], or null if there is none. */
@@ -43,17 +44,26 @@ interface Storage {
 class MemoryStorage : Storage {
     private val files = HashMap<String, ByteArray>()
 
-    override fun read(name: String): ByteArray? = files[name]?.copyOf()
+    override fun read(name: String): ByteArray? = files[checked(name)]?.copyOf()
 
     override fun write(name: String, data: ByteArray) {
-        files[name] = data.copyOf()
+        files[checked(name)] = data.copyOf()
     }
 
     override fun append(name: String, data: ByteArray) {
-        files[name] = (files[name] ?: ByteArray(0)) + data
+        files[checked(name)] = (files[name] ?: ByteArray(0)) + data
     }
 
     override fun delete(name: String) {
-        files.remove(name)
+        files.remove(checked(name))
+    }
+
+    /** Refuses a name the platforms' storage would refuse, so that tests find it first. */
+    private fun checked(name: String): String {
+        require(STORAGE_NAME.matches(name)) { "a storage name is lower-case letters, digits and hyphens" }
+        return name
     }
 }
+
+/** What a storage name may be: what the apps' storage on Android and iOS accepts. */
+val STORAGE_NAME = Regex("[a-z0-9-]{1,80}")

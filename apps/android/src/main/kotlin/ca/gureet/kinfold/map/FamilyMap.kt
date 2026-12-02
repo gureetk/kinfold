@@ -6,6 +6,7 @@ import android.graphics.RectF
 import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -55,29 +56,11 @@ import org.maplibre.android.style.sources.GeoJsonSource
 @Composable
 fun FamilyMap(people: List<Person>, nowMs: Long, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val regionVersion by Maps.changed.collectAsState()
-    val view = remember { mapView(context) }
+    val view = rememberMapView()
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
     var style by remember { mutableStateOf<Style?>(null) }
     var fitted by remember { mutableStateOf(false) }
-
-    DisposableEffect(lifecycle) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_START -> view.onStart()
-                Lifecycle.Event.ON_RESUME -> view.onResume()
-                Lifecycle.Event.ON_PAUSE -> view.onPause()
-                Lifecycle.Event.ON_STOP -> view.onStop()
-                else -> {}
-            }
-        }
-        lifecycle.addObserver(observer)
-        onDispose {
-            lifecycle.removeObserver(observer)
-            view.onDestroy()
-        }
-    }
     val render = remember { RenderLog() }
     LaunchedEffect(view) {
         view.getMapAsync {
@@ -109,14 +92,44 @@ fun FamilyMap(people: List<Person>, nowMs: Long, modifier: Modifier = Modifier) 
     }
     Box(modifier) {
         AndroidView(factory = { view })
-        // The data's credit, which the ODbL asks for, always on the map (plan §11).
-        Text(
-            if (Maps.file() != null) "© OpenStreetMap contributors · Natural Earth" else "Made with Natural Earth",
-            style = MaterialTheme.typography.labelSmall,
-            color = Color(0xFF4A463F),
-            modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp).background(Color(0xB3FFFFFF)).padding(horizontal = 4.dp, vertical = 1.dp),
-        )
+        MapCredit()
     }
+}
+
+/** The data's credit, which the ODbL asks for, always on the map (plan §11). */
+@Composable
+internal fun BoxScope.MapCredit() {
+    Text(
+        if (Maps.file() != null) "© OpenStreetMap contributors · Natural Earth" else "Made with Natural Earth",
+        style = MaterialTheme.typography.labelSmall,
+        color = Color(0xFF4A463F),
+        modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp).background(Color(0xB3FFFFFF)).padding(horizontal = 4.dp, vertical = 1.dp),
+    )
+}
+
+/** A map view that follows the screen's lifecycle, and is destroyed with it. */
+@Composable
+internal fun rememberMapView(): MapView {
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val view = remember { mapView(context) }
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> view.onStart()
+                Lifecycle.Event.ON_RESUME -> view.onResume()
+                Lifecycle.Event.ON_PAUSE -> view.onPause()
+                Lifecycle.Event.ON_STOP -> view.onStop()
+                else -> {}
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            view.onDestroy()
+        }
+    }
+    return view
 }
 
 private fun mapView(context: Context): MapView {
@@ -126,7 +139,7 @@ private fun mapView(context: Context): MapView {
     return MapView(context).apply { onCreate(null) }
 }
 
-private fun setUp(m: MapLibreMap) {
+internal fun setUp(m: MapLibreMap) {
     m.uiSettings.apply {
         isAttributionEnabled = false
         isLogoEnabled = false
@@ -142,7 +155,7 @@ private fun setUp(m: MapLibreMap) {
  * the glyphs inside the app, and [region] if there is one. Without a region, its source and its
  * layers come out.
  */
-private fun styleJson(context: Context, region: java.io.File?): String {
+internal fun styleJson(context: Context, region: java.io.File?): String {
     val text = context.assets.open("style.json").use { it.readBytes().decodeToString() }
         .replace("pmtiles://KINFOLD_WORLD", "pmtiles://asset://world.pmtiles")
         .replace("KINFOLD_GLYPHS", "asset://glyphs")

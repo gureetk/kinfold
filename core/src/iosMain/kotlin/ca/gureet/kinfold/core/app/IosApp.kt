@@ -554,6 +554,21 @@ class IosApp(dir: String, sealer: IosSealer, private val ios: IosPlatform, priva
         scope.launch { family.refreshLinks() }
     }
 
+    /** [account]'s positions from [fromMs] up to [toMs], trusted time, oldest first, for drawing their trail. */
+    fun history(account: Bytes, fromMs: Long, toMs: Long, done: (List<Point>) -> Unit) {
+        scope.launch { done(family.history(account, fromMs, toMs)) }
+    }
+
+    /** [account]'s stays and moves from [fromMs] up to [toMs], for the timeline. */
+    fun timeline(account: Bytes, fromMs: Long, toMs: Long, done: (List<Segment>) -> Unit) {
+        scope.launch { done(family.timeline(account, fromMs, toMs)) }
+    }
+
+    /** The person chose how many days of history to keep; [done] gets false if a teen's rules decide. */
+    fun setHistoryDays(days: Int, done: (Boolean) -> Unit) {
+        scope.launch { done(family.setHistoryDays(days.coerceIn(1, History.MAX_DAYS))) }
+    }
+
     /** Live updates for an SOS on this phone, if one is on and they aren't already. */
     private fun sosLive() {
         if (family.sosOn() && motion.mode != Mode.LIVE) startLive(Family.SOS_LASTS_MS)

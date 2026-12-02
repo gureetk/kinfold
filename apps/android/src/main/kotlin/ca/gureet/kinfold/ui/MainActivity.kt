@@ -21,6 +21,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.rendezvous.Invite
+import ca.gureet.kinfold.core.wire.Bytes
 import ca.gureet.kinfold.log.Export
 import ca.gureet.kinfold.share.Connection
 import ca.gureet.kinfold.share.Health
@@ -61,6 +62,8 @@ sealed interface Screen {
     data object Alerts : Screen
 
     data object Links : Screen
+
+    data class History(val account: Bytes) : Screen
 }
 
 /**
@@ -169,6 +172,7 @@ class MainActivity : ComponentActivity() {
                 onAlerts = { go(Screen.Alerts) },
                 onSos = { go(Screen.Sos) },
                 onLinks = { go(Screen.Links) },
+                onHistory = { go(Screen.History(it)) },
             )
             Screen.ShowInvite -> InviteScreen(family, onBack = ::back)
             Screen.Health -> HealthScreen(resumed, onBack = ::back, onFix = ::fix, onSharing = ::toggleSharing)
@@ -183,6 +187,7 @@ class MainActivity : ComponentActivity() {
             Screen.Sos -> SosScreen(family, onBack = ::back)
             Screen.Alerts -> AlertsScreen(family, onBack = ::back)
             Screen.Links -> LinksScreen(family, onBack = ::back)
+            is Screen.History -> HistoryScreen(family, screen.account, onBack = ::back)
         }
     }
 
@@ -197,6 +202,12 @@ class MainActivity : ComponentActivity() {
 
     private fun back() {
         if (stack.size > 1) stack.removeAt(stack.lastIndex) else finish()
+    }
+
+    /** [account]'s history, over the home screen. */
+    internal fun history(account: Bytes) {
+        home()
+        go(Screen.History(account))
     }
 
     /** The family's home screen alone on the stack: where getting in ends. */
