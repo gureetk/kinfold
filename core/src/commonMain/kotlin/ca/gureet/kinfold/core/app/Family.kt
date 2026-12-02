@@ -116,6 +116,9 @@ data class FamilyState(
     val mySosSent: Boolean = false,
     /** This phone's open share links, oldest first. */
     val links: List<SharedLink> = emptyList(),
+    /** How many days this phone keeps the family's history, and whether the person may choose: a teen's guardians decide (§5.5 `history_days`). */
+    val historyDays: Int = History.DEFAULT_DAYS,
+    val canChooseHistory: Boolean = true,
 )
 
 /**
@@ -131,6 +134,13 @@ class Family(private val host: FamilyHost) {
 
     /** When each sending device's newest accepted position was sent, by its envelope's sequence number (§7.6). */
     private val seqs = HashMap<Bytes, ULong>()
+
+    /** Everyone's positions, this phone's own included, for the days the history keeps. */
+    private val history = History(host.storage) { host.now().toLong() }
+
+    /** When the history last forgot its old days. */
+    @Volatile
+    private var prunedAt = 0L
 
     /** The device's client, loaded from storage when first needed; null before the phone is set up. */
     private suspend fun client(): Client? = host.client()
@@ -151,7 +161,7 @@ class Family(private val host: FamilyHost) {
 
     init {
         rec = host.storage.read(FILE)?.let { Records.decode(it) } ?: Records()
-        state.value = FamilyState(setUp = host.hasDevice(), myName = rec.myName)
+        state.value = FamilyState(setUp = host.hasDevice(), myName = rec.myName, historyDays = rec.historyDays)
     }
 
     // ---- what the phone does ----
@@ -162,6 +172,7 @@ class Family(private val host: FamilyHost) {
         refresh()
         maintain("start")
         refreshLinks()
+        pruneHistory()
     }
 
     /** Sets the phone up from the server's setup code, then founds the family's circle. */
@@ -683,6 +694,78 @@ class Family(private val host: FamilyHost) {
         return SharedLink(link.linkId, link.url, link.createdAt.toLong(), link.expiresAt.toLong(), info?.views ?: 0, info?.lastViewAt?.toLong() ?: 0)
     }
 
+    // ---- history ----
+
+    /**
+     * The person chose how many days of history this phone keeps, 1 to 30. A teen's guardians
+     * decide theirs, in the rules (§5.5). False if this phone may not choose.
+     */
+    suspend fun setHistoryDays(days: Int): Boolean {
+        require(days in 1..History.MAX_DAYS) { "history keeps 1 to ${History.MAX_DAYS} days" }
+        val c = client()
+        val st = c?.circles()?.firstOrNull()?.let { c.state(it) }
+        if (c != null && st?.members?.get(c.keys.accountId)?.role == Role.TEEN) return false
+        lock.withLock {
+            rec.historyDays = days
+            save()
+        }
+        log("history", "days" to days)
+        pruneHistory()
+        refresh()
+        return true
+    }
+
+    /**
+     * [account]'s positions from [from] up to [to], oldest first, as far back as this phone keeps
+     * them. Times are trusted time.
+     */
+    suspend fun history(account: Bytes, from: Long, to: Long): List<Point> {
+        val key = b64(account)
+        val since = host.now().toLong() - keepDays(key) * History.DAY_MS
+        return history.points(key, maxOf(from, since), to)
+    }
+
+    /** [account]'s day from [from] to [to] as stays and moves ([Timeline]). */
+    suspend fun timeline(account: Bytes, from: Long, to: Long): List<Segment> = Timeline.of(history(account, from, to))
+
+    /** Forgets the days the history no longer keeps. */
+    private suspend fun pruneHistory() {
+        prunedAt = host.now().toLong()
+        val c = client()
+        val st = c?.circles()?.firstOrNull()?.let { c.state(it) }
+        val mine = myHistoryDays(st, c?.keys?.accountId)
+        val gone = history.prune { key -> keepDays(key, st, mine) }
+        if (gone > 0) log("history", "pruned_days" to gone)
+    }
+
+    private suspend fun keepDays(key: String): Int {
+        val c = client()
+        val st = c?.circles()?.firstOrNull()?.let { c.state(it) }
+        return keepDays(key, st, myHistoryDays(st, c?.keys?.accountId))
+    }
+
+    /** How long this phone keeps a person's history: its own number of days, or fewer if they are a teen whose rules say so. */
+    private fun keepDays(key: String, st: CircleState?, mine: Int): Int {
+        val account = Base64Url.decode(key)?.let { Bytes.of(it) } ?: return mine
+        val teen = st?.members?.get(account)?.takeIf { it.role == Role.TEEN }?.rules?.historyDays
+        return if (teen != null) minOf(mine, teen) else mine
+    }
+
+    /** This phone's number of days: the person's choice, or a teen's rules. */
+    private fun myHistoryDays(st: CircleState?, me: Bytes?): Int {
+        val rules = me?.let { st?.members?.get(it) }?.takeIf { it.role == Role.TEEN }?.rules
+        return rules?.historyDays ?: rec.historyDays
+    }
+
+    /** The earlier fixes a `loc` carries (§8.2 `prev`), each in its range. */
+    private fun earlier(p: Json.Obj): List<Point> = (p.fields["prev"] as? Json.Arr)?.items?.take(Motion.MAX_PREV)?.mapNotNull { item ->
+        val a = (item as? Json.Arr)?.items?.map { (it as? Json.Num)?.value } ?: return@mapNotNull null
+        if (a.size != 4 || a.any { it == null }) return@mapNotNull null
+        val (ts, lat, lon, acc) = a.map { it!! }
+        if (lat !in -900_000_000L..900_000_000L || lon !in -1_800_000_000L..1_800_000_000L || acc < 0) return@mapNotNull null
+        Point(ts, lat, lon, acc, false)
+    } ?: emptyList()
+
     // ---- what comes in ----
 
     /** One envelope that passed every check (§7.6). Returns the live-view time to answer with, if any. */
@@ -743,7 +826,9 @@ class Family(private val host: FamilyHost) {
             saveSoon()
             true
         }
-        status(d, ts, if (p.string("prec") == "approx") "approx" else "sharing")
+        val approx = p.string("prec") == "approx"
+        history.add(b64(from), listOf(Point(ts, lat, lon, acc, approx)) + if (approx) emptyList() else earlier(p))
+        status(d, ts, if (approx) "approx" else "sharing")
         log(
             "position",
             "from" to b64(d.sender.id),
@@ -877,8 +962,9 @@ class Family(private val host: FamilyHost) {
         refresh()
     }
 
-    /** A position that came with a check-in or an SOS: kept as the person's latest if it is newer. */
+    /** A position that came with a check-in or an SOS: kept as the person's latest if it is newer, and in their history. */
     private suspend fun place(d: Delivery, pos: Seen) {
+        history.add(b64(d.sender.accountId), listOf(Point(pos.ts, pos.latE7, pos.lonE7, pos.accM, false)))
         lock.withLock {
             val key = b64(d.sender.accountId)
             val last = seqs[d.sender.id]
@@ -1003,12 +1089,13 @@ class Family(private val host: FamilyHost) {
     /** The phone's own latest fix, for its own row. */
     suspend fun mine(fix: Seen) {
         val c = client() ?: return
+        val key = b64(c.keys.accountId)
         lock.withLock {
-            val key = b64(c.keys.accountId)
             rec.seen[key] = fix
             rec.heard[key] = fix.ts
             saveSoon()
         }
+        history.add(key, listOf(Point(fix.ts, fix.latE7, fix.lonE7, fix.accM, false)))
         refresh()
     }
 
@@ -1025,6 +1112,7 @@ class Family(private val host: FamilyHost) {
                 precision = rec.precision,
                 mySos = rec.mySos?.startedAt,
                 mySosSent = rec.mySos?.delivered == true,
+                historyDays = rec.historyDays,
             )
             return
         }
@@ -1069,6 +1157,8 @@ class Family(private val host: FamilyHost) {
             mySos = rec.mySos?.startedAt,
             mySosSent = rec.mySos?.delivered == true,
             links = links,
+            historyDays = myHistoryDays(st, me),
+            canChooseHistory = st?.members?.get(me)?.role != Role.TEEN,
         )
     }
 
@@ -1100,12 +1190,17 @@ class Family(private val host: FamilyHost) {
             rec = host.storage.read(FILE)?.let { Records.decode(it) } ?: Records()
             dirtySince = 0
         }
+        history.reload()
         openLinks = null
         refresh()
     }
 
     /** Writes what [saveSoon] held back; the service calls it on its rounds and when it stops. */
-    suspend fun flush() = lock.withLock { if (dirtySince != 0L) save() }
+    suspend fun flush() {
+        lock.withLock { if (dirtySince != 0L) save() }
+        history.flush()
+        if (host.now().toLong() - prunedAt >= PRUNE_EVERY_MS) pruneHistory()
+    }
 
     private fun log(event: String, vararg fields: Pair<String, Any?>) = host.log(event, fields.toList())
 
@@ -1131,6 +1226,9 @@ class Family(private val host: FamilyHost) {
         const val MAX_LIVE = 100
         const val MAX_NAME = 60
         const val SAVE_EVERY_MS = 30_000L
+
+        /** The history forgets its old days at start, and then at most this often. */
+        const val PRUNE_EVERY_MS = 3_600_000L
 
         /** A battery at or under this, and not charging, is low (plan §10). */
         const val LOW_BATTERY = 15
@@ -1202,6 +1300,9 @@ internal class Records {
     /** The open share links whose first view has been alerted, by link ID. */
     val linksOpened = HashSet<String>()
 
+    /** How many days the history keeps, as the person chose; a teen's rules decide theirs. */
+    var historyDays = History.DEFAULT_DAYS
+
     fun encode(): ByteArray {
         val o = LinkedHashMap<String, Json>()
         myName?.let { o["name"] = Json.Str(it) }
@@ -1248,6 +1349,7 @@ internal class Records {
             ),
         )
         o["links_opened"] = Json.Arr(linksOpened.sorted().map { Json.Str(it) })
+        o["history_days"] = Json.Num(historyDays.toLong())
         mySos?.let { m ->
             o["my_sos"] = Json.Arr(listOf(Json.Num(m.startedAt), Json.Bool(m.delivered), Json.Num(m.sentAt), Json.Num(m.last.latE7), Json.Num(m.last.lonE7), Json.Num(m.last.accM), Json.Num(m.last.ts)))
         }
@@ -1307,6 +1409,7 @@ internal class Records {
                 r.approx.cellSince = num(a.getOrNull(3)) ?: 0
             }
             arr(o.fields["links_opened"])?.forEach { (it as? Json.Str)?.let { s -> r.linksOpened.add(s.value) } }
+            r.historyDays = o.long("history_days")?.takeIf { it in 1..History.MAX_DAYS.toLong() }?.toInt() ?: History.DEFAULT_DAYS
             arr(o.fields["my_sos"])?.let { a ->
                 val n = a.map { (it as? Json.Num)?.value }
                 val delivered = (a.getOrNull(1) as? Json.Bool)?.value ?: false

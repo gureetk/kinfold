@@ -1,13 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 package ca.gureet.kinfold.core.app
 
-import kotlin.math.asin
-import kotlin.math.cos
-import kotlin.math.PI
 import kotlin.math.max
-import kotlin.math.roundToLong
-import kotlin.math.sin
-import kotlin.math.sqrt
 
 /** A fix as the engine keeps it, in memory only: it is never logged and never stored. */
 class Fix(
@@ -167,17 +161,7 @@ class Motion(mode: Mode = Mode.MOVING) {
 }
 
 /** The distance between two fixes along the earth's surface, in metres. */
-fun distanceM(a: Fix, b: Fix): Long {
-    val r = 6_371_008.8
-    val lat1 = radians(a.latE7 / 1e7)
-    val lat2 = radians(b.latE7 / 1e7)
-    val dLat = lat2 - lat1
-    val dLon = radians((b.lonE7 - a.lonE7) / 1e7)
-    val h = sin(dLat / 2) * sin(dLat / 2) + cos(lat1) * cos(lat2) * sin(dLon / 2) * sin(dLon / 2)
-    return (2 * r * asin(sqrt(h.coerceIn(0.0, 1.0)))).roundToLong()
-}
-
-private fun radians(deg: Double): Double = deg * PI / 180.0
+fun distanceM(a: Fix, b: Fix): Long = distanceM(a.latE7, a.lonE7, b.latE7, b.lonE7)
 
 /** What a `loc` says the person is doing (§8.2 `act`), from the engine's mode and the fix's speed. */
 fun activityOf(mode: Mode, spdCms: Long?): String = when {
