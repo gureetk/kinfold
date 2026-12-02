@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: CC0-1.0
+#
+# The gradle that the workflows put on the PATH: Gradle 9.9.1, run offline first, from the
+# downloads the job kept (actions/cache), and online only when those lack something.
+#
+# Online, Gradle asks the repositories for each plugin marker's jar, a file that doesn't exist,
+# even when everything the build uses was kept. When Maven Central turns a busy runner away, that
+# one question fails the build ("could not resolve plugin artifact"), and keeps failing it on that
+# runner. Offline, a build whose downloads were all kept asks nothing.
+#
+# Offline or online, Gradle checks every artifact against verification-metadata.xml.
+set -u -o pipefail
+real="$RUNNER_TEMP/gradle-9.9.1/bin/gradle"
+out=$(mktemp)
+status=0
+"$real" --offline "$@" 2>&1 | tee "$out" || status=$?
+if [ "$status" -ne 0 ] && grep -q -i -E "offline mode|could not resolve" "$out"; then
+    rm -f "$out"
+    echo "Not everything this build needs was kept, so Gradle runs again and asks the repositories."
+    exec "$real" "$@"
+fi
+rm -f "$out"
+exit "$status"
