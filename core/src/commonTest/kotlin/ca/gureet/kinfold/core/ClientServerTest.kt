@@ -23,14 +23,19 @@ import ca.gureet.kinfold.core.client.grantWatch
 import ca.gureet.kinfold.core.client.invite
 import ca.gureet.kinfold.core.client.join
 import ca.gureet.kinfold.core.client.joinAsks
+import ca.gureet.kinfold.core.client.leave
 import ca.gureet.kinfold.core.client.regions
 import ca.gureet.kinfold.core.client.registerWatch
+import ca.gureet.kinfold.core.client.rekey
+import ca.gureet.kinfold.core.client.removeMember
+import ca.gureet.kinfold.core.client.setAdmin
 import ca.gureet.kinfold.core.client.watches
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.envelope.Envelope
 import ca.gureet.kinfold.core.envelope.EnvelopeHeader
 import ca.gureet.kinfold.core.envelope.Envelopes
 import ca.gureet.kinfold.core.identity.SafetyCode
+import ca.gureet.kinfold.core.log.Details
 import ca.gureet.kinfold.core.rendezvous.Invite
 import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
@@ -46,8 +51,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -87,8 +94,9 @@ expect fun skip(why: String)
  * Two devices go through what the apps need: setting up from a setup code, a circle, an invite
  * and a join, shown with its name and safety code before it is allowed, and another turned down,
  * envelopes both ways on the stream, a watch grant and its end, a live-view request with `locate`,
- * an alert fetched from the inbox, a restart from storage, a session that ends, and an error. The
- * server's health is for its operators only.
+ * an alert fetched from the inbox, a restart from storage, a session that ends, and an error;
+ * then a removal by an admin, which hands out a new epoch, and a member leaving, which an admin's
+ * rekey follows. The server's health is for its operators only.
  */
 class ClientServerTest {
     /** What a device was told, for the test to wait on. */
@@ -350,9 +358,67 @@ class ClientServerTest {
         val e = assertFailsWith<ApiException> { b2.registerPush(apnsRegistration(ByteArray(32), null, "sandbox")) }
         assertEquals(403, e.status)
 
+        membership(p, transport, circle, a, b2, b2Saw)
+
         aStream.cancelAndJoin()
         bStream.cancelAndJoin()
         for (r in listOf(aSaw, bSaw, b2Saw)) assertEquals(emptyList(), r.failed())
+    }
+
+    /**
+     * Who is in the circle (§6.4): a member B can't remove, an admin's removal with a new epoch
+     * that B takes and the person removed doesn't, a new admin, a member leaving and the rekey
+     * that follows.
+     */
+    private suspend fun CoroutineScope.membership(p: Primitives, transport: Transport, circle: Bytes, a: Client, b2: Client, b2Saw: Recorder) {
+        // D joins with a third invite. B isn't an admin, so its phone won't post D's removal.
+        val third = a.invite(circle, "Family", "A")
+        val d = Client.forInvite(p, transport, MemoryStorage(), Invite.fromCode(third.code))
+        val dJoining = async { d.join(Invite.fromCode(third.code), "D", timeoutMs = 60_000) }
+        while (a.admit(third) == null) delay(200)
+        dJoining.await()
+        val epoch = a.state(circle)!!.epoch
+        assertFailsWith<ClientException> { b2.removeMember(circle, d.keys.accountId) }
+
+        // A removes D. An admin who stays starts a new epoch, its secret wrapped to every device that
+        // stays: B takes it, and it matches the log. D's log ends at its removal, and D can send no more.
+        a.removeMember(circle, d.keys.accountId)
+        val removed = a.state(circle)!!
+        assertEquals(epoch + 1, removed.epoch)
+        assertEquals(setOf(a.keys.accountId, b2.keys.accountId), removed.members.keys)
+        b2Saw.logAt(removed.seq)
+        val secret = assertNotNull(b2.secrets(circle)[epoch + 1])
+        assertEquals(removed.commits[epoch + 1], Details.epochCommit(p, epoch + 1, secret))
+        assertContentEquals(a.secrets(circle)[epoch + 1], secret)
+        d.sync(circle)
+        assertEquals(removed.head, d.state(circle)!!.head)
+        assertNull(d.state(circle)!!.device(d.keys.deviceId))
+        assertNull(d.secrets(circle)[epoch + 1])
+        assertFailsWith<ClientException> { d.send(circle, Payloads.loc(d.clock.now(), 1, 2, 3)) }
+        // Removing someone who has gone changes nothing.
+        a.removeMember(circle, d.keys.accountId)
+        assertEquals(removed.seq, a.state(circle)!!.seq)
+
+        // A makes B an admin. B leaves: that starts no epoch, since B would know its secret, and
+        // leaves a rekey pending, which A's rekey ends with a new epoch, once.
+        a.setAdmin(circle, b2.keys.accountId, true)
+        b2Saw.logAt(removed.seq + 1)
+        assertEquals(true, b2.state(circle)!!.members[b2.keys.accountId]?.admin)
+        b2.leave(circle)
+        assertEquals(emptyList(), b2.circles())
+        a.sync(circle)
+        val left = a.state(circle)!!
+        assertEquals(setOf(a.keys.accountId), left.members.keys)
+        assertEquals(epoch + 1, left.epoch)
+        assertTrue(left.rekeyPending)
+        assertTrue(a.rekey(circle))
+        val rekeyed = a.state(circle)!!
+        assertEquals(epoch + 2, rekeyed.epoch)
+        assertFalse(rekeyed.rekeyPending)
+        assertEquals(rekeyed.commits[epoch + 2], Details.epochCommit(p, epoch + 2, assertNotNull(a.secrets(circle)[epoch + 2])))
+        assertFalse(a.rekey(circle))
+        // The only admin stays one.
+        assertFailsWith<ClientException> { a.setAdmin(circle, a.keys.accountId, false) }
     }
 
     private companion object {

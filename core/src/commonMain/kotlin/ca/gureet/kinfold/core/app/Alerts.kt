@@ -45,6 +45,9 @@ enum class AlertKind(val wire: String, val notifies: Boolean, val urgent: Boolea
 
     /** A teen this person guarded is an adult in the circle now (§6.5 `END_TEEN`). */
     TEEN_ENDED("teen_ended", notifies = true, urgent = false),
+
+    /** This phone is out of the family: someone removed it or its person (PROTOCOL.md §6.4), and it has forgotten the family. */
+    OUT_OF_FAMILY("out", notifies = true, urgent = false),
     ;
 
     companion object {

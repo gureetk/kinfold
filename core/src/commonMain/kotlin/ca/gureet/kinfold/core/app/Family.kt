@@ -3,6 +3,7 @@ package ca.gureet.kinfold.core.app
 
 import ca.gureet.kinfold.core.client.ApiException
 import ca.gureet.kinfold.core.client.Client
+import ca.gureet.kinfold.core.client.ClientException
 import ca.gureet.kinfold.core.client.Delivery
 import ca.gureet.kinfold.core.client.DeviceShare
 import ca.gureet.kinfold.core.client.JoinAsk
@@ -22,15 +23,21 @@ import ca.gureet.kinfold.core.client.endWatch
 import ca.gureet.kinfold.core.client.grantOf
 import ca.gureet.kinfold.core.client.invite
 import ca.gureet.kinfold.core.client.joinAsks
+import ca.gureet.kinfold.core.client.leave
 import ca.gureet.kinfold.core.client.pendingInvites
 import ca.gureet.kinfold.core.client.postShare
 import ca.gureet.kinfold.core.client.registerWatch
+import ca.gureet.kinfold.core.client.rekey
+import ca.gureet.kinfold.core.client.removeDevice
+import ca.gureet.kinfold.core.client.removeMember
+import ca.gureet.kinfold.core.client.setAdmin
 import ca.gureet.kinfold.core.client.shareInfo
 import ca.gureet.kinfold.core.client.shares
 import ca.gureet.kinfold.core.client.watches
 import ca.gureet.kinfold.core.log.MemberTerms
 import ca.gureet.kinfold.core.identity.SafetyCode
 import ca.gureet.kinfold.core.log.CircleState
+import ca.gureet.kinfold.core.log.LogEntry
 import ca.gureet.kinfold.core.log.Role
 import ca.gureet.kinfold.core.payload.Approx
 import ca.gureet.kinfold.core.payload.Json
@@ -39,12 +46,18 @@ import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
 import ca.gureet.kinfold.core.wire.hexBytes
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.concurrent.Volatile
+import kotlin.random.Random
 
 /** A family member's latest position as this phone received it. Kept in memory and in the sealed `app-family` file only. */
 data class Seen(
@@ -229,7 +242,11 @@ class Family(internal val host: FamilyHost) {
         }
         val id = c.circles().firstOrNull() ?: return
         val st = c.state(id) ?: return
-        if (st.device(c.keys.deviceId) == null) return
+        if (st.device(c.keys.deviceId) == null) {
+            outOfFamily(c)
+            return
+        }
+        if (st.rekeyPending && st.members[c.keys.accountId]?.admin == true) rekeySoon(c, id)
         val nowMs = host.now().toLong()
         val name = rec.myName
         val devices = st.receivingDevices().map { b64(it.id) }.sorted()
@@ -385,6 +402,138 @@ class Family(internal val host: FamilyHost) {
             c.send(id, Payloads.liveRequest(until), to = devices, wake = Wake.LOCATE)
             log("live_req", "state" to "sent", "to" to b64(person), "devices" to devices.size)
         }
+    }
+
+    // ---- who is in the family (PROTOCOL.md §6.4) ----
+
+    /**
+     * Removes [account] from the family. An admin may remove anyone, and their phone hands the
+     * others a new key the person removed never gets. Removing this phone's own account is
+     * [leave]. [ClientException] when this phone may not.
+     */
+    suspend fun remove(account: Bytes) {
+        val c = client() ?: return
+        if (account == c.keys.accountId) return leave()
+        val id = c.circles().firstOrNull() ?: return
+        c.removeMember(id, account)
+        log("member", "state" to "removed", "account" to b64(account))
+        refresh()
+    }
+
+    /**
+     * This person leaves the family: all of their devices are out of it, and this phone forgets
+     * it. An admin's phone then hands the others a new key. The only admin can't leave while others
+     * stay ([ClientException]): they make someone else an admin first.
+     */
+    suspend fun leave() {
+        val c = client() ?: return
+        val id = c.circles().firstOrNull() ?: return
+        c.leave(id)
+        log("circle", "state" to "left", "circle" to b64(id))
+        forgetFamily(c)
+        refresh()
+    }
+
+    /**
+     * Removes one device, such as a lost phone: one of this person's own, or, for an admin,
+     * anyone's. Removing this phone itself takes it out of the family, which it then forgets; the
+     * person's other devices stay. A person's only device can't be removed: remove the person.
+     */
+    suspend fun removeDevice(deviceId: Bytes) {
+        val c = client() ?: return
+        val id = c.circles().firstOrNull() ?: return
+        c.removeDevice(id, deviceId)
+        log("device", "state" to "removed", "device" to b64(deviceId))
+        if (deviceId == c.keys.deviceId) forgetFamily(c)
+        refresh()
+    }
+
+    /** Makes [account] an admin, or not. The last admin stays one. */
+    suspend fun setAdmin(account: Bytes, admin: Boolean) {
+        val c = client() ?: return
+        val id = c.circles().firstOrNull() ?: return
+        c.setAdmin(id, account, admin)
+        log("member", "state" to if (admin) "admin" else "not_admin", "account" to b64(account))
+        refresh()
+    }
+
+    /** Runs a phone's own rekey after a random wait, off the caller's coroutine. */
+    private val background = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    @Volatile
+    private var rekeying: Job? = null
+
+    /** The longest an admin's phone waits before it hands out a new key, so that two admins' phones seldom both try (§6.4). */
+    internal var rekeyWithinMs = REKEY_WITHIN_MS
+
+    /**
+     * Someone left or removed one of their own devices, so the family's key must change, and this
+     * phone is an admin's: it writes the new key after a random wait of up to [rekeyWithinMs],
+     * unless another admin's device has by then (§6.4). Until one does, nobody can join and no
+     * rules change.
+     */
+    private fun rekeySoon(c: Client, id: Bytes) {
+        if (rekeying?.isActive == true) return
+        val wait = Random.nextLong(rekeyWithinMs + 1)
+        rekeying = background.launch {
+            delay(wait)
+            attempt("rekeying") {
+                if (c.rekey(id)) log("circle", "state" to "rekeyed", "circle" to b64(id))
+            }
+        }
+    }
+
+    /**
+     * Whether this phone has found itself out of the family: removed, or its person removed, by
+     * someone else or from another of their devices. The log the server still serves it ends with
+     * the signed entry that did it (API.md §6), which says who. The phone then forgets the family
+     * as [leave] does, and says so.
+     */
+    private suspend fun outOfFamily(c: Client): Boolean {
+        if (joining) return false
+        val id = c.circles().firstOrNull() ?: return false
+        val st = c.state(id) ?: return false
+        if (st.seq < 0 || st.device(c.keys.deviceId) != null) return false
+        val author = c.entries(id).last().let { LogEntry.parse(it).header.author }
+        // The author's account, unless it was this person's own and went with the entry.
+        val by = st.device(author)?.accountId?.takeIf { it != c.keys.accountId }
+        val wholeAccount = c.keys.accountId !in st.members
+        val text = when {
+            by == null && wholeAccount -> "You left the family from another of your devices."
+            by == null -> "This phone was removed from another of your devices."
+            wholeAccount -> "${nameOrSomeone(by)} removed you."
+            else -> "${nameOrSomeone(by)} removed this phone."
+        }
+        // Once, however many callers found it at the same moment.
+        if (!c.dropCircle(id)) return true
+        forgetFamily(c)
+        log("circle", "state" to "removed", "circle" to b64(id), "account" to wholeAccount)
+        addAlert(AlertKind.OUT_OF_FAMILY, null, "You're no longer in the family", text)
+        refresh()
+        return true
+    }
+
+    /**
+     * Forgets the family on this phone, once it is out of it: the others' names, positions, history,
+     * watches and the alerts about them. The person's own name and choices stay.
+     */
+    private suspend fun forgetFamily(c: Client) {
+        rekeying?.cancel()
+        val me = c.keys.accountId.hex
+        lock.withLock {
+            val old = rec
+            rec = Records().also {
+                it.myName = old.myName
+                it.precision = old.precision
+                it.historyDays = old.historyDays
+                it.alertSeq = old.alertSeq
+                it.alertsSeen = old.alertSeq
+            }
+            seqs.clear()
+            save()
+        }
+        val days = lock.withLock { rec.historyDays }
+        history.prune { if (it == me) days else 0 }
     }
 
     // ---- check-in, SOS and how precisely the phone shares ----
@@ -1120,6 +1269,7 @@ class Family(internal val host: FamilyHost) {
 
     /** Whether [circleId]'s log grew while this phone was a member: someone may have joined. */
     suspend fun logChanged() {
+        if (client()?.let { outOfFamily(it) } == true) return
         teens.logChanged()
         refresh()
         if (!admitting) maintain("log changed")
@@ -1266,6 +1416,7 @@ class Family(internal val host: FamilyHost) {
 
     companion object {
         const val FILE = "app-family"
+        const val REKEY_WITHIN_MS = 60_000L
         const val PROFILE_EVERY_MS = 6 * 86_400_000L
         const val WATCH_AFTER_MIN = 60
         const val GRANT_VALID_MS = 7 * 86_400_000L
