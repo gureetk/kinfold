@@ -68,6 +68,8 @@ if [ -n "${KINFOLD_TEST_REGION:-}" ]; then
 fi
 code=$("$work/kinfold" setup --data "$work/data" | grep -o 'KFS0[A-Za-z0-9_-]*' | head -n 1)
 [ -n "$code" ] || { echo "No setup code" >&2; exit 1; }
+# A second account's, for a Gradle test that needs a family of its own (kinfold.setup.spare).
+spare=$("$work/kinfold" setup --data "$work/data" | grep -o 'KFS0[A-Za-z0-9_-]*' | head -n 1)
 
 cd "$dir"
 status=0
@@ -75,7 +77,7 @@ if [ -n "${KINFOLD_TEST_CMD:-}" ]; then
     KINFOLD_SERVER="$url" KINFOLD_SETUP="$code" KINFOLD_CACERT="$work/ca.pem" "$KINFOLD_TEST_CMD" "$@" || status=$?
 else
     # shellcheck disable=SC2086 # the tasks are words
-    gradle --console=plain $tasks -Pkinfold.server="$url" -Pkinfold.setup="$code" -Pkinfold.cacert="$work/ca.pem" "$@" || status=$?
+    gradle --console=plain $tasks -Pkinfold.server="$url" -Pkinfold.setup="$code" -Pkinfold.setup.spare="$spare" -Pkinfold.cacert="$work/ca.pem" "$@" || status=$?
 fi
 if [ "$status" -ne 0 ]; then
     echo "The server's log:" >&2

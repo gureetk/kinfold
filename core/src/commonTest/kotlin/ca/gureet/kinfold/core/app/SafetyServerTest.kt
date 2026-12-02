@@ -25,8 +25,9 @@ import kotlin.time.TimeSource
 
 /**
  * Check-ins, SOS and precision between two phones' cores through a real server, as the apps use
- * them: what one phone sends reaches the other's family, alerts list and notifications. Skipped
- * without a server (`core/test-with-server.sh` starts one).
+ * them: what one phone sends reaches the other's family, alerts list and notifications. The family
+ * is its own, from the server's spare setup code, since the client test spends the first. Skipped
+ * without them (`core/test-with-server.sh` starts the server and makes both).
  */
 class SafetyServerTest {
     private class Phone(name: String) : Platform, FamilyHooks {
@@ -76,10 +77,11 @@ class SafetyServerTest {
     @Test
     fun checkInsAndSosReachTheFamily() {
         val server = testServer() ?: return skip("no server: core/test-with-server.sh starts one")
-        blocking { withTimeout(120_000) { run(server) } }
+        val code = server.spareSetupCode ?: return skip("no spare setup code: core/test-with-server.sh makes one for the JVM")
+        blocking { withTimeout(120_000) { run(server, code) } }
     }
 
-    private suspend fun CoroutineScope.run(server: TestServer) {
+    private suspend fun CoroutineScope.run(server: TestServer, setupCode: String) {
         val p = Primitives(platformCrypto())
         val alex = Phone("Alex")
         val maya = Phone("Maya")
@@ -87,7 +89,7 @@ class SafetyServerTest {
         val m = Home(p, server.transport, MemoryStorage(), maya, maya)
 
         // Alex founds the family and invites Maya, who joins.
-        val ac = a.setUp(server.setupCode)
+        val ac = a.setUp(setupCode)
         a.family.create(ac, alex.myName, "Family")
         val pending = a.family.invite() ?: error("no invite")
         val invite = Invite.fromCode(pending.code)
