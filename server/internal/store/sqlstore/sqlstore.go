@@ -34,7 +34,7 @@ import (
 var schema embed.FS
 
 // schemaVersion is the version this server's code reads and writes.
-const schemaVersion = 9
+const schemaVersion = 10
 
 // readers is how many connections may read at once.
 const readers = 4
@@ -707,6 +707,70 @@ func (t *tx) Inbox(device []byte, circles [][]byte, after uint64, limit, maxByte
 	return out, false, rows.Err()
 }
 
+// ---- stored objects ----
+
+func (t *tx) PutObject(v store.Object, now uint64) (uint64, error) {
+	var last int64
+	if err := t.q.QueryRow(`SELECT COALESCE(MAX(seq), 0) FROM objects`).Scan(&last); err != nil {
+		return 0, err
+	}
+	v.Seq = max(uint64(last)+1, now*1000)
+	_, err := t.q.Exec(`INSERT OR REPLACE INTO objects (circle, id, rev, raw, owner, author, seq, orphaned)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, v.Circle, v.ID, i64(v.Rev), v.Raw, v.Owner, v.Author, i64(v.Seq), i64(v.Orphaned))
+	return v.Seq, err
+}
+
+const objectColumns = `circle, id, rev, raw, owner, author, seq, orphaned`
+
+func scanObject(row interface{ Scan(...any) error }) (store.Object, error) {
+	var v store.Object
+	var rev, seq, orphaned int64
+	err := row.Scan(&v.Circle, &v.ID, &rev, &v.Raw, &v.Owner, &v.Author, &seq, &orphaned)
+	v.Rev, v.Seq, v.Orphaned, v.Raw = uint64(rev), uint64(seq), uint64(orphaned), nilIfEmpty(v.Raw)
+	return v, err
+}
+
+func (t *tx) Object(circle, id []byte) (store.Object, error) {
+	v, err := scanObject(t.q.QueryRow(`SELECT `+objectColumns+` FROM objects WHERE circle = ? AND id = ?`, circle, id))
+	return v, notFound(err)
+}
+
+func (t *tx) Objects(circle []byte, after uint64, limit, maxBytes int) ([]store.Object, bool, error) {
+	rows, err := t.q.Query(`SELECT `+objectColumns+` FROM objects
+		WHERE circle = ? AND seq > ? AND raw IS NOT NULL ORDER BY seq`, circle, i64(after))
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	var out []store.Object
+	size := 0
+	for rows.Next() {
+		v, err := scanObject(rows)
+		if err != nil {
+			return nil, false, err
+		}
+		if len(out) == limit || (len(out) > 0 && size+len(v.Raw) > maxBytes) {
+			return out, true, nil
+		}
+		out = append(out, v)
+		size += len(v.Raw)
+	}
+	return out, false, rows.Err()
+}
+
+func (t *tx) ObjectUsage(circle, owner []byte) (int, int, error) {
+	var n, size int64
+	err := t.q.QueryRow(`SELECT COUNT(*), COALESCE(SUM(LENGTH(raw)), 0) FROM objects
+		WHERE circle = ? AND (? IS NULL OR owner = ?) AND raw IS NOT NULL`, circle, owner, owner).Scan(&n, &size)
+	return int(n), int(size), err
+}
+
+func (t *tx) OrphanObjects(circle, device []byte, at uint64) error {
+	_, err := t.q.Exec(`UPDATE objects SET orphaned = ? WHERE circle = ? AND author = ? AND raw IS NOT NULL AND orphaned = 0`,
+		i64(at), circle, device)
+	return err
+}
+
 func (t *tx) Seen(circle, sender []byte, seq uint64) (store.SeenRecord, bool, error) {
 	var r store.SeenRecord
 	var digest []byte
@@ -960,11 +1024,13 @@ func (t *tx) Sweep(now uint64, r store.Retention) (store.Swept, error) {
 		count(&n.Invites, `DELETE FROM invites WHERE circle = ?`, id)
 		count(&n.Envelopes, `DELETE FROM envelopes WHERE circle = ?`, id)
 		count(&n.Watches, `DELETE FROM watches WHERE circle = ?`, id)
+		count(&n.Objects, `DELETE FROM objects WHERE circle = ?`, id)
 		var heard int
 		count(&heard, `DELETE FROM heard WHERE circle = ?`, id)
 		delete(t.pending, string(id))
 	}
 	count(&n.Envelopes, `DELETE FROM envelopes WHERE expires_at <= ?`, at)
+	count(&n.Cleared, `UPDATE objects SET raw = NULL, orphaned = 0 WHERE orphaned > 0 AND orphaned <= ? - ?`, at, i64(r.Orphans))
 	if err == nil && r.CircleBytes > 0 {
 		err = t.trimCircles(r.CircleBytes, &n.Dropped)
 	}
