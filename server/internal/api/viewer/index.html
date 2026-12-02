@@ -6,13 +6,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>Shared location</title>
+<link rel="stylesheet" href="/assets/maplibre-gl.css">
 <link rel="stylesheet" href="/assets/viewer.css">
+<script src="/assets/pmtiles.js"></script>
 <script type="module" src="/assets/viewer.js"></script>
 </head>
 <body>
 <main>
 <h1 id="name">Shared location</h1>
 <p id="status">Opening the location&hellip;</p>
+<div id="map" hidden></div>
 <dl id="where" hidden>
 <dt>Where</dt><dd id="pos"></dd>
 <dt>Accuracy</dt><dd id="acc"></dd>

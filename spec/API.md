@@ -1,6 +1,6 @@
 # Kinfold HTTP API, version 0
 
-**Status:** draft 0.3, November 2026. Not stable. It carries the objects of [PROTOCOL.md](PROTOCOL.md) draft 0.3 and applies the November 2026 design review. The server in `server/` implements §1 to §13 and the part of §16 that a first device needs, with one gap: the share viewer shows a position as text, not yet on the coarse map.
+**Status:** draft 0.3, November 2026. Not stable. It carries the objects of [PROTOCOL.md](PROTOCOL.md) draft 0.3 and applies the November 2026 design review. The server in `server/` implements §1 to §13 and the part of §16 that a first device needs.
 **License:** [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 Section numbers written "spec §…" point into PROTOCOL.md. Where the two documents disagree about bytes, the spec wins.
@@ -367,7 +367,8 @@ The server can read none of the messages. Knowing `link_id` is what lets the new
 - **The viewer's call**, `latest`, needs no session but sends `Kinfold-Api` like any `/v1/` call; it waits up to 25 seconds (`wait`). An unknown link is 404.
 - **Ending.** `DELETE` ends a link at once and drops its update; `GET /v1/shares/{link_id}` and `DELETE` from another account are 403.
 - **Views.** The server counts page loads per link, at most 60 a minute, and tells the creating device with a `share_view` event, so the person sharing sees that the link was opened. Loads of an ended link don't count. It stores no addresses. `last_view_at` is 0 before the first view.
-- **The viewer page** is the same static page for every link, whatever the ID, with its script and styles under `/assets/`; the key never leaves the part of the URL after `#`. It is served with a content security policy that allows scripts, styles, workers and connections from this server only, and with `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and `frame-ancestors 'none'`. Its map comes from the coarse archive (§13).
+- **The viewer page** is the same static page for every link, whatever the ID, with its scripts, styles and map files under `/assets/`: MapLibre GL JS, PMTiles, the apps' map style and its glyphs (`/assets/glyphs/{font}/{range}.pbf`). The key never leaves the part of the URL after `#`. The page and its files are served with a content security policy that allows scripts, styles, workers, images and connections from this server only, and `data:` images for the map's controls, and with `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and `frame-ancestors 'none'`.
+- **The viewer's map** comes from the coarse archive (§13), read by range, so the server sees roughly where the shared person is (spec §12). The page shows the position as a dot inside a circle as wide as its accuracy, the dot grey for an approximate position, and follows each update until the viewer moves the map. Without a coarse archive it shows the position as text alone.
 - What a share link trusts is in spec §12. The app says so when a link is made.
 
 ---

@@ -4,6 +4,7 @@
 // which never reaches the server, fetches the link's latest update and shows it.
 
 import { b64uDecode, b64uEncode, linkId, shareKey, openUpdate } from './share.js';
+import { openMap } from './map.js';
 
 const $ = id => document.getElementById(id);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -12,9 +13,14 @@ function say(text) {
   $('status').textContent = text;
 }
 
+// The map, once the first position has come and if this server can draw one.
+let map = null;
+let mapOpening = null;
+
 function ended() {
   $('where').hidden = true;
   $('open').hidden = true;
+  map?.hide();
   say('This link has ended.');
 }
 
@@ -40,6 +46,16 @@ function show(p) {
   $('where').hidden = false;
   $('open').hidden = false;
   say('');
+  showOnMap(p);
+}
+
+async function showOnMap(p) {
+  const first = mapOpening === null;
+  if (first) {
+    mapOpening = openMap($('map'), location.origin).then(m => { map = m; });
+  }
+  await mapOpening;
+  map?.show(p, first);
 }
 
 async function main() {

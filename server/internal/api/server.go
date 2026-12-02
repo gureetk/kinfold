@@ -201,6 +201,7 @@ func (s *Server) routes() {
 	h("GET /v1/shares/{link_id}/latest", s.latestShare)
 	h("GET /s/{link_id}", s.viewerPage)
 	h("GET /assets/{name}", s.viewerAsset)
+	h("GET /assets/glyphs/{font}/{range}", s.viewerGlyphs)
 
 	h("POST /v1/invites", s.createInvite)
 	h("POST /v1/invites/{invite_id}/requests", s.postJoinRequest)
