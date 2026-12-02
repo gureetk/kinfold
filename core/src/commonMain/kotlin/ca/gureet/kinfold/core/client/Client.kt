@@ -228,6 +228,14 @@ class Client private constructor(
         checkServer()
         lock.withLock { storage.read(Names.PENDING_TOKEN) }?.let { register(Bytes.of(it)) }
         login()
+        catchUp()
+    }
+
+    /**
+     * Fetches what each circle's log gained while this device wasn't listening: at a start, and
+     * each time the stream opens, since the log frames sent while it had none are gone (API.md §7).
+     */
+    internal suspend fun catchUp() {
         for (id in circles()) {
             attempt { sync(id) }.exceptionOrNull()?.let { listener.failed("catching up a circle's log", it) }
         }

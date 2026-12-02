@@ -309,6 +309,16 @@ class ClientServerTest {
         b2.endWatch(circle, a.keys.accountId)
         assertEquals(emptyList(), a.watches(circle).map { it.watchedDevice })
 
+        // B's stream drops, and A's log entry meanwhile tells no one on B's side: once B's stream is
+        // back, B catches up by itself instead of waiting for the next change.
+        bStream.cancelAndJoin()
+        assertTrue(a.renewKeys(force = true).rotated)
+        val grown = a.state(circle)!!.seq
+        assertTrue(grown > b2.state(circle)!!.seq)
+        bStream = launch { b2.runStream(pingIntervalMs = 2_000) }
+        b2Saw.logAt(grown)
+        assertEquals(a.keys.keyId, b2.state(circle)!!.device(a.keys.deviceId)!!.keyId)
+
         // The regions on offer, with the attribution a map drawn from them shows (API.md §13).
         val regions = a.regions()
         assertEquals("© OpenStreetMap contributors", regions.attribution)
