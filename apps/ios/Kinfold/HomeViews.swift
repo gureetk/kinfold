@@ -15,6 +15,7 @@ struct HomeView: View {
     @State private var showSettings = false
     @State private var showSos = false
     @State private var showLinks = false
+    @State private var historyOf: Person?
     @State private var checkingIn = false
 
     private var current: FamilyState { model.family ?? state }
@@ -52,6 +53,9 @@ struct HomeView: View {
                         cards
                         ForEach(state.people, id: \.self) { p in
                             PersonRow(person: p)
+                                .contentShape(Rectangle())
+                                .onTapGesture { historyOf = p }
+                                .accessibilityAction(named: "Show the history") { historyOf = p }
                         }
                     }
                     .padding()
@@ -92,6 +96,7 @@ struct HomeView: View {
             .navigationDestination(isPresented: $showSettings) { SettingsView(state: state) }
             .navigationDestination(isPresented: $showSos) { SosView() }
             .navigationDestination(isPresented: $showLinks) { LinksView() }
+            .navigationDestination(item: $historyOf) { HistoryView(person: $0) }
             .navigationDestination(isPresented: $model.showAlerts) { AlertsView() }
             .sheet(isPresented: $inviting) {
                 InviteView()

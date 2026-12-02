@@ -3,6 +3,7 @@ package ca.gureet.kinfold.ui
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -77,6 +78,7 @@ fun HomeScreen(
     onAlerts: () -> Unit,
     onSos: () -> Unit,
     onLinks: () -> Unit,
+    onHistory: (Bytes) -> Unit,
 ) {
     val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
@@ -175,7 +177,7 @@ fun HomeScreen(
                         }
                     }
                 }
-                for (p in family.people) PersonCard(p, family.precision, now, onLive)
+                for (p in family.people) PersonCard(p, family.precision, now, onLive, onHistory)
                 if (family.people.size <= 1 && me?.admin == true) {
                     Text("Nobody else is here yet. Tap Invite and have them scan the code with Kinfold.", style = MaterialTheme.typography.bodyMedium)
                 }
@@ -224,8 +226,8 @@ fun ticking(): androidx.compose.runtime.State<Long> {
 }
 
 @Composable
-private fun PersonCard(p: Person, precision: Precision, nowMs: Long, onLive: (Bytes) -> Unit) {
-    Card(Modifier.fillMaxWidth()) {
+private fun PersonCard(p: Person, precision: Precision, nowMs: Long, onLive: (Bytes) -> Unit, onHistory: (Bytes) -> Unit) {
+    Card(Modifier.fillMaxWidth().clickable(onClickLabel = "Show the history") { onHistory(p.accountId) }) {
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(44.dp).background(MaterialTheme.colorScheme.primary, CircleShape), contentAlignment = Alignment.Center) {
                 Text(initials(p.name), color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.titleMedium)

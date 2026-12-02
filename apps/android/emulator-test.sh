@@ -160,6 +160,10 @@ exact=$(journal | grep -c '"e":"hb".*"flags":\["sharing"\]' || true)
 adb shell am start -n "$pkg/.ui.MainActivity" --es precision exact
 await journal '"e":"hb".*"flags":\["sharing"\]' 60 $((exact + 1))
 
+# History: the phone kept its own walk, and its history screen draws it.
+adb shell am start -n "$pkg/.ui.MainActivity" --ez history true
+await applog '"e":"history".*"points":[1-9][0-9]*' 60
+
 # A share link (spec §12): the server gets an update for it, a load of its page shows up on the
 # phone as a view, and once the phone ends it the viewer's call answers 410. Only the test build
 # prints the link's address, on its own logcat tag.

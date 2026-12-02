@@ -26,7 +26,9 @@
      *   for 40 seconds, end it, then share approximately and, 10 seconds later, exactly again;
      * - `-KinfoldTestLink YES`: once the test writes Documents/run-link, make a share link lasting an
      *   hour and write its address to Documents/test-link.txt; once it writes Documents/run-endlinks,
-     *   end every open link.
+     *   end every open link;
+     * - `-KinfoldTestHistory YES`: once the test writes Documents/run-history, read the phone's own
+     *   history of the last hour and log how many points and segments it holds.
      *
      * Once in, the home screen shows, as for a person, so the map is drawn.
      */
@@ -74,6 +76,7 @@
                 waitFor("run-link") { makeLink(model) }
                 waitFor("run-endlinks") { endLinks(model) }
             }
+            if d.bool(forKey: "KinfoldTestHistory") { waitFor("run-history") { history(model) } }
         }
 
         private static var documents: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }
@@ -112,6 +115,16 @@
                 guard let link else { return failed(model, "no share link") }
                 try? link.url.write(to: documents.appendingPathComponent("test-link.txt"), atomically: true, encoding: .utf8)
                 model.app.log(event: "test", keys: ["state"], values: ["link_made"])
+            }
+        }
+
+        /** The phone's own walk, as the history screen reads it: counts only. */
+        private static func history(_ model: Model) {
+            guard let me = model.family?.people.first(where: { $0.isMe }) else { return failed(model, "no person for this phone") }
+            let now = model.app.now()
+            model.app.history(account: me.accountId, fromMs: now - 3_600_000, toMs: now + 60_000) { points in
+                let segments = Timeline.shared.of(points: points)
+                model.app.log(event: "test", keys: ["state", "points", "segments"], values: ["history", KotlinInt(value: Int32(points.count)), KotlinInt(value: Int32(segments.count))])
             }
         }
 

@@ -452,6 +452,8 @@ struct Policy {
 
 `Rules` is **valid** when every field is within the ranges in the comments, `tz` uses only the characters `A–Z a–z 0–9 / _ - +`, and `tz` is not empty when `schedule` is not. Defaults for a new teen: pause_mode 1, approx_mode 1, speed off, phone-use alerts off, 7 days of history, silence alert after 60 minutes, empty `tz`, no schedule. An adult's `MemberTerms` SHOULD carry these defaults.
 
+`history_days` is how long a teen's positions are kept. Histories live on devices only; the server keeps none, and an envelope goes when its time to live ends. A device that keeps a history of positions MUST delete a teen's positions once they are more than `history_days` old by its trusted time, and a teen's own devices keep nobody's positions longer than that. An adult chooses how long their own devices keep histories, from 1 to 30 days.
+
 Schedule windows are read in the time zone that `tz` names, by trusted time (§8.4), never by the phone's own clock or zone setting. A device that doesn't know the zone treats every window as closed and says so in its heartbeat. A window crossing midnight is written as two windows. In `GRANT_PAUSE`, kind 1 pauses sharing (heartbeats only) and kind 2 allows approximate location; `pause_id` is the teen's request ID (§8.4).
 
 ### 5.6 Epochs and epoch wraps
