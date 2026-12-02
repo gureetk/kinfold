@@ -16,7 +16,8 @@ data class Point(val ts: Long, val latE7: Long, val lonE7: Long, val accM: Long,
  * number of days (1 to 30). The server keeps no history: each envelope goes once its time to live
  * ends, so what a phone missed while it was off stays missing.
  *
- * Each person's day, by UTC, is one file, `app-hist-<account>-<day>`, sealed like the phone's
+ * Each person's day, by UTC, is one file, `app-hist-<account>-<day>`, with the account ID in
+ * lower-case hex so that the name is one every platform's storage takes, sealed like the phone's
  * other records; `app-hist` lists them. A day is written whole, at most every half minute while
  * points come in, and merged with what the file holds first, so that points an iPhone's app
  * extension added in between are kept.
@@ -138,7 +139,7 @@ class History(private val storage: Storage, private val now: () -> Long) {
     companion object {
         const val DAY_MS = 86_400_000L
 
-        /** The most days a history keeps, and the default (plan §5). */
+        /** The most days a history keeps, and the default (PROTOCOL.md §5.5). */
         const val MAX_DAYS = 30
         const val DEFAULT_DAYS = 7
 
@@ -154,7 +155,13 @@ class History(private val storage: Storage, private val now: () -> Long) {
         private const val VERSION = 1
         private const val POINT_SIZE = 21
 
-        fun nameOf(account: String, day: Long) = "$PREFIX$account-$day"
+        /** An account as the history names it: its ID in lower-case hex. */
+        private val ACCOUNT = Regex("([0-9a-f]{2}){1,32}")
+
+        fun nameOf(account: String, day: Long): String {
+            require(ACCOUNT.matches(account)) { "a history account is its ID in lower-case hex" }
+            return "$PREFIX$account-$day"
+        }
 
         private fun split(name: String): Pair<String, Long>? {
             if (!name.startsWith(PREFIX)) return null
@@ -162,7 +169,9 @@ class History(private val storage: Storage, private val now: () -> Long) {
             val dash = rest.lastIndexOf('-')
             if (dash <= 0) return null
             val day = rest.substring(dash + 1).toLongOrNull() ?: return null
-            return rest.substring(0, dash) to day
+            val account = rest.substring(0, dash)
+            if (!ACCOUNT.matches(account)) return null
+            return account to day
         }
 
         /** Inserts [p] in time order; false if a point at that time is there already. */

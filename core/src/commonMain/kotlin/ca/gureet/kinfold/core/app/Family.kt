@@ -37,6 +37,7 @@ import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.payload.PositionE7
 import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
+import ca.gureet.kinfold.core.wire.hexBytes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -720,7 +721,7 @@ class Family(private val host: FamilyHost) {
      * them. Times are trusted time.
      */
     suspend fun history(account: Bytes, from: Long, to: Long): List<Point> {
-        val key = b64(account)
+        val key = account.hex
         val since = host.now().toLong() - keepDays(key) * History.DAY_MS
         return history.points(key, maxOf(from, since), to)
     }
@@ -746,7 +747,7 @@ class Family(private val host: FamilyHost) {
 
     /** How long this phone keeps a person's history: its own number of days, or fewer if they are a teen whose rules say so. */
     private fun keepDays(key: String, st: CircleState?, mine: Int): Int {
-        val account = Base64Url.decode(key)?.let { Bytes.of(it) } ?: return mine
+        val account = runCatching { Bytes.of(hexBytes(key)) }.getOrNull() ?: return mine
         val teen = st?.members?.get(account)?.takeIf { it.role == Role.TEEN }?.rules?.historyDays
         return if (teen != null) minOf(mine, teen) else mine
     }
@@ -827,7 +828,7 @@ class Family(private val host: FamilyHost) {
             true
         }
         val approx = p.string("prec") == "approx"
-        history.add(b64(from), listOf(Point(ts, lat, lon, acc, approx)) + if (approx) emptyList() else earlier(p))
+        history.add(from.hex, listOf(Point(ts, lat, lon, acc, approx)) + if (approx) emptyList() else earlier(p))
         status(d, ts, if (approx) "approx" else "sharing")
         log(
             "position",
@@ -964,7 +965,7 @@ class Family(private val host: FamilyHost) {
 
     /** A position that came with a check-in or an SOS: kept as the person's latest if it is newer, and in their history. */
     private suspend fun place(d: Delivery, pos: Seen) {
-        history.add(b64(d.sender.accountId), listOf(Point(pos.ts, pos.latE7, pos.lonE7, pos.accM, false)))
+        history.add(d.sender.accountId.hex, listOf(Point(pos.ts, pos.latE7, pos.lonE7, pos.accM, false)))
         lock.withLock {
             val key = b64(d.sender.accountId)
             val last = seqs[d.sender.id]
@@ -1095,7 +1096,7 @@ class Family(private val host: FamilyHost) {
             rec.heard[key] = fix.ts
             saveSoon()
         }
-        history.add(key, listOf(Point(fix.ts, fix.latE7, fix.lonE7, fix.accM, false)))
+        history.add(c.keys.accountId.hex, listOf(Point(fix.ts, fix.latE7, fix.lonE7, fix.accM, false)))
         refresh()
     }
 

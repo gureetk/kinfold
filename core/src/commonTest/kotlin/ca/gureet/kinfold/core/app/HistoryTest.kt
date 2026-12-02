@@ -9,16 +9,20 @@ import ca.gureet.kinfold.core.client.Storage
 import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.core.log.Device
 import ca.gureet.kinfold.core.payload.Json
-import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 /** The history each phone keeps of the family's positions, and the timeline made of a day of it. */
 class HistoryTest {
     private val day = History.DAY_MS
     private val start = 20_000L * day + 8 * 3_600_000L
+
+    /** Two accounts, as the history names them: their IDs in hex. */
+    private val A = "0a".repeat(16)
+    private val B = "0b".repeat(16)
 
     private fun p(ts: Long, lat: Long = 491_000_000, lon: Long = -1_231_000_000, acc: Long = 10, approx: Boolean = false) = Point(ts, lat, lon, acc, approx)
 
@@ -27,26 +31,26 @@ class HistoryTest {
         var t = start
         val storage = MemoryStorage()
         val h = History(storage) { t }
-        h.add("a", listOf(p(start - 60_000), p(start - 180_000), p(start - 120_000)))
-        h.add("a", listOf(p(start - 120_000, lat = 1)))
-        assertEquals(listOf(start - 180_000, start - 120_000, start - 60_000), h.points("a", 0, Long.MAX_VALUE).map { it.ts })
-        assertEquals(491_000_000, h.points("a", 0, Long.MAX_VALUE)[1].latE7, "the first point at a time stays")
-        assertEquals(emptyList(), h.points("b", 0, Long.MAX_VALUE))
+        h.add(A, listOf(p(start - 60_000), p(start - 180_000), p(start - 120_000)))
+        h.add(A, listOf(p(start - 120_000, lat = 1)))
+        assertEquals(listOf(start - 180_000, start - 120_000, start - 60_000), h.points(A, 0, Long.MAX_VALUE).map { it.ts })
+        assertEquals(491_000_000, h.points(A, 0, Long.MAX_VALUE)[1].latE7, "the first point at a time stays")
+        assertEquals(emptyList(), h.points(B, 0, Long.MAX_VALUE))
 
         // Nothing is written until half a minute has passed, or the history is flushed.
-        assertEquals(null, storage.read(History.nameOf("a", start / day)))
+        assertEquals(null, storage.read(History.nameOf(A, start / day)))
         t += History.SAVE_EVERY_MS
-        h.add("a", listOf(p(t)))
+        h.add(A, listOf(p(t)))
         val again = History(storage) { t }
-        assertEquals(4, again.points("a", 0, Long.MAX_VALUE).size)
-        assertEquals(listOf(start / day), again.daysWith("a"))
+        assertEquals(4, again.points(A, 0, Long.MAX_VALUE).size)
+        assertEquals(listOf(start / day), again.daysWith(A))
     }
 
     @Test
     fun dropsPointsFromTheFutureAndBeforeTheLongestHistory() = blocking {
         val h = History(MemoryStorage()) { start }
-        h.add("a", listOf(p(start + 11 * 60_000), p(start - 31 * day), p(start + 60_000), p(start - 29 * day)))
-        assertEquals(listOf(start - 29 * day, start + 60_000), h.points("a", 0, Long.MAX_VALUE).map { it.ts })
+        h.add(A, listOf(p(start + 11 * 60_000), p(start - 31 * day), p(start + 60_000), p(start - 29 * day)))
+        assertEquals(listOf(start - 29 * day, start + 60_000), h.points(A, 0, Long.MAX_VALUE).map { it.ts })
     }
 
     @Test
@@ -54,11 +58,11 @@ class HistoryTest {
         val storage = MemoryStorage()
         val h = History(storage) { start + 2 * day }
         val ts = listOf(start - day, start - 1, start, start + day + 5)
-        h.add("a", ts.map { p(it) })
+        h.add(A, ts.map { p(it) })
         h.flush()
-        assertEquals(listOf(start / day - 1, start / day, start / day + 1), h.daysWith("a"))
-        assertEquals(listOf(start - 1, start), h.points("a", start - 1, start + 1).map { it.ts })
-        assertEquals(ts, History(storage) { start + 2 * day }.points("a", 0, Long.MAX_VALUE).map { it.ts })
+        assertEquals(listOf(start / day - 1, start / day, start / day + 1), h.daysWith(A))
+        assertEquals(listOf(start - 1, start), h.points(A, start - 1, start + 1).map { it.ts })
+        assertEquals(ts, History(storage) { start + 2 * day }.points(A, 0, Long.MAX_VALUE).map { it.ts })
     }
 
     @Test
@@ -66,14 +70,14 @@ class HistoryTest {
         val storage = MemoryStorage()
         val app = History(storage) { start }
         val extension = History(storage) { start }
-        app.add("a", listOf(p(start - 3_000)))
-        extension.add("a", listOf(p(start - 2_000)))
+        app.add(A, listOf(p(start - 3_000)))
+        extension.add(A, listOf(p(start - 2_000)))
         extension.flush()
-        app.add("a", listOf(p(start - 1_000)))
+        app.add(A, listOf(p(start - 1_000)))
         app.flush()
-        assertEquals(listOf(start - 3_000, start - 2_000, start - 1_000), History(storage) { start }.points("a", 0, Long.MAX_VALUE).map { it.ts })
+        assertEquals(listOf(start - 3_000, start - 2_000, start - 1_000), History(storage) { start }.points(A, 0, Long.MAX_VALUE).map { it.ts })
         extension.reload()
-        assertEquals(3, extension.points("a", 0, Long.MAX_VALUE).size)
+        assertEquals(3, extension.points(A, 0, Long.MAX_VALUE).size)
     }
 
     @Test
@@ -81,17 +85,17 @@ class HistoryTest {
         var t = start
         val storage = MemoryStorage()
         val h = History(storage) { t }
-        h.add("a", (0..9).map { p(start - it * day) })
-        h.add("b", (0..9).map { p(start - it * day) })
+        h.add(A, (0..9).map { p(start - it * day) })
+        h.add(B, (0..9).map { p(start - it * day) })
         h.flush()
         t = start + day / 2
-        assertEquals(10 - 3 + 10 - 8, h.prune { if (it == "a") 2 else 7 })
-        assertEquals(3, h.daysWith("a").size, "the limit's day stays whole")
-        assertEquals(8, h.daysWith("b").size)
-        assertEquals(null, storage.read(History.nameOf("a", start / day - 5)))
-        h.forget("b")
-        assertEquals(emptyList(), h.daysWith("b"))
-        assertEquals(3, History(storage) { t }.daysWith("a").size)
+        assertEquals(10 - 3 + 10 - 8, h.prune { if (it == A) 2 else 7 })
+        assertEquals(3, h.daysWith(A).size, "the limit's day stays whole")
+        assertEquals(8, h.daysWith(B).size)
+        assertEquals(null, storage.read(History.nameOf(A, start / day - 5)))
+        h.forget(B)
+        assertEquals(emptyList(), h.daysWith(B))
+        assertEquals(3, History(storage) { t }.daysWith(A).size)
     }
 
     @Test
@@ -149,6 +153,16 @@ class HistoryTest {
         assertTrue((segments[0] as Stay).approx)
     }
 
+    @Test
+    fun namesEachDayByTheAccountInHex() = blocking {
+        val h = History(MemoryStorage()) { start }
+        assertFailsWith<IllegalArgumentException> { h.add("AAAA_w", listOf(p(start))) }
+        assertFailsWith<IllegalArgumentException> { h.add("abc", listOf(p(start))) }
+        h.add(A, listOf(p(start)))
+        assertEquals("app-hist-$A-${start / day}", History.nameOf(A, start / day))
+        assertTrue(History.nameOf(A, start / day).length <= 80)
+    }
+
     // ---- in the family ----
 
     private class Host(override val storage: Storage = MemoryStorage()) : FamilyHost {
@@ -201,8 +215,7 @@ class HistoryTest {
         assertEquals(2, family.ui.value.historyDays)
         assertEquals(1, family.history(alice, 0, Long.MAX_VALUE).size)
         family.flush()
-        val key = Base64Url.encode(alice.toByteArray())
-        assertEquals(null, host.storage.read(History.nameOf(key, (t - 60_000) / History.DAY_MS)))
+        assertEquals(null, host.storage.read(History.nameOf(alice.hex, (t - 60_000) / History.DAY_MS)))
 
         // The choice is kept.
         assertEquals(2, Family(host).ui.value.historyDays)
