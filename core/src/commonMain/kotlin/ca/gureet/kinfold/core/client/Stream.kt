@@ -168,6 +168,9 @@ internal class StreamRunner(private val c: Client, private val pingIntervalMs: L
         try {
             c.listener.stream(StreamChange.Connected)
             withContext(StreamReader) {
+                // The log may have grown while this device had no stream, and that frame is gone.
+                // Inside the reader's context: what the catch-up sets off uploads by HTTP.
+                c.catchUp()
                 while (true) {
                     handle(conn, socket.receive())
                     if (monotonicMillis() - opened >= HEALTHY_MS) backoff.reset()
