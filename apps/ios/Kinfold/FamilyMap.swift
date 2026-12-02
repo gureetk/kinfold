@@ -44,8 +44,7 @@ struct FamilyMap: UIViewRepresentable {
         c.people = people
         if c.version != version {
             c.version = version
-            c.region = region != nil
-            c.started = Date()
+            c.restyling(region: region != nil)
             view.styleURL = Self.styleURL(region: region, version: version)
         } else {
             c.show(view)
@@ -144,6 +143,17 @@ struct FamilyMap: UIViewRepresentable {
             show(mapView)
         }
 
+        /**
+         * A new style is on its way: what the old one draws until the new one loads isn't logged as
+         * the new one's.
+         */
+        func restyling(region: Bool) {
+            self.region = region
+            started = Date()
+            styled = false
+            first = false
+        }
+
         /** Puts the family on the map, and fits the camera to them once. */
         func show(_ mapView: MLNMapView) {
             guard styled, let source = mapView.style?.source(withIdentifier: "family") as? MLNShapeSource else { return }
@@ -181,14 +191,23 @@ struct FamilyMap: UIViewRepresentable {
         // The log gets counts only, so it shows that the files were read and drawn without saying
         // where the map was: when a style first draws in full, then when the map comes to rest at
         // another whole zoom level or after half a minute, ten times a style at most.
+        //
+        // MapLibre doesn't always report a finished map after the style changes, once the view has
+        // drawn one in full. So a style has also drawn in full when the map first comes to rest
+        // after it loaded: the map rests only once everything it shows is loaded and drawn.
 
         func mapViewDidFinishRenderingMap(_ mapView: MLNMapView, fullyRendered: Bool) {
             if fullyRendered && first { record(mapView, "rendered") }
         }
 
         func mapViewDidBecomeIdle(_ mapView: MLNMapView) {
+            guard styled else { return }
+            if first {
+                record(mapView, "rendered")
+                return
+            }
             let zoom = Int(mapView.zoomLevel)
-            if !first && count >= 1 && count < 10 && (zoom != lastZoom || Date().timeIntervalSince(lastAt) >= 30) {
+            if count >= 1 && count < 10 && (zoom != lastZoom || Date().timeIntervalSince(lastAt) >= 30) {
                 record(mapView, "idle")
             }
         }
