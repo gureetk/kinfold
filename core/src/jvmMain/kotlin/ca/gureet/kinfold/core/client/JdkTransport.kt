@@ -15,10 +15,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.net.ConnectException
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpConnectTimeoutException
+import java.net.http.HttpTimeoutException
 import java.net.http.WebSocketHandshakeException
 import java.nio.ByteBuffer
 import java.security.KeyStore
@@ -30,7 +30,6 @@ import java.util.concurrent.CompletionStage
 import java.util.concurrent.Flow
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLContext
-import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLParameters
 import javax.net.ssl.TrustManagerFactory
 import java.net.http.HttpRequest as JdkRequest
@@ -58,10 +57,11 @@ class JdkTransport internal constructor(sslContext: SSLContext, connectTimeoutMs
             try {
                 send(request, request.timeoutMs)
             } catch (e: Exception) {
-                // A connection that didn't open, as when a TLS handshake stalls on a busy machine now
-                // and then, means the request never left: it goes once more, within the same deadline.
+                // A connection that failed, as when a TLS handshake stalls on a busy machine now and
+                // then and the server gives up on it, gets the request once more within the same
+                // deadline. Sending the same request twice is always safe (API.md §1).
                 val left = request.timeoutMs - (System.nanoTime() - started) / 1_000_000
-                if (e is CancellationException || !unsent(e) || left <= 0) throw e
+                if (e is CancellationException || !failedConnection(e) || left <= 0) throw e
                 send(request, left)
             }
         } catch (e: CancellationException) {
@@ -293,9 +293,13 @@ class JdkTransport internal constructor(sslContext: SSLContext, connectTimeoutMs
             return SSLContext.getInstance("TLSv1.3").apply { init(null, tmf.trustManagers, null) }
         }
 
-        /** Whether [e] says the connection never opened, so that nothing of the request was sent. */
-        private fun unsent(e: Throwable): Boolean = generateSequence(e) { it.cause }.take(8).any {
-            it is HttpConnectTimeoutException || it is ConnectException || it is SSLHandshakeException
+        /**
+         * Whether [e] says the connection failed: it didn't open, or it broke before an answer came,
+         * as when the server closes a stalled handshake and the client then gets a broken pipe. Not
+         * the request's own timeout, which leaves no time for another try.
+         */
+        internal fun failedConnection(e: Throwable): Boolean = generateSequence(e) { it.cause }.take(8).any {
+            it is HttpConnectTimeoutException || (it is IOException && it !is HttpTimeoutException)
         }
 
         private fun describe(e: Throwable): String = e::class.java.simpleName + (e.message?.let { ": $it" } ?: "")
