@@ -500,6 +500,7 @@ type Limits struct {
 	StreamsPerMinute     int `json:"streams_per_minute,omitempty"`     // connections, per device
 	WakeNotify           int `json:"wake_notify,omitempty"`            // uploads with Kinfold-Wake: notify, an hour per device
 	WakeLocate           int `json:"wake_locate,omitempty"`            // uploads with Kinfold-Wake: locate, an hour per sender and recipient
+	WakeLocateDevice     int `json:"wake_locate_device,omitempty"`     // location pushes an hour per recipient device, whoever asks
 	LinksPerDevice       int `json:"links_per_device,omitempty"`       // link mailboxes an hour, per device (direction 1)
 	LinksPerAddress      int `json:"links_per_address,omitempty"`      // link mailboxes an hour without a session, per address (direction 2)
 	LinksPerServer       int `json:"links_per_server,omitempty"`       // link mailboxes an hour without a session, for the whole server
@@ -524,6 +525,7 @@ func (l Limits) withDefaults() Limits {
 	def(&l.StreamsPerMinute, 10)
 	def(&l.WakeNotify, 60)
 	def(&l.WakeLocate, 6)
+	def(&l.WakeLocateDevice, 12)
 	def(&l.LinksPerDevice, 20)
 	def(&l.LinksPerAddress, 6)
 	def(&l.LinksPerServer, 60)
@@ -602,6 +604,19 @@ func (l *limiter) allow(key string, limit int, length, now uint64) (bool, int) {
 	w.n++
 	l.count[key] = w
 	return true, 0
+}
+
+// note counts one call for key without refusing it, for what the server does on its own
+// account but should still count against a budget it shares with calls.
+func (l *limiter) note(key string, length, now uint64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	w := l.count[key]
+	if now >= w.end {
+		w = window{end: now - now%length + length}
+	}
+	w.n++
+	l.count[key] = w
 }
 
 // ---- waiting for a result (API.md §9) ----
