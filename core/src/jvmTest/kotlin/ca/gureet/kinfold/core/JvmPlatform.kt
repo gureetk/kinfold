@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.runBlocking
 import org.junit.Assume
 import java.io.File
+import java.nio.file.Files
 
 /** spec/vectors/kinfold-v0.json, which the build names in the system property `kinfold.vectors`. */
 private val vectorsFile: File by lazy { File(checkNotNull(System.getProperty("kinfold.vectors")) { "kinfold.vectors is not set" }) }
@@ -28,6 +29,16 @@ actual fun testServer(): TestServer? {
         JdkTransport.trusting(File(cert).readBytes()),
         System.getProperty("kinfold.setup.spare")?.takeIf { it.isNotEmpty() },
         makeOperator = adminCommand()?.let { (bin, data) -> { account -> admin(bin, data, "operator", "add", account) } },
+        admin = adminCommand()?.let { (bin, data) -> { args -> admin(bin, data, *args.toTypedArray()) } },
+        backup = adminCommand()?.let { (bin, data) ->
+            {
+                // The server makes the file and won't write over one.
+                val file = File(Files.createTempDirectory("kinfold-backup").toFile(), "backup.tar").path
+                admin(bin, data, "backup", file)
+                file
+            }
+        },
+        restore = System.getProperty("kinfold.restore")?.takeIf { it.isNotEmpty() }?.let { script -> { file -> run(script, file) } },
     )
 }
 
@@ -38,11 +49,15 @@ private fun adminCommand(): Pair<String, String>? {
     return bin to data
 }
 
-/** Runs one of the operator's commands on the test server's admin socket. */
-private fun admin(bin: String, data: String, vararg args: String) {
-    val p = ProcessBuilder(bin, *args, "--data", data).redirectErrorStream(true).start()
+/** Runs one of the operator's commands on the test server's admin socket; what it printed. */
+private fun admin(bin: String, data: String, vararg args: String): String = run(bin, *args, "--data", data)
+
+/** Runs a command to its end; what it printed. */
+private fun run(vararg command: String): String {
+    val p = ProcessBuilder(*command).redirectErrorStream(true).start()
     val out = p.inputStream.bufferedReader().readText()
-    check(p.waitFor() == 0) { "kinfold ${args.joinToString(" ")}: $out" }
+    check(p.waitFor() == 0) { "${command.joinToString(" ")}: $out" }
+    return out
 }
 
 actual fun <T> blocking(block: suspend CoroutineScope.() -> T): T = runBlocking(block = block)

@@ -171,6 +171,15 @@ class ServerApi(private val transport: Transport, val url: String, private val c
         return (o.long("seq") ?: malformedAnswer("append")) to (hash(o, "head") ?: malformedAnswer("append"))
     }
 
+    /**
+     * Posts again one entry that a server restored from a backup lost, while it is in repair mode
+     * (API.md §6), whoever wrote it; the circle's new `seq` and head.
+     */
+    suspend fun repairEntry(circleId: Bytes, entry: ByteArray): Pair<Long, Bytes> {
+        val o = obj(call("POST", "/v1/circles/${b64(circleId)}/log/repair", entry, OCTETS))
+        return (o.long("seq") ?: malformedAnswer("repair")) to (hash(o, "head") ?: malformedAnswer("repair"))
+    }
+
     /** Uploads an envelope; the server's clock when it first stored it. */
     suspend fun post(circleId: Bytes, envelope: ByteArray, wake: Wake?): ULong {
         val headers = if (wake == null) emptyMap() else mapOf("Kinfold-Wake" to wake.header)
