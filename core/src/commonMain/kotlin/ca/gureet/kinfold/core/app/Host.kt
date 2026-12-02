@@ -49,6 +49,14 @@ interface FamilyHooks {
     /** Shows an alert that a phone this account watches has gone quiet (§14.1); [id] tells one phone's alert from another's. */
     fun silenceAlert(id: Int, title: String, text: String)
 
+    /**
+     * Shows [alert] as a notification: an SOS, its end, a check-in or a low battery. An SOS is
+     * [AlertKind.urgent], and should reach the person through silent modes where the phone allows.
+     * Alerts that replace each other's notification share an [Alert.tag]. The silence alert has its
+     * own hook, [silenceAlert].
+     */
+    fun alert(alert: Alert) {}
+
     /** Someone is waiting on this phone's invite: [name] is the name they gave. */
     fun joinRequest(name: String)
 

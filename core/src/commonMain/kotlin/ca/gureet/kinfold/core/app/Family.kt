@@ -24,6 +24,7 @@ import ca.gureet.kinfold.core.identity.SafetyCode
 import ca.gureet.kinfold.core.log.CircleState
 import ca.gureet.kinfold.core.log.Role
 import ca.gureet.kinfold.core.payload.Json
+import ca.gureet.kinfold.core.payload.PositionE7
 import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
 import kotlinx.coroutines.CancellationException
@@ -57,7 +58,17 @@ data class Person(
     val heardAt: Long?,
     /** Whether their phone lets this account know when it goes quiet. */
     val watchedByMe: Boolean,
+    /** Their phone's battery as it last said, in percent, and whether it was charging. */
+    val battery: Int? = null,
+    val charging: Boolean? = null,
+    /** How their phone last said it shares (§8.4): `sharing`, `approx` or `paused`; null until it says. */
+    val sharing: String? = null,
+    /** Their SOS while it lasts (§8.2 `sos`), or null. */
+    val sos: Sos? = null,
 )
+
+/** Someone's SOS: when it started, and the latest position it carried, always exact. */
+data class Sos(val startedAt: Long, val ts: Long, val latE7: Long, val lonE7: Long, val accM: Long, val note: String?)
 
 /** Someone asking to join, with the safety code both screens show (PROTOCOL.md §11). */
 data class Ask(val pending: PendingInvite, val ask: JoinAsk, val safetyCode: String)
@@ -77,6 +88,14 @@ data class FamilyState(
     val liveAsks: List<LiveAsk> = emptyList(),
     /** Who this phone lets know when it goes quiet, by account. */
     val watchers: List<Bytes> = emptyList(),
+    /** The alerts list (plan §10), newest first, and how many the person hasn't seen yet. */
+    val alerts: List<Alert> = emptyList(),
+    val unseenAlerts: Int = 0,
+    /** How precisely this phone shares (§8.3, §8.4), and whether the person may choose: adults may, a teen's guardians decide. */
+    val precision: Precision = Precision.EXACT,
+    val canChoosePrecision: Boolean = true,
+    /** When this phone's own SOS started, while it lasts. */
+    val mySos: Long? = null,
 )
 
 /**
@@ -105,6 +124,10 @@ class Family(private val host: FamilyHost) {
     var joining = false
 
     val ui: StateFlow<FamilyState> get() = state
+
+    /** Called with each new alert worth a notification; the alerts list gets every one ([FamilyState.alerts]). */
+    @Volatile
+    var onAlert: ((Alert) -> Unit)? = null
 
     init {
         rec = host.storage.read(FILE)?.let { Records.decode(it) } ?: Records()
@@ -315,6 +338,150 @@ class Family(private val host: FamilyHost) {
         }
     }
 
+    // ---- check-in, SOS and how precisely the phone shares ----
+
+    /**
+     * Checks in (§8.2 `checkin`): [at], the phone's position now, goes to the whole circle with an
+     * optional [note], and wakes everyone's phone with a notification. True once the server has it.
+     */
+    suspend fun checkIn(at: Seen, note: String?): Boolean {
+        val c = client() ?: return false
+        val id = c.circles().firstOrNull() ?: return false
+        val n = cleanText(note)
+        val p = Payloads.checkIn(at.ts.toULong(), at.latE7, at.lonE7, at.accM, n)
+        return try {
+            c.send(id, p, wake = Wake.NOTIFY)
+            log("checkin", "state" to "sent", "note" to (n != null))
+            mine(at)
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log("failed", "what" to "checking in", "error" to describe(e))
+            false
+        }
+    }
+
+    /**
+     * Starts an SOS (§8.2 `sos`) from [at], the phone's position now: the whole circle is woken with
+     * a notification. It lasts until [endSos]; meanwhile each new fix goes up as an exact update,
+     * whatever the phone's precision ([sosFix]). True once the server has the start; if it hasn't,
+     * the next fix tries again, and the app offers the person another way to reach their family.
+     */
+    suspend fun startSos(at: Seen): Boolean {
+        lock.withLock {
+            rec.mySos = MySos(host.now().toLong(), delivered = false, sentAt = 0, at)
+            save()
+        }
+        log("sos", "state" to "started_here")
+        refresh()
+        return sendSos(at)
+    }
+
+    /** Ends this phone's SOS, telling the circle. True once the server has it. */
+    suspend fun endSos(): Boolean {
+        val mine = lock.withLock { rec.mySos } ?: return true
+        lock.withLock {
+            rec.mySos = null
+            save()
+        }
+        refresh()
+        val c = client() ?: return false
+        val id = c.circles().firstOrNull() ?: return false
+        val last = mine.last
+        return attemptSend("ending the SOS") {
+            c.send(id, Payloads.sos(c.clock.now(), "cancel", last.latE7, last.lonE7, last.accM), wake = Wake.NOTIFY)
+            log("sos", "state" to "ended_here", "lasted_ms" to host.now().toLong() - mine.startedAt)
+        }
+    }
+
+    /** Whether this phone's SOS is on. */
+    fun sosOn(): Boolean = rec.mySos != null
+
+    /**
+     * A new fix during this phone's SOS: the start again if it hasn't reached the server, otherwise
+     * an update at most every [SOS_EVERY_MS], without waking anyone. True if it went up.
+     */
+    suspend fun sosFix(at: Seen): Boolean {
+        val mine = lock.withLock { rec.mySos } ?: return false
+        mine.last = at
+        if (!mine.delivered) return sendSos(at)
+        if (host.now().toLong() - mine.sentAt < SOS_EVERY_MS) return false
+        val c = client() ?: return false
+        val id = c.circles().firstOrNull() ?: return false
+        return attemptSend("updating the SOS") {
+            c.send(id, Payloads.sos(at.ts.toULong(), "update", at.latE7, at.lonE7, at.accM))
+            lock.withLock {
+                mine.sentAt = host.now().toLong()
+                saveSoon()
+            }
+        }
+    }
+
+    private suspend fun sendSos(at: Seen): Boolean {
+        val c = client() ?: return false
+        val id = c.circles().firstOrNull() ?: return false
+        return attemptSend("starting an SOS") {
+            c.send(id, Payloads.sos(at.ts.toULong(), "start", at.latE7, at.lonE7, at.accM), wake = Wake.NOTIFY)
+            lock.withLock {
+                rec.mySos?.let {
+                    it.delivered = true
+                    it.sentAt = host.now().toLong()
+                    it.last = at
+                }
+                save()
+            }
+            log("sos", "state" to "start_sent")
+        }
+    }
+
+    /** How precisely this phone shares now. */
+    fun precision(): Precision = rec.precision
+
+    /**
+     * The person chose how precisely to share (§8.3, §8.4). A heartbeat with the new flag goes up
+     * at once, so the family sees the change. Only an adult chooses; a teen's guardians decide
+     * theirs, which comes with teen rules. False if this phone may not choose.
+     */
+    suspend fun setPrecision(to: Precision, battery: Battery? = null): Boolean {
+        val c = client()
+        val st = c?.circles()?.firstOrNull()?.let { c.state(it) }
+        if (c != null && st?.members?.get(c.keys.accountId)?.role == Role.TEEN) return false
+        lock.withLock {
+            if (rec.precision == to) return true
+            rec.precision = to
+            rec.approx.reset()
+            save()
+        }
+        log("precision", "to" to to.wire)
+        refresh()
+        val id = c?.circles()?.firstOrNull() ?: return true
+        attemptSend("telling the circle how precisely the phone shares") {
+            val extra = LinkedHashMap<String, Json>()
+            battery?.let {
+                extra["bat"] = Json.Num(it.pct.toLong())
+                extra["chg"] = Json.Bool(it.charging)
+            }
+            c.send(id, Payloads.heartbeat(c.clock.now(), listOf(to.flag), extra))
+        }
+        return true
+    }
+
+    /** While sharing approximately: the cell to send for [at] now, or null to send nothing (§8.3). */
+    internal suspend fun approxCell(at: Seen): PositionE7? = lock.withLock {
+        rec.approx.next(PositionE7(at.latE7, at.lonE7), host.now().toLong()).also { if (it != null) save() }
+    }
+
+    private suspend fun attemptSend(what: String, block: suspend () -> Unit): Boolean = try {
+        block()
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        log("failed", "what" to what, "error" to describe(e))
+        false
+    }
+
     // ---- what comes in ----
 
     /** One envelope that passed every check (§7.6). Returns the live-view time to answer with, if any. */
@@ -323,7 +490,9 @@ class Family(private val host: FamilyHost) {
         val from = d.sender.accountId
         when (p.string("t")) {
             "loc" -> position(d)
-            "hb" -> heard(from, p.long("ts"))
+            "hb" -> heard(d)
+            "checkin" -> checkedIn(d)
+            "sos" -> sos(d)
             "profile" -> {
                 val name = p.string("name")?.trim()?.take(MAX_NAME)?.takeIf { it.isNotEmpty() } ?: return null
                 lock.withLock {
@@ -373,6 +542,7 @@ class Family(private val host: FamilyHost) {
             saveSoon()
             true
         }
+        status(d, ts, if (p.string("prec") == "approx") "approx" else "sharing")
         log(
             "position",
             "from" to b64(d.sender.id),
@@ -385,12 +555,179 @@ class Family(private val host: FamilyHost) {
         if (newer) refresh()
     }
 
-    private suspend fun heard(from: Bytes, ts: Long?) {
-        ts ?: return
+    private suspend fun heard(d: Delivery) {
+        val ts = d.payload.long("ts") ?: return
         lock.withLock {
-            val key = b64(from)
+            val key = b64(d.sender.accountId)
             rec.heard[key] = maxOf(rec.heard[key] ?: 0, ts)
             saveSoon()
+        }
+        val flags = (d.payload.fields["flags"] as? Json.Arr)?.items?.mapNotNull { (it as? Json.Str)?.value } ?: emptyList()
+        status(d, ts, listOf("paused", "approx", "sharing").firstOrNull { it in flags })
+        refresh()
+    }
+
+    /**
+     * What a `loc` or `hb` from [d], sent at [ts], says beyond the position: the battery, and how
+     * the phone shares ([sharing]: `sharing`, `approx` or `paused`). A report older than the last
+     * one changes nothing. An alert when the battery runs low, and a line in the list when someone
+     * pauses or shares approximately, or shares exactly again; never for a report hours old.
+     */
+    private suspend fun status(d: Delivery, ts: Long, sharing: String?) {
+        val p = d.payload
+        val key = b64(d.sender.accountId)
+        val pct = p.long("bat")?.takeIf { it in 0..100 }?.toInt()
+        val charging = (p.fields["chg"] as? Json.Bool)?.value
+        val fresh = host.now().toLong() - ts < FRESH_MS
+        val alerts = ArrayList<Pair<AlertKind, String>>()
+        lock.withLock {
+            if (pct != null) {
+                val old = rec.battery[key]
+                if (old == null || old.ts < ts) {
+                    rec.battery[key] = Bat(pct, charging, ts)
+                    val wasLow = old != null && old.pct <= LOW_BATTERY && old.charging != true
+                    val low = pct <= LOW_BATTERY && charging != true
+                    val lastAlert = rec.batteryAlertAt[key]
+                    if (low && !wasLow && fresh && (lastAlert == null || ts - lastAlert >= BATTERY_ALERT_EVERY_MS)) {
+                        rec.batteryAlertAt[key] = ts
+                        alerts.add(AlertKind.BATTERY to "$pct% and not charging.")
+                    }
+                }
+            }
+            if (sharing != null) {
+                val old = rec.sharing[key]
+                if (old == null || old.ts < ts) {
+                    rec.sharing[key] = Shared(sharing, ts)
+                    if (old != null && old.how != sharing && fresh) {
+                        alerts.add((if (sharing == "sharing") AlertKind.RESUMED else AlertKind.PAUSED) to sharing)
+                    }
+                }
+            }
+            saveSoon()
+        }
+        for ((kind, detail) in alerts) {
+            val name = nameOrSomeone(d.sender.accountId)
+            when (kind) {
+                AlertKind.BATTERY -> addAlert(kind, d.sender.accountId, "$name's phone is low on battery", detail)
+                AlertKind.RESUMED -> addAlert(kind, d.sender.accountId, "$name shares their location again", "Exact location, since ${host.timeOfDay(ts)}.")
+                else -> addAlert(
+                    kind,
+                    d.sender.accountId,
+                    if (detail == "paused") "$name paused sharing" else "$name shares an approximate location",
+                    "Since ${host.timeOfDay(ts)}.",
+                )
+            }
+        }
+    }
+
+    /** A check-in (§8.2 `checkin`): a position the person chose to send, with a note perhaps. */
+    private suspend fun checkedIn(d: Delivery) {
+        val p = d.payload
+        val pos = positionOf(p) ?: return
+        val from = d.sender.accountId
+        val note = cleanText(p.string("note")) ?: cleanText(p.string("place"))
+        place(d, pos)
+        log("checkin", "state" to "received", "from" to b64(d.sender.id), "age_ms" to d.openedAt.toLong() - pos.ts, "note" to (note != null))
+        val name = nameOrSomeone(from)
+        addAlert(AlertKind.CHECK_IN, from, "$name checked in", note ?: "At ${host.timeOfDay(pos.ts)}.")
+        refresh()
+    }
+
+    /**
+     * An SOS (§8.2 `sos`): a start, an update with a new position, or its end. Each person's newest
+     * one by its `ts` counts; an update for an SOS this phone never heard start counts as a start.
+     */
+    private suspend fun sos(d: Delivery) {
+        val p = d.payload
+        val pos = positionOf(p) ?: return
+        val state = p.string("state") ?: return
+        if (state != "start" && state != "update" && state != "cancel") return
+        val from = d.sender.accountId
+        val key = b64(from)
+        val note = cleanText(p.string("note"))
+        val change = lock.withLock {
+            val old = rec.sos[key]
+            if (old != null && old.ts >= pos.ts) return@withLock null
+            val active = old?.takeIf { it.active && pos.ts - it.ts < SOS_LASTS_MS }
+            val next = when (state) {
+                "cancel" -> SosRec(false, active?.startedAt ?: pos.ts, pos.ts, pos.latE7, pos.lonE7, pos.accM, null)
+                else -> SosRec(true, if (state == "start" || active == null) pos.ts else active.startedAt, pos.ts, pos.latE7, pos.lonE7, pos.accM, note ?: active?.note)
+            }
+            rec.sos[key] = next
+            save()
+            when {
+                state == "cancel" -> if (active != null) "ended" else "none"
+                state == "start" || active == null -> "started"
+                else -> "updated"
+            }
+        } ?: return
+        place(d, pos)
+        log("sos", "state" to state, "from" to b64(d.sender.id), "age_ms" to d.openedAt.toLong() - pos.ts, "change" to change)
+        val name = nameOrSomeone(from)
+        when (change) {
+            "started" -> addAlert(
+                AlertKind.SOS,
+                from,
+                "SOS from $name",
+                "$name started an SOS at ${host.timeOfDay(pos.ts)}. Open Kinfold to see where they are." + (note?.let { "\n$it" } ?: ""),
+            )
+            "ended" -> addAlert(AlertKind.SOS_ENDED, from, "$name ended the SOS", "At ${host.timeOfDay(pos.ts)}.")
+        }
+        refresh()
+    }
+
+    /** A position that came with a check-in or an SOS: kept as the person's latest if it is newer. */
+    private suspend fun place(d: Delivery, pos: Seen) {
+        lock.withLock {
+            val key = b64(d.sender.accountId)
+            val last = seqs[d.sender.id]
+            if (last != null && d.seq <= last) return@withLock
+            seqs[d.sender.id] = d.seq
+            val old = rec.seen[key]
+            if (old == null || old.ts < pos.ts) rec.seen[key] = pos.copy(bat = old?.bat, charging = old?.charging, act = null)
+            rec.heard[key] = maxOf(rec.heard[key] ?: 0, pos.ts)
+            saveSoon()
+        }
+    }
+
+    /** The position fields of a payload, each in its range, or null. */
+    private fun positionOf(p: Json.Obj): Seen? {
+        val ts = p.long("ts") ?: return null
+        val lat = p.long("lat")?.takeIf { it in -900_000_000L..900_000_000L } ?: return null
+        val lon = p.long("lon")?.takeIf { it in -1_800_000_000L..1_800_000_000L } ?: return null
+        val acc = p.long("acc")?.takeIf { it >= 0 } ?: return null
+        return Seen(ts, lat, lon, acc, null, null, null)
+    }
+
+    private suspend fun nameOrSomeone(account: Bytes): String = lock.withLock { rec.names[b64(account)] } ?: "Someone in your family"
+
+    /** Adds an alert to the list, and hands one worth a notification to the app. */
+    private suspend fun addAlert(kind: AlertKind, account: Bytes?, title: String, text: String): Alert {
+        val a = lock.withLock {
+            rec.alertSeq += 1
+            val a = Alert(rec.alertSeq, kind, account, host.now().toLong(), title, text)
+            rec.alerts.add(a)
+            trimAlerts()
+            save()
+            a
+        }
+        log("alert", "kind" to kind.wire, "id" to a.id)
+        if (kind.notifies && kind != AlertKind.SILENCE) onAlert?.invoke(a)
+        return a
+    }
+
+    /** Keeps the newest [Alert.KEEP] alerts of the last 30 days. */
+    private fun trimAlerts() {
+        val now = host.now().toLong()
+        rec.alerts.removeAll { now - it.at > Alert.KEEP_MS }
+        while (rec.alerts.size > Alert.KEEP) rec.alerts.removeAt(0)
+    }
+
+    /** The person has seen the alerts list. */
+    suspend fun alertsSeen() {
+        lock.withLock {
+            rec.alertsSeen = rec.alertSeq
+            save()
         }
         refresh()
     }
@@ -407,7 +744,8 @@ class Family(private val host: FamilyHost) {
         val forMs = (until?.let { it - nowMs } ?: LIVE_MS).coerceIn(30_000L, 300_000L)
         val honored = lock.withLock {
             val last = rec.live.lastOrNull { it.from == from && it.honored }
-            val ok = sharing && (last == null || nowMs - last.at >= LIVE_EVERY_MS)
+            // Never more precisely than the person's setting allows (§8.2): only while sharing exactly.
+            val ok = sharing && rec.precision == Precision.EXACT && (last == null || nowMs - last.at >= LIVE_EVERY_MS)
             rec.live.add(LiveAsk(from, nowMs, ok))
             while (rec.live.size > MAX_LIVE) rec.live.removeAt(0)
             save()
@@ -434,7 +772,11 @@ class Family(private val host: FamilyHost) {
         val name = account?.let { lock.withLock { rec.names[b64(it)] } } ?: "A family member"
         log("silence", "device" to b64(alert.watchedDevice), "last_seen_at" to alert.lastSeenAt, "sent_at" to alert.sentAt)
         val since = if (alert.lastSeenAt > 0UL) " since " + host.timeOfDay(alert.lastSeenAt.toLong()) else ""
-        return "No updates from $name's phone" to "Kinfold hasn't heard from it$since. It may be off, out of battery or without a connection."
+        val title = "No updates from $name's phone"
+        val text = "Kinfold hasn't heard from it$since. It may be off, out of battery or without a connection."
+        addAlert(AlertKind.SILENCE, account, title, text)
+        refresh()
+        return title to text
     }
 
     /** A watch this account held has ended (API.md §8). */
@@ -472,16 +814,26 @@ class Family(private val host: FamilyHost) {
     /** Rebuilds what the screens show from the circle's verified log and the records. */
     suspend fun refresh() {
         val c = client()
+        val (alerts, unseen) = lock.withLock { rec.alerts.toList().asReversed() to rec.alerts.count { it.id > rec.alertsSeen } }
         if (c == null) {
-            state.value = state.value.copy(setUp = host.hasDevice(), myName = rec.myName)
+            state.value = state.value.copy(
+                setUp = host.hasDevice(),
+                myName = rec.myName,
+                alerts = alerts,
+                unseenAlerts = unseen,
+                precision = rec.precision,
+                mySos = rec.mySos?.startedAt,
+            )
             return
         }
         val id = if (joining) null else c.circles().firstOrNull()
         val st: CircleState? = id?.let { c.state(it) }
         val me = c.keys.accountId
+        val nowMs = host.now().toLong()
         val people = lock.withLock {
             st?.members?.values?.map { m ->
                 val key = b64(m.accountId)
+                val bat = rec.battery[key]
                 Person(
                     m.accountId,
                     if (m.accountId == me) rec.myName else rec.names[key],
@@ -491,6 +843,10 @@ class Family(private val host: FamilyHost) {
                     rec.seen[key],
                     rec.heard[key],
                     key in rec.watching,
+                    bat?.pct ?: rec.seen[key]?.bat?.toInt(),
+                    bat?.charging ?: rec.seen[key]?.charging,
+                    if (m.accountId == me) rec.precision.flag else rec.sharing[key]?.how,
+                    rec.sos[key]?.takeIf { it.active && nowMs - it.ts < SOS_LASTS_MS }?.let { Sos(it.startedAt, it.ts, it.latE7, it.lonE7, it.accM, it.note) },
                 )
             }?.sortedWith(compareBy({ !it.isMe }, { it.name?.lowercase() ?: "￿" })) ?: emptyList()
         }
@@ -503,6 +859,11 @@ class Family(private val host: FamilyHost) {
             people = people,
             liveAsks = lock.withLock { rec.live.toList().asReversed() },
             watchers = watchers,
+            alerts = alerts,
+            unseenAlerts = unseen,
+            precision = rec.precision,
+            canChoosePrecision = st?.members?.get(me)?.role != Role.TEEN,
+            mySos = rec.mySos?.startedAt,
         )
     }
 
@@ -565,6 +926,28 @@ class Family(private val host: FamilyHost) {
         const val MAX_NAME = 60
         const val SAVE_EVERY_MS = 30_000L
 
+        /** A battery at or under this, and not charging, is low (plan §10). */
+        const val LOW_BATTERY = 15
+
+        /** At most one low-battery alert for a person this often. */
+        const val BATTERY_ALERT_EVERY_MS = 6 * 3_600_000L
+
+        /** A report older than this when it arrives raises no alert of its own (a phone catching up on its inbox). */
+        const val FRESH_MS = 3_600_000L
+
+        /** An SOS with nothing new from it for this long is no longer shown as going on. */
+        const val SOS_LASTS_MS = 12 * 3_600_000L
+
+        /** During this phone's SOS, an update goes up at most this often. */
+        const val SOS_EVERY_MS = 15_000L
+
+        /** The longest check-in or SOS note kept, in characters. */
+        const val MAX_NOTE = 200
+
+        /** [text] trimmed, without control characters but line breaks, at most [MAX_NOTE] characters; null if nothing is left. */
+        fun cleanText(text: String?): String? =
+            text?.filter { it == '\n' || !it.isISOControl() }?.trim()?.take(MAX_NOTE)?.trim()?.takeIf { it.isNotEmpty() }
+
         fun b64(b: Bytes): String = Base64Url.encode(b.toByteArray())
     }
 }
@@ -584,6 +967,28 @@ internal class Records {
     /** The accounts whose phones let this one know when they go quiet. */
     val watching = HashSet<String>()
     val live = ArrayList<LiveAsk>()
+
+    /** Each person's battery, as their phone last said; and when this phone last alerted that it ran low. */
+    val battery = HashMap<String, Bat>()
+    val batteryAlertAt = HashMap<String, Long>()
+
+    /** How each person's phone last said it shares (§8.4). */
+    val sharing = HashMap<String, Shared>()
+
+    /** Each person's latest SOS message, going on or ended. */
+    val sos = HashMap<String, SosRec>()
+
+    /** The alerts list, oldest first; the last alert's number; and the newest the person has seen. */
+    val alerts = ArrayList<Alert>()
+    var alertSeq = 0
+    var alertsSeen = 0
+
+    /** How precisely this phone shares, and the approximate rules' state (§8.3). */
+    var precision = Precision.EXACT
+    val approx = ApproxGate()
+
+    /** This phone's own SOS, while it lasts. */
+    var mySos: MySos? = null
 
     fun encode(): ByteArray {
         val o = LinkedHashMap<String, Json>()
@@ -610,6 +1015,29 @@ internal class Records {
         o["grants"] = Json.Obj(grants.mapValues { Json.Num(it.value) })
         o["watching"] = Json.Arr(watching.sorted().map { Json.Str(it) })
         o["live"] = Json.Arr(live.map { Json.Arr(listOf(Json.Str(Family.b64(it.from)), Json.Num(it.at), Json.Bool(it.honored))) })
+        o["battery"] = Json.Obj(
+            battery.mapValues { (_, b) ->
+                Json.Arr(listOf(Json.Num(b.pct.toLong()), b.charging?.let { Json.Bool(it) } ?: Json.Null, Json.Num(b.ts)))
+            },
+        )
+        o["battery_alert_at"] = Json.Obj(batteryAlertAt.mapValues { Json.Num(it.value) })
+        o["sharing"] = Json.Obj(sharing.mapValues { (_, h) -> Json.Arr(listOf(Json.Str(h.how), Json.Num(h.ts))) })
+        o["sos"] = Json.Obj(sos.mapValues { (_, r) -> r.encode() })
+        o["alerts"] = Json.Arr(alerts.map { it.encode() })
+        o["alert_seq"] = Json.Num(alertSeq.toLong())
+        o["alerts_seen"] = Json.Num(alertsSeen.toLong())
+        o["precision"] = Json.Str(precision.wire)
+        o["approx"] = Json.Arr(
+            listOf(
+                approx.reported?.let { Json.Arr(listOf(Json.Num(it.lat), Json.Num(it.lon))) } ?: Json.Null,
+                Json.Num(approx.sentAt),
+                approx.cell?.let { Json.Arr(listOf(Json.Num(it.lat), Json.Num(it.lon))) } ?: Json.Null,
+                Json.Num(approx.cellSince),
+            ),
+        )
+        mySos?.let { m ->
+            o["my_sos"] = Json.Arr(listOf(Json.Num(m.startedAt), Json.Bool(m.delivered), Json.Num(m.sentAt), Json.Num(m.last.latE7), Json.Num(m.last.lonE7), Json.Num(m.last.accM), Json.Num(m.last.ts)))
+        }
         return Json.Obj(o).encode()
     }
 
@@ -642,7 +1070,62 @@ internal class Records {
                 val at = (a.getOrNull(1) as? Json.Num)?.value ?: return@forEach
                 r.live.add(LiveAsk(Bytes.of(from), at, (a.getOrNull(2) as? Json.Bool)?.value == true))
             }
+            fun arr(j: Json?): List<Json>? = (j as? Json.Arr)?.items
+            fun num(j: Json?): Long? = (j as? Json.Num)?.value
+            fun pos(j: Json?): PositionE7? = arr(j)?.let { a -> num(a.getOrNull(0))?.let { lat -> num(a.getOrNull(1))?.let { PositionE7(lat, it) } } }
+            (o.fields["battery"] as? Json.Obj)?.fields?.forEach { (k, v) ->
+                val a = arr(v) ?: return@forEach
+                r.battery[k] = Bat(num(a.getOrNull(0))?.toInt() ?: return@forEach, (a.getOrNull(1) as? Json.Bool)?.value, num(a.getOrNull(2)) ?: return@forEach)
+            }
+            (o.fields["battery_alert_at"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.batteryAlertAt[k] = it } }
+            (o.fields["sharing"] as? Json.Obj)?.fields?.forEach { (k, v) ->
+                val a = arr(v) ?: return@forEach
+                r.sharing[k] = Shared((a.getOrNull(0) as? Json.Str)?.value ?: return@forEach, num(a.getOrNull(1)) ?: return@forEach)
+            }
+            (o.fields["sos"] as? Json.Obj)?.fields?.forEach { (k, v) -> SosRec.decode(v)?.let { r.sos[k] = it } }
+            arr(o.fields["alerts"])?.forEach { j -> Alert.decode(j)?.let { r.alerts.add(it) } }
+            r.alertSeq = maxOf(o.long("alert_seq")?.toInt() ?: 0, r.alerts.maxOfOrNull { it.id } ?: 0)
+            r.alertsSeen = o.long("alerts_seen")?.toInt() ?: 0
+            r.precision = Precision.of(o.string("precision"))
+            arr(o.fields["approx"])?.let { a ->
+                r.approx.reported = pos(a.getOrNull(0))
+                r.approx.sentAt = num(a.getOrNull(1)) ?: 0
+                r.approx.cell = pos(a.getOrNull(2))
+                r.approx.cellSince = num(a.getOrNull(3)) ?: 0
+            }
+            arr(o.fields["my_sos"])?.let { a ->
+                val n = a.map { (it as? Json.Num)?.value }
+                val delivered = (a.getOrNull(1) as? Json.Bool)?.value ?: false
+                if (n.size >= 7 && n[0] != null && n[2] != null && n[3] != null && n[4] != null && n[5] != null && n[6] != null) {
+                    r.mySos = MySos(n[0]!!, delivered, n[2]!!, Seen(n[6]!!, n[3]!!, n[4]!!, n[5]!!, null, null, null))
+                }
+            }
             return r
         }
     }
 }
+
+/** A battery as a phone last reported it. */
+internal class Bat(val pct: Int, val charging: Boolean?, val ts: Long)
+
+/** How a phone last said it shares (`sharing`, `approx` or `paused`), and when. */
+internal class Shared(val how: String, val ts: Long)
+
+/** Someone's latest SOS message: going on or ended, when it started, and its position. */
+internal class SosRec(val active: Boolean, val startedAt: Long, val ts: Long, val latE7: Long, val lonE7: Long, val accM: Long, val note: String?) {
+    fun encode(): Json = Json.Arr(
+        listOf(Json.Bool(active), Json.Num(startedAt), Json.Num(ts), Json.Num(latE7), Json.Num(lonE7), Json.Num(accM), note?.let { Json.Str(it) } ?: Json.Null),
+    )
+
+    companion object {
+        fun decode(j: Json): SosRec? {
+            val a = (j as? Json.Arr)?.items ?: return null
+            if (a.size < 7) return null
+            val n = a.subList(1, 6).map { (it as? Json.Num)?.value ?: return null }
+            return SosRec((a[0] as? Json.Bool)?.value ?: return null, n[0], n[1], n[2], n[3], n[4], (a[6] as? Json.Str)?.value)
+        }
+    }
+}
+
+/** This phone's own SOS: when it started, whether the start reached the server, when the last update went, and the latest position. */
+internal class MySos(val startedAt: Long, var delivered: Boolean, var sentAt: Long, var last: Seen)

@@ -27,6 +27,13 @@ object Payloads {
     fun sos(ts: ULong, state: String, latE7: Long, lonE7: Long, accM: Long): Json.Obj =
         obj("t" to str("sos"), "ts" to num(ts), "state" to str(state), "lat" to Json.Num(latE7), "lon" to Json.Num(lonE7), "acc" to Json.Num(accM))
 
+    /** `checkin`: a position the person chose to send, with an optional [note]. */
+    fun checkIn(ts: ULong, latE7: Long, lonE7: Long, accM: Long, note: String? = null): Json.Obj =
+        obj(
+            "t" to str("checkin"), "ts" to num(ts), "lat" to Json.Num(latE7), "lon" to Json.Num(lonE7), "acc" to Json.Num(accM),
+            extra = note?.let { mapOf("note" to str(it)) } ?: emptyMap(),
+        )
+
     /** `watch_grant`, carrying a grant from the sending device (§14.1). */
     fun watchGrant(grant: WatchGrant): Json.Obj = obj("t" to str("watch_grant"), "grant" to str(Base64Url.encode(grant.encode())))
 

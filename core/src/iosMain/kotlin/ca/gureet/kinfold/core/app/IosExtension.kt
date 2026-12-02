@@ -23,6 +23,10 @@ class PushOutcome(
     val text: String?,
     /** Whether the push opened and the person shares their location: a location push then gets a fix. */
     val wantsFix: Boolean,
+    /** Whether the alert is urgent, as an SOS or a silence alert is: it should break through Focus where the phone allows. */
+    val urgent: Boolean = false,
+    /** The same for alerts that belong together, such as one person's SOS and its end ([Alert.tag]); null for none. */
+    val group: String? = null,
 )
 
 /**
@@ -42,6 +46,8 @@ class IosExtension(dir: String, sealer: IosSealer, private val ios: IosPlatform,
     private val storage = FileStorage(dir, sealer)
     private val startedMs = monotonicMillis()
     private var alert: Pair<String, String>? = null
+    private var urgent = false
+    private var group: String? = null
 
     private val platform: Platform = IosPlatformAdapter(storage, ios) { home.now() }
 
@@ -53,6 +59,17 @@ class IosExtension(dir: String, sealer: IosSealer, private val ios: IosPlatform,
 
         override fun silenceAlert(id: Int, title: String, text: String) {
             alert = title to text
+            urgent = true
+            group = "silence:$id"
+        }
+
+        // An SOS, its end, a check-in or a low battery. A push holds one alert, or a few when it
+        // came as a wake-up and the inbox held more; an urgent one is never replaced by another.
+        override fun alert(alert: Alert) {
+            if (urgent && !alert.kind.urgent) return
+            this@IosExtension.alert = alert.title to alert.text
+            urgent = alert.kind.urgent
+            group = alert.tag
         }
 
         // Join requests and the stream's changes come only on the stream, which an extension doesn't open.
@@ -111,7 +128,7 @@ class IosExtension(dir: String, sealer: IosSealer, private val ios: IosPlatform,
         val sentAt = (receipt as? PushReceipt.Opened)?.message?.sentAt
         log("push", "route" to route, "kind" to kind, "age_ms" to sentAt?.let { home.now().toLong() - it.toLong() }, "took_ms" to ranMs())
         val opened = receipt is PushReceipt.Opened
-        return PushOutcome(kind, alert?.first, alert?.second, opened && sharing)
+        return PushOutcome(kind, alert?.first, alert?.second, opened && sharing, urgent, group)
     }
 
     /**
