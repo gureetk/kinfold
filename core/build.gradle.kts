@@ -121,8 +121,9 @@ kotlin {
 tasks.withType<Test>().configureEach {
     systemProperty("kinfold.vectors", vectorsFile)
     // A running server for the client layer's tests on the JVM (test-with-server.sh starts one): its URL,
-    // a setup code and a spare one, and the certificate it serves. Without them those tests are skipped.
-    for (name in listOf("kinfold.server", "kinfold.setup", "kinfold.setup.spare", "kinfold.cacert")) {
+    // a setup code and a spare one, the certificate it serves, and its command and data directory for
+    // the operator's commands. Without them those tests are skipped.
+    for (name in listOf("kinfold.server", "kinfold.setup", "kinfold.setup.spare", "kinfold.cacert", "kinfold.bin", "kinfold.data")) {
         providers.gradleProperty(name).orNull?.let { systemProperty(name, it) }
     }
 }

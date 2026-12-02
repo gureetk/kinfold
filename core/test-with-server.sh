@@ -4,9 +4,10 @@
 # Runs the core's tests on the JVM against a real server: builds the server from ../server, starts
 # it on 127.0.0.1 with TLS on a throwaway certificate and member tokens on, prints a setup code,
 # and passes the server's URL, the code and the throwaway authority that signed the certificate to
-# Gradle, which hands them to the client layer's tests. Needs Go, OpenSSL, curl, JDK 21, Gradle 9.9.1 and an Android SDK. On a Mac,
-# KINFOLD_TEST_TASKS=iosSimulatorArm64Test runs them in the iOS simulator; OpenSSL there means
-# Homebrew's, since the system's LibreSSL makes keys differently.
+# Gradle, which hands them to the client layer's tests, with the server's command and data directory
+# for the operator's commands on the JVM. Needs Go, OpenSSL, curl, JDK 21, Gradle 9.9.1 and an
+# Android SDK. On a Mac, KINFOLD_TEST_TASKS=iosSimulatorArm64Test runs them in the iOS simulator;
+# OpenSSL there means Homebrew's, since the system's LibreSSL makes keys differently.
 #
 # Usage: ./test-with-server.sh [more Gradle arguments]
 #
@@ -77,7 +78,8 @@ if [ -n "${KINFOLD_TEST_CMD:-}" ]; then
     KINFOLD_SERVER="$url" KINFOLD_SETUP="$code" KINFOLD_CACERT="$work/ca.pem" "$KINFOLD_TEST_CMD" "$@" || status=$?
 else
     # shellcheck disable=SC2086 # the tasks are words
-    gradle --console=plain $tasks -Pkinfold.server="$url" -Pkinfold.setup="$code" -Pkinfold.setup.spare="$spare" -Pkinfold.cacert="$work/ca.pem" "$@" || status=$?
+    gradle --console=plain $tasks -Pkinfold.server="$url" -Pkinfold.setup="$code" -Pkinfold.setup.spare="$spare" -Pkinfold.cacert="$work/ca.pem" \
+        -Pkinfold.bin="$work/kinfold" -Pkinfold.data="$work/data" "$@" || status=$?
 fi
 if [ "$status" -ne 0 ]; then
     echo "The server's log:" >&2

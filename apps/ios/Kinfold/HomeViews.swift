@@ -17,6 +17,7 @@ struct HomeView: View {
     @State private var showLinks = false
     @State private var historyOf: Person?
     @State private var checkingIn = false
+    @State private var showServer = false
 
     private var current: FamilyState { model.family ?? state }
 
@@ -49,6 +50,7 @@ struct HomeView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         SosBanners(state: current) { showSos = true }
+                        ReachBanner { showServer = true }
                         LinksBanner(state: current) { showLinks = true }
                         cards
                         ForEach(state.people, id: \.self) { p in
@@ -96,6 +98,7 @@ struct HomeView: View {
             .navigationDestination(isPresented: $showSettings) { SettingsView(state: state) }
             .navigationDestination(isPresented: $showSos) { SosView() }
             .navigationDestination(isPresented: $showLinks) { LinksView() }
+            .navigationDestination(isPresented: $showServer) { ServerView() }
             .navigationDestination(item: $historyOf) { HistoryView(person: $0) }
             .navigationDestination(isPresented: $model.showAlerts) { AlertsView() }
             .sheet(isPresented: $inviting) {

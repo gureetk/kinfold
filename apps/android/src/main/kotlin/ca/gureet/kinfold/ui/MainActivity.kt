@@ -55,6 +55,8 @@ sealed interface Screen {
 
     data object LiveAsks : Screen
 
+    data object Server : Screen
+
     data object Maps : Screen
 
     data object Sos : Screen
@@ -173,6 +175,7 @@ class MainActivity : ComponentActivity() {
                 onSos = { go(Screen.Sos) },
                 onLinks = { go(Screen.Links) },
                 onHistory = { go(Screen.History(it)) },
+                onServer = { go(Screen.Server) },
             )
             Screen.ShowInvite -> InviteScreen(family, onBack = ::back)
             Screen.Health -> HealthScreen(resumed, onBack = ::back, onFix = ::fix, onSharing = ::toggleSharing)
@@ -180,9 +183,11 @@ class MainActivity : ComponentActivity() {
                 family,
                 onBack = ::back,
                 onLiveAsks = { go(Screen.LiveAsks) },
+                onServer = { go(Screen.Server) },
                 onExport = ::export,
             )
             Screen.LiveAsks -> LiveAsksScreen(family, onBack = ::back)
+            Screen.Server -> ServerScreen(onBack = ::back)
             Screen.Maps -> MapsScreen(onBack = ::back)
             Screen.Sos -> SosScreen(family, onBack = ::back)
             Screen.Alerts -> AlertsScreen(family, onBack = ::back)

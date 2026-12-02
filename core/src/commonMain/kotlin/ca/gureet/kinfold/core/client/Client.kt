@@ -95,8 +95,12 @@ sealed class ServerEvent {
 sealed class StreamChange {
     data object Connected : StreamChange()
 
-    /** It ended with [code] (1006 when the network failed); the client tries again after [retryInMs]. */
-    class Disconnected(val code: Int, val retryInMs: Long) : StreamChange()
+    /**
+     * It ended with [code] (1006 when the network failed); the client tries again after [retryInMs].
+     * [refused] is the HTTP status the server turned the connection away with, such as 503 while
+     * its clock isn't synchronized; 0 if it opened, or if the server never answered.
+     */
+    class Disconnected(val code: Int, val retryInMs: Long, val refused: Int = 0) : StreamChange()
 
     /** It ended with [code] and the client won't reconnect: another connection replaced it (4409), or the app is too old (4426). */
     class Stopped(val code: Int) : StreamChange()
@@ -293,6 +297,16 @@ class Client private constructor(
     suspend fun logout() {
         attempt { api.endSession() }
         api.token = null
+    }
+
+    /**
+     * The server's health (API.md §4), for an account its operator marked as one of the operators
+     * (`kinfold operator add`); null for any other account.
+     */
+    suspend fun serverStatus(): ServerStatus? = try {
+        authed { api.serverStatus() }
+    } catch (e: ApiException) {
+        if (e.status == 403 && e.error == "forbidden") null else throw e
     }
 
     /** Runs [call] with a session, logging in first when there is none or it is about to end, and once more on 401. */
