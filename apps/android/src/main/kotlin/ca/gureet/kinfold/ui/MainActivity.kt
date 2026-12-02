@@ -73,6 +73,9 @@ sealed interface Screen {
 
     /** Who is in the family: roles, removing someone or a lost device, leaving (§6.4). */
     data object Family : Screen
+
+    /** The family's places, and what the family hears of this person's arrivals (§8.2). */
+    data object Places : Screen
 }
 
 /**
@@ -186,6 +189,7 @@ class MainActivity : ComponentActivity() {
                 onAskPause = { go(Screen.AskPause) },
                 onTeenRules = { go(Screen.TeenRules(it)) },
                 onFamily = { go(Screen.Family) },
+                onPlaces = { go(Screen.Places) },
             )
             Screen.ShowInvite -> InviteScreen(family, onBack = ::back)
             Screen.Health -> HealthScreen(resumed, onBack = ::back, onFix = ::fix, onSharing = ::toggleSharing)
@@ -202,6 +206,7 @@ class MainActivity : ComponentActivity() {
             Screen.Sos -> SosScreen(family, onBack = ::back)
             Screen.Alerts -> AlertsScreen(family, onBack = ::back)
             Screen.Links -> LinksScreen(family, onBack = ::back)
+            Screen.Places -> PlacesScreen(family, onBack = ::back)
             is Screen.History -> HistoryScreen(family, screen.account, onBack = ::back)
             Screen.AskPause -> AskPauseScreen(family, onBack = ::back)
             is Screen.TeenRules -> TeenRulesScreen(family, screen.account, onBack = ::back)
