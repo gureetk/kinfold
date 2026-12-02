@@ -36,6 +36,7 @@ import ca.gureet.kinfold.core.wire.Reader
 import ca.gureet.kinfold.core.wire.concat
 import ca.gureet.kinfold.core.wire.encode
 import ca.gureet.kinfold.core.wire.readAll
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.concurrent.Volatile
@@ -577,7 +578,9 @@ class Client private constructor(
     /** Uploads on the stream where the server takes that (`stream_post`), otherwise by HTTP. */
     private suspend fun upload(circleId: Bytes, raw: ByteArray, wake: Wake?): ULong {
         val conn = connection
-        if (conn != null && "stream_post" in features) {
+        // Not from the coroutine that reads the stream, as when a listener sends while handling a
+        // message: the answer would wait behind it, and the upload with it, until it timed out.
+        if (conn != null && "stream_post" in features && currentCoroutineContext()[StreamReader.Key] == null) {
             try {
                 return conn.post(raw, wake)
             } catch (_: TransportException) {

@@ -35,6 +35,7 @@ import ca.gureet.kinfold.core.rendezvous.Invite
 import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
 import ca.gureet.kinfold.core.wire.encode
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -97,12 +98,17 @@ class ClientServerTest {
         val failures = Channel<String>(Channel.UNLIMITED)
         val logs = Channel<Long>(Channel.UNLIMITED)
 
+        /** What the device does with each delivery as it comes, from the coroutine that read it. */
+        @kotlin.concurrent.Volatile
+        var answer: (suspend (Delivery) -> Unit)? = null
+
         override suspend fun logChanged(circleId: Bytes, seq: Long) {
             logs.send(seq)
         }
 
         override suspend fun delivered(delivery: Delivery) {
             deliveries.send(delivery)
+            answer?.invoke(delivery)
         }
 
         override suspend fun stream(change: StreamChange) {
@@ -220,6 +226,22 @@ class ClientServerTest {
         assertTrue(fromA.openedAt + 1_000UL >= fromA.receivedAt)
         assertNotNull(b.send(circle, Payloads.loc(b.clock.now(), 491_000_000, -1_230_000_000, 30)))
         assertEquals(b.keys.deviceId, aSaw.delivery { it.payload.long("lat") == 491_000_000L }.sender.id)
+
+        // B answers while handling a delivery, as an app does. Its stream reads nothing more until
+        // the answer is sent, so the answer goes by HTTP at once: on the stream, it would wait for
+        // a result that nobody reads until the upload timed out after 30 seconds, and B would
+        // hear nothing meanwhile.
+        val answered = CompletableDeferred<Unit>()
+        bSaw.answer = { d ->
+            if (d.payload.long("lat") == 492_900_000L) {
+                b.send(circle, Payloads.loc(b.clock.now(), 491_100_000, -1_230_000_000, 30))
+                answered.complete(Unit)
+            }
+        }
+        a.send(circle, Payloads.loc(a.clock.now(), 492_900_000, -1_231_207_000, 12))
+        aSaw.delivery { it.payload.long("lat") == 491_100_000L }
+        withTimeout(10_000) { answered.await() }
+        bSaw.answer = null
 
         // B lets A watch it for silence; A registers the grant; each sees the watch.
         b.grantWatch(circle, a.keys.accountId, afterMin = 60)

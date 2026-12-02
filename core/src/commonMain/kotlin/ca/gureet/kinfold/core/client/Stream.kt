@@ -14,6 +14,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.random.Random
 
@@ -51,6 +52,17 @@ internal class Backoff(private val random: Random = Random.Default) {
         const val MIN_MS = 1_000L
         const val MAX_MS = 300_000L
     }
+}
+
+/**
+ * Marks the coroutine that reads the stream, which handles each message, listener calls included,
+ * before it reads the next. An upload made from it can't wait on the stream for its `result`,
+ * which only it could read: it goes by HTTP ([Client.upload]).
+ */
+internal object StreamReader : CoroutineContext.Element {
+    object Key : CoroutineContext.Key<StreamReader>
+
+    override val key: CoroutineContext.Key<*> get() = Key
 }
 
 /** An open stream: uploads on it, and the answers that come back for them (`stream_post`). */
@@ -155,9 +167,11 @@ internal class StreamRunner(private val c: Client, private val pingIntervalMs: L
         var code = WebSocketClosed.ABNORMAL
         try {
             c.listener.stream(StreamChange.Connected)
-            while (true) {
-                handle(conn, socket.receive())
-                if (monotonicMillis() - opened >= HEALTHY_MS) backoff.reset()
+            withContext(StreamReader) {
+                while (true) {
+                    handle(conn, socket.receive())
+                    if (monotonicMillis() - opened >= HEALTHY_MS) backoff.reset()
+                }
             }
         } catch (e: WebSocketClosed) {
             code = e.code
@@ -168,6 +182,8 @@ internal class StreamRunner(private val c: Client, private val pingIntervalMs: L
             withContext(NonCancellable) { conn.ended(code) }
             socket.close(NORMAL)
         }
+        // Not reached: the loop ends only by an exception.
+        return code
     }
 
     /** One message from the server; what goes wrong with it is reported, and the stream goes on. */
