@@ -509,6 +509,30 @@ func repairFrom(path string, until uint64) error {
 
 // ---- the operator's commands ----
 
+// words parses args for an admin command: its subcommand and values, such as "operator add ID",
+// and fs's flags among them (kinfold token create --expires 48h). A word that starts with a dash
+// is a flag only if fs defines it, so that an ID whose base64url begins with "-", as 1 in 64 do,
+// stays an ID. Words after the flags are values too; after them, one that starts with a dash
+// needs "--" before it.
+func words(fs *flag.FlagSet, args []string) []string {
+	isFlag := func(arg string) bool {
+		if arg == "--" {
+			return true
+		}
+		if !strings.HasPrefix(arg, "-") {
+			return false
+		}
+		name, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"), "=")
+		return name == "h" || name == "help" || fs.Lookup(name) != nil
+	}
+	var sub []string
+	for len(args) > 0 && !isFlag(args[0]) {
+		sub, args = append(sub, args[0]), args[1:]
+	}
+	fs.Parse(args)
+	return append(sub, fs.Args()...)
+}
+
 func adminCommand(cmd string, args []string) error {
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	data := fs.String("data", defaultData, "data directory of the running server")
@@ -518,12 +542,7 @@ func adminCommand(cmd string, args []string) error {
 	webDevices := fs.String("web-devices", "", "on or off: web and Home Assistant devices may be registered")
 	webRanges := fs.String("web-tile-ranges", "", "on or off: web devices may read map regions in parts, which shows the server what they look at")
 	name := fs.String("name", "", "the region's name, as apps show it; its ID if left out")
-	// Subcommands come before the flags: kinfold token create --expires 48h.
-	var sub []string
-	for len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		sub, args = append(sub, args[0]), args[1:]
-	}
-	fs.Parse(args)
+	sub := words(fs, args)
 	c := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", filepath.Join(*data, "admin.sock"))
 	}}}
