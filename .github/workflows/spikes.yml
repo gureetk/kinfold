@@ -17,6 +17,12 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request cancels the runs still going for its older commits; on main every
+# commit's runs finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   harness:
     runs-on: ubuntu-24.04
