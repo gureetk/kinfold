@@ -709,7 +709,7 @@ await attempt('payload limits', async () => {
 checkEq('the valid envelopes carry every payload type of §8.2, a type nobody knows and the limits test',
   [...typesSeen].sort(),
   ['chat', 'checkin', 'evt', 'future_thing', 'hb', 'ik', 'loc', 'pause_deny', 'pause_req', 'profile', 'refresh',
-    'refresh_req', 'sig', 'sos', 'test_limits', 'watch_grant', 'welcome']);
+    'refresh_req', 'sig', 'sos', 'test_limits', 'walk', 'watch_grant', 'welcome']);
 
 // ---------------------------------------------------------------------------
 // Stored objects (§8.7)

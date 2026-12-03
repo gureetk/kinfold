@@ -1555,6 +1555,14 @@ CHECKIN = {"t": "checkin", "ts": T0 + 2 * DAY - 30000, "lat": 436677000, "lon": 
            "place": PLACE["id"], "note": "Made it"}
 SOS = {"t": "sos", "ts": T0 + 2 * DAY - 5000, "state": "start", "lat": 436532000, "lon": -793832000, "acc": 8}
 CHAT = {"t": "chat", "id": b64u(rnd("chat/1", 8)), "text": "Dinner at 7? \U0001F35D"}
+# Driving and safe walks (8.2): a drive report, a teen's speed alert, a crash SOS and a safe walk
+DRIVE_END = {"t": "evt", "ts": T0 + 2 * DAY - 120000, "k": "drive_end", "start": T0 + 2 * DAY - 1500000,
+             "dist": 18400, "top": 2780, "brakes": 1, "accels": 0}
+SPEED = {"t": "evt", "ts": T0 + 2 * DAY - 90000, "k": "speed", "spd": 3450, "limit": 110}
+SOS_CRASH = {"t": "sos", "ts": T0 + 2 * DAY - 4000, "state": "update", "lat": 436532100, "lon": -793832100, "acc": 6,
+             "cause": "crash"}
+WALK = {"t": "walk", "id": b64u(rnd("walk/1", 8)), "ts": T0 + 2 * DAY - 60000, "state": "start",
+        "until": T0 + 2 * DAY + 20 * MIN, "place": PLACE["id"], "note": "Walking home from the library"}
 EPOCHS = [b64u(B.secrets[e]) for e in sorted(B.secrets)]
 ALL_F = [jp, jw, jh, ap, at, mp]                 # the receiving devices after the whole main log
 
@@ -1620,6 +1628,12 @@ VALID = [
      None, FINAL, None),
     ("f17", "a chat message; text is UTF-8, written as it is rather than in \\u escapes", ap, ev.CIRCLE, others(ap),
      CHAT, None, FINAL, None),
+    ("f18", "Alex's phone reports a drive he shares: its report rides on `drive_end`", ap, ev.CIRCLE, others(ap),
+     DRIVE_END, None, FINAL, None),
+    ("f19", "Maya's phone: a speed alert her rules turn on", mp, ev.CIRCLE, others(mp), SPEED, None, FINAL, None),
+    ("f20", "an update to Maya's SOS, started by her phone's crash detection", mp, ev.CIRCLE, others(mp), SOS_CRASH,
+     None, FINAL, None),
+    ("f21", "Maya starts a safe walk home", mp, ev.CIRCLE, others(mp), WALK, None, FINAL, None),
 ]
 for tag, desc, sender, kind, recips, payload, sent, at_seq, head in VALID:
     st = LOGS[at_seq][0]
@@ -1749,6 +1763,8 @@ DENY = [
      ev.DIRECT, [at], {"t": "ik", "ik": b64u(J.ik), "chain": b64u(J.chain)}, at),
     ("place_in_envelope", "a place sent in a circle envelope: places are stored objects (section 8.7), never "
      "envelopes", jp, ev.CIRCLE, others(jp), PLACE, ap),
+    ("walk_in_direct_envelope", "a safe walk sent to one device: `walk` is a circle payload", jp, ev.DIRECT, [mp],
+     WALK, mp),
 ]
 for name, desc, sender, kind, recips, payload, receiver in DENY:
     bad("not_allowed_" + name, desc, env("deny/" + name, sender, kind, recips, payload, at_seq=FINAL)[0], receiver,
