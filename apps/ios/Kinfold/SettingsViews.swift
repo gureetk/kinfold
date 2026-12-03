@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 //
-// What the person chooses, who asked for live updates, the log to send when sharing misbehaves, and
+// What the person chooses, what notifications show, who asked for live updates, the log to send when sharing misbehaves, and
 // the family's server: whether this phone reaches it, and its health for the server's operators.
 
 import KinfoldCore
@@ -34,6 +34,14 @@ struct SettingsView: View {
                 ))
             } footer: {
                 Text("After an hour without an update, your server tells the other adults. Turning it off ends every watch on this phone at once.")
+            }
+            Section {
+                Toggle("Hide names and places in notifications", isOn: Binding(
+                    get: { current.hideNames },
+                    set: { model.app.setHideNames(on: $0) {} }
+                ))
+            } footer: {
+                Text("Notifications then say only what happened, such as \"SOS from your family\", on the lock screen, a watch or CarPlay. Open Kinfold to see who and where. The alerts list keeps everything. Without it, iOS still hides notification previews while the phone is locked, unless Settings › Notifications says to show them always.")
             }
             Section("Who asked for live updates") {
                 let asks = current.liveAsks

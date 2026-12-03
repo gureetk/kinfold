@@ -190,6 +190,8 @@ data class FamilyState(
     val canChooseHistory: Boolean = true,
     /** This person's devices in the family, this phone first (§6.4). */
     val myDevices: List<MyDevice> = emptyList(),
+    /** Whether notifications leave out names, places and notes (plan §10, lock-screen privacy); the alerts list keeps them. */
+    val hideNames: Boolean = false,
     /**
      * This phone's own latest position, for what it sends or saves as where the person is: never
      * another of their devices', which may be somewhere else.
@@ -1400,7 +1402,7 @@ class Family(internal val host: FamilyHost) {
             a
         }
         log("alert", "kind" to kind.wire, "id" to a.id)
-        if (kind.notifies && kind != AlertKind.SILENCE) onAlert?.invoke(a)
+        if (kind.notifies && kind != AlertKind.SILENCE) onAlert?.invoke(if (hidesNames()) a.plain() else a)
         return a
     }
 
@@ -1466,7 +1468,24 @@ class Family(internal val host: FamilyHost) {
         val text = "Kinfold hasn't heard from it$since. It may be off, out of battery or without a connection."
         addAlert(AlertKind.SILENCE, account, title, text)
         refresh()
-        return title to text
+        return if (hidesNames()) AlertKind.SILENCE.plainTitle to AlertKind.SILENCE.plainText else title to text
+    }
+
+    /** Whether notifications leave out names, places and notes. */
+    internal suspend fun hidesNames(): Boolean = lock.withLock { rec.hideNames }
+
+    /**
+     * Makes notifications leave out names, places and notes, or put them back (plan §10,
+     * lock-screen privacy): a notification shows on the lock screen, a watch or a car's display.
+     * The alerts list in the app keeps everything.
+     */
+    suspend fun setHideNames(on: Boolean) {
+        lock.withLock {
+            rec.hideNames = on
+            save()
+        }
+        log("settings", "hide_names" to on)
+        refresh()
     }
 
     /** A watch this account held has ended (API.md §8). */
@@ -1554,6 +1573,7 @@ class Family(internal val host: FamilyHost) {
                 mySos = rec.mySos?.startedAt,
                 mySosSent = rec.mySos?.delivered == true,
                 historyDays = rec.historyDays,
+                hideNames = rec.hideNames,
             )
             return
         }
@@ -1624,6 +1644,7 @@ class Family(internal val host: FamilyHost) {
             mySosSent = rec.mySos?.delivered == true,
             links = links,
             historyDays = myHistoryDays(st, me),
+            hideNames = lock.withLock { rec.hideNames },
             canChooseHistory = mine?.role != Role.TEEN,
             myPosition = lock.withLock {
                 // Records from before devices were kept apart don't say where the person's position came from.
@@ -1838,6 +1859,9 @@ internal class Records {
     /** This phone's own SOS, while it lasts. */
     var mySos: MySos? = null
 
+    /** Whether notifications leave out names, places and notes. */
+    var hideNames = false
+
     /** The open share links whose first view has been alerted, by link ID. */
     val linksOpened = HashSet<String>()
 
@@ -1894,6 +1918,7 @@ internal class Records {
         )
         o["links_opened"] = Json.Arr(linksOpened.sorted().map { Json.Str(it) })
         o["history_days"] = Json.Num(historyDays.toLong())
+        o["hide_names"] = Json.Bool(hideNames)
         o["grant_min"] = Json.Obj(grantMin.mapValues { Json.Num(it.value.toLong()) })
         o["teens"] = teens.encode()
         changesCircle?.let { o["changes"] = Json.Arr(listOf(Json.Str(it), Json.Num(changesSeq))) }
@@ -1949,6 +1974,7 @@ internal class Records {
                 r.approx.cellSince = num(a.getOrNull(3)) ?: 0
             }
             arr(o.fields["links_opened"])?.forEach { (it as? Json.Str)?.let { s -> r.linksOpened.add(s.value) } }
+            r.hideNames = (o.fields["hide_names"] as? Json.Bool)?.value == true
             r.historyDays = o.long("history_days")?.takeIf { it in 1..History.MAX_DAYS.toLong() }?.toInt() ?: History.DEFAULT_DAYS
             (o.fields["grant_min"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.grantMin[k] = it.toInt() } }
             r.teens = TeenRec.decode(o.fields["teens"])

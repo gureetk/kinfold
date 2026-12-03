@@ -130,6 +130,19 @@ fun SettingsScreen(family: FamilyState, onBack: () -> Unit, onLiveAsks: () -> Un
         }
         HorizontalDivider()
         Text("Privacy", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Hide names and places in notifications")
+                Text(
+                    "Notifications then say only what happened, such as \"SOS from your family\", on the lock screen, a watch or a car's display. " +
+                        "Open Kinfold to see who and where. The alerts list keeps everything.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            Switch(checked = family.hideNames, onCheckedChange = { on ->
+                scope.launch { tryHard("changing what notifications show") { Kinfold.family.setHideNames(on) } }
+            })
+        }
         OutlinedButton(onClick = onLiveAsks, modifier = Modifier.fillMaxWidth()) { Text("Who asked for live updates") }
         HorizontalDivider()
         Text("Help", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)

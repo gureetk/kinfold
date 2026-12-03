@@ -36,7 +36,8 @@ class FamilyEvents(private val family: Family, private val host: FamilyHost, pri
         when (event) {
             is ServerEvent.JoinRequest -> {
                 val asks = family.pollAsks()
-                if (asks.isNotEmpty()) hooks.joinRequest(asks.first().ask.name)
+                // While the person hides names in notifications, the asker is "Someone" there too.
+                if (asks.isNotEmpty()) hooks.joinRequest(if (family.hidesNames()) "Someone" else asks.first().ask.name)
             }
             is ServerEvent.WatchEnded -> family.watchEnded(event.watchedDevice, event.reason)
             is ServerEvent.ShareView -> family.linkViewed(event.linkId, event.views)

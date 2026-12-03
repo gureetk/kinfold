@@ -111,6 +111,33 @@ class FamilyTest {
     }
 
     @Test
+    fun notificationsCanLeaveOutNamesAndNotes() = blocking {
+        val host = Host()
+        val family = Family(host)
+        val shown = ArrayList<Alert>()
+        family.onAlert = { shown.add(it) }
+        val t = host.t.toLong()
+        fun checkIn(seq: Long) = delivery(seq, host.t, *loc(t + seq, 491_000_000).also { it[0] = "t" to Json.Str("checkin") }, "note" to Json.Str("At the library"))
+        family.onDelivery(delivery(1, host.t, "t" to Json.Str("profile"), "name" to Json.Str("Alice")), sharing = false)
+        family.onDelivery(checkIn(2), sharing = false)
+        assertEquals("Alice checked in" to "At the library", shown.last().title to shown.last().text)
+
+        // Hidden: the notification says only what happened (plan §10)...
+        family.setHideNames(true)
+        assertTrue(family.ui.value.hideNames)
+        family.onDelivery(checkIn(3), sharing = false)
+        assertEquals("A check-in from your family" to "Open Kinfold to see more.", shown.last().title to shown.last().text)
+        // ...and the alerts list in the app keeps everything.
+        assertEquals("Alice checked in" to "At the library", family.ui.value.alerts.first().let { it.title to it.text })
+        family.flush()
+        assertTrue(Family(host).hidesNames(), "the choice survives a restart")
+
+        family.setHideNames(false)
+        family.onDelivery(checkIn(4), sharing = false)
+        assertEquals("Alice checked in", shown.last().title)
+    }
+
+    @Test
     fun liveRequestsAreHonouredOncePerMinuteWhileSharing() = blocking {
         val host = Host()
         val family = Family(host)
