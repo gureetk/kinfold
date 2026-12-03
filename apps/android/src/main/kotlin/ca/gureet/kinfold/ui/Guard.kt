@@ -19,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalContext
 import ca.gureet.kinfold.Kinfold
+import ca.gureet.kinfold.core.client.IdentityLockedException
 import ca.gureet.kinfold.qr.Qr
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.ByteArrayOutputStream
@@ -41,8 +42,7 @@ object Guard {
      * screen lock can't do this, and the step waits until it has one.
      */
     suspend fun check(context: Context, title: String, subtitle: String): Result {
-        val keyguard = context.getSystemService(KeyguardManager::class.java)
-        if (keyguard == null || !keyguard.isDeviceSecure) return Result.NO_LOCK
+        if (!hasLock(context)) return Result.NO_LOCK
         return suspendCancellableCoroutine { cont ->
             val prompt = BiometricPrompt.Builder(context).setTitle(title).setSubtitle(subtitle).allowScreenLock().build()
             val cancel = CancellationSignal()
@@ -76,8 +76,24 @@ object Guard {
     @Suppress("DEPRECATION")
     private fun BiometricPrompt.Builder.screenLockOnQ(): BiometricPrompt.Builder = setDeviceCredentialAllowed(true)
 
+    /**
+     * Whether the phone has a screen lock. A step that uses the account's key needs one: the
+     * key's vault asks for it then, with its own prompt (PROTOCOL.md §4.1).
+     */
+    fun hasLock(context: Context): Boolean = context.getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true
+
     /** What to tell a person whose phone has no screen lock. */
     const val NO_LOCK_TEXT = "Set a screen lock on this phone first, in the phone's Settings under Security. Then try again."
+
+    /** What to tell the person when the account's key stayed sealed; null when they cancelled the check, which needs no word. */
+    fun explain(e: IdentityLockedException): String? = when (e.why) {
+        IdentityLockedException.Why.CANCELLED -> null
+        IdentityLockedException.Why.NO_LOCK -> NO_LOCK_TEXT
+        IdentityLockedException.Why.LOST ->
+            "This phone no longer has your account's key: Android deletes it when the screen lock is removed. The phone still sees the family. " +
+                "To add a device or make a kit, use another of your phones; replacing the key there gives this one the new key."
+        IdentityLockedException.Why.NOT_NOW -> "The check shows only while Kinfold is in front. Open it and try again."
+    }
 
     /**
      * Prints a recovery kit on paper (PROTOCOL.md §10.4) through Android's print dialog. The page is

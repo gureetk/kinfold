@@ -7,6 +7,7 @@ import ca.gureet.kinfold.core.client.ClientListener
 import ca.gureet.kinfold.core.client.ClientException
 import ca.gureet.kinfold.core.client.DeviceKeys
 import ca.gureet.kinfold.core.client.HttpRequest
+import ca.gureet.kinfold.core.client.IdentityVault
 import ca.gureet.kinfold.core.client.HttpResponse
 import ca.gureet.kinfold.core.client.MemoryStorage
 import ca.gureet.kinfold.core.client.Names
@@ -41,6 +42,7 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -139,19 +141,55 @@ class ClientTest {
         assertEquals(k.keyId, back.keyId)
         assertContentEquals(k.cert.encode(), back.cert.encode())
         assertContentEquals(k.bundle.encode(), back.bundle.encode())
-        assertContentEquals(k.identity.publicKey, back.identity.publicKey)
+        assertContentEquals(k.identityPub, back.identityPub)
         assertContentEquals(k.encryption.publicKey, back.encryption.publicKey)
         assertFailsWith<ProtocolException> { DeviceKeys.decode(p, k.encode() + byteArrayOf(0)) }
-        assertFailsWith<ProtocolException> { DeviceKeys.decode(p, byteArrayOf(4) + k.encode().copyOfRange(1, k.encode().size)) }
+        assertFailsWith<ProtocolException> { DeviceKeys.decode(p, byteArrayOf(5) + k.encode().copyOfRange(1, k.encode().size)) }
+    }
+
+    @Test
+    fun theIdentityKeyIsKeptSealed() = sync {
+        val now = 1_794_571_200_000UL
+        val vault = TestVault()
+        val seed = p.random(32)
+        val k = DeviceKeys.create(p, DeviceKind.PHONE, now, seed, vault)
+        // §4.1: what is stored holds the seed only as the vault sealed it, and the public key.
+        assertTrue(k.identitySealed)
+        assertFalse(contains(k.encode(), seed), "the stored keys don't hold the seed")
+        assertContentEquals(p.crypto.ed25519(seed).publicKey, k.identityPub)
+        val back = DeviceKeys.decode(p, k.encode())
+        assertTrue(back.identitySealed)
+        assertEquals(k.accountId, back.accountId)
+        assertContentEquals(k.encode(), back.encode())
+        assertTrue(vault.opened.isEmpty(), "keeping and loading the keys asks nobody")
+        // Without a lock the seed is kept as it is, and sealed once there is one.
+        vault.canSeal = false
+        val plain = DeviceKeys.create(p, DeviceKind.PHONE, now, seed, vault)
+        assertFalse(plain.identitySealed)
+        assertTrue(contains(plain.encode(), seed))
+        // A stored seed that isn't the key's doesn't load.
+        val wrong = plain.encode()
+        wrong[5] = (wrong[5].toInt() xor 1).toByte()
+        assertFailsWith<ProtocolException> { DeviceKeys.decode(p, wrong) }
+    }
+
+    private fun contains(data: ByteArray, part: ByteArray): Boolean = (0..data.size - part.size).any { i -> part.indices.all { data[i + it] == part[it] } }
+
+    /** [k]'s record as a format before the identity key could be sealed kept it: the seed in place of the sealed key and its public half. */
+    private fun legacy(k: DeviceKeys, format: Int, cut: Int): ByteArray {
+        val e = k.encode()
+        assertEquals(listOf(4, 0, 33, 0), e.slice(listOf(0, 2, 3, 4)).map { it.toInt() }, "format 4, a seed kept as it is")
+        return byteArrayOf(format.toByte(), e[1]) + e.copyOfRange(5, 37) + e.copyOfRange(69, e.size - cut)
     }
 
     @Test
     fun aNewIdentityKeyKeepsTheAccountAndItsChain() = sync {
         val now = 1_794_571_200_000UL
-        val k = DeviceKeys.create(p, DeviceKind.PHONE, now)
+        val first = p.random(32)
+        val k = DeviceKeys.create(p, DeviceKind.PHONE, now, first)
         val seed = p.random(32)
-        val link = IdentityLink.create(p, k.accountId, k.identity, p.crypto.ed25519(seed))
-        val r = k.withIdentity(p, seed, IdentityChain(listOf(link)), now + 1000UL)
+        val link = IdentityLink.create(p, k.accountId, p.crypto.ed25519(first), p.crypto.ed25519(seed))
+        val r = k.withIdentity(p, seed, IdentityChain(listOf(link)), IdentityVault.NONE, now + 1000UL)
         // §4.3: the same account, device and keys; a certificate under the new key, which the chain proves.
         assertEquals(k.accountId, r.accountId)
         assertEquals(k.deviceId, r.deviceId)
@@ -162,13 +200,13 @@ class ClientTest {
         val back = DeviceKeys.decode(p, r.encode())
         assertEquals(k.accountId, back.accountId)
         assertContentEquals(r.chain.encode(), back.chain.encode())
-        assertContentEquals(r.identity.publicKey, back.identity.publicKey)
+        assertContentEquals(r.identityPub, back.identityPub)
         // A chain that doesn't extend the device's own, or doesn't end in the key, is refused.
-        assertFailsWith<ProtocolException> { r.withIdentity(p, seed, IdentityChain(listOf(link)), now) }
+        assertFailsWith<ProtocolException> { r.withIdentity(p, seed, IdentityChain(listOf(link)), IdentityVault.NONE, now) }
         val other = p.random(32)
         val stray = IdentityLink.create(p, k.accountId, p.crypto.ed25519(p.random(32)), p.crypto.ed25519(other))
-        assertFailsWith<ProtocolException> { r.withIdentity(p, other, IdentityChain(listOf(link, stray)), now) }
-        assertFailsWith<ProtocolException> { k.withIdentity(p, other, IdentityChain(listOf(link)), now) }
+        assertFailsWith<ProtocolException> { r.withIdentity(p, other, IdentityChain(listOf(link, stray)), IdentityVault.NONE, now) }
+        assertFailsWith<ProtocolException> { k.withIdentity(p, other, IdentityChain(listOf(link)), IdentityVault.NONE, now) }
         // Stored keys whose chain doesn't end in their key don't load.
         val bad = r.encode()
         bad[bad.size - 1] = (bad[bad.size - 1].toInt() xor 1).toByte()
@@ -196,15 +234,21 @@ class ClientTest {
         assertEquals(r.keyId, back.keyId)
         assertEquals(setOf(k.keyId, r.keyId), back.hpkeKeys.keys)
         assertEquals(r.retired.map { it.lastCurrentAt }, back.retired.map { it.lastCurrentAt })
-        // A device kept before the chain was kept reads as one with none; one kept before keys were
-        // retired, as one with no retired keys either. The last bytes are the retired count and an
-        // empty chain's length.
+        // A device kept before the identity key could be sealed reads as one whose key isn't
+        // sealed yet; one kept before the chain was kept, as one with none; one kept before keys
+        // were retired, as one with no retired keys either. The last bytes are the retired count
+        // and an empty chain's length.
         val first = k.encode()
         assertEquals(listOf(0, 0, 0), first.takeLast(3).map { it.toInt() })
-        val noChain = DeviceKeys.decode(p, byteArrayOf(2) + first.copyOfRange(1, first.size - 2))
+        val plain = DeviceKeys.decode(p, legacy(k, 3, 0))
+        assertEquals(k.keyId, plain.keyId)
+        assertFalse(plain.identitySealed)
+        assertContentEquals(k.identityPub, plain.identityPub)
+        assertContentEquals(first, plain.encode(), "read back, it is kept as format 4")
+        val noChain = DeviceKeys.decode(p, legacy(k, 2, 2))
         assertEquals(k.keyId, noChain.keyId)
         assertTrue(noChain.chain.links.isEmpty())
-        val old = DeviceKeys.decode(p, byteArrayOf(1) + first.copyOfRange(1, first.size - 3))
+        val old = DeviceKeys.decode(p, legacy(k, 1, 3))
         assertEquals(k.keyId, old.keyId)
         assertEquals(emptyList(), old.retired)
         // 32 days after it was last current the old key goes, unless a log still holds it.
