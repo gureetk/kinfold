@@ -457,7 +457,7 @@ class IosApp(dir: String, sealer: IosSealer, private val ios: IosPlatform, priva
                 val invite = Invite.fromCode(code.trim())
                 family.setMyName(myName)
                 val c = home.forInvite(invite)
-                waiting(invite.inviterName.ifBlank { "the inviter" }, SafetyCode.code(c.p, c.keys.identity.publicKey, invite.inviterIkPub.toByteArray()))
+                waiting(invite.inviterName.ifBlank { "the inviter" }, SafetyCode.code(c.p, c.keys.identityPub, invite.inviterIkPub.toByteArray()))
                 val joined: Joined = c.join(invite, myName, JOIN_WAIT_MS)
                 log("joined", "details_matched" to joined.detailsMatched)
                 family.joining = false
