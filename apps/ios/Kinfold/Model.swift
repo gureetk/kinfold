@@ -49,7 +49,7 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
     private override init() {
         super.init()
         let sealer = KeychainSealer()
-        app = IosApp(dir: Shared.storageDirectory.path, sealer: sealer, ios: self, hooks: self)
+        app = IosApp(dir: Shared.storageDirectory.path, sealer: sealer, vault: EnclaveVault(), ios: self, hooks: self)
         if sealer.failure != 0 {
             // Without the key, nothing secret can be kept: setting up and joining fail.
             app.log(event: "keychain", keys: ["state", "status"], values: ["failed", KotlinInt(value: sealer.failure)])
@@ -153,7 +153,8 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
             self?.flow = nil
             self?.waiting = nil
             self?.joining = false
-            self?.flowError = error
+            // Empty: the check for the account's key was cancelled, on a phone set up before.
+            self?.flowError = error?.isEmpty == true ? "The check was cancelled, so this phone didn't join." : error
         })
     }
 

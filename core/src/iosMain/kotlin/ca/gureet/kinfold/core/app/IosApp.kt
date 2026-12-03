@@ -2,6 +2,7 @@
 package ca.gureet.kinfold.core.app
 
 import ca.gureet.kinfold.core.client.Client
+import ca.gureet.kinfold.core.client.IdentityLockedException
 import ca.gureet.kinfold.core.client.Joined
 import ca.gureet.kinfold.core.client.LinkAsk
 import ca.gureet.kinfold.core.client.PendingInvite
@@ -113,9 +114,9 @@ class DeviceAsk(val kind: String, val name: String, val digits: String, val conf
  * ways in, the location engine's decisions, and the heartbeat. The rules are the core's ([Home],
  * [Family], [Motion], [sendFix]).
  */
-class IosApp(dir: String, sealer: IosSealer, private val ios: IosPlatform, private val hooks: IosHooks) {
+class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault, private val ios: IosPlatform, private val hooks: IosHooks) {
     private val scope = MainScope()
-    private val storage = FileStorage(dir, sealer)
+    private val storage = FileStorage(dir, sealer, vault)
 
     private val platform: Platform = IosPlatformAdapter(storage, ios) { home.now() }
 
@@ -545,8 +546,19 @@ class IosApp(dir: String, sealer: IosSealer, private val ios: IosPlatform, priva
         flow = null
     }
 
+    /** What to show for [e]; empty when the person cancelled the check for the account's key, which needs no word. */
     private fun explain(e: Exception): String {
         val m = e.message ?: ""
+        if (e is IdentityLockedException) {
+            return when (e.why) {
+                IdentityLockedException.Why.CANCELLED -> ""
+                IdentityLockedException.Why.NO_LOCK -> "Set a passcode on this phone first, in Settings › Face ID & Passcode. Then try again."
+                IdentityLockedException.Why.LOST ->
+                    "This phone no longer has your account's key: iOS deletes it when the passcode is turned off. The phone still sees the family. " +
+                        "To add a device or make a kit, use another of your phones; replacing the key there gives this one the new key."
+                IdentityLockedException.Why.NOT_NOW -> "The check shows only while Kinfold is in front. Open it and try again."
+            }
+        }
         return when {
             m.contains("declined") -> "The inviter didn't let this phone in."
             m.contains("no answer") -> "Nobody let this phone in in time. Ask for a new invite."
@@ -556,7 +568,6 @@ class IosApp(dir: String, sealer: IosSealer, private val ios: IosPlatform, priva
             m.contains("isn't a recovery kit") -> "That isn't a Kinfold recovery kit."
             m.contains("doesn't know this kit") -> "That kit no longer works: a newer kit replaced it, or it was removed."
             m.contains("isn't a code for adding") || m.contains("not a phone") -> "That isn't a code for adding a phone. On your other phone, open Your family and choose Add a phone or tablet."
-            m.contains("identity key has been replaced") -> "Your account's key was replaced, which this version of Kinfold can't follow yet."
             m.contains("set up already") -> "This phone is set up already."
             e is TransportException -> "Couldn't reach the family's server. Check the connection and try again."
             else -> "That didn't work: " + describe(e)
@@ -658,7 +669,19 @@ class IosApp(dir: String, sealer: IosSealer, private val ios: IosPlatform, priva
     fun confirmLink(done: (String?) -> Unit) {
         val ask = asking ?: return done("Nothing is asking to be added any more. Show a new code.")
         asking = null
-        act("adding a device", done) { family.confirmLink(ask) }
+        scope.launch {
+            try {
+                family.confirmLink(ask)
+                done(null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // A cancelled check leaves the request standing, to confirm again.
+                if (e is IdentityLockedException && e.why == IdentityLockedException.Why.CANCELLED) asking = ask
+                log("failed", "what" to "adding a device", "error" to describe(e))
+                done(explain(e))
+            }
+        }
     }
 
     /**
