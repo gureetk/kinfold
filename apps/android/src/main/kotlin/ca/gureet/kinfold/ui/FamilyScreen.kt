@@ -32,6 +32,7 @@ import ca.gureet.kinfold.core.app.FamilyState
 import ca.gureet.kinfold.core.app.MyDevice
 import ca.gureet.kinfold.core.app.Person
 import ca.gureet.kinfold.core.client.ClientException
+import ca.gureet.kinfold.core.client.IdentityLockedException
 import ca.gureet.kinfold.core.identity.DeviceKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -74,11 +75,16 @@ fun FamilyScreen(family: FamilyState, onBack: () -> Unit, onAddDevice: () -> Uni
         busy = true
         failed = null
         var error: String? = null
+        var cancelled = false
         Kinfold.scope.launch {
             try {
                 block()
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: IdentityLockedException) {
+                // Cancelled: nothing to say, and nothing happened.
+                error = Guard.explain(e)
+                cancelled = error == null
             } catch (e: ClientException) {
                 error = "Couldn't finish $what: ${e.message}"
             } catch (e: Exception) {
@@ -88,8 +94,11 @@ fun FamilyScreen(family: FamilyState, onBack: () -> Unit, onAddDevice: () -> Uni
         }.join()
         failed = error
         busy = false
-        return error == null
+        return error == null && !cancelled
     }
+
+    // A step with the account's key: the key's vault asks for the fingerprint, face or screen lock itself.
+    fun hasLock(): Boolean = Guard.hasLock(context).also { if (!it) failed = Guard.NO_LOCK_TEXT }
 
     fun act(what: String, block: suspend () -> Unit) {
         scope.launch { attempt(what, block) }
@@ -108,14 +117,14 @@ fun FamilyScreen(family: FamilyState, onBack: () -> Unit, onAddDevice: () -> Uni
     // §4.1: after a phone or tablet is removed as lost, the person is offered a new identity key.
     fun replaceKey() {
         scope.launch {
-            if (!passed("Replace your account's key")) return@launch
+            if (!hasLock()) return@launch
             attempt("replacing your account's key") { Kinfold.family.rotateIdentity() }
         }
     }
 
     fun makeKit() {
         scope.launch {
-            if (!passed("Make a recovery kit")) return@launch
+            if (!hasLock()) return@launch
             var kit: String? = null
             if (attempt("making the recovery kit") { kit = Kinfold.family.makeRecoveryKit() }) kit?.let(onKit)
         }
