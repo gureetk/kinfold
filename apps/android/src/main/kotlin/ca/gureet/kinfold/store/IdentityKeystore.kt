@@ -175,6 +175,8 @@ class KeystoreIdentityVault(app: Application, private val alias: String = "kinfo
     @Synchronized
     private fun publicKey(): PublicKey? {
         val ks = keyStore()
+        // A key Android made useless when the screen lock was removed: sealing to it would lose the identity key again.
+        if (ks.getCertificate(alias) != null && !usable()) forget()
         val cert = ks.getCertificate(alias) ?: try {
             generate(strongBox = true)
             ks.getCertificate(alias)
@@ -208,6 +210,20 @@ class KeystoreIdentityVault(app: Application, private val alias: String = "kinfo
     @Suppress("DEPRECATION")
     private fun within15s(b: KeyGenParameterSpec.Builder) {
         b.setUserAuthenticationValidityDurationSeconds(15)
+    }
+
+    /** Whether the private half still works once the person is asked: false once Android has destroyed it. */
+    private fun usable(): Boolean {
+        val key = privateKey() ?: return false
+        return try {
+            Cipher.getInstance(TRANSFORMATION).init(Cipher.DECRYPT_MODE, key, OAEP)
+            true
+        } catch (_: KeyPermanentlyInvalidatedException) {
+            false
+        } catch (_: UserNotAuthenticatedException) {
+            // Android 10: fine, only not unlocked now.
+            true
+        }
     }
 
     /** Drops a key Android made useless, so that the next seal makes a new one. */
