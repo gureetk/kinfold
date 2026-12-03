@@ -16,6 +16,8 @@
 # KINFOLD_TEST_CMD runs a command instead of Gradle, in KINFOLD_TEST_DIR, with the server's URL,
 # the setup code and the authority's certificate file in KINFOLD_SERVER, KINFOLD_SETUP and KINFOLD_CACERT.
 # KINFOLD_TEST_REGION, a PMTiles file, makes the server offer it as the map region "test" (API.md §13).
+# Gradle also gets kinfold.restore, a script that stops the server, restores the backup file it is
+# given (`kinfold restore`, which starts repair mode) and starts the server again on the same port.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -24,11 +26,16 @@ tasks=${KINFOLD_TEST_TASKS:-jvmTest}
 port=${KINFOLD_TEST_PORT:-8443}
 url="https://127.0.0.1:$port"
 work=$(mktemp -d)
-pid=
 cleanup() {
-    if [ -n "$pid" ]; then
-        kill "$pid" 2> /dev/null || true
-        wait "$pid" 2> /dev/null || true
+    # The server may have been restarted from a backup since, by another process.
+    if [ -f "$work/server.pid" ]; then
+        running=$(cat "$work/server.pid")
+        kill "$running" 2> /dev/null || true
+        tries=0
+        while kill -0 "$running" 2> /dev/null && [ "$tries" -lt 50 ]; do
+            tries=$((tries + 1))
+            sleep 0.1
+        done
     fi
     rm -rf "$work"
 }
@@ -48,20 +55,35 @@ printf '%s\n' basicConstraints=critical,CA:FALSE keyUsage=critical,digitalSignat
 openssl x509 -req -in "$work/request.pem" -CA "$work/ca.pem" -CAkey "$work/ca-key.pem" -CAcreateserial -days 1 -sha256 \
     -extfile "$work/server.ext" -out "$work/cert.pem" 2> /dev/null
 
-"$work/kinfold" serve --url "$url" --listen "127.0.0.1:$port" --data "$work/data" \
-    --tls-cert "$work/cert.pem" --tls-key "$work/key.pem" --no-clock-check > "$work/server.log" 2>&1 &
-pid=$!
-
+# Starting the server and restarting it from a backup are one script, so that a test can do the second.
+cat > "$work/server.sh" << SCRIPT
+#!/bin/sh
+# Usage: server.sh start | server.sh restore FILE
+set -eu
+if [ "\$1" = restore ]; then
+    running=\$(cat "$work/server.pid")
+    kill "\$running"
+    while kill -0 "\$running" 2> /dev/null; do sleep 0.1; done
+    "$work/kinfold" restore "\$2" --data "$work/data" >> "$work/server.log" 2>&1
+fi
+"$work/kinfold" serve --url "$url" --listen "127.0.0.1:$port" --data "$work/data" \\
+    --tls-cert "$work/cert.pem" --tls-key "$work/key.pem" --no-clock-check >> "$work/server.log" 2>&1 < /dev/null &
+echo \$! > "$work/server.pid"
 tries=0
 until curl -fsS --cacert "$work/ca.pem" "$url/healthz" > /dev/null 2>&1; do
-    tries=$((tries + 1))
-    if [ "$tries" -gt 100 ]; then
+    tries=\$((tries + 1))
+    if [ "\$tries" -gt 100 ]; then
         echo "The server didn't start:" >&2
         cat "$work/server.log" >&2
         exit 1
     fi
     sleep 0.2
 done
+SCRIPT
+chmod +x "$work/server.sh"
+printf '#!/bin/sh\nexec "%s" restore "$1"\n' "$work/server.sh" > "$work/restore.sh"
+chmod +x "$work/restore.sh"
+"$work/server.sh" start
 
 "$work/kinfold" settings --member-tokens on --data "$work/data" > /dev/null
 if [ -n "${KINFOLD_TEST_REGION:-}" ]; then
@@ -79,7 +101,7 @@ if [ -n "${KINFOLD_TEST_CMD:-}" ]; then
 else
     # shellcheck disable=SC2086 # the tasks are words
     gradle --console=plain $tasks -Pkinfold.server="$url" -Pkinfold.setup="$code" -Pkinfold.setup.spare="$spare" -Pkinfold.cacert="$work/ca.pem" \
-        -Pkinfold.bin="$work/kinfold" -Pkinfold.data="$work/data" "$@" || status=$?
+        -Pkinfold.bin="$work/kinfold" -Pkinfold.data="$work/data" -Pkinfold.restore="$work/restore.sh" "$@" || status=$?
 fi
 if [ "$status" -ne 0 ]; then
     echo "The server's log:" >&2

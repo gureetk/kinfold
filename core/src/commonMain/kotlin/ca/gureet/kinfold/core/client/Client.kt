@@ -423,10 +423,28 @@ class Client private constructor(
      */
     suspend fun sync(circleId: Bytes) {
         val before = lock.withLock { (views[circleId] ?: notMember()).state.seq }
+        var genesisPosted = false
+        var logRepaired = false
         while (true) {
             val after = lock.withLock { (views[circleId] ?: notMember()).state.seq }
-            val page = authed { api.log(circleId, after.takeIf { it >= 0 }) }
-            if (lock.withLock { applyPage(views[circleId] ?: notMember(), page) }) break
+            val page = try {
+                authed { api.log(circleId, after.takeIf { it >= 0 }) }
+            } catch (e: ApiException) {
+                // A server restored from a backup older than the circle doesn't know it (§6.7).
+                if (e.status != 404 || genesisPosted || after < 0 || !repairing()) throw e
+                genesisPosted = true
+                repostGenesis(circleId)
+                continue
+            }
+            when (lock.withLock { applyPage(views[circleId] ?: notMember(), page) }) {
+                Caught.UP -> break
+                Caught.MORE -> {}
+                Caught.AHEAD -> {
+                    if (logRepaired) throw ClientException("the server holds less of the circle's log than this device does")
+                    logRepaired = true
+                    repairLog(circleId, page)
+                }
+            }
         }
         val now = lock.withLock { views[circleId]?.state?.seq } ?: return
         if (now > before) {
@@ -448,8 +466,17 @@ class Client private constructor(
         }
     }
 
-    /** Applies a page of entries; whether the device has caught up with the head the server reports. */
-    private suspend fun applyPage(v: CircleView, page: LogPage): Boolean {
+    /** Where a device stands against the head the server reports, after a page of the log. */
+    private enum class Caught {
+        UP,
+        /** Behind: another page follows. */
+        MORE,
+        /** Ahead: the server holds less of the log than this device does. */
+        AHEAD,
+    }
+
+    /** Applies a page of entries; where the device then stands against the head the server reports. */
+    private suspend fun applyPage(v: CircleView, page: LogPage): Caught {
         for (raw in page.entries) {
             val seq = try {
                 LogEntry.parse(raw).header.seq.toLong()
@@ -470,11 +497,51 @@ class Client private constructor(
             }
         }
         return when {
-            v.state.seq < page.seq -> if (page.entries.isEmpty()) throw ClientException("the server reports entries it doesn't serve") else false
-            v.state.seq > page.seq -> throw ClientException("the server holds less of the circle's log than this device does")
+            v.state.seq < page.seq -> if (page.entries.isEmpty()) throw ClientException("the server reports entries it doesn't serve") else Caught.MORE
+            v.state.seq > page.seq -> Caught.AHEAD
             v.state.head != page.head -> throw ClientException("the server reports a head the log it served doesn't have")
-            else -> true
+            else -> Caught.UP
         }
+    }
+
+    /**
+     * The server holds less of the circle's log than this device does, as after it was restored
+     * from a backup (§6.7). While it is in repair mode, and only if what it holds is the start of
+     * this device's own verified log, the device posts the rest, in order, on the repair path
+     * (API.md §6). Any other shorter log is a rollback attempt, and nothing goes up.
+     */
+    private suspend fun repairLog(circleId: Bytes, server: LogPage) {
+        val missing = lock.withLock {
+            val v = views[circleId] ?: notMember()
+            val at = server.seq
+            if (at < 0 || at >= v.entries.size || LogEntry.hash(p, v.entries[at.toInt()]) != server.head) {
+                throw ClientException("the server's log of the circle has branched from this device's")
+            }
+            v.entries.subList(at.toInt() + 1, v.entries.size).toList()
+        }
+        if (!repairing()) throw ClientException("the server holds less of the circle's log than this device does")
+        for (raw in missing) {
+            val (_, head) = authed { api.repairEntry(circleId, raw) }
+            if (head != LogEntry.hash(p, raw)) throw ClientException("the server took an entry back under another head")
+        }
+    }
+
+    /**
+     * Posts the circle's `GENESIS` again, to a server in repair mode that lost the whole circle
+     * (API.md §6); its other entries follow on the repair path.
+     */
+    private suspend fun repostGenesis(circleId: Bytes) {
+        val genesis = lock.withLock { (views[circleId] ?: notMember()).entries.firstOrNull() } ?: throw ClientException("this device holds none of the circle's log")
+        if (authed { api.createCircle(genesis) } != circleId) throw ClientException("the server took the circle back under another ID")
+    }
+
+    /**
+     * Whether the server is in repair mode now (API.md §6), by its discovery document, read again:
+     * a server restored from a backup starts in repair mode, and its operator ends it.
+     */
+    private suspend fun repairing(): Boolean {
+        attempt { checkServer() }
+        return discovery?.repair == true
     }
 
     /**

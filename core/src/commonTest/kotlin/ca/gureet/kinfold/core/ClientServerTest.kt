@@ -81,6 +81,15 @@ class TestServer(
     val spareSetupCode: String? = null,
     /** Makes an account, by its base64url ID, one of the server's operators (`kinfold operator add`); only on the JVM. */
     val makeOperator: ((String) -> Unit)? = null,
+    /** Runs one of the operator's commands, such as `kinfold setup`, and gives what it printed; only on the JVM. */
+    val admin: ((List<String>) -> String)? = null,
+    /** Backs the server up (`kinfold backup`) and gives the backup's file; only on the JVM. */
+    val backup: (() -> String)? = null,
+    /**
+     * Stops the server, restores a backup file into its data directory (`kinfold restore`, which
+     * starts repair mode) and starts it again; only on the JVM.
+     */
+    val restore: ((String) -> Unit)? = null,
 )
 
 /**
