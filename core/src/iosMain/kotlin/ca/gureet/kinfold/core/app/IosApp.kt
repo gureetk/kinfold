@@ -509,9 +509,10 @@ class IosApp(dir: String, sealer: IosSealer, private val ios: IosPlatform, priva
     /**
      * Makes this phone the person's from a recovery kit read by this app's own scanner (PROTOCOL.md
      * §10.4), taking their other phones and tablets out if [othersLost]. [done] gets what went
-     * wrong, or null and something to read before going on, if anything.
+     * wrong, or null, something to read before going on, if anything, and whether to offer a new
+     * identity key ([rotateIdentity]), as §10.4 asks after a recovery that opened the family.
      */
-    fun recover(code: String, myName: String, othersLost: Boolean, tablet: Boolean, done: (String?, String?) -> Unit) {
+    fun recover(code: String, myName: String, othersLost: Boolean, tablet: Boolean, done: (String?, String?, Boolean) -> Unit) {
         if (flow?.isActive == true) return
         flow = scope.launch {
             try {
@@ -527,12 +528,13 @@ class IosApp(dir: String, sealer: IosSealer, private val ios: IosPlatform, priva
                         r.missed.isNotEmpty() -> "Your kit couldn't open every family you were in. For those, someone there can invite you again."
                         else -> null
                     },
+                    r.circles.isNotEmpty(),
                 )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 log("recovery", "state" to "failed", "error" to describe(e))
-                done(explain(e), null)
+                done(explain(e), null, false)
             }
         }
     }
@@ -678,6 +680,12 @@ class IosApp(dir: String, sealer: IosSealer, private val ios: IosPlatform, priva
 
     /** Takes the recovery kit out, after the same check: the printed one stops working. */
     fun removeRecoveryKit(done: (String?) -> Unit) = act("removing the recovery kit", done) { family.removeRecoveryKit() }
+
+    /**
+     * Replaces the account's identity key (PROTOCOL.md §6.4 `ROTATE_IDENTITY`), after the same
+     * check, as after a phone is lost or a recovery: the recovery kit goes with the old key.
+     */
+    fun rotateIdentity(done: (String?) -> Unit) = act("replacing your account's key", done) { family.rotateIdentity() }
 
     /** This person leaves the family, and this phone forgets it. */
     fun leaveFamily(done: (String?) -> Unit) = act("leaving the family", done) { family.leave() }

@@ -112,16 +112,92 @@ fun LinkingScreen(flow: Flows.Progress, onCancel: () -> Unit, onDone: () -> Unit
 fun RecoverScreen(flow: Flows.Progress, myName: String?, onBack: () -> Unit, onRecover: (String, Boolean) -> Unit, onDone: () -> Unit) {
     var name by rememberSaveable { mutableStateOf(myName ?: "") }
     var lost by rememberSaveable { mutableStateOf<Boolean?>(null) }
-    val note = (flow as? Flows.Progress.Done)?.note
-    LaunchedEffect(flow) { if (flow is Flows.Progress.Done && flow.note == null) onDone() }
+    val done = flow as? Flows.Progress.Done
+    LaunchedEffect(flow) { if (done != null && done.note == null && !done.newKey) onDone() }
     Page("Recover your account", onBack) {
-        if (note != null) {
-            Text(note)
-            Button(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text("Continue") }
-        } else {
+        if (done == null) {
             RecoverForm(flow, name, { name = it }, lost, { lost = it }, onRecover)
+        } else {
+            done.note?.let { Text(it) }
+            if (done.newKey) {
+                NewKeyOffer(onDone)
+            } else {
+                Button(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text("Continue") }
+            }
         }
     }
+}
+
+/**
+ * After a recovery, the offer §10.4 asks for: the kit and any lost phone still know the account's
+ * identity key, so the person can replace it here, after the passcode or biometric check, and then
+ * make a new kit.
+ */
+@Composable
+private fun NewKeyOffer(onDone: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf<String?>(null) }
+    var replaced by remember { mutableStateOf(false) }
+
+    fun replace() {
+        scope.launch {
+            when (Guard.check(context, "Replace your account's key", "To be sure it's you")) {
+                Guard.Result.NO_LOCK -> {
+                    failed = Guard.NO_LOCK_TEXT
+                    return@launch
+                }
+                Guard.Result.CANCELLED -> return@launch
+                Guard.Result.PASSED -> {}
+            }
+            busy = true
+            failed = null
+            var error: String? = null
+            // In the app's scope, so that it finishes even if the screen goes.
+            Kinfold.scope.launch {
+                try {
+                    Kinfold.family.rotateIdentity()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: ClientException) {
+                    error = "Couldn't replace the key: ${e.message}"
+                } catch (e: Exception) {
+                    error = "Couldn't replace the key. Check that the phone is online and try again."
+                    Kinfold.log.write("failed", "what" to "replacing your account's key", "error" to Kinfold.describe(e))
+                }
+            }.join()
+            failed = error
+            replaced = error == null
+            busy = false
+        }
+    }
+
+    if (replaced) {
+        Text("Your account has a new key. Make a new recovery kit from Your family, in the menu, and destroy the old paper.")
+        Button(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text("Continue") }
+    } else {
+        Text("Replace your account's key", style = MaterialTheme.typography.titleMedium)
+        Text(newKeyText(hasKit = true))
+        failed?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        if (busy) {
+            CircularProgressIndicator()
+        } else {
+            Button(onClick = { replace() }, modifier = Modifier.fillMaxWidth()) { Text("Replace the key") }
+            OutlinedButton(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text("Not now") }
+        }
+    }
+}
+
+/** Why a new identity key, wherever it is offered (PROTOCOL.md §4.1 and §10.4); [hasKit] if the account has a recovery kit. */
+fun newKeyText(hasKit: Boolean): String = if (hasKit) {
+    "Your recovery kit, and any phone you lost, still know your account's key, and with it can add a device to your account. " +
+        "Replacing the key makes their copies useless. Your other phones and tablets get the new one. " +
+        "Your safety code changes and your family is told. Your kit stops working, so make a new one afterwards."
+} else {
+    "A phone you lost still knows your account's key, and with it can add a device to your account. " +
+        "Replacing the key makes its copy useless. Your other phones and tablets get the new one. " +
+        "Your safety code changes and your family is told."
 }
 
 @Composable

@@ -24,6 +24,7 @@ import ca.gureet.kinfold.core.client.decline
 import ca.gureet.kinfold.core.client.endInvite
 import ca.gureet.kinfold.core.client.endShare
 import ca.gureet.kinfold.core.client.endWatch
+import ca.gureet.kinfold.core.client.finishRotation
 import ca.gureet.kinfold.core.client.grantOf
 import ca.gureet.kinfold.core.client.invite
 import ca.gureet.kinfold.core.client.joinAsks
@@ -37,6 +38,7 @@ import ca.gureet.kinfold.core.client.rekey
 import ca.gureet.kinfold.core.client.removeDevice
 import ca.gureet.kinfold.core.client.removeMember
 import ca.gureet.kinfold.core.client.removeRecoveryDevice
+import ca.gureet.kinfold.core.client.rotateIdentity
 import ca.gureet.kinfold.core.client.setAdmin
 import ca.gureet.kinfold.core.client.shareInfo
 import ca.gureet.kinfold.core.client.shares
@@ -270,6 +272,11 @@ class Family(internal val host: FamilyHost) {
             if (r.rotated || r.published > 0 || r.dropped > 0) {
                 log("key", "state" to "renewed", "why" to why, "rotated" to r.rotated, "published" to r.published, "dropped" to r.dropped, "kept" to c.keys.retired.size)
             }
+        }
+        // A replaced identity key that some circle didn't take yet (§6.4).
+        attempt("replacing the account's key") {
+            val r = c.finishRotation()
+            if (r.caughtUp.isNotEmpty() || r.failed.isNotEmpty()) log("identity", "state" to "caught_up", "why" to why, "circles" to r.caughtUp.size, "failed" to r.failed.size, "server_behind" to r.serverBehind)
         }
         val id = c.circles().firstOrNull() ?: return
         val st = c.state(id) ?: return
@@ -521,6 +528,20 @@ class Family(internal val host: FamilyHost) {
         log("recovery", "state" to "made")
         refresh()
         return kit.code
+    }
+
+    /**
+     * Replaces the account's identity key (PROTOCOL.md §6.4 `ROTATE_IDENTITY`), as after a phone
+     * is lost, once the person has passed the passcode or biometric check: every circle gets the
+     * new key, the person's other phones and tablets get it too, and the recovery kit is taken
+     * out, since it holds the old key. Everyone's safety code with this person changes.
+     */
+    suspend fun rotateIdentity() {
+        val c = client() ?: throw ClientException("this phone isn't set up")
+        val r = c.rotateIdentity()
+        log("identity", "state" to "rotated", "circles" to r.caughtUp.size, "failed" to r.failed.size, "server_behind" to r.serverBehind, "rotations" to c.keys.chain.links.size)
+        refresh()
+        if (r.failed.isNotEmpty()) throw ClientException("the new key is on this phone, but not yet in the family: it goes on the next try")
     }
 
     /** Takes the account's recovery kit out, after the same check: the printed one stops working. */

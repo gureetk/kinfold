@@ -40,7 +40,15 @@ import kotlinx.coroutines.launch
  * A step that takes someone or something out of the family, shown for a yes first; [check] is
  * the title of the passcode or biometric check it needs as well, if it needs one.
  */
-private class Confirm(val title: String, val text: String, val action: String, val what: String, val check: String? = null, val run: suspend () -> Unit)
+private class Confirm(
+    val title: String,
+    val text: String,
+    val action: String,
+    val what: String,
+    val check: String? = null,
+    val afterwards: (() -> Unit)? = null,
+    val run: suspend () -> Unit,
+)
 
 /**
  * Who is in the family (PROTOCOL.md §6.4): everyone with their role, and for admins, making
@@ -56,6 +64,7 @@ fun FamilyScreen(family: FamilyState, onBack: () -> Unit, onAddDevice: () -> Uni
     var confirm by remember { mutableStateOf<Confirm?>(null) }
     var busy by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf<String?>(null) }
+    var offerNewKey by remember { mutableStateOf(false) }
 
     // Left, or removed from elsewhere: nothing more to show here.
     LaunchedEffect(family.circleId) { if (family.circleId == null) onBack() }
@@ -93,6 +102,14 @@ fun FamilyScreen(family: FamilyState, onBack: () -> Unit, onAddDevice: () -> Uni
         Guard.Result.NO_LOCK -> {
             failed = Guard.NO_LOCK_TEXT
             false
+        }
+    }
+
+    // §4.1: after a phone or tablet is removed as lost, the person is offered a new identity key.
+    fun replaceKey() {
+        scope.launch {
+            if (!passed("Replace your account's key")) return@launch
+            attempt("replacing your account's key") { Kinfold.family.rotateIdentity() }
         }
     }
 
@@ -154,14 +171,17 @@ fun FamilyScreen(family: FamilyState, onBack: () -> Unit, onAddDevice: () -> Uni
                         "To use it again later, reinstall Kinfold on it and add it from here.",
                     "Remove",
                     "removing the device",
+                    afterwards = if (d.kind.isPhoneOrTablet) ({ offerNewKey = true }) else null,
                 ) { Kinfold.family.removeDevice(d.id) }
             }
         }
         OutlinedButton(enabled = !busy, onClick = onAddDevice, modifier = Modifier.fillMaxWidth()) { Text("Add a phone or tablet") }
         Text(
-            "Lost a phone? Remove it here from another of your devices, so it can no longer see the family.",
+            "Lost a phone? Remove it here from another of your devices, so it can no longer see the family. Then replace your account's key, " +
+                "which the lost phone still knows.",
             style = MaterialTheme.typography.bodySmall,
         )
+        TextButton(enabled = !busy, onClick = { offerNewKey = true }) { Text("Replace your account's key") }
 
         HorizontalDivider()
         Text("Recovery kit", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
@@ -201,6 +221,13 @@ fun FamilyScreen(family: FamilyState, onBack: () -> Unit, onAddDevice: () -> Uni
         }
     }
 
+    if (offerNewKey) {
+        NewKeyDialog(hasKit = family.myDevices.any { it.kind == DeviceKind.RECOVERY }, onReplace = {
+            offerNewKey = false
+            replaceKey()
+        }, onDismiss = { offerNewKey = false })
+    }
+
     confirm?.let { c ->
         AlertDialog(
             onDismissRequest = { confirm = null },
@@ -210,7 +237,11 @@ fun FamilyScreen(family: FamilyState, onBack: () -> Unit, onAddDevice: () -> Uni
                 Button(
                     onClick = {
                         confirm = null
-                        scope.launch { if (c.check == null || passed(c.check)) attempt(c.what, c.run) }
+                        scope.launch {
+                            if (c.check == null || passed(c.check)) {
+                                if (attempt(c.what, c.run)) c.afterwards?.invoke()
+                            }
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
                 ) { Text(c.action) }
@@ -218,6 +249,19 @@ fun FamilyScreen(family: FamilyState, onBack: () -> Unit, onAddDevice: () -> Uni
             dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } },
         )
     }
+}
+
+@Composable
+private fun NewKeyDialog(hasKit: Boolean, onReplace: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Replace your account's key?") },
+        text = {
+            Text(newKeyText(hasKit))
+        },
+        confirmButton = { Button(onClick = onReplace) { Text("Replace the key") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Not now") } },
+    )
 }
 
 @Composable

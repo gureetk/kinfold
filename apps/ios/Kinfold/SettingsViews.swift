@@ -187,6 +187,8 @@ private struct FamilyConfirm {
     let action: String
     /** The reason the passcode check gives, for a step that needs one. */
     var check: String? = nil
+    /** What follows once it has worked. */
+    var afterwards: (() -> Void)? = nil
     let run: (@escaping (String?) -> Void) -> Void
 }
 
@@ -202,6 +204,7 @@ struct FamilyView: View {
     @State private var busy = false
     @State private var failed: String?
     @State private var kit: String?
+    @State private var offerNewKey = false
 
     var body: some View {
         let state = model.family
@@ -270,10 +273,12 @@ struct FamilyView: View {
                                         run: { model.app.removeRecoveryKit(done: $0) }
                                     )
                                 } else {
+                                    // §4.1: after a phone or tablet is removed as lost, the person is offered a new identity key.
                                     confirm = FamilyConfirm(
                                         title: "Remove \(Self.deviceName(d.kind.name).lowercased())?",
                                         text: "It stops seeing the family at once, and the family gets a new key it never gets. Do this for a phone you've lost or given away. To use it again later, reinstall Kinfold on it and add it from here.",
                                         action: "Remove",
+                                        afterwards: d.kind.isPhoneOrTablet ? { offerNewKey = true } : nil,
                                         run: { model.app.removeDevice(deviceId: d.id, done: $0) }
                                     )
                                 }
@@ -285,10 +290,12 @@ struct FamilyView: View {
                 }
                 NavigationLink("Add a phone or tablet") { AddDeviceView() }
                     .disabled(busy)
+                Button("Replace your account's key") { offerNewKey = true }
+                    .disabled(busy)
             } header: {
                 Text("Your devices")
             } footer: {
-                Text("Lost a phone? Remove it here from another of your devices, so it can no longer see the family.")
+                Text("Lost a phone? Remove it here from another of your devices, so it can no longer see the family. Then replace your account's key, which the lost phone still knows.")
             }
             Section {
                 Button(hasKit ? "Make a new recovery kit" : "Make a recovery kit") { makeKit() }
@@ -335,14 +342,22 @@ struct FamilyView: View {
         ) { c in
             Button(c.action, role: .destructive) {
                 if let check = c.check {
-                    passed(check) { go(c.run) }
+                    passed(check) { go(c.run, then: c.afterwards) }
                 } else {
-                    go(c.run)
+                    go(c.run, then: c.afterwards)
                 }
             }
             Button("Cancel", role: .cancel) {}
         } message: { c in
             Text(c.text)
+        }
+        .alert("Replace your account's key?", isPresented: $offerNewKey) {
+            Button("Replace the key") {
+                passed("Replace your account's key") { go { model.app.rotateIdentity(done: $0) } }
+            }
+            Button("Not now", role: .cancel) {}
+        } message: {
+            Text(newKeyText(hasKit: hasKit))
         }
     }
 
@@ -371,14 +386,15 @@ struct FamilyView: View {
         }
     }
 
-    /** Runs [call], which reports null or why it didn't work, and shows the outcome. */
-    private func go(_ call: (@escaping (String?) -> Void) -> Void) {
+    /** Runs [call], which reports null or why it didn't work, and shows the outcome; [then] follows if it worked. */
+    private func go(_ call: (@escaping (String?) -> Void) -> Void, then: (() -> Void)? = nil) {
         busy = true
         failed = nil
         call { error in
             DispatchQueue.main.async {
                 busy = false
                 failed = error
+                if error == nil { then?() }
             }
         }
     }

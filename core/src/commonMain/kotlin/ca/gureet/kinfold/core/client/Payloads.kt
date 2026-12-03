@@ -3,6 +3,7 @@ package ca.gureet.kinfold.core.client
 
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.envelope.SenderRules
+import ca.gureet.kinfold.core.identity.IdentityChain
 import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.push.WatchGrant
 import ca.gureet.kinfold.core.wire.Base64Url
@@ -71,6 +72,10 @@ object Payloads {
     )
 
     /** `watch_grant`, carrying a grant from the sending device (§14.1). */
+    /** The account's new identity key and its chain, for the account's other phones and tablets after a rotation (§8.2 `ik`). */
+    fun identity(ikSeed: ByteArray, chain: IdentityChain): Json.Obj =
+        obj("t" to str("ik"), "ik" to str(Base64Url.encode(ikSeed)), "chain" to str(Base64Url.encode(chain.encode())))
+
     fun watchGrant(grant: WatchGrant): Json.Obj = obj("t" to str("watch_grant"), "grant" to str(Base64Url.encode(grant.encode())))
 
     /**

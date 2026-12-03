@@ -4,7 +4,6 @@ package ca.gureet.kinfold.core.client
 import ca.gureet.kinfold.core.Protocol
 import ca.gureet.kinfold.core.ProtocolException
 import ca.gureet.kinfold.core.Reason
-import ca.gureet.kinfold.core.identity.IdentityChain
 import ca.gureet.kinfold.core.log.Body
 import ca.gureet.kinfold.core.log.Details
 import ca.gureet.kinfold.core.log.EntryHeader
@@ -56,7 +55,7 @@ suspend fun Client.createCircle(name: String): Bytes {
         Protocol.VERSION, Protocol.SUITE, EntryType.GENESIS.code, Bytes.zero(16), 0UL, Bytes.zero(32), clock.now(), keys.deviceId, 0,
     )
     val details = Details.seal(p, secret, header.encode(), Details.encodeGenesis(name))
-    val body = Body.Genesis(keys.cert, IdentityChain(emptyList()), keys.bundle, Details.epochCommit(p, 0, secret), details)
+    val body = Body.Genesis(keys.cert, keys.chain, keys.bundle, Details.epochCommit(p, 0, secret), details)
     val genesis = LogEntry.build(p, keys.signing, header, body.encode())
     val circleId = LogEntry.circleId(p, genesis)
     // The secret is kept before the circle exists on the server, so that a crash can't leave a circle nobody can read.
@@ -241,7 +240,7 @@ suspend fun Client.join(invite: Invite, name: String, timeoutMs: Long = 600_000L
     val inviteId = invite.inviteId(p)
     val termsCommit = invite.termsCommit(p)
     val consent = Joining.consent(p, keys.identity, circleId, inviteId, keys.cert, keys.bundle, termsCommit)
-    val request = Joining.request(p, invite.secret, keys.cert, IdentityChain(emptyList()), keys.bundle, termsCommit, consent, name)
+    val request = Joining.request(p, invite.secret, keys.cert, keys.chain, keys.bundle, termsCommit, consent, name)
     val deadline = monotonicMillis() + timeoutMs
     // Kept from the start, so that the welcome, which can come on the stream at any moment, finds the circle.
     addCircle(circleId)
