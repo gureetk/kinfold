@@ -167,7 +167,7 @@ def server_check(raw: bytes, state, now: int, seen: dict) -> str:
 # --- payloads (section 8) -------------------------------------------------------------------
 
 MAX_DEPTH, MAX_STRING, MAX_AVATAR, MAX_ARRAY, MAX_INT = 8, 4096, 43_700, 256, 2**53 - 1
-CIRCLE_TYPES = frozenset(("loc", "hb", "evt", "checkin", "sos", "profile", "chat", "pause_req", "pause_deny",
+CIRCLE_TYPES = frozenset(("loc", "hb", "evt", "checkin", "sos", "profile", "chat", "walk", "pause_req", "pause_deny",
                           "watch_grant", "refresh_req", "refresh"))
 DIRECT_TYPES = frozenset(("sig", "welcome", "ik"))
 OBJECT_TYPES = {"place": ("id", 8)}        # stored objects only (8.7): type -> identity field and its size in bytes
