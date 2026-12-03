@@ -367,6 +367,12 @@ class ServerApi(private val transport: Transport, val url: String, private val c
     /** The regions the server offers (API.md §13), as the JSON it answered: [Regions.parse] reads it. */
     suspend fun tiles(): ByteArray = call("GET", "/v1/tiles").body
 
+    /**
+     * An address search (API.md §13), as the JSON the server answered: [SearchResults.parse] reads
+     * it. The text goes in the body, never the URL.
+     */
+    suspend fun search(request: Json.Obj): ByteArray = call("POST", "/v1/search", request.encode(), JSON).body
+
     /** Replaces the device's push registration (API.md §12). */
     suspend fun putPush(registration: Json.Obj) {
         call("PUT", "/v1/push", registration.encode(), JSON)
