@@ -239,6 +239,7 @@ class SafetyServerTest {
         assertTrue(a.family.setPrecision(Precision.EXACT))
 
         places(a, alex, m, maya)
+        chat(a, alex, m, maya)
 
         // Maya's own schedule (plan §5): a window open now pauses her phone by itself, and a
         // heartbeat tells Alex at once. Choosing to share overrides it until the window comes round.
@@ -562,6 +563,55 @@ class SafetyServerTest {
         assertTrue(a.family.places.delete(a.family.ui.value.places.single()))
         assertTrue(a.family.ui.value.places.isEmpty())
         until { m.family.ui.value.places.isEmpty() }
+    }
+
+    /**
+     * The family's chat (§8.2 `chat`): Alex's message reaches Maya with a notification and counts as
+     * unread until she opens the chat; her answer quotes his. While Alex has the chat open, her next
+     * message doesn't notify him. Neither phone's log holds a word of it. Few messages, since the
+     * server takes 20 envelopes a minute from each device and the test sends many more besides.
+     */
+    private suspend fun chat(a: Home, alex: Phone, m: Home, maya: Phone) {
+        fun chatAlerts(phone: Phone) = phone.notified.filter { it.kind == AlertKind.CHAT }
+        assertFalse(a.family.chat.send(" \u0007 "), "nothing to send")
+        assertTrue(a.family.chat.send("Dinner is at six tonight"))
+        val sent = a.family.ui.value.chat.single()
+        assertTrue(sent.mine)
+        assertEquals(ChatState.SENT, sent.state)
+        assertEquals("Alex", sent.name)
+
+        until { m.family.ui.value.chat.size == 1 }
+        val got = m.family.ui.value.chat.single()
+        assertEquals(sent.id, got.id)
+        assertEquals("Dinner is at six tonight", got.text)
+        assertEquals("Alex", got.name)
+        assertFalse(got.mine)
+        assertEquals(1, m.family.ui.value.chatUnread)
+        until { chatAlerts(maya).size == 1 }
+        assertEquals("Alex", chatAlerts(maya).single().title)
+        assertEquals("Dinner is at six tonight", chatAlerts(maya).single().text)
+        m.family.chat.setViewing(true)
+        assertEquals(0, m.family.ui.value.chatUnread)
+        m.family.chat.setViewing(false)
+
+        assertTrue(m.family.chat.send("Practice runs late, save me a plate", replyTo = got.id))
+        until { a.family.ui.value.chat.size == 2 }
+        val reply = a.family.ui.value.chat.last()
+        assertEquals("Maya", reply.name)
+        assertEquals(got.id, reply.replyTo)
+        assertEquals("Alex", reply.replyName)
+        assertEquals("Dinner is at six tonight", reply.replyText)
+        assertEquals(1, a.family.ui.value.chatUnread)
+        until { chatAlerts(alex).size == 1 }
+
+        a.family.chat.setViewing(true)
+        assertTrue(m.family.chat.send("On my way"))
+        until { a.family.ui.value.chat.size == 3 }
+        assertEquals(1, chatAlerts(alex).size, "no notification while the chat is open")
+        assertEquals(0, a.family.ui.value.chatUnread)
+        a.family.chat.setViewing(false)
+        assertEquals(listOf("Alex", "Maya", "Maya"), a.family.ui.value.chat.map { it.name })
+        assertEquals(a.family.ui.value.chat.map { it.id }, m.family.ui.value.chat.map { it.id }, "one order on both phones")
     }
 
     private suspend fun until(condition: () -> Boolean) {

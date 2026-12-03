@@ -81,6 +81,9 @@ enum class AlertKind(val wire: String, val notifies: Boolean, val urgent: Boolea
 
     /** Something wrong with the family's places: a change put back, a phone writing noise, or a server that may hold places back (§8.7). */
     PLACE_TROUBLE("place_trouble", notifies = true, urgent = false),
+
+    /** A message in the family's chat (§8.2 `chat`). Notified only: the chat itself lists it. */
+    CHAT("chat", notifies = true, urgent = false),
     ;
 
     /**
@@ -115,11 +118,16 @@ enum class AlertKind(val wire: String, val notifies: Boolean, val urgent: Boolea
             DISAGREE -> "A phone sees your family differently"
             PLACE -> "Someone arrived at a place or left it"
             PLACE_TROUBLE -> "Something is wrong with your places"
+            CHAT -> "A message from your family"
         }
 
     /** The text under [plainTitle]. */
     val plainText: String
-        get() = if (this == SOS) "Open Kinfold to see who and where." else "Open Kinfold to see more."
+        get() = when (this) {
+            SOS -> "Open Kinfold to see who and where."
+            CHAT -> "Open Kinfold to read it."
+            else -> "Open Kinfold to see more."
+        }
 
     companion object {
         fun of(wire: String): AlertKind? = entries.firstOrNull { it.wire == wire }

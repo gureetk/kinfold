@@ -27,13 +27,15 @@ object Notifications {
     const val JOINS = "joins"
     const val SOS = "sos"
     const val UPDATES = "updates"
+    const val CHAT = "chat"
     const val SHARING_ID = 1
     private const val JOIN_ID = 2
     private const val FAMILY_ID = 3
 
-    /** What tapping a notification opens: the alerts list. */
+    /** What tapping a notification opens: the alerts list, or the chat. */
     const val OPEN = "open"
     const val OPEN_ALERTS = "alerts"
+    const val OPEN_CHAT = "chat"
 
     fun channels(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java)
@@ -56,6 +58,7 @@ object Notifications {
             },
         )
         nm.createNotificationChannel(NotificationChannel(UPDATES, "Check-ins, low batteries and share links", NotificationManager.IMPORTANCE_DEFAULT))
+        nm.createNotificationChannel(NotificationChannel(CHAT, "Messages from your family", NotificationManager.IMPORTANCE_DEFAULT))
     }
 
     /** Whether an SOS can sound while Do Not Disturb is on: the person allowed the channel to, or Do Not Disturb lets alarms through. */
@@ -89,6 +92,7 @@ object Notifications {
      * Alerts with the same [Alert.tag] replace each other, so an SOS's end takes its place.
      */
     fun family(context: Context, alert: Alert) {
+        if (alert.kind == AlertKind.CHAT) return chat(context, alert)
         val sos = alert.kind == AlertKind.SOS
         val n = Notification.Builder(context, if (sos) SOS else UPDATES)
             .setSmallIcon(R.drawable.ic_notification)
@@ -101,6 +105,23 @@ object Notifications {
             .setAutoCancel(true)
             .setContentIntent(openAlerts(context))
             .lockScreen(context, if (sos) SOS else UPDATES, alert.kind.plainTitle, alert.kind.plainText)
+            .build()
+        context.getSystemService(NotificationManager::class.java).notify(alert.tag, FAMILY_ID, n)
+    }
+
+    /** A message in the family's chat, one notification for each person, which their next message replaces. */
+    private fun chat(context: Context, alert: Alert) {
+        val n = Notification.Builder(context, CHAT)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(alert.title)
+            .setContentText(alert.text)
+            .setStyle(Notification.BigTextStyle().bigText(alert.text))
+            .setCategory(Notification.CATEGORY_MESSAGE)
+            .setWhen(alert.at)
+            .setShowWhen(true)
+            .setAutoCancel(true)
+            .setContentIntent(open(context, OPEN_CHAT, 2))
+            .lockScreen(context, CHAT, alert.kind.plainTitle, alert.kind.plainText)
             .build()
         context.getSystemService(NotificationManager::class.java).notify(alert.tag, FAMILY_ID, n)
     }
@@ -158,11 +179,13 @@ object Notifications {
             PendingIntent.FLAG_IMMUTABLE,
         )
 
-    private fun openAlerts(context: Context): PendingIntent =
+    private fun openAlerts(context: Context): PendingIntent = open(context, OPEN_ALERTS, 1)
+
+    private fun open(context: Context, what: String, code: Int): PendingIntent =
         PendingIntent.getActivity(
             context,
-            1,
-            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra(OPEN, OPEN_ALERTS),
+            code,
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra(OPEN, what),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 }
