@@ -50,7 +50,7 @@ class EnvelopeTest {
     @Test
     fun valid() = sync {
         val cases = e.list("valid")
-        assertEquals(24, cases.size)
+        assertEquals(23, cases.size)
         for (t in cases) {
             val name = t.str("name")
             val state = stateAt(t.int("log_seq"))
@@ -69,7 +69,7 @@ class EnvelopeTest {
     @Test
     fun invalid() = sync {
         val cases = e.list("invalid")
-        assertEquals(45, cases.size)
+        assertEquals(44, cases.size)
         for (t in cases) {
             val name = t.str("name")
             val state = stateAt(t.int("log_seq"))
@@ -126,7 +126,7 @@ class EnvelopeTest {
                 open(t.hex("raw"), frozen, t.hex("receiver_device_id"), t.getAsJsonObject("receiver_keys"))
             }
         }
-        for (name in listOf("f9", "f8", "not_allowed_pause_request_from_adult", "not_allowed_place_id_mismatch")) {
+        for (name in listOf("f9", "not_allowed_pause_request_from_adult")) {
             assertIs<Receipt.Held>(openFrozen(name), "held while frozen: $name")
         }
         for (name in listOf("f1", "f5", "f6", "f7", "f10")) {
@@ -135,6 +135,7 @@ class EnvelopeTest {
             assertEquals(objOf(byName.getValue(name).getAsJsonObject("payload")), got.payload, name)
         }
         assertEquals(Reason.NOT_ALLOWED, (openFrozen("not_allowed_web_sends_location") as? Receipt.Refused)?.reason)
+        assertEquals(Reason.NOT_ALLOWED, (openFrozen("not_allowed_place_in_envelope") as? Receipt.Refused)?.reason)
     }
 
     /**

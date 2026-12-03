@@ -254,7 +254,7 @@ struct AlertsView: View {
             }
             ForEach(alerts, id: \.id) { a in
                 HStack(alignment: .top, spacing: 12) {
-                    Circle().fill(Self.colour(a.kind.wire)).frame(width: 10, height: 10).padding(.top, 6)
+                    Circle().fill(Self.colour(a.kind)).frame(width: 10, height: 10).padding(.top, 6)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(a.title).font(.headline)
                         Text(a.text).font(.subheadline)
@@ -268,12 +268,10 @@ struct AlertsView: View {
         .onChange(of: alerts.first?.id) { _, _ in model.app.alertsSeen() }
     }
 
-    private static func colour(_ kind: String) -> Color {
-        switch kind {
-        case "sos", "silence": return .red
-        case "battery": return .orange
-        default: return Brand.tangerine
-        }
+    /** Red for what needs someone now (an SOS, a quiet phone, a teen's phone not sharing as it says). */
+    private static func colour(_ kind: AlertKind) -> Color {
+        if kind.urgent { return .red }
+        return kind.wire == "battery" ? .orange : Brand.tangerine
     }
 }
 
@@ -284,7 +282,25 @@ struct PrecisionSection: View {
 
     var body: some View {
         Section {
-            if state.canChoosePrecision {
+            if let teen = state.teen {
+                // A teen's rules decide what they may choose now; exact is always open to them.
+                Text("Your rules decide when you may pause or share approximately: when a guardian has allowed it, or during your schedule. You can always share exactly.")
+                    .font(.subheadline)
+                ForEach(Self.choices, id: \.wire) { c in
+                    let allowed = c.wire == "exact" || (c.wire == "paused" && teen.canPause) || (c.wire == "approx" && teen.canApprox)
+                    Button {
+                        model.setPrecision(c.wire)
+                    } label: {
+                        HStack {
+                            Text(c.label)
+                            Spacer()
+                            if state.precision.wire == c.wire { Image(systemName: "checkmark") }
+                        }
+                    }
+                    .disabled(!allowed)
+                    .accessibilityAddTraits(state.precision.wire == c.wire ? .isSelected : [])
+                }
+            } else if state.canChoosePrecision {
                 Picker("How Precisely You Share", selection: Binding(
                     get: { state.precision.wire },
                     set: { model.setPrecision($0) }
@@ -304,6 +320,13 @@ struct PrecisionSection: View {
             Text("Exact: your family sees where you are. Approximate: the area you're in, about 2 km across, at most every 15 minutes. Paused: that you paused, not where you are. An SOS always shares your exact location.")
         }
     }
+
+    private struct Choice {
+        let wire: String
+        let label: String
+    }
+
+    private static let choices = [Choice(wire: "exact", label: "Exact"), Choice(wire: "approx", label: "Approximate"), Choice(wire: "paused", label: "Paused")]
 }
 
 /** What the screens need besides the core: the emergency number, the text message, and how long ago. */

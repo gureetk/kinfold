@@ -22,6 +22,9 @@
 		4B1F0E000000000000000032 /* SafetyViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B1F0E000000000000000012 /* SafetyViews.swift */; };
 		4B1F0E000000000000000033 /* LinksView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B1F0E000000000000000013 /* LinksView.swift */; };
 		4B1F0E000000000000000034 /* HistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B1F0E000000000000000014 /* HistoryView.swift */; };
+		4B1F0E000000000000000035 /* TeenViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B1F0E000000000000000015 /* TeenViews.swift */; };
+		4B1F0E000000000000000083 /* PlacesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B1F0E000000000000000082 /* PlacesView.swift */; };
+		4B1F0E000000000000000085 /* DeviceViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B1F0E000000000000000084 /* DeviceViews.swift */; };
 		4B1F0E00000000000000002D /* KinfoldCore.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 4B1F0E00000000000000000F /* KinfoldCore.xcframework */; };
 		4B1F0E00000000000000002E /* KinfoldCore.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 4B1F0E00000000000000000F /* KinfoldCore.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		4B1F0E00000000000000002F /* MapLibre in Frameworks */ = {isa = PBXBuildFile; productRef = 4B1F0E000000000000000081 /* MapLibre */; };
@@ -102,6 +105,9 @@
 		4B1F0E000000000000000012 /* SafetyViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafetyViews.swift; sourceTree = "<group>"; };
 		4B1F0E000000000000000013 /* LinksView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinksView.swift; sourceTree = "<group>"; };
 		4B1F0E000000000000000014 /* HistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryView.swift; sourceTree = "<group>"; };
+		4B1F0E000000000000000015 /* TeenViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeenViews.swift; sourceTree = "<group>"; };
+		4B1F0E000000000000000082 /* PlacesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlacesView.swift; sourceTree = "<group>"; };
+		4B1F0E000000000000000084 /* DeviceViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceViews.swift; sourceTree = "<group>"; };
 		4B1F0E00000000000000000D /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		4B1F0E00000000000000000E /* Kinfold.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Kinfold.xcconfig; sourceTree = "<group>"; };
 		4B1F0E00000000000000000F /* KinfoldCore.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = KinfoldCore.xcframework; path = ../../core/build/XCFrameworks/release/KinfoldCore.xcframework; sourceTree = SOURCE_ROOT; };
@@ -164,6 +170,9 @@
 				4B1F0E000000000000000012 /* SafetyViews.swift */,
 				4B1F0E000000000000000013 /* LinksView.swift */,
 				4B1F0E000000000000000014 /* HistoryView.swift */,
+				4B1F0E000000000000000015 /* TeenViews.swift */,
+				4B1F0E000000000000000082 /* PlacesView.swift */,
+				4B1F0E000000000000000084 /* DeviceViews.swift */,
 				4B1F0E00000000000000000C /* TestDriver.swift */,
 				4B1F0E00000000000000000D /* Info.plist */,
 				4B1F0E000000000000000104 /* Kinfold.entitlements */,
@@ -382,6 +391,9 @@
 				4B1F0E000000000000000032 /* SafetyViews.swift in Sources */,
 				4B1F0E000000000000000033 /* LinksView.swift in Sources */,
 				4B1F0E000000000000000034 /* HistoryView.swift in Sources */,
+				4B1F0E000000000000000035 /* TeenViews.swift in Sources */,
+				4B1F0E000000000000000083 /* PlacesView.swift in Sources */,
+				4B1F0E000000000000000085 /* DeviceViews.swift in Sources */,
 				4B1F0E00000000000000002C /* TestDriver.swift in Sources */,
 				4B1F0E000000000000000111 /* Shared.swift in Sources */,
 			);

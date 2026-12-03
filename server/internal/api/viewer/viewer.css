@@ -6,6 +6,10 @@ dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.5rem 1rem; }
 dt { color: #555; }
 dd { margin: 0; font-variant-numeric: tabular-nums; }
 .note { color: #555; font-size: 0.875rem; margin-top: 2rem; }
+#map { height: min(60vh, 28rem); margin: 0 0 1rem; border-radius: 0.75rem; overflow: hidden; }
+#map[hidden] { display: none; }
+.dot { width: 18px; height: 18px; border-radius: 50%; background: #2F6FDE; border: 3px solid #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35); }
+.dot.approx { background: #8A8F98; }
 @media (prefers-color-scheme: dark) {
   body { color: #eee; background: #161616; }
   dt, .note { color: #aaa; }

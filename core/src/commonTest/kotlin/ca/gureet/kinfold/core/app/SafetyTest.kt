@@ -151,6 +151,46 @@ class SafetyTest {
         )
     }
 
+    /**
+     * One phone's reports count in the order its envelopes were sent (§7.6), even when the times
+     * they carry are equal; across a person's phones, the later time counts.
+     */
+    @Test
+    fun aPhonesReportsCountInTheOrderItSentThem() = blocking {
+        val host = Host()
+        val (family, _) = family(host)
+        val t = host.t.toLong()
+        fun hb(device: Device, seq: Long, ts: Long, flag: String, bat: Int) = Delivery(
+            circle,
+            device,
+            0,
+            Json.Obj(linkedMapOf("t" to Json.Str("hb"), "ts" to Json.Num(ts), "flags" to Json.Arr(listOf(Json.Str(flag))), "bat" to Json.Num(bat.toLong()))),
+            host.t,
+            seq.toULong(),
+            host.t,
+            host.t,
+        )
+        val rec = { Records.decode(host.storage.read(Family.FILE)!!)!! }
+        family.onDelivery(hb(aliceDevice, 10, t, "paused", 50), sharing = false)
+        family.onDelivery(hb(aliceDevice, 11, t, "sharing", 49), sharing = false) // the same time, sent after
+        family.flush()
+        assertEquals("sharing", rec().sharing.values.single().how)
+        assertEquals(49, rec().battery.values.single().pct)
+        family.onDelivery(hb(aliceDevice, 9, t + 5_000, "paused", 10), sharing = false) // sent before, arriving late
+        family.flush()
+        assertEquals("sharing", rec().sharing.values.single().how)
+        assertEquals(49, rec().battery.values.single().pct)
+        // Alice's tablet: a report sent earlier than her phone's last changes nothing; a later one does.
+        val tablet = Device(Bytes.of(ByteArray(16) { 4 }), alice, Bytes.of(ByteArray(32)), DeviceKind.TABLET, null, null, alice)
+        family.onDelivery(hb(tablet, 1, t - 1_000, "paused", 80), sharing = false)
+        family.flush()
+        assertEquals("sharing", rec().sharing.values.single().how)
+        family.onDelivery(hb(tablet, 2, t + 1_000, "approx", 80), sharing = false)
+        family.flush()
+        assertEquals("approx", rec().sharing.values.single().how)
+        assertEquals(80, rec().battery.values.single().pct)
+    }
+
     @Test
     fun recordsSurviveARestart() = blocking {
         val host = Host()

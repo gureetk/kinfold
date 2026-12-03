@@ -9,7 +9,8 @@ import UIKit
 
 /**
  * Each person's latest position as a dot with their initials, with their name and how long ago
- * beside it. The style is apps/maps' (inside the app, under assets/), with its world map at every
+ * beside it, over the family's places as shaded circles with their names. A long press anywhere
+ * hands its position to [onLongPress], for making a place there. The style is apps/maps' (inside the app, under assets/), with its world map at every
  * zoom and the family's region on top of it from zoom 7 when one is on the phone. No style, tile
  * or font is fetched from anywhere while the map is drawn.
  */
@@ -17,6 +18,9 @@ struct FamilyMap: UIViewRepresentable {
     let people: [Person]
     let region: URL?
     let version: Int
+    var places: [Place] = []
+    /** A long press on the map, with where it was: latitude and longitude in 1e-7 degrees. */
+    var onLongPress: ((Int64, Int64) -> Void)? = nil
     let log: (String, [String], [Any]) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -32,6 +36,8 @@ struct FamilyMap: UIViewRepresentable {
         view.compassView.isHidden = true
         view.isRotateEnabled = false
         view.isPitchEnabled = false
+        let press = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.pressed(_:)))
+        view.addGestureRecognizer(press)
         context.coordinator.region = region != nil
         context.coordinator.started = Date()
         context.coordinator.version = version
@@ -42,6 +48,8 @@ struct FamilyMap: UIViewRepresentable {
     func updateUIView(_ view: MLNMapView, context: Context) {
         let c = context.coordinator
         c.people = people
+        c.places = places
+        c.onLongPress = onLongPress
         if c.version != version {
             c.version = version
             c.restyling(region: region != nil)
@@ -91,6 +99,8 @@ struct FamilyMap: UIViewRepresentable {
     final class Coordinator: NSObject, MLNMapViewDelegate {
         let log: (String, [String], [Any]) -> Void
         var people: [Person] = []
+        var places: [Place] = []
+        var onLongPress: ((Int64, Int64) -> Void)?
         var region = false
         var version = 0
         var started = Date()
@@ -106,12 +116,34 @@ struct FamilyMap: UIViewRepresentable {
         }
 
         func mapView(_ mapView: MLNMapView, didFinishLoading style: MLNStyle) {
+            // The places go under the family, so a person at a place is drawn over it.
+            let areas = MLNShapeSource(identifier: "places", features: [], options: nil)
+            style.addSource(areas)
+            let area = MLNFillStyleLayer(identifier: "place_area", source: areas)
+            area.fillColor = NSExpression(forConstantValue: Self.tangerine)
+            area.fillOpacity = NSExpression(forConstantValue: 0.15)
+            style.addLayer(area)
+            let edge = MLNLineStyleLayer(identifier: "place_edge", source: areas)
+            edge.lineColor = NSExpression(forConstantValue: Self.tangerine)
+            edge.lineWidth = NSExpression(forConstantValue: 2)
+            style.addLayer(edge)
+            let names = MLNShapeSource(identifier: "place_names", features: [], options: nil)
+            style.addSource(names)
+            let name = MLNSymbolStyleLayer(identifier: "place_name", source: names)
+            name.text = NSExpression(forKeyPath: "name")
+            name.textFontNames = NSExpression(forConstantValue: ["Noto Sans Medium"])
+            name.textFontSize = NSExpression(forConstantValue: 12)
+            name.textColor = NSExpression(forConstantValue: UIColor(red: 0x9A / 255, green: 0x4A / 255, blue: 0x10 / 255, alpha: 1))
+            name.textHaloColor = NSExpression(forConstantValue: UIColor.white)
+            name.textHaloWidth = NSExpression(forConstantValue: 2)
+            style.addLayer(name)
+
             let source = MLNShapeSource(identifier: "family", features: [], options: nil)
             style.addSource(source)
 
             let dot = MLNCircleStyleLayer(identifier: "family_dot", source: source)
             dot.circleRadius = NSExpression(forConstantValue: 14)
-            dot.circleColor = NSExpression(forConstantValue: UIColor(red: 0xE8 / 255, green: 0x70 / 255, blue: 0x1F / 255, alpha: 1))
+            dot.circleColor = NSExpression(forConstantValue: Self.tangerine)
             dot.circleStrokeColor = NSExpression(forConstantValue: UIColor.white)
             dot.circleStrokeWidth = NSExpression(forConstantValue: 2)
             style.addLayer(dot)
@@ -154,9 +186,20 @@ struct FamilyMap: UIViewRepresentable {
             first = false
         }
 
-        /** Puts the family on the map, and fits the camera to them once. */
+        /** Puts the family and the places on the map, and fits the camera to the family once. */
         func show(_ mapView: MLNMapView) {
             guard styled, let source = mapView.style?.source(withIdentifier: "family") as? MLNShapeSource else { return }
+            var areas: [MLNShape & MLNFeature] = []
+            var names: [MLNShape & MLNFeature] = []
+            for p in places {
+                areas.append(Self.area(p))
+                let f = MLNPointFeature()
+                f.coordinate = CLLocationCoordinate2D(latitude: Double(p.latE7) / 1e7, longitude: Double(p.lonE7) / 1e7)
+                f.attributes = ["name": p.name]
+                names.append(f)
+            }
+            (mapView.style?.source(withIdentifier: "places") as? MLNShapeSource)?.shape = MLNShapeCollectionFeature(shapes: areas)
+            (mapView.style?.source(withIdentifier: "place_names") as? MLNShapeSource)?.shape = MLNShapeCollectionFeature(shapes: names)
             let now = Date().timeIntervalSince1970 * 1000
             var coordinates: [CLLocationCoordinate2D] = []
             var features: [MLNShape & MLNFeature] = []
@@ -235,6 +278,31 @@ struct FamilyMap: UIViewRepresentable {
                 KotlinLong(value: features("region_")),
                 KotlinLong(value: Int64(lastZoom)),
             ])
+        }
+
+        @objc func pressed(_ press: UILongPressGestureRecognizer) {
+            guard press.state == .began, let onLongPress, let view = press.view as? MLNMapView else { return }
+            let c = view.convert(press.location(in: view), toCoordinateFrom: view)
+            onLongPress(Int64((c.latitude * 1e7).rounded()), Int64((c.longitude * 1e7).rounded()))
+        }
+
+        /** The brand's tangerine (plan §11). */
+        static let tangerine = UIColor(red: 0xE8 / 255, green: 0x70 / 255, blue: 0x1F / 255, alpha: 1)
+
+        /** A place as a circle of 64 sides: near enough at the sizes a place has. */
+        static func area(_ p: Place) -> MLNPolygonFeature {
+            let lat = Double(p.latE7) / 1e7
+            let lon = Double(p.lonE7) / 1e7
+            let metresPerDegree = 111_320.0
+            let r = Double(p.radiusM)
+            var ring: [CLLocationCoordinate2D] = []
+            for i in 0 ... 64 {
+                let a = 2 * Double.pi * Double(i) / 64
+                let dLat = r * cos(a) / metresPerDegree
+                let dLon = r * sin(a) / (metresPerDegree * max(cos(lat * .pi / 180), 0.01))
+                ring.append(CLLocationCoordinate2D(latitude: lat + dLat, longitude: lon + dLon))
+            }
+            return MLNPolygonFeature(coordinates: ring, count: UInt(ring.count))
         }
 
         static func initials(_ name: String?) -> String {

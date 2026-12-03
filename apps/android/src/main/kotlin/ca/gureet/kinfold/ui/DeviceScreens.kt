@@ -1,0 +1,325 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
+package ca.gureet.kinfold.ui
+
+import android.app.Activity
+import android.webkit.WebView
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import ca.gureet.kinfold.Kinfold
+import ca.gureet.kinfold.core.client.ClientException
+import ca.gureet.kinfold.core.client.LinkAsk
+import ca.gureet.kinfold.core.client.LinkOffer
+import ca.gureet.kinfold.qr.Qr
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/** Six digits as two groups of three, large enough to compare across two screens. */
+@Composable
+private fun Digits(digits: String) {
+    Card(Modifier.fillMaxWidth()) {
+        Text(
+            digits.chunked(3).joinToString(" "),
+            Modifier.fillMaxWidth().padding(20.dp),
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.Medium,
+            style = MaterialTheme.typography.displaySmall,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Composable
+private fun Waiting(text: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        CircularProgressIndicator(Modifier.padding(end = 12.dp))
+        Text(text)
+    }
+}
+
+/** A code on this screen as a QR code, black on white whatever the theme. */
+@Composable
+private fun QrImage(code: String, description: String) {
+    val bitmap = remember(code) { Qr.bitmap(code, 720).asImageBitmap() }
+    Box(Modifier.fillMaxWidth().background(Color.White).padding(12.dp), contentAlignment = Alignment.Center) {
+        Image(BitmapPainter(bitmap, filterQuality = FilterQuality.None), contentDescription = description, modifier = Modifier.fillMaxWidth())
+    }
+}
+
+/**
+ * On the phone being added (PROTOCOL.md §10, direction 1): the six digits the person compares
+ * with their other phone, while that phone confirms.
+ */
+@Composable
+fun LinkingScreen(flow: Flows.Progress, onCancel: () -> Unit, onDone: () -> Unit) {
+    LaunchedEffect(flow) { if (flow is Flows.Progress.Done) onDone() }
+    Page("Adding this ${Kinfold.deviceKind.word}", onBack = onCancel) {
+        when (flow) {
+            is Flows.Progress.Comparing -> {
+                Text("Check that your other phone shows these six digits.", style = MaterialTheme.typography.titleMedium)
+                Digits(flow.digits)
+                Text("If they're the same, confirm on your other phone. If they differ, don't: cancel on both, and show a new code.")
+                Waiting("Waiting for your other phone")
+                OutlinedButton(onClick = onCancel) { Text("Cancel") }
+            }
+            else -> Progress(flow)
+        }
+    }
+}
+
+/**
+ * On a new phone, with a recovery kit just scanned (PROTOCOL.md §10.4): the person's name, and
+ * whether their old phones and tablets are lost, before anything is sent.
+ */
+@Composable
+fun RecoverScreen(flow: Flows.Progress, myName: String?, onBack: () -> Unit, onRecover: (String, Boolean) -> Unit, onDone: () -> Unit) {
+    var name by rememberSaveable { mutableStateOf(myName ?: "") }
+    var lost by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    val note = (flow as? Flows.Progress.Done)?.note
+    LaunchedEffect(flow) { if (flow is Flows.Progress.Done && flow.note == null) onDone() }
+    Page("Recover your account", onBack) {
+        if (note != null) {
+            Text(note)
+            Button(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text("Continue") }
+        } else {
+            RecoverForm(flow, name, { name = it }, lost, { lost = it }, onRecover)
+        }
+    }
+}
+
+@Composable
+private fun RecoverForm(
+    flow: Flows.Progress,
+    name: String,
+    onName: (String) -> Unit,
+    lost: Boolean?,
+    onLost: (Boolean) -> Unit,
+    onRecover: (String, Boolean) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text("This ${Kinfold.deviceKind.word} becomes yours, in your family. Everyone in the family is told that your recovery kit was used.")
+        NameField(name, onName, "Your name")
+        Text("Are your old phones and tablets lost?", style = MaterialTheme.typography.titleMedium)
+        Column(Modifier.selectableGroup()) {
+            Choice(lost == true, "Yes, take them out of the family", "They stop seeing where everyone is at once, and the family gets a new key they never get.") { onLost(true) }
+            Choice(lost == false, "No, I still have them", "They stay. You can take one out later in Your family.") { onLost(false) }
+        }
+        Progress(flow)
+        Button(
+            onClick = { onRecover(name.trim(), lost == true) },
+            enabled = name.isNotBlank() && lost != null && flow !is Flows.Progress.Working,
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("Recover") }
+    }
+}
+
+@Composable
+private fun Choice(selected: Boolean, title: String, detail: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().selectable(selected = selected, role = Role.RadioButton, onClick = onClick).padding(vertical = 6.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        RadioButton(selected = selected, onClick = null)
+        Column(Modifier.padding(start = 12.dp)) {
+            Text(title)
+            Text(detail, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+/** Where adding a device has got to, on the phone that adds it. */
+private sealed interface Adding {
+    data object Starting : Adding
+
+    data class Showing(val offer: LinkOffer) : Adding
+
+    data class Asked(val ask: LinkAsk) : Adding
+
+    data object Confirming : Adding
+
+    data object Added : Adding
+
+    data class Stopped(val message: String) : Adding
+}
+
+/**
+ * On the person's phone, adding another phone or tablet to their account (PROTOCOL.md §10,
+ * direction 1): a QR code on this screen only, for two minutes; then what is asking, the six
+ * digits to compare, and the passcode or biometric check before the identity key goes to it.
+ */
+@Composable
+fun AddDeviceScreen(onBack: () -> Unit) {
+    NoScreenshots()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var attempt by remember { mutableStateOf(0) }
+    var step by remember { mutableStateOf<Adding>(Adding.Starting) }
+    var now by remember { mutableLongStateOf(Kinfold.now().toLong()) }
+
+    // The code and the wait for the new device last as long as this screen: leaving ends them.
+    LaunchedEffect(attempt) {
+        step = Adding.Starting
+        step = try {
+            val offer = Kinfold.family.offerLink()
+            step = Adding.Showing(offer)
+            val ask = Kinfold.family.awaitLinkAsk(offer)
+            if (ask == null) Adding.Stopped("The code ran out before a phone scanned it.") else Adding.Asked(ask)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ClientException) {
+            Adding.Stopped("That didn't work: ${e.message}.")
+        } catch (e: Exception) {
+            Kinfold.log.write("add_device", "state" to "failed", "error" to Kinfold.describe(e))
+            Adding.Stopped("Couldn't reach your server. Check that the phone is online and try again.")
+        }
+    }
+    // A clock for the time left, while the code or the request is waiting.
+    val ticking = step is Adding.Showing || step is Adding.Asked
+    LaunchedEffect(ticking) {
+        while (ticking) {
+            now = Kinfold.now().toLong()
+            delay(1_000)
+        }
+    }
+
+    fun confirm(ask: LinkAsk) {
+        scope.launch {
+            when (Guard.check(context, "Add a ${ask.kind.word}", "It gets your account's key")) {
+                Guard.Result.NO_LOCK -> {
+                    step = Adding.Stopped(Guard.NO_LOCK_TEXT)
+                    return@launch
+                }
+                Guard.Result.CANCELLED -> return@launch
+                Guard.Result.PASSED -> {}
+            }
+            step = Adding.Confirming
+            var error: String? = null
+            // In the app's scope, so that leaving the screen doesn't stop it half way.
+            Kinfold.scope.launch {
+                try {
+                    Kinfold.family.confirmLink(ask)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: ClientException) {
+                    error = "Couldn't add it: ${e.message}."
+                } catch (e: Exception) {
+                    Kinfold.log.write("add_device", "state" to "failed", "error" to Kinfold.describe(e))
+                    error = "Couldn't add it. Check that the phone is online, then start again."
+                }
+            }.join()
+            step = error?.let { Adding.Stopped(it) } ?: Adding.Added
+        }
+    }
+
+    Page("Add a phone or tablet", onBack) {
+        when (val s = step) {
+            Adding.Starting -> Waiting("Getting a code from your server")
+            is Adding.Showing -> {
+                Text("On the new phone or tablet, install Kinfold, choose Add this phone to my account, and scan this code.")
+                QrImage(s.offer.qr, "The code for adding a device, as a QR code")
+                Text("It works for ${left(s.offer.expiresAt, now)} more. Show it only to your own new device.", style = MaterialTheme.typography.bodySmall)
+            }
+            is Adding.Asked -> {
+                val name = s.ask.name.replace('\n', ' ').trim().take(60).ifEmpty { "No name" }
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("A ${s.ask.kind.word} is asking to be added to your account", style = MaterialTheme.typography.titleMedium)
+                        Text("It calls itself “$name”.")
+                        Text("Once added, it sees where everyone in your family is, and can do anything this phone can.")
+                    }
+                }
+                Text("Check that it shows the same six digits:")
+                Digits(s.ask.code)
+                Button(onClick = { confirm(s.ask) }, modifier = Modifier.fillMaxWidth()) { Text("They match: add it") }
+                OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("They don't match") }
+                Text(
+                    "If they differ, someone else may have scanned the code. Nothing is added unless you confirm, within ${left(s.ask.expiresAt, now)}.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            Adding.Confirming -> Waiting("Adding it to your family")
+            Adding.Added -> {
+                Text("Added.", style = MaterialTheme.typography.titleMedium)
+                Text("It's one of your devices now, and your family is told. You can take it out at any time in Your family.")
+                Button(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("Done") }
+            }
+            is Adding.Stopped -> {
+                Text(s.message, color = MaterialTheme.colorScheme.error)
+                Button(onClick = { attempt++ }, modifier = Modifier.fillMaxWidth()) { Text("Show a new code") }
+            }
+        }
+    }
+}
+
+/** The time from [nowMs] to [untilMs], as minutes and seconds. */
+private fun left(untilMs: ULong, nowMs: Long): String {
+    val s = ((untilMs.toLong() - nowMs) / 1000).coerceAtLeast(0)
+    return "${s / 60}:${(s % 60).toString().padStart(2, '0')}"
+}
+
+/**
+ * A recovery kit just made (PROTOCOL.md §10.4), shown this once, to print. The phone keeps no
+ * copy, and leaving this screen forgets it.
+ */
+@Composable
+fun RecoveryKitScreen(code: String, onDone: () -> Unit) {
+    NoScreenshots()
+    val activity = LocalContext.current as? Activity
+    var printer by remember { mutableStateOf<WebView?>(null) }
+    DisposableEffect(Unit) { onDispose { printer?.destroy() } }
+    Page("Your recovery kit", onDone) {
+        Text("Print this and keep it somewhere safe, as you would a passport. If you lose your phones, it lets a new phone into your account.")
+        QrImage(code, "Your recovery kit, as a QR code")
+        Text(
+            "Anyone who has it can add a phone to your account, and your family would be told. Print it on paper: don't save it as a PDF or photograph it.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Button(
+            enabled = activity != null,
+            onClick = {
+                printer?.destroy()
+                activity?.let { a -> Guard.printKit(a, code) { printer = it } }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("Print") }
+        OutlinedButton(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text("Done") }
+        Text("This kit isn't shown again. If you lose it, make a new one: this one then stops working.", style = MaterialTheme.typography.bodySmall)
+    }
+}

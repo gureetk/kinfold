@@ -14,12 +14,14 @@ import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.core.identity.IdentityChain
 import ca.gureet.kinfold.core.log.Body
 import ca.gureet.kinfold.core.log.CircleState
+import ca.gureet.kinfold.core.log.Details
 import ca.gureet.kinfold.core.log.Device
 import ca.gureet.kinfold.core.log.EntryHeader
 import ca.gureet.kinfold.core.log.EntryType
 import ca.gureet.kinfold.core.log.LogEntry
 import ca.gureet.kinfold.core.log.MemberLog
 import ca.gureet.kinfold.core.log.Outcome
+import ca.gureet.kinfold.core.log.Result as LogResult
 import ca.gureet.kinfold.core.payload.EpochSecrets
 import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.push.PushMessage
@@ -36,11 +38,17 @@ import ca.gureet.kinfold.core.wire.Reader
 import ca.gureet.kinfold.core.wire.concat
 import ca.gureet.kinfold.core.wire.encode
 import ca.gureet.kinfold.core.wire.readAll
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.concurrent.Volatile
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.random.Random
 
 /** An envelope that passed every check of PROTOCOL.md §7.6, and what the app needs to act on it. */
 class Delivery(
@@ -90,6 +98,9 @@ sealed class ServerEvent {
 
     /** `repair_mode`, `moving` or `restarting`. */
     class Notice(val code: String) : ServerEvent()
+
+    /** A stored object of the circle changed; the client has listed what changed. */
+    class Objects(val circleId: Bytes) : ServerEvent()
 }
 
 /** The stream connected, ended or stopped for good (API.md §7). */
@@ -131,11 +142,41 @@ interface ClientListener {
      */
     suspend fun logChanged(circleId: Bytes, seq: Long) {}
 
+    /**
+     * A heartbeat from [sender] carried a state hash (PROTOCOL.md §6.9) that differs from this
+     * device's at the same head of [circleId]'s log: the two see the circle differently. Nothing
+     * changes because of it; the app records it and tells the circle's admins.
+     */
+    suspend fun stateDiffers(circleId: Bytes, sender: Device) {}
+
     /** A push was dropped without telling anyone (PROTOCOL.md §14.2); the reason is only for logs. */
     suspend fun pushDropped(reason: PushReceipt.Drop) {}
 
     /** Something went wrong that the client got past: [what] it was doing, and why it failed. */
     suspend fun failed(what: String, error: Throwable) {}
+
+    /**
+     * [item] is now the revision of a stored object (PROTOCOL.md §8.7) that this device holds: a
+     * new object, a change, or a deletion. Calls for one object made at nearly the same moment may
+     * arrive out of order; the higher [StoredItem.rev] is the newer, and [storedObject] has it.
+     */
+    suspend fun objectChanged(item: StoredItem) {}
+
+    /**
+     * The server served a revision of a stored object of [circleId] that this device refused for
+     * [reason]. [author] is the device that signed it, when its signature verified: one that keeps
+     * producing these at steps 8 to 10 is faulty or writing noise on purpose, and the person should
+     * hear of it. Outside repair mode, `stale_rev` means the server holds an older revision than
+     * this device does: it may be tampering with the circle.
+     */
+    suspend fun objectRefused(circleId: Bytes, objectId: Bytes?, author: Bytes?, reason: Reason) {}
+
+    /**
+     * This device put back [item] (§8.7): the server's revision was refused, or its author is no
+     * longer in the circle. [replaced] is the device that wrote the revision it replaced, while
+     * that device is still in the circle, for the app to name to the person.
+     */
+    suspend fun objectRewritten(item: StoredItem, replaced: Bytes?) {}
 
     companion object {
         val NONE: ClientListener = object : ClientListener {}
@@ -185,6 +226,15 @@ class Client private constructor(
     private val views = LinkedHashMap<Bytes, CircleView>()
     private var cursor: String? = null
 
+    /** Each circle's stored objects, read from [storage] when first needed. Under [lock]. */
+    internal val objectViews = HashMap<Bytes, ObjectsView>()
+
+    /** Held while listing a circle's objects, so that cursors only move forward. */
+    internal val objectsListing = Mutex()
+
+    /** When this device puts back objects that need it (§8.7, Rewriting), after waiting up to this long. */
+    internal var rewriteWithinMs = REWRITE_WITHIN_MS
+
     @Volatile
     private var sessionExpiresAt: ULong = 0UL
 
@@ -228,8 +278,20 @@ class Client private constructor(
         checkServer()
         lock.withLock { storage.read(Names.PENDING_TOKEN) }?.let { register(Bytes.of(it)) }
         login()
+        catchUp()
+    }
+
+    /**
+     * Fetches what each circle's log gained while this device wasn't listening, and the stored
+     * objects that changed: at a start, and each time the stream opens, since the log frames and
+     * events sent while it had none are gone (API.md §7).
+     */
+    internal suspend fun catchUp() {
         for (id in circles()) {
-            attempt { sync(id) }.exceptionOrNull()?.let { listener.failed("catching up a circle's log", it) }
+            val synced = attempt { sync(id) }
+            synced.exceptionOrNull()?.let { listener.failed("catching up a circle's log", it) }
+            // Objects send no event to a device without a stream, so each start and each new stream lists them (API.md §17).
+            if (synced.isSuccess) attempt { syncObjects(id) }.exceptionOrNull()?.let { listener.failed("listing a circle's objects", it) }
         }
     }
 
@@ -361,17 +423,60 @@ class Client private constructor(
      */
     suspend fun sync(circleId: Bytes) {
         val before = lock.withLock { (views[circleId] ?: notMember()).state.seq }
+        var genesisPosted = false
+        var logRepaired = false
         while (true) {
             val after = lock.withLock { (views[circleId] ?: notMember()).state.seq }
-            val page = authed { api.log(circleId, after.takeIf { it >= 0 }) }
-            if (lock.withLock { applyPage(views[circleId] ?: notMember(), page) }) break
+            val page = try {
+                authed { api.log(circleId, after.takeIf { it >= 0 }) }
+            } catch (e: ApiException) {
+                // A server restored from a backup older than the circle doesn't know it (§6.7).
+                if (e.status != 404 || genesisPosted || after < 0 || !repairing()) throw e
+                genesisPosted = true
+                repostGenesis(circleId)
+                continue
+            }
+            when (lock.withLock { applyPage(views[circleId] ?: notMember(), page) }) {
+                Caught.UP -> break
+                Caught.MORE -> {}
+                Caught.AHEAD -> {
+                    if (logRepaired) throw ClientException("the server holds less of the circle's log than this device does")
+                    logRepaired = true
+                    repairLog(circleId, page)
+                }
+            }
         }
         val now = lock.withLock { views[circleId]?.state?.seq } ?: return
-        if (now > before) listener.logChanged(circleId, now)
+        if (now > before) {
+            listener.logChanged(circleId, now)
+            objectsAfterLog(circleId)
+        }
     }
 
-    /** Applies a page of entries; whether the device has caught up with the head the server reports. */
-    private suspend fun applyPage(v: CircleView, page: LogPage): Boolean {
+    /**
+     * [sync], for a circle this device may have just left or failed to join, as when the server
+     * tells of an entry at the moment the device drops the circle: nothing if it holds the circle
+     * no longer.
+     */
+    internal suspend fun syncHeld(circleId: Bytes) {
+        try {
+            sync(circleId)
+        } catch (e: ClientException) {
+            if (heldSeq(circleId) != null) throw e
+        }
+    }
+
+    /** Where a device stands against the head the server reports, after a page of the log. */
+    private enum class Caught {
+        UP,
+        /** Behind: another page follows. */
+        MORE,
+        /** Ahead: the server holds less of the log than this device does. */
+        AHEAD,
+    }
+
+    /** Applies a page of entries; where the device then stands against the head the server reports. */
+    private suspend fun applyPage(v: CircleView, page: LogPage): Caught {
         for (raw in page.entries) {
             val seq = try {
                 LogEntry.parse(raw).header.seq.toLong()
@@ -382,18 +487,77 @@ class Client private constructor(
             when (val o = MemberLog.apply(p, v.state, raw, v.secrets)) {
                 is Outcome.Fatal -> throw ClientException("the circle's log breaks at entry $seq: ${o.reason.code}")
                 is Outcome.Applied -> {
+                    val epoch = v.state.epoch
                     v.state = o.state
                     v.entries.add(raw)
                     storage.append(Names.log(v.id), frames(raw))
+                    // Before the next entry, which may need the new epoch's secret.
+                    if (o.state.epoch > epoch && o.state.epoch !in v.secrets) takeWrap(v, raw)
                 }
             }
         }
         return when {
-            v.state.seq < page.seq -> if (page.entries.isEmpty()) throw ClientException("the server reports entries it doesn't serve") else false
-            v.state.seq > page.seq -> throw ClientException("the server holds less of the circle's log than this device does")
+            v.state.seq < page.seq -> if (page.entries.isEmpty()) throw ClientException("the server reports entries it doesn't serve") else Caught.MORE
+            v.state.seq > page.seq -> Caught.AHEAD
             v.state.head != page.head -> throw ClientException("the server reports a head the log it served doesn't have")
-            else -> true
+            else -> Caught.UP
         }
+    }
+
+    /**
+     * The server holds less of the circle's log than this device does, as after it was restored
+     * from a backup (§6.7). While it is in repair mode, and only if what it holds is the start of
+     * this device's own verified log, the device posts the rest, in order, on the repair path
+     * (API.md §6). Any other shorter log is a rollback attempt, and nothing goes up.
+     */
+    private suspend fun repairLog(circleId: Bytes, server: LogPage) {
+        val missing = lock.withLock {
+            val v = views[circleId] ?: notMember()
+            val at = server.seq
+            if (at < 0 || at >= v.entries.size || LogEntry.hash(p, v.entries[at.toInt()]) != server.head) {
+                throw ClientException("the server's log of the circle has branched from this device's")
+            }
+            v.entries.subList(at.toInt() + 1, v.entries.size).toList()
+        }
+        if (!repairing()) throw ClientException("the server holds less of the circle's log than this device does")
+        for (raw in missing) {
+            val (_, head) = authed { api.repairEntry(circleId, raw) }
+            if (head != LogEntry.hash(p, raw)) throw ClientException("the server took an entry back under another head")
+        }
+    }
+
+    /**
+     * Posts the circle's `GENESIS` again, to a server in repair mode that lost the whole circle
+     * (API.md §6); its other entries follow on the repair path.
+     */
+    private suspend fun repostGenesis(circleId: Bytes) {
+        val genesis = lock.withLock { (views[circleId] ?: notMember()).entries.firstOrNull() } ?: throw ClientException("this device holds none of the circle's log")
+        if (authed { api.createCircle(genesis) } != circleId) throw ClientException("the server took the circle back under another ID")
+    }
+
+    /**
+     * Whether the server is in repair mode now (API.md §6), by its discovery document, read again:
+     * a server restored from a backup starts in repair mode, and its operator ends it.
+     */
+    private suspend fun repairing(): Boolean {
+        attempt { checkServer() }
+        return discovery?.repair == true
+    }
+
+    /**
+     * This device's wrap of the new epoch's secret in [raw], an entry that started an epoch (§5.6):
+     * kept if it opens and matches the log's commitment. A device with no wrap there, such as one
+     * catching up on the log from before it joined, has the secret from its welcome. One whose
+     * wrap fails is locked out of the epoch: it goes without the secret, and §6.5's rule for
+     * missing secrets freezes its private state from the next entry that needs it, until a
+     * `refresh` brings the secret (§8.5).
+     */
+    private suspend fun takeWrap(v: CircleView, raw: ByteArray) {
+        val epoch = v.state.epoch
+        val opened = EpochWraps.open(p, raw, keys.deviceId, keys.hpkeKeys) as? EpochWraps.Opened.Secret ?: return
+        if (Details.epochCommit(p, epoch, opened.secret) != v.state.commits[epoch]) return
+        v.secrets[epoch] = opened.secret
+        storage.write(Names.secrets(v.id), encodeSecrets(v.secrets))
     }
 
     /** Starts keeping [id] as a circle this device is a member of, with any epoch secrets it already holds. */
@@ -410,14 +574,22 @@ class Client private constructor(
         }
     }
 
-    /** Forgets [id] and everything kept for it. */
-    internal suspend fun dropCircle(id: Bytes) {
+    /** Forgets [id] and everything kept for it; false if this device held nothing for it. */
+    internal suspend fun dropCircle(id: Bytes): Boolean {
         lock.withLock {
-            if (views.remove(id) == null) return
-            for (name in listOf(Names.log(id), Names.secrets(id), Names.replay(id))) storage.delete(name)
+            if (views.remove(id) == null) return false
+            objectViews.remove(id)
+            for (name in listOf(Names.log(id), Names.secrets(id), Names.replay(id), Names.objects(id), Names.objectState(id))) storage.delete(name)
             storage.write(Names.CIRCLES, frames(*views.keys.map { it.toByteArray() }.toTypedArray()))
         }
+        return true
     }
+
+    /** [circleId]'s verified state itself, not a copy, for a caller holding [lock]; null if the device isn't a member. */
+    internal fun liveState(circleId: Bytes): CircleState? = views[circleId]?.state
+
+    /** The epoch secrets this device holds for [circleId], for a caller holding [lock]. */
+    internal fun liveSecrets(circleId: Bytes): Map<Long, ByteArray> = views[circleId]?.secrets ?: emptyMap()
 
     /** The raw entries of [circleId]'s verified log, from `GENESIS`. */
     internal suspend fun entries(circleId: Bytes): List<ByteArray> = lock.withLock { views[circleId]?.entries?.toList() ?: notMember() }
@@ -438,7 +610,10 @@ class Client private constructor(
             v.state = state
             true
         }
-        if (changed) openHeld(circleId)
+        if (changed) {
+            openHeld(circleId)
+            objectsAfterLog(circleId)
+        }
         return changed
     }
 
@@ -447,15 +622,19 @@ class Client private constructor(
      * fetches it back and verifies it like any other. When another entry got there first, catches
      * up and builds it again. The entry's bytes.
      */
-    internal suspend fun appendEntry(circleId: Bytes, build: suspend (CircleState, Map<Long, ByteArray>) -> ByteArray): ByteArray {
+    internal suspend fun appendEntry(
+        circleId: Bytes,
+        syncAfter: Boolean = true,
+        build: suspend (CircleState, Map<Long, ByteArray>) -> ByteArray,
+    ): ByteArray {
         repeat(APPEND_TRIES) {
             val raw = lock.withLock {
                 val v = views[circleId] ?: notMember()
-                build(v.state, v.secrets)
+                build(v.state, v.secrets).also { checkOwn(v, it) }
             }
             try {
                 authed { api.append(circleId, raw) }
-                sync(circleId)
+                if (syncAfter) sync(circleId)
                 return raw
             } catch (e: ApiException) {
                 if (e.status != 409 || e.error != "conflict") throw e
@@ -463,6 +642,25 @@ class Client private constructor(
             }
         }
         throw ClientException("the circle's log kept moving while this device appended to it")
+    }
+
+    /**
+     * §6.7: a client validates an entry it authors with the full rules before posting, and posts
+     * none that would break the log or be refused; nor, while its private state is frozen, a
+     * `POLICY` or `ADD_MEMBER` (§6.5).
+     */
+    private suspend fun checkOwn(v: CircleView, raw: ByteArray) {
+        when (val o = MemberLog.apply(p, v.state, raw, v.secrets)) {
+            is Outcome.Fatal -> throw ClientException("this device would write an entry the log refuses: ${o.reason.code}")
+            is Outcome.Applied -> when (o.result) {
+                LogResult.REJECTED -> throw ClientException("this device would write an entry the rules refuse: ${o.reason?.code}")
+                LogResult.DEFERRED -> {
+                    val type = EntryType.of(LogEntry.parse(raw).header.typeCode)
+                    if (type == EntryType.POLICY || type == EntryType.ADD_MEMBER) throw ClientException("this device doesn't hold the circle's current secrets")
+                }
+                LogResult.ACCEPTED -> {}
+            }
+        }
     }
 
     // ---- keys ----
@@ -565,7 +763,33 @@ class Client private constructor(
         if (recipients.isEmpty()) return null
         val kind = if (to == null) EnvelopeHeader.CIRCLE else EnvelopeHeader.DIRECT
         val header = EnvelopeHeader(kind, circleId, keys.deviceId, nextSeq(), clock.now(), ttlS, v.state.head)
-        return Envelope.seal(p, keys.signing, header, recipients, payload.encode())
+        return Envelope.seal(p, keys.signing, header, recipients, withStateHash(payload, v.state).encode())
+    }
+
+    /**
+     * A heartbeat carries the state hash at the head its envelope names (§6.9), so it is added
+     * here, under the lock, from the same state. None while the private state is frozen.
+     */
+    private suspend fun withStateHash(payload: Json.Obj, state: CircleState): Json.Obj {
+        if (payload.string("t") != "hb" || "sh" in payload.fields) return payload
+        val sh = state.stateHash(p) ?: return payload
+        return Json.Obj(payload.fields + ("sh" to Json.Str(Base64Url.encode(sh.toByteArray()))))
+    }
+
+    /**
+     * Whether [payload], a heartbeat sent at [head], carries a state hash other than this device's
+     * own at that head. Only compared at the head this device is at now; an older head would need
+     * the log replayed, and heads rarely move between heartbeats.
+     */
+    private suspend fun stateDiffers(circleId: Bytes, head: Bytes, payload: Json.Obj): Boolean {
+        if (payload.string("t") != "hb") return false
+        val theirs = payload.string("sh")?.let { Base64Url.decode(it) } ?: return false
+        val mine = lock.withLock {
+            val st = views[circleId]?.state ?: return false
+            if (st.head != head) return false
+            st.stateHash(p) ?: return false
+        }
+        return !mine.toByteArray().contentEquals(theirs)
     }
 
     /**
@@ -657,10 +881,10 @@ class Client private constructor(
             return listener.refused(null, e.reason)
         }
         val held = heldSeq(circleId) ?: return listener.refused(circleId, Reason.WRONG_CIRCLE)
-        if (held < 0) sync(circleId) // a circle being joined: its log comes first
+        if (held < 0) syncHeld(circleId) // a circle being joined: its log comes first
         var receipt = lock.withLock { open(circleId, raw) } ?: return listener.refused(circleId, Reason.WRONG_CIRCLE)
         if (receipt is Receipt.Refused && receipt.reason in RESYNC) {
-            sync(circleId)
+            syncHeld(circleId)
             receipt = lock.withLock { open(circleId, raw) } ?: return listener.refused(circleId, Reason.WRONG_CIRCLE)
         }
         when (receipt) {
@@ -669,7 +893,10 @@ class Client private constructor(
             is Receipt.Accepted -> {
                 val t = receipt.payload.string("t")
                 if (t == "welcome" || t == "refresh") takeEpochSecrets(circleId, receipt.payload)
+                if (t == "refresh") lock.withLock { refreshHeardAt[circleId] = monotonicMillis() }
+                if (t == "refresh_req") answerRefreshSoon(circleId, receipt.payload)
                 val h = receipt.envelope.header
+                if (stateDiffers(circleId, h.logHead, receipt.payload)) listener.stateDiffers(circleId, receipt.sender)
                 listener.delivered(Delivery(circleId, receipt.sender, h.kind, receipt.payload, h.sentAt, h.seq, receivedAt, clock.now()))
             }
         }
@@ -696,6 +923,62 @@ class Client private constructor(
                     return
                 }
             }
+        }
+    }
+
+    // ---- refresh (§8.5) ----
+
+    /** Work done after a random wait so that one device does it, not all: answers to `refresh_req`, and objects put back. */
+    internal val background = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /** When this device last asked each circle for secrets, and last heard a `refresh` in it, on the monotonic clock. Under [lock]. */
+    private val refreshAskedAt = HashMap<Bytes, Long>()
+    private val refreshHeardAt = HashMap<Bytes, Long>()
+
+    /** The longest a phone or tablet waits before it answers a `refresh_req` (§8.5). */
+    internal var refreshWithinMs = REFRESH_WITHIN_MS
+
+    /**
+     * Asks [circleId] for the epoch secrets this device lacks (§8.5): those the log commits to that
+     * it doesn't hold, as when a wrap didn't open, at most 256 at a time and at most every
+     * [REFRESH_ASK_EVERY_MS]. A device still waiting for its welcome shouldn't ask. The epochs it
+     * asked for, or none.
+     */
+    suspend fun askForMissingSecrets(circleId: Bytes): List<Long> {
+        val missing = lock.withLock {
+            val v = views[circleId] ?: return emptyList()
+            if (v.state.device(keys.deviceId) == null) return emptyList()
+            val missing = v.state.commits.keys.filter { it !in v.secrets }.sorted().take(Payloads.MAX_EPOCHS)
+            val askedAt = refreshAskedAt[circleId]
+            if (missing.isEmpty() || askedAt != null && monotonicMillis() - askedAt < REFRESH_ASK_EVERY_MS) return emptyList()
+            refreshAskedAt[circleId] = monotonicMillis()
+            missing
+        }
+        send(circleId, Payloads.refreshRequest(missing))
+        return missing
+    }
+
+    /**
+     * A device asked [circleId] for secrets: a phone or tablet that holds any of them answers with
+     * a `refresh` after a random wait of up to [refreshWithinMs], unless another device's `refresh`
+     * arrives first (§8.5). Every member's device is entitled to every epoch secret, so the answer
+     * goes to the whole circle, and discloses nothing.
+     */
+    private fun answerRefreshSoon(circleId: Bytes, request: Json.Obj) {
+        if (keys.kind != DeviceKind.PHONE && keys.kind != DeviceKind.TABLET) return
+        val asked = (request.fields["epochs"] as? Json.Arr)?.items?.mapNotNull { (it as? Json.Num)?.value?.takeIf { e -> e >= 0 } } ?: return
+        if (asked.isEmpty()) return
+        val heard = monotonicMillis()
+        val wait = Random.nextLong(refreshWithinMs + 1)
+        background.launch {
+            delay(wait)
+            val answer = lock.withLock {
+                if ((refreshHeardAt[circleId] ?: Long.MIN_VALUE) >= heard) return@launch
+                val v = views[circleId] ?: return@launch
+                if (v.state.device(keys.deviceId) == null) return@launch
+                Payloads.refresh(v.secrets, asked, v.state.head)
+            } ?: return@launch
+            attempt { send(circleId, answer) }.exceptionOrNull()?.let { listener.failed("answering a refresh_req", it) }
         }
     }
 
@@ -794,6 +1077,8 @@ class Client private constructor(
 
     internal fun storageDelete(name: String) = storage.delete(name)
 
+    internal fun storageAppend(name: String, data: ByteArray) = storage.append(name, data)
+
     internal fun storageNext(name: String, first: ULong): ULong = storage.next(name, first)
 
     // ---- loading ----
@@ -857,6 +1142,13 @@ class Client private constructor(
         private const val CLOCK_SAVE_MS = 60_000L
         private const val APPEND_TRIES = 3
 
+        /** A device asks for missing secrets at most every 10 minutes; a phone answers within 5 seconds (§8.5). */
+        const val REFRESH_ASK_EVERY_MS = 600_000L
+        const val REFRESH_WITHIN_MS = 5_000L
+
+        /** Devices other than the one that removed an object's author put it back within a minute (§8.7). */
+        const val REWRITE_WITHIN_MS = 60_000L
+
         /** `sender[16] ‖ u64 seq ‖ u64 sent_at`. */
         private const val REPLAY_ENTRY = 32
 
@@ -896,6 +1188,21 @@ class Client private constructor(
             return create(p, transport, storage, invite.serverUrl, invite.serverKey, invite.regToken, kind).also { it.start() }
         }
 
+        /**
+         * A device whose keys another device of its account registered with the server: linked
+         * (§10.3) or recovered with a kit (§10.4). It keeps the server and the keys, and needs no
+         * registration of its own.
+         */
+        internal fun adopt(p: Primitives, transport: Transport, storage: Storage, clock: TrustedClock, url: String, key: Bytes, keys: DeviceKeys): Client {
+            check(storage.read(Names.DEVICE) == null) { "this storage already holds a device" }
+            storage.write(Names.SERVER, encode {
+                vec16(url.encodeToByteArray())
+                bytes(key)
+            })
+            storage.write(Names.DEVICE, keys.encode())
+            return Client(p, transport, storage, clock, url, key, keys)
+        }
+
         private suspend fun create(p: Primitives, transport: Transport, storage: Storage, url: String, key: Bytes, token: Bytes, kind: DeviceKind): Client {
             check(storage.read(Names.DEVICE) == null) { "this storage already holds a device" }
             if (!url.startsWith("https://") || url.endsWith("/")) throw ClientException("a server's address is https, without a trailing slash")
@@ -929,6 +1236,9 @@ internal object Names {
     const val SHARES = "shares"
     const val SHARE_SEQ = "share-seq"
 
+    /** The certificate of the account's recovery device, once this phone has made a kit (§10.4). */
+    const val RECOVERY = "recovery"
+
     fun log(circleId: Bytes): String = "log-" + circleId.hex
 
     fun secrets(circleId: Bytes): String = "secrets-" + circleId.hex
@@ -936,6 +1246,12 @@ internal object Names {
     fun replay(circleId: Bytes): String = "replay-" + circleId.hex
 
     fun invite(inviteId: Bytes): String = "invite-" + inviteId.hex
+
+    /** The revisions of a circle's stored objects this device accepted, one record each, added at the end. */
+    fun objects(circleId: Bytes): String = "objects-" + circleId.hex
+
+    /** The cursor of a circle's objects, and the revisions held, being written, or to put back. */
+    fun objectState(circleId: Bytes): String = "objstate-" + circleId.hex
 }
 
 /** Runs [block], keeping any failure but cancellation, which must go on up. */

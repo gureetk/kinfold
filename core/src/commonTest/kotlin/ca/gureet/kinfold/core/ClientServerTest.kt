@@ -8,9 +8,13 @@ import ca.gureet.kinfold.core.client.ClientListener
 import ca.gureet.kinfold.core.client.Delivery
 import ca.gureet.kinfold.core.client.HttpRequest
 import ca.gureet.kinfold.core.client.MemoryStorage
+import ca.gureet.kinfold.core.client.Names
 import ca.gureet.kinfold.core.client.Payloads
+import ca.gureet.kinfold.core.client.HttpResponse
+import ca.gureet.kinfold.core.client.StoredItem
 import ca.gureet.kinfold.core.client.StreamChange
 import ca.gureet.kinfold.core.client.Transport
+import ca.gureet.kinfold.core.client.TransportException
 import ca.gureet.kinfold.core.client.Wake
 import ca.gureet.kinfold.core.client.admit
 import ca.gureet.kinfold.core.client.apnsRegistration
@@ -23,14 +27,25 @@ import ca.gureet.kinfold.core.client.grantWatch
 import ca.gureet.kinfold.core.client.invite
 import ca.gureet.kinfold.core.client.join
 import ca.gureet.kinfold.core.client.joinAsks
+import ca.gureet.kinfold.core.client.leave
 import ca.gureet.kinfold.core.client.regions
 import ca.gureet.kinfold.core.client.registerWatch
+import ca.gureet.kinfold.core.client.rekey
+import ca.gureet.kinfold.core.client.removeMember
+import ca.gureet.kinfold.core.client.setAdmin
+import ca.gureet.kinfold.core.client.storedObject
+import ca.gureet.kinfold.core.client.storedObjects
+import ca.gureet.kinfold.core.client.syncObjects
 import ca.gureet.kinfold.core.client.watches
+import ca.gureet.kinfold.core.client.writeObject
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.envelope.Envelope
 import ca.gureet.kinfold.core.envelope.EnvelopeHeader
 import ca.gureet.kinfold.core.envelope.Envelopes
 import ca.gureet.kinfold.core.identity.SafetyCode
+import ca.gureet.kinfold.core.log.Details
+import ca.gureet.kinfold.core.log.Device
+import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.rendezvous.Invite
 import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
@@ -46,8 +61,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -64,6 +81,15 @@ class TestServer(
     val spareSetupCode: String? = null,
     /** Makes an account, by its base64url ID, one of the server's operators (`kinfold operator add`); only on the JVM. */
     val makeOperator: ((String) -> Unit)? = null,
+    /** Runs one of the operator's commands, such as `kinfold setup`, and gives what it printed; only on the JVM. */
+    val admin: ((List<String>) -> String)? = null,
+    /** Backs the server up (`kinfold backup`) and gives the backup's file; only on the JVM. */
+    val backup: (() -> String)? = null,
+    /**
+     * Stops the server, restores a backup file into its data directory (`kinfold restore`, which
+     * starts repair mode) and starts it again; only on the JVM.
+     */
+    val restore: ((String) -> Unit)? = null,
 )
 
 /**
@@ -87,8 +113,10 @@ expect fun skip(why: String)
  * Two devices go through what the apps need: setting up from a setup code, a circle, an invite
  * and a join, shown with its name and safety code before it is allowed, and another turned down,
  * envelopes both ways on the stream, a watch grant and its end, a live-view request with `locate`,
- * an alert fetched from the inbox, a restart from storage, a session that ends, and an error. The
- * server's health is for its operators only.
+ * an alert fetched from the inbox, a restart from storage, a session that ends, and an error;
+ * then places, kept on the server as stored objects; a removal by an admin, which hands out a new
+ * epoch and after which the admin's phone puts back the removed member's place; and a member
+ * leaving, which an admin's rekey follows. The server's health is for its operators only.
  */
 class ClientServerTest {
     /** What a device was told, for the test to wait on. */
@@ -97,6 +125,9 @@ class ClientServerTest {
         val connected = Channel<Unit>(Channel.UNLIMITED)
         val failures = Channel<String>(Channel.UNLIMITED)
         val logs = Channel<Long>(Channel.UNLIMITED)
+        val differs = Channel<Device>(Channel.UNLIMITED)
+        val objects = Channel<StoredItem>(Channel.UNLIMITED)
+        val rewrites = Channel<Pair<StoredItem, Bytes?>>(Channel.UNLIMITED)
 
         /** What the device does with each delivery as it comes, from the coroutine that read it. */
         @kotlin.concurrent.Volatile
@@ -115,8 +146,30 @@ class ClientServerTest {
             if (change is StreamChange.Connected) connected.send(Unit)
         }
 
+        override suspend fun stateDiffers(circleId: Bytes, sender: Device) {
+            differs.send(sender)
+        }
+
         override suspend fun failed(what: String, error: Throwable) {
             failures.send("$what: $error")
+        }
+
+        override suspend fun objectChanged(item: StoredItem) {
+            objects.send(item)
+        }
+
+        override suspend fun objectRewritten(item: StoredItem, replaced: Bytes?) {
+            rewrites.send(item to replaced)
+        }
+
+        override suspend fun objectRefused(circleId: Bytes, objectId: Bytes?, author: Bytes?, reason: Reason) {
+            failures.send("a stored object refused: ${reason.code}")
+        }
+
+        suspend fun objectChange(match: (StoredItem) -> Boolean): StoredItem = withTimeout(WAIT_MS) {
+            var item = objects.receive()
+            while (!match(item)) item = objects.receive()
+            item
         }
 
         suspend fun delivery(match: (Delivery) -> Boolean): Delivery = withTimeout(WAIT_MS) {
@@ -227,6 +280,15 @@ class ClientServerTest {
         assertNotNull(b.send(circle, Payloads.loc(b.clock.now(), 491_000_000, -1_230_000_000, 30)))
         assertEquals(b.keys.deviceId, aSaw.delivery { it.payload.long("lat") == 491_000_000L }.sender.id)
 
+        // A heartbeat carries the state hash at its head (§6.9), and B's own is the same. B is
+        // told of one that differs, which changes nothing else.
+        a.send(circle, Payloads.heartbeat(a.clock.now(), listOf("sharing")))
+        val hb = bSaw.delivery { it.payload.string("t") == "hb" }
+        assertContentEquals(b.state(circle)!!.stateHash(p)!!.toByteArray(), Base64Url.decode(hb.payload.string("sh")!!))
+        assertTrue(bSaw.differs.tryReceive().isFailure)
+        a.send(circle, Payloads.heartbeat(a.clock.now(), listOf("sharing"), mapOf("sh" to Json.Str("AAAAAAAAAAA"))))
+        assertEquals(a.keys.deviceId, withTimeout(WAIT_MS) { bSaw.differs.receive() }.id)
+
         // B answers while handling a delivery, as an app does. Its stream reads nothing more until
         // the answer is sent, so the answer goes by HTTP at once: on the stream, it would wait for
         // a result that nobody reads until the upload timed out after 30 seconds, and B would
@@ -309,6 +371,16 @@ class ClientServerTest {
         b2.endWatch(circle, a.keys.accountId)
         assertEquals(emptyList(), a.watches(circle).map { it.watchedDevice })
 
+        // B's stream drops, and A's log entry meanwhile tells no one on B's side: once B's stream is
+        // back, B catches up by itself instead of waiting for the next change.
+        bStream.cancelAndJoin()
+        assertTrue(a.renewKeys(force = true).rotated)
+        val grown = a.state(circle)!!.seq
+        assertTrue(grown > b2.state(circle)!!.seq)
+        bStream = launch { b2.runStream(pingIntervalMs = 2_000) }
+        b2Saw.logAt(grown)
+        assertEquals(a.keys.keyId, b2.state(circle)!!.device(a.keys.deviceId)!!.keyId)
+
         // The regions on offer, with the attribution a map drawn from them shows (API.md §13).
         val regions = a.regions()
         assertEquals("© OpenStreetMap contributors", regions.attribution)
@@ -340,9 +412,178 @@ class ClientServerTest {
         val e = assertFailsWith<ApiException> { b2.registerPush(apnsRegistration(ByteArray(32), null, "sandbox")) }
         assertEquals(403, e.status)
 
+        places(p, transport, bStorage, circle, a, aSaw, b2, b2Saw)
+        membership(p, transport, circle, a, aSaw, b2, b2Saw)
+
         aStream.cancelAndJoin()
         bStream.cancelAndJoin()
         for (r in listOf(aSaw, bSaw, b2Saw)) assertEquals(emptyList(), r.failed())
+    }
+
+    /**
+     * Who is in the circle (§6.4): a device that lost its epoch secrets and gets them back with a
+     * `refresh` (§8.5), a member B can't remove, an admin's removal with a new epoch
+     * that B takes and the person removed doesn't, a new admin, a member leaving and the rekey
+     * that follows.
+     */
+    /**
+     * Places, which are stored objects (§8.7): one that A makes reaches B on its stream, and B's
+     * change reaches A. A change B builds on a revision that A's has meanwhile replaced on the
+     * server is built again on A's. A deletion stands against a change made after it. B, started
+     * again, holds what it held.
+     */
+    private suspend fun places(p: Primitives, transport: Transport, bStorage: MemoryStorage, circle: Bytes, a: Client, aSaw: Recorder, b2: Client, b2Saw: Recorder) {
+        fun edited(o: Json.Obj, vararg changes: Pair<String, Json>) = Json.Obj(o.fields + changes)
+        val n = Bytes.of(p.random(8))
+        val home = assertNotNull(a.writeObject(circle, Payloads.place(p, a.keys.accountId, n, "Home", 492_827_000, -1_231_207_000, 150)))
+        assertEquals(1UL, home.rev)
+        assertEquals(a.keys.deviceId, home.author)
+        val atB = b2Saw.objectChange { it.objectId == home.objectId }
+        assertEquals("Home", atB.payload.string("name"))
+        assertEquals(a.keys.accountId, atB.authorAccount)
+
+        val renamed = assertNotNull(b2.writeObject(circle, home.objectId) { held -> edited(held!!.payload, "name" to Json.Str("Home!")) })
+        assertEquals(2UL, renamed.rev)
+        assertEquals("Home!", aSaw.objectChange { it.rev == 2UL }.payload.string("name"))
+
+        // B changes the radius of revision 2, but A's revision 3 reaches the server first: the
+        // server says so, and B fetches A's revision, checks it, and makes its change again on it.
+        var raced = false
+        val merged = assertNotNull(
+            b2.writeObject(circle, home.objectId) { held ->
+                if (!raced) {
+                    raced = true
+                    assertEquals(3UL, a.writeObject(circle, edited(held!!.payload, "name" to Json.Str("Our home")))?.rev)
+                }
+                edited(held!!.payload, "r" to Json.Num(200))
+            },
+        )
+        assertEquals(4UL, merged.rev)
+        assertEquals("Our home", merged.payload.string("name"))
+        assertEquals(200L, merged.payload.long("r"))
+        assertEquals(200L, aSaw.objectChange { it.rev == 4UL }.payload.long("r"))
+
+        // A deletes it, and the deletion stands: a change B makes afterwards, on top of it, writes nothing.
+        assertTrue(assertNotNull(a.writeObject(circle, Payloads.placeDeletion(p, a.keys.accountId, n))).deleted)
+        assertTrue(b2Saw.objectChange { it.rev == 5UL }.deleted)
+        assertNull(b2.writeObject(circle, Payloads.place(p, a.keys.accountId, n, "Home", 1, 2, 3)))
+        assertEquals(listOf(home.objectId), b2.storedObjects(circle, "place").map { it.objectId })
+        assertEquals(0, b2.syncObjects(circle))
+
+        // What B kept is there after a start.
+        val again = assertNotNull(Client.load(p, transport, bStorage))
+        val kept = assertNotNull(again.storedObject(circle, home.objectId))
+        assertEquals(5UL, kept.rev)
+        assertEquals(a.keys.deviceId, kept.author)
+        assertTrue(kept.deleted)
+    }
+
+    private suspend fun CoroutineScope.membership(p: Primitives, transport: Transport, circle: Bytes, a: Client, aSaw: Recorder, b2: Client, b2Saw: Recorder) {
+        // D joins with a third invite. B isn't an admin, so its phone won't post D's removal.
+        val third = a.invite(circle, "Family", "A")
+        val dStorage = MemoryStorage()
+        val dTransport = Losing(transport)
+        var d = Client.forInvite(p, dTransport, dStorage, Invite.fromCode(third.code))
+        val dJoining = async { d.join(Invite.fromCode(third.code), "D", timeoutMs = 60_000) }
+        while (a.admit(third) == null) delay(200)
+        dJoining.await()
+        val epoch = a.state(circle)!!.epoch
+
+        // D loses its epoch secrets, as a device whose wrap didn't open lacks one (§5.6). Started
+        // again, it can't read the circle's private state, nor the place sealed under the current
+        // epoch's secret, which it lists as it starts: it asks at once (§8.7), a phone that holds
+        // them answers within seconds, and D takes them, checked against the log.
+        dStorage.delete(Names.secrets(circle))
+        a.refreshWithinMs = 500
+        b2.refreshWithinMs = 500
+        d = assertNotNull(Client.load(p, dTransport, dStorage))
+        d.start()
+        assertEquals(0L, d.state(circle)!!.privateUnknownFrom)
+        assertEquals(emptyList(), d.askForMissingSecrets(circle), "asked already")
+        withTimeout(WAIT_MS) { while (d.secrets(circle).size <= epoch.toInt()) if (d.fetchInbox() == 0) delay(200) }
+        for (e in 0..epoch) assertContentEquals(a.secrets(circle)[e], d.secrets(circle)[e])
+        assertNull(d.state(circle)!!.privateUnknownFrom)
+        assertEquals("Family", d.state(circle)!!.name)
+        assertEquals(emptyList(), d.askForMissingSecrets(circle))
+        // The place held for want of the secret opened once it came.
+        assertTrue(d.storedObjects(circle, "place").single().deleted)
+        assertFailsWith<ClientException> { b2.removeMember(circle, d.keys.accountId) }
+
+        // D makes a place, and the server's answer is lost on the way: D keeps the bytes it signed,
+        // and sends the same ones again with its next listing, which the server takes as a repeat.
+        dTransport.loseNext = true
+        assertFailsWith<TransportException> { d.writeObject(circle, Payloads.place(p, d.keys.accountId, Bytes.of(p.random(8)), "School", 1, 2, 100)) }
+        assertEquals(0, d.syncObjects(circle))
+        val school = d.storedObjects(circle, "place").single { !it.deleted }
+        assertEquals(1UL, school.rev)
+        assertEquals(d.keys.deviceId, school.author)
+        assertEquals(1UL, b2Saw.objectChange { it.objectId == school.objectId }.rev)
+        assertEquals(1UL, aSaw.objectChange { it.objectId == school.objectId }.rev)
+
+        // A removes D. An admin who stays starts a new epoch, its secret wrapped to every device that
+        // stays: B takes it, and it matches the log. D's log ends at its removal, and D can send no more.
+        // No device shows what D wrote any more, so A puts D's place back at once, as its own (§8.7);
+        // B, which would wait up to a minute to do so, takes A's instead.
+        b2.rewriteWithinMs = 600_000
+        a.removeMember(circle, d.keys.accountId)
+        val (back, replaced) = withTimeout(WAIT_MS) { aSaw.rewrites.receive() }
+        assertNull(replaced, "D is no longer in the circle")
+        assertEquals(school.objectId, back.objectId)
+        assertEquals(2UL, back.rev)
+        assertEquals(a.keys.deviceId, back.author)
+        assertEquals(school.payload, back.payload)
+        assertEquals(a.keys.deviceId, b2Saw.objectChange { it.objectId == school.objectId && it.rev == 2UL }.author)
+        val removed = a.state(circle)!!
+        assertEquals(epoch + 1, removed.epoch)
+        assertEquals(setOf(a.keys.accountId, b2.keys.accountId), removed.members.keys)
+        b2Saw.logAt(removed.seq)
+        val secret = assertNotNull(b2.secrets(circle)[epoch + 1])
+        assertEquals(removed.commits[epoch + 1], Details.epochCommit(p, epoch + 1, secret))
+        assertContentEquals(a.secrets(circle)[epoch + 1], secret)
+        d.sync(circle)
+        assertEquals(removed.head, d.state(circle)!!.head)
+        assertNull(d.state(circle)!!.device(d.keys.deviceId))
+        assertNull(d.secrets(circle)[epoch + 1])
+        assertFailsWith<ClientException> { d.send(circle, Payloads.loc(d.clock.now(), 1, 2, 3)) }
+        // Removing someone who has gone changes nothing.
+        a.removeMember(circle, d.keys.accountId)
+        assertEquals(removed.seq, a.state(circle)!!.seq)
+
+        // A makes B an admin. B leaves: that starts no epoch, since B would know its secret, and
+        // leaves a rekey pending, which A's rekey ends with a new epoch, once.
+        a.setAdmin(circle, b2.keys.accountId, true)
+        b2Saw.logAt(removed.seq + 1)
+        assertEquals(true, b2.state(circle)!!.members[b2.keys.accountId]?.admin)
+        b2.leave(circle)
+        assertEquals(emptyList(), b2.circles())
+        a.sync(circle)
+        val left = a.state(circle)!!
+        assertEquals(setOf(a.keys.accountId), left.members.keys)
+        assertEquals(epoch + 1, left.epoch)
+        assertTrue(left.rekeyPending)
+        assertTrue(a.rekey(circle))
+        val rekeyed = a.state(circle)!!
+        assertEquals(epoch + 2, rekeyed.epoch)
+        assertFalse(rekeyed.rekeyPending)
+        assertEquals(rekeyed.commits[epoch + 2], Details.epochCommit(p, epoch + 2, assertNotNull(a.secrets(circle)[epoch + 2])))
+        assertFalse(a.rekey(circle))
+        // The only admin stays one.
+        assertFailsWith<ClientException> { a.setAdmin(circle, a.keys.accountId, false) }
+    }
+
+    /** [inner], but the answer to the next object write is lost on the way once [loseNext] is set. */
+    private class Losing(private val inner: Transport) : Transport by inner {
+        @kotlin.concurrent.Volatile
+        var loseNext = false
+
+        override suspend fun exchange(request: HttpRequest): HttpResponse {
+            val response = inner.exchange(request)
+            if (loseNext && request.method == "PUT" && "/objects/" in request.url) {
+                loseNext = false
+                throw TransportException("the answer was lost")
+            }
+            return response
+        }
     }
 
     private companion object {

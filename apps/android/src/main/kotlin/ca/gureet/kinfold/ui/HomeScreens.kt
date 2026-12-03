@@ -55,6 +55,7 @@ import ca.gureet.kinfold.core.app.FamilyState
 import ca.gureet.kinfold.core.app.Person
 import ca.gureet.kinfold.core.app.Precision
 import ca.gureet.kinfold.core.app.ReachWarning
+import ca.gureet.kinfold.core.app.TeenTerms
 import ca.gureet.kinfold.core.wire.Bytes
 import ca.gureet.kinfold.map.FamilyMap
 import ca.gureet.kinfold.map.Maps
@@ -81,10 +82,15 @@ fun HomeScreen(
     onLinks: () -> Unit,
     onHistory: (Bytes) -> Unit,
     onServer: () -> Unit,
+    onAskPause: () -> Unit,
+    onTeenRules: (Bytes) -> Unit,
+    onFamily: () -> Unit,
+    onPlaces: () -> Unit,
 ) {
     val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
     var checkIn by remember { mutableStateOf(false) }
+    var newPlace by remember { mutableStateOf<Pair<Long, Long>?>(null) }
     val me = family.people.firstOrNull { it.isMe }
     val healthy = remember(resumed, family) { Health.allGood(context) }
     val now by ticking()
@@ -107,7 +113,9 @@ fun HomeScreen(
                     Box {
                         TextButton(onClick = { menu = true }) { Text("More") }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            if (family.circleId != null) DropdownMenuItem(text = { Text("Places") }, onClick = { menu = false; onPlaces() })
                             if (family.circleId != null) DropdownMenuItem(text = { Text("Share by link") }, onClick = { menu = false; onLinks() })
+                            if (family.circleId != null) DropdownMenuItem(text = { Text("Your family") }, onClick = { menu = false; onFamily() })
                             DropdownMenuItem(text = { Text("Sharing health") }, onClick = { menu = false; onHealth() })
                             DropdownMenuItem(text = { Text("Map of your area") }, onClick = { menu = false; onMaps() })
                             DropdownMenuItem(text = { Text("Settings") }, onClick = { menu = false; onSettings() })
@@ -125,7 +133,7 @@ fun HomeScreen(
                 return@Column
             }
             Box(Modifier.fillMaxWidth().weight(1f)) {
-                FamilyMap(family.people, now, Modifier.fillMaxSize())
+                FamilyMap(family.people, now, Modifier.fillMaxSize(), family.places, onLongPress = { lat, lon -> newPlace = lat to lon })
                 // Plan §17: an extended Check in button in the brand's tangerine, and SOS in the error colour.
                 Row(Modifier.align(Alignment.BottomEnd).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     ExtendedFloatingActionButton(onClick = { checkIn = true }, containerColor = Brand.burnt, contentColor = Color.White) {
@@ -144,6 +152,8 @@ fun HomeScreen(
             ) {
                 SosBanners(family, now, onMine = onSos)
                 remember(now) { Kinfold.home.reach.warning() }?.let { ReachBanner(it, onServer) }
+                PauseAsksCards(family)
+                me?.let { TeenCard(family, onAsk = onAskPause, onRules = { onTeenRules(it.accountId) }) }
                 LinksBanner(family, onLinks)
                 if (!Kinfold.sharing || !healthy) {
                     Card(
@@ -157,7 +167,8 @@ fun HomeScreen(
                         }
                     }
                 }
-                if (Kinfold.watchConsent == null && family.people.size > 1) {
+                // A teen's phone lets their guardians know without asking (§14.1); the question is an adult's.
+                if (Kinfold.watchConsent == null && family.people.size > 1 && family.teen == null) {
                     Card(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Tell your family if your phone goes quiet?", style = MaterialTheme.typography.titleMedium)
@@ -180,7 +191,7 @@ fun HomeScreen(
                         }
                     }
                 }
-                for (p in family.people) PersonCard(p, family.precision, now, onLive, onHistory)
+                for (p in family.people) PersonCard(p, family.precision, now, onLive, onHistory, onTeenRules)
                 if (family.people.size <= 1 && me?.admin == true) {
                     Text("Nobody else is here yet. Tap Invite and have them scan the code with Kinfold.", style = MaterialTheme.typography.bodyMedium)
                 }
@@ -189,6 +200,12 @@ fun HomeScreen(
     }
     AsksDialog(family.asks)
     if (checkIn) CheckInDialog(onDismiss = { checkIn = false })
+    newPlace?.let { (lat, lon) ->
+        PlaceDialog(null, lat, lon, onDismiss = { newPlace = null }, onDone = { ok ->
+            newPlace = null
+            if (!ok) android.widget.Toast.makeText(context, "Couldn't save the place. Check your connection and try again.", android.widget.Toast.LENGTH_LONG).show()
+        })
+    }
 }
 
 /** The phone can't reach its server (the core's [ca.gureet.kinfold.core.app.Reach]): what it means, and a tap to see more. */
@@ -244,7 +261,7 @@ fun ticking(): androidx.compose.runtime.State<Long> {
 }
 
 @Composable
-private fun PersonCard(p: Person, precision: Precision, nowMs: Long, onLive: (Bytes) -> Unit, onHistory: (Bytes) -> Unit) {
+private fun PersonCard(p: Person, precision: Precision, nowMs: Long, onLive: (Bytes) -> Unit, onHistory: (Bytes) -> Unit, onTeenRules: (Bytes) -> Unit) {
     Card(Modifier.fillMaxWidth().clickable(onClickLabel = "Show the history") { onHistory(p.accountId) }) {
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(44.dp).background(MaterialTheme.colorScheme.primary, CircleShape), contentAlignment = Alignment.Center) {
@@ -271,7 +288,11 @@ private fun PersonCard(p: Person, precision: Precision, nowMs: Long, onLive: (By
                     Text(it, style = MaterialTheme.typography.bodySmall, color = if (p.sos != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
                 }
                 if (p.watchedByMe) Text("You'll hear if their phone goes quiet.", style = MaterialTheme.typography.bodySmall)
+                p.teen?.let { t ->
+                    Text(if (t.guardedByMe) "Teen · you're a guardian" else "Teen", style = MaterialTheme.typography.bodySmall)
+                }
             }
+            if (p.teen?.guardedByMe == true) TextButton(onClick = { onTeenRules(p.accountId) }) { Text("Rules") }
             // A live view needs the person to share exactly (§8.2); otherwise their phone won't answer.
             if (!p.isMe && p.sharing != "paused" && p.sharing != "approx") TextButton(onClick = { onLive(p.accountId) }) { Text("Refresh") }
         }
@@ -323,15 +344,19 @@ suspend fun tryHard(what: String, block: suspend () -> Unit) {
 @Composable
 fun InviteScreen(family: FamilyState, onBack: () -> Unit) {
     var failed by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) {
-        if (family.invite == null) {
-            try {
-                Kinfold.family.invite()
-            } catch (e: Exception) {
-                Kinfold.log.write("invite", "state" to "failed", "error" to Kinfold.describe(e))
-                failed = "Couldn't make an invite: " + Kinfold.describe(e)
-            }
+    // Who the invite is for: null until chosen, unless one is showing already.
+    var teen by remember { mutableStateOf<Boolean?>(if (family.invite != null) false else null) }
+    var terms by remember { mutableStateOf<TeenTerms?>(null) }
+    LaunchedEffect(teen, terms) {
+        if (family.invite != null || teen == null || (teen == true && terms == null)) return@LaunchedEffect
+        try {
+            if (Kinfold.family.invite(terms) == null) failed = "Couldn't make the invite: check the guardians and the date."
+        } catch (e: Exception) {
+            Kinfold.log.write("invite", "state" to "failed", "error" to Kinfold.describe(e))
+            failed = "Couldn't make an invite: " + Kinfold.describe(e)
         }
+    }
+    LaunchedEffect(Unit) {
         // The server tells this phone when someone asks; looking now and then covers a missed event.
         while (true) {
             delay(5_000)
@@ -346,19 +371,29 @@ fun InviteScreen(family: FamilyState, onBack: () -> Unit) {
         Kinfold.family.closeInvite()
         onBack()
     }) {
-        Text("On the other phone, open Kinfold, choose Join a family, and scan this code.")
-        if (invite != null) {
-            val bitmap = remember(invite.code) { Qr.bitmap(invite.code, 720).asImageBitmap() }
-            Box(Modifier.fillMaxWidth().background(Color.White).padding(12.dp), contentAlignment = Alignment.Center) {
-                Image(BitmapPainter(bitmap, filterQuality = FilterQuality.None), contentDescription = "The invite as a QR code", modifier = Modifier.fillMaxWidth())
+        when {
+            invite != null -> {
+                Text("On the other phone, open Kinfold, choose Join a family, and scan this code.")
+                val bitmap = remember(invite.code) { Qr.bitmap(invite.code, 720).asImageBitmap() }
+                Box(Modifier.fillMaxWidth().background(Color.White).padding(12.dp), contentAlignment = Alignment.Center) {
+                    Image(BitmapPainter(bitmap, filterQuality = FilterQuality.None), contentDescription = "The invite as a QR code", modifier = Modifier.fillMaxWidth())
+                }
+                Text("It works once, for the next 24 hours. When they scan it, you'll compare safety codes before letting them in.", style = MaterialTheme.typography.bodySmall)
+                OutlinedButton(onClick = {
+                    Kinfold.scope.launch { Kinfold.family.endInvite(invite) }
+                    onBack()
+                }) { Text("Cancel the invite") }
             }
-            Text("It works once, for the next 24 hours. When they scan it, you'll compare safety codes before letting them in.", style = MaterialTheme.typography.bodySmall)
-            OutlinedButton(onClick = {
-                Kinfold.scope.launch { Kinfold.family.endInvite(invite) }
-                onBack()
-            }) { Text("Cancel the invite") }
-        } else {
-            Text(failed ?: "Making the invite…")
+            failed != null -> Text(failed ?: "")
+            teen == null -> {
+                Text("Who are you inviting?", style = MaterialTheme.typography.titleMedium)
+                Button(onClick = { teen = false }, modifier = Modifier.fillMaxWidth()) { Text("An adult") }
+                Text("Adults choose how they share, and see everyone.", style = MaterialTheme.typography.bodySmall)
+                OutlinedButton(onClick = { teen = true }, modifier = Modifier.fillMaxWidth()) { Text("A teen") }
+                Text("A teen shares with the family under rules their guardians set: they ask before they pause.", style = MaterialTheme.typography.bodySmall)
+            }
+            teen == true && terms == null -> TeenInviteForm(family) { terms = it }
+            else -> Text("Making the invite…")
         }
     }
     AsksDialog(family.asks)

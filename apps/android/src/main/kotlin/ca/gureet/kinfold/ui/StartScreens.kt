@@ -18,6 +18,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -41,6 +42,8 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import ca.gureet.kinfold.Kinfold
+import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.core.log.Role
 import ca.gureet.kinfold.core.rendezvous.Invite
 import ca.gureet.kinfold.qr.ScannerView
@@ -65,7 +68,7 @@ fun Page(title: String, onBack: (() -> Unit)?, actions: @Composable () -> Unit =
 }
 
 @Composable
-fun StartScreen(onSetUp: () -> Unit, onJoin: () -> Unit) {
+fun StartScreen(onSetUp: () -> Unit, onJoin: () -> Unit, onLink: () -> Unit, onRecover: () -> Unit) {
     Page("Kinfold", onBack = null) {
         Text("Your family's locations, end-to-end encrypted, on your family's own server.", style = MaterialTheme.typography.titleMedium)
         Text("Your server sees only sealed envelopes it can't open. Only the people in your family can read where you are.")
@@ -74,10 +77,30 @@ fun StartScreen(onSetUp: () -> Unit, onJoin: () -> Unit) {
         Text("Someone in your family invites you: scan the code their phone shows.", style = MaterialTheme.typography.bodySmall)
         OutlinedButton(onClick = onSetUp, modifier = Modifier.fillMaxWidth()) { Text("Set up a new family") }
         Text("For the first phone on a new server: scan the setup code the server prints.", style = MaterialTheme.typography.bodySmall)
+        HorizontalDivider()
+        Text("Already in a family?", style = MaterialTheme.typography.titleSmall)
+        OutlinedButton(onClick = onLink, modifier = Modifier.fillMaxWidth()) { Text("Add this ${Kinfold.deviceKind.word} to my account") }
+        Text("You use Kinfold on another phone or tablet: it shows a code to scan.", style = MaterialTheme.typography.bodySmall)
+        TextButton(onClick = onRecover, modifier = Modifier.fillMaxWidth()) { Text("Use a recovery kit") }
+        Text("Your phone is lost, and you printed a recovery kit.", style = MaterialTheme.typography.bodySmall)
     }
 }
 
-/** The camera, or a field to type or paste the code into. Calls [onCode] with a code that starts with [prefix]. */
+/** How the app names a device of this kind in a sentence. */
+val DeviceKind.word: String
+    get() = when (this) {
+        DeviceKind.PHONE -> "phone"
+        DeviceKind.TABLET -> "tablet"
+        DeviceKind.WEB -> "web browser"
+        DeviceKind.HOME_ASSISTANT -> "Home Assistant hub"
+        DeviceKind.RECOVERY -> "recovery kit"
+    }
+
+/**
+ * The camera, and unless [typing] is off a field to type or paste the code into. Calls [onCode]
+ * with a code that starts with [prefix]. Codes that add a device to an account come only from the
+ * camera (PROTOCOL.md §10.1), so their screens turn [typing] off.
+ */
 @Composable
 fun ScanScreen(
     title: String,
@@ -87,6 +110,7 @@ fun ScanScreen(
     camera: () -> Boolean,
     askCamera: () -> Unit,
     onBack: () -> Unit,
+    typing: Boolean = true,
     onCode: (String) -> Unit,
 ) {
     var typed by rememberSaveable { mutableStateOf("") }
@@ -120,15 +144,19 @@ fun ScanScreen(
             }
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        OutlinedTextField(
-            value = typed,
-            onValueChange = { typed = it },
-            label = { Text("Or type or paste the code") },
-            modifier = Modifier.fillMaxWidth(),
-            minLines = 2,
-            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-        )
-        Button(onClick = { take(typed) }, enabled = typed.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Continue") }
+        if (typing) {
+            OutlinedTextField(
+                value = typed,
+                onValueChange = { typed = it },
+                label = { Text("Or type or paste the code") },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 2,
+                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            )
+            Button(onClick = { take(typed) }, enabled = typed.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Continue") }
+        } else {
+            Text("For your safety, this code can only be scanned with the camera, not typed or pasted.", style = MaterialTheme.typography.bodySmall)
+        }
     }
 }
 
@@ -201,14 +229,21 @@ fun JoinTermsScreen(invite: Invite, myName: String?, onBack: () -> Unit, onJoin:
                 Text("These names are as the invite gives them. Check the safety code with them once you join.", style = MaterialTheme.typography.bodySmall)
             }
         }
-        if (adult) {
-            Text("You'll join as an adult.", style = MaterialTheme.typography.titleMedium)
-            Text("Everyone in the family sees where you are while you share, and you see where they are. You can turn sharing off at any time.")
-            NameField(name, { name = it }, "Your name")
-            Button(onClick = { onJoin(name.trim()) }, enabled = name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Join") }
-        } else {
-            Text(
-                "This invite asks you to join with a teen's rules. This version of Kinfold can't join that way yet; ask for an adult's invite.",
+        when {
+            adult -> {
+                Text("You'll join as an adult.", style = MaterialTheme.typography.titleMedium)
+                Text("Everyone in the family sees where you are while you share, and you see where they are. You can turn sharing off at any time.")
+                NameField(name, { name = it }, "Your name")
+                Button(onClick = { onJoin(name.trim()) }, enabled = name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Join") }
+            }
+            terms != null && teenTermsOk(terms) -> {
+                // Everything a teen agrees to, before they agree (PROTOCOL.md §9).
+                TeenTermsBlock(invite, terms)
+                NameField(name, { name = it }, "Your name")
+                Button(onClick = { onJoin(name.trim()) }, enabled = name.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Agree and join") }
+            }
+            else -> Text(
+                "This invite can't be used: its terms are damaged or have ended. Ask for a new one.",
                 color = MaterialTheme.colorScheme.error,
             )
         }

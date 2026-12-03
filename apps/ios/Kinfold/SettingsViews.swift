@@ -179,3 +179,226 @@ struct ServerView: View {
         }
     }
 }
+
+/** A step that takes someone or something out of the family, shown for a yes first. */
+private struct FamilyConfirm {
+    let title: String
+    let text: String
+    let action: String
+    /** The reason the passcode check gives, for a step that needs one. */
+    var check: String? = nil
+    let run: (@escaping (String?) -> Void) -> Void
+}
+
+/**
+ * Who is in the family (PROTOCOL.md §6.4): everyone with their role, and for admins, making someone
+ * an admin or not and removing them; this person's devices, with a lost one to remove; and leaving.
+ * Every removal hands the family a new key the removed device never gets.
+ */
+struct FamilyView: View {
+    @EnvironmentObject private var model: Model
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirm: FamilyConfirm?
+    @State private var busy = false
+    @State private var failed: String?
+    @State private var kit: String?
+
+    var body: some View {
+        let state = model.family
+        let people = state?.people ?? []
+        let admin = people.first { $0.isMe }?.admin == true
+        let devices = state?.myDevices ?? []
+        let spare = devices.contains { !$0.thisPhone && ($0.kind.isPhoneOrTablet || $0.kind.name == "RECOVERY") }
+        let hasKit = devices.contains { $0.kind.name == "RECOVERY" }
+        Form {
+            if let failed {
+                Section { Text(failed).foregroundStyle(.red) }
+            }
+            // §6.4: a family whose only admin has one phone and no recovery kit can be locked out for good.
+            if admin && people.count > 1 && people.filter({ $0.admin }).count == 1 && !spare {
+                Section {
+                    Text("You're the family's only admin, on this one phone. If you lose it, nobody can remove it, invite anyone or make another admin. Make another adult an admin, add a second phone or tablet, or make a recovery kit.")
+                        .foregroundStyle(.red)
+                }
+            }
+            Section {
+                ForEach(Array(people.enumerated()), id: \.offset) { _, p in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text((p.name ?? "Someone") + (p.isMe ? " (you)" : "")).font(.headline)
+                        Text(Self.roles(p)).font(.caption).foregroundStyle(.secondary)
+                        if admin && !p.isMe {
+                            HStack(spacing: 16) {
+                                // Apps offer admin only for adults (§6.4); a teen's guardians manage them in Rules.
+                                if p.teen == nil {
+                                    Button(p.admin ? "Not an admin" : "Make admin") {
+                                        go { model.app.setAdmin(account: p.accountId, admin: !p.admin, done: $0) }
+                                    }
+                                }
+                                Button("Remove", role: .destructive) {
+                                    let name = p.name ?? "Someone"
+                                    confirm = FamilyConfirm(
+                                        title: "Remove \(name)?",
+                                        text: "\(name)'s devices leave the family at once. They stop seeing where everyone is, and the family stops seeing them. Everyone else gets a new family key that their devices never get. To come back, they need a new invite.",
+                                        action: "Remove",
+                                        run: { model.app.removePerson(account: p.accountId, done: $0) }
+                                    )
+                                }
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(busy)
+                        }
+                    }
+                }
+            } header: {
+                Text("People")
+            } footer: {
+                if !admin { Text("Only admins can make someone an admin or remove them.") }
+            }
+            Section {
+                ForEach(Array(devices.enumerated()), id: \.offset) { _, d in
+                    HStack {
+                        Text(Self.deviceName(d.kind.name) + (d.thisPhone ? " · this one" : ""))
+                        Spacer()
+                        if !d.thisPhone {
+                            Button("Remove", role: .destructive) {
+                                if d.kind.name == "RECOVERY" {
+                                    confirm = FamilyConfirm(
+                                        title: "Remove your recovery kit?",
+                                        text: "The kit you printed stops working. You can make a new one at any time.",
+                                        action: "Remove",
+                                        check: "Remove your recovery kit",
+                                        run: { model.app.removeRecoveryKit(done: $0) }
+                                    )
+                                } else {
+                                    confirm = FamilyConfirm(
+                                        title: "Remove \(Self.deviceName(d.kind.name).lowercased())?",
+                                        text: "It stops seeing the family at once, and the family gets a new key it never gets. Do this for a phone you've lost or given away. To use it again later, reinstall Kinfold on it and add it from here.",
+                                        action: "Remove",
+                                        run: { model.app.removeDevice(deviceId: d.id, done: $0) }
+                                    )
+                                }
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(busy)
+                        }
+                    }
+                }
+                NavigationLink("Add a phone or tablet") { AddDeviceView() }
+                    .disabled(busy)
+            } header: {
+                Text("Your devices")
+            } footer: {
+                Text("Lost a phone? Remove it here from another of your devices, so it can no longer see the family.")
+            }
+            Section {
+                Button(hasKit ? "Make a new recovery kit" : "Make a recovery kit") { makeKit() }
+                    .disabled(busy)
+            } header: {
+                Text("Recovery kit")
+            } footer: {
+                Text(hasKit
+                    ? "You have a recovery kit. If you've lost the paper, make a new one: the old one then stops working."
+                    : "A printed kit gets you back into your account on a new phone if you lose all of yours. Anyone who has it can add a phone to your account, and the family would be told.")
+            }
+            Section("Leaving") {
+                if state?.teen != nil {
+                    Text("To leave the family, talk to your guardians.")
+                } else if state?.canLeave == false {
+                    Text("You're the only admin. Make someone else an admin before you leave.")
+                } else {
+                    Button("Leave the family", role: .destructive) {
+                        confirm = FamilyConfirm(
+                            title: "Leave the family?",
+                            text: "This phone forgets the family, and so do your other devices. To come back, you need a new invite.",
+                            action: "Leave",
+                            run: { model.app.leaveFamily(done: $0) }
+                        )
+                    }
+                    .disabled(busy)
+                }
+            }
+        }
+        .navigationTitle("Your family")
+        // Left, or removed from elsewhere: nothing more to show here.
+        .onChange(of: model.family?.circleId == nil) { _, gone in
+            if gone { dismiss() }
+        }
+        .sheet(isPresented: Binding(get: { kit != nil }, set: { if !$0 { kit = nil } })) {
+            if let kit {
+                RecoveryKitView(kit: kit) { self.kit = nil }
+            }
+        }
+        .alert(
+            confirm?.title ?? "",
+            isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }),
+            presenting: confirm
+        ) { c in
+            Button(c.action, role: .destructive) {
+                if let check = c.check {
+                    passed(check) { go(c.run) }
+                } else {
+                    go(c.run)
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { c in
+            Text(c.text)
+        }
+    }
+
+    /** The phone's passcode, Face ID or Touch ID, for a step that touches the account's keys (§10.4); then [then]. */
+    private func passed(_ reason: String, then: @escaping () -> Void) {
+        Presence.check(reason) { result in
+            switch result {
+            case .passed: then()
+            case .cancelled: break
+            case .noLock: failed = Presence.noLockText
+            }
+        }
+    }
+
+    private func makeKit() {
+        passed("Make a recovery kit") {
+            busy = true
+            failed = nil
+            model.app.makeRecoveryKit { code, error in
+                DispatchQueue.main.async {
+                    busy = false
+                    failed = error
+                    kit = code
+                }
+            }
+        }
+    }
+
+    /** Runs [call], which reports null or why it didn't work, and shows the outcome. */
+    private func go(_ call: (@escaping (String?) -> Void) -> Void) {
+        busy = true
+        failed = nil
+        call { error in
+            DispatchQueue.main.async {
+                busy = false
+                failed = error
+            }
+        }
+    }
+
+    private static func roles(_ p: Person) -> String {
+        var parts: [String] = []
+        if p.admin { parts.append("Admin") }
+        if p.teen != nil { parts.append("Teen") }
+        parts.append(p.devices == 1 ? "1 device" : "\(p.devices) devices")
+        return parts.joined(separator: " · ")
+    }
+
+    private static func deviceName(_ kind: String) -> String {
+        switch kind {
+        case "PHONE": return "A phone"
+        case "TABLET": return "A tablet"
+        case "WEB": return "A web browser"
+        case "HOME_ASSISTANT": return "Home Assistant"
+        case "RECOVERY": return "A recovery kit"
+        default: return "A device"
+        }
+    }
+}

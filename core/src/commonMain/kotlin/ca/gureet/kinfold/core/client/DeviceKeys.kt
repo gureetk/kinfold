@@ -13,6 +13,9 @@ import ca.gureet.kinfold.core.wire.Reader
 import ca.gureet.kinfold.core.wire.encode
 import ca.gureet.kinfold.core.wire.malformed
 
+/** A device's own keys before it has a certificate: see [DeviceKeys.half]. */
+internal class Half(internal val dskSeed: ByteArray, internal val dekPrivate: ByteArray, val dskPub: ByteArray, val bundle: KeyBundle)
+
 /**
  * A device's keys and the documents made from them (PROTOCOL.md §4): its account's identity key,
  * its own signing and encryption keys, its certificate and its key bundle, and the encryption keys
@@ -53,6 +56,9 @@ class DeviceKeys private constructor(
             m[keyId] = encryption
             for (r in retired) if (r.keyId !in m) m[r.keyId] = r.key
         }
+
+    /** The identity key's seed: what a phone hands a device it links (§10.3) or writes into a recovery kit (§10.4). */
+    internal fun identitySeed(): ByteArray = ikSeed.copyOf()
 
     /** Everything, private keys included, in a form [decode] reads. */
     fun encode(): ByteArray = encode {
@@ -147,6 +153,36 @@ class DeviceKeys private constructor(
             val bundle = KeyBundle.sign(p, dsk, accountId, dek.publicKey, notBefore, notBefore + BUNDLE_LIFE_MS)
             return build(p, kind, ikSeed, dskSeed, dekPrivate, cert, bundle, emptyList())
         }
+
+        /**
+         * New keys for a device of [kind] in the account whose identity key has the seed [ikSeed],
+         * as a phone recovered with a kit makes them (§10.4): as [create], with the account's key.
+         */
+        internal suspend fun createFor(p: Primitives, kind: DeviceKind, ikSeed: ByteArray, now: ULong): DeviceKeys {
+            val ik = p.crypto.ed25519(ikSeed)
+            val half = half(p, Ids.account(p, ik.publicKey), now)
+            val cert = DeviceCert.issue(p, ik, half.bundle.accountId, half.dskPub, kind, now)
+            return build(p, kind, ikSeed.copyOf(), half.dskSeed, half.dekPrivate, cert, half.bundle, emptyList())
+        }
+
+        /**
+         * The keys a device being linked to [accountId] makes before it knows the identity key
+         * (§10.2 step 2): its signing and encryption keys and a bundle for them, without a
+         * certificate, which the phone linking it signs.
+         */
+        internal suspend fun half(p: Primitives, accountId: Bytes, now: ULong): Half {
+            val dskSeed = p.random(32)
+            val dekPrivate = p.random(32)
+            val dsk = p.crypto.ed25519(dskSeed)
+            val dek = p.crypto.x25519(dekPrivate)
+            val notBefore = if (now > BUNDLE_BACKDATE_MS) now - BUNDLE_BACKDATE_MS else 0UL
+            val bundle = KeyBundle.sign(p, dsk, accountId, dek.publicKey, notBefore, notBefore + BUNDLE_LIFE_MS)
+            return Half(dskSeed, dekPrivate, dsk.publicKey, bundle)
+        }
+
+        /** [half]'s keys made whole with the certificate and identity key a linking phone sent; `malformed` if they don't fit. */
+        internal suspend fun whole(p: Primitives, kind: DeviceKind, ikSeed: ByteArray, half: Half, cert: DeviceCert): DeviceKeys =
+            build(p, kind, ikSeed.copyOf(), half.dskSeed, half.dekPrivate, cert, half.bundle, emptyList())
 
         /** Keys from [encode], or from the format before retired keys were kept; `malformed` if [data] isn't such a record. */
         suspend fun decode(p: Primitives, data: ByteArray): DeviceKeys {

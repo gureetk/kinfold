@@ -139,7 +139,7 @@ const CircleBytes = 512 << 20
 // Retention is how long the server keeps what has ended (API.md §15), and how much
 // (§3).
 var Retention = store.Retention{Removals: RemovedReadLife, Results: ResultKeep, ClosedCircles: ClosedKeep,
-	CircleBytes: CircleBytes}
+	Orphans: OrphanLife, CircleBytes: CircleBytes}
 
 // Sweep deletes what has run out (API.md §15). The server runs it every minute.
 func (s *Server) Sweep() (store.Swept, error) {
@@ -176,6 +176,11 @@ func (s *Server) routes() {
 	h("POST /v1/circles/{id}/log", s.appendEntry)
 	h("POST /v1/circles/{id}/log/repair", s.repairEntry)
 
+	h("PUT /v1/circles/{id}/objects/{object_id}", s.putObject)
+	h("PUT /v1/circles/{id}/objects/{object_id}/repair", s.repairObject)
+	h("GET /v1/circles/{id}/objects", s.listObjects)
+	h("GET /v1/circles/{id}/objects/{object_id}", s.getObject)
+
 	h("POST /v1/circles/{id}/envelopes", s.postEnvelope)
 	h("GET /v1/inbox", s.inbox)
 	h("GET /v1/stream", s.openStream)
@@ -201,6 +206,7 @@ func (s *Server) routes() {
 	h("GET /v1/shares/{link_id}/latest", s.latestShare)
 	h("GET /s/{link_id}", s.viewerPage)
 	h("GET /assets/{name}", s.viewerAsset)
+	h("GET /assets/glyphs/{font}/{range}", s.viewerGlyphs)
 
 	h("POST /v1/invites", s.createInvite)
 	h("POST /v1/invites/{invite_id}/requests", s.postJoinRequest)
@@ -497,6 +503,8 @@ type Limits struct {
 	AppendsPerCircle     int `json:"appends_per_circle,omitempty"`     // a day
 	EnvelopesPerMinute   int `json:"envelopes_per_minute,omitempty"`   // per device
 	EnvelopesPerHour     int `json:"envelopes_per_hour,omitempty"`     // per device
+	ObjectsPerDevice     int `json:"objects_per_device,omitempty"`     // object writes an hour
+	ObjectsPerCircle     int `json:"objects_per_circle,omitempty"`     // object writes a day
 	StreamsPerMinute     int `json:"streams_per_minute,omitempty"`     // connections, per device
 	WakeNotify           int `json:"wake_notify,omitempty"`            // uploads with Kinfold-Wake: notify, an hour per device
 	WakeLocate           int `json:"wake_locate,omitempty"`            // uploads with Kinfold-Wake: locate, an hour per sender and recipient
@@ -522,6 +530,8 @@ func (l Limits) withDefaults() Limits {
 	def(&l.AppendsPerCircle, 500)
 	def(&l.EnvelopesPerMinute, 20)
 	def(&l.EnvelopesPerHour, 600)
+	def(&l.ObjectsPerDevice, 600)
+	def(&l.ObjectsPerCircle, 10_000)
 	def(&l.StreamsPerMinute, 10)
 	def(&l.WakeNotify, 60)
 	def(&l.WakeLocate, 6)

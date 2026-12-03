@@ -35,6 +35,8 @@ class ApiException(
     val retryAfterS: Long? = null,
     /** The oldest API revision the server still takes, on 426. */
     val apiMin: Long? = null,
+    /** The `rev` of the revision the server holds, on 409 `stale_rev` (API.md §17); 0 when it holds none. */
+    val rev: ULong? = null,
 ) : Exception("$status $error" + if (detail.isEmpty()) "" else ": $detail") {
     /** [error] as a reason code, when it is one. */
     val reason: Reason? get() = Reason.ofCode(error)
@@ -70,10 +72,16 @@ class LogPage(val entries: List<ByteArray>, val seq: Long, val head: Bytes)
 /** A page of the inbox: delivery records, the cursor to pass next, and whether more wait (API.md §7). */
 class InboxPage(val records: List<ByteArray>, val cursor: String?, val more: Boolean)
 
+/** A page of a circle's stored objects: the latest revision of each, the cursor to pass next, and whether more wait (API.md §17). */
+class ObjectPage(val objects: List<ByteArray>, val cursor: String?, val more: Boolean)
+
 class CircleHead(val circleId: Bytes, val seq: Long, val head: Bytes)
 
 /** A share link as the server reports it to the account that made it (API.md §11). `lastViewAt` is 0 before the first view. */
 class ShareInfo(val expiresAt: ULong, val views: Long, val lastViewAt: ULong)
+
+/** A device the server has registered for this account (API.md §5). */
+class RegisteredDevice(val deviceId: Bytes, val kind: Int, val createdAt: ULong)
 
 /**
  * The server's health as `GET /v1/server/status` tells an account its operator marked as one of
@@ -122,6 +130,46 @@ class ServerApi(private val transport: Transport, val url: String, private val c
         return (id(o, "account_id") ?: malformedAnswer("registration")) to (id(o, "device_id") ?: malformedAnswer("registration"))
     }
 
+    /**
+     * Registers another device of this account (API.md §5): a linked or recovered phone or tablet
+     * with its bundle, or a recovery device without one. The same device again is 409
+     * `already_registered`.
+     */
+    suspend fun addDevice(cert: DeviceCert, bundle: KeyBundle?) {
+        val body = if (bundle == null) frames(cert.encode()) else frames(cert.encode(), bundle.encode())
+        call("POST", "/v1/devices", body, OCTETS)
+    }
+
+    /** The account's registered devices. */
+    suspend fun devices(): List<RegisteredDevice> = array(call("GET", "/v1/devices")).map {
+        val o = it as? Json.Obj ?: malformedAnswer("devices")
+        RegisteredDevice(id(o, "device_id") ?: malformedAnswer("devices"), o.long("kind")?.toInt() ?: malformedAnswer("devices"), time(o, "created_at") ?: 0UL)
+    }
+
+    /** Deregisters one of the account's devices: its sessions, push registration and watches end. */
+    suspend fun deleteDevice(deviceId: Bytes) {
+        call("DELETE", "/v1/devices/${b64(deviceId)}")
+    }
+
+    /** A mailbox for linking a device (API.md §10), which ends at [expiresAt]. */
+    suspend fun createLinkBox(linkId: Bytes, direction: Int, expiresAt: ULong) {
+        val body = Json.Obj(
+            mapOf("link_id" to Json.Str(b64(linkId)), "direction" to Json.Num(direction.toLong()), "expires_at" to Json.Num(expiresAt.toLong())),
+        ).encode()
+        call("POST", "/v1/links", body, JSON)
+    }
+
+    /** Writes a link mailbox's [slot] once (`offer`, `commit`, `nonce`, `request` or `response`). */
+    suspend fun putLinkSlot(linkId: Bytes, slot: String, message: ByteArray) {
+        call("PUT", "/v1/links/${b64(linkId)}/$slot", message, OCTETS)
+    }
+
+    /** A link mailbox's [slot], waiting up to [waitS] seconds for it; null while it is empty. */
+    suspend fun linkSlot(linkId: Bytes, slot: String, waitS: Int): ByteArray? {
+        val r = call("GET", "/v1/links/${b64(linkId)}/$slot?wait=$waitS", max = LINK_MAX, waitS = waitS)
+        return if (r.status == 204) null else r.body
+    }
+
     suspend fun challenge(deviceId: Bytes): Challenge {
         val o = obj(call("POST", "/v1/auth/challenge", jsonOf("device_id" to b64(deviceId)), JSON, auth = false))
         return Challenge(
@@ -166,6 +214,15 @@ class ServerApi(private val transport: Transport, val url: String, private val c
         return (o.long("seq") ?: malformedAnswer("append")) to (hash(o, "head") ?: malformedAnswer("append"))
     }
 
+    /**
+     * Posts again one entry that a server restored from a backup lost, while it is in repair mode
+     * (API.md §6), whoever wrote it; the circle's new `seq` and head.
+     */
+    suspend fun repairEntry(circleId: Bytes, entry: ByteArray): Pair<Long, Bytes> {
+        val o = obj(call("POST", "/v1/circles/${b64(circleId)}/log/repair", entry, OCTETS))
+        return (o.long("seq") ?: malformedAnswer("repair")) to (hash(o, "head") ?: malformedAnswer("repair"))
+    }
+
     /** Uploads an envelope; the server's clock when it first stored it. */
     suspend fun post(circleId: Bytes, envelope: ByteArray, wake: Wake?): ULong {
         val headers = if (wake == null) emptyMap() else mapOf("Kinfold-Wake" to wake.header)
@@ -178,6 +235,29 @@ class ServerApi(private val transport: Transport, val url: String, private val c
         val query = listOfNotNull(since?.let { "since=" + percentEncode(it) }, limit?.let { "limit=$it" }).joinToString("&")
         val r = call("GET", "/v1/inbox" + if (query.isEmpty()) "" else "?$query", max = PAGE_MAX)
         return InboxPage(unframe(r.body), r.header("Kinfold-Cursor"), r.header("Kinfold-More") == "1")
+    }
+
+    /**
+     * Stores [raw], a revision of the stored object [objectId], on the normal path or, while the
+     * server is in repair mode, on the [repair] path (API.md §17). The `rev` the server then holds.
+     */
+    suspend fun putObject(circleId: Bytes, objectId: Bytes, raw: ByteArray, repair: Boolean = false): ULong {
+        val path = "/v1/circles/${b64(circleId)}/objects/${b64(objectId)}" + if (repair) "/repair" else ""
+        return obj(call("PUT", path, raw, OCTETS)).long("rev")?.takeIf { it > 0 }?.toULong() ?: malformedAnswer("object")
+    }
+
+    /** The objects of [circleId] that changed after [since], or every object the server serves when it is null. */
+    suspend fun objects(circleId: Bytes, since: String?, limit: Int? = null): ObjectPage {
+        val query = listOfNotNull(since?.let { "since=" + percentEncode(it) }, limit?.let { "limit=$it" }).joinToString("&")
+        val r = call("GET", "/v1/circles/${b64(circleId)}/objects" + if (query.isEmpty()) "" else "?$query", max = PAGE_MAX)
+        return ObjectPage(unframe(r.body), r.header("Kinfold-Cursor"), r.header("Kinfold-More") == "1")
+    }
+
+    /** The latest revision of [objectId], or null when the server holds none it serves: never stored, or cleared. */
+    suspend fun getObject(circleId: Bytes, objectId: Bytes): ByteArray? = try {
+        call("GET", "/v1/circles/${b64(circleId)}/objects/${b64(objectId)}", max = OBJECT_MAX).body
+    } catch (e: ApiException) {
+        if (e.status == 404) null else throw e
     }
 
     suspend fun putWatch(circleId: Bytes, watchedDevice: Bytes, grant: ByteArray) {
@@ -329,6 +409,12 @@ class ServerApi(private val transport: Transport, val url: String, private val c
         /** A page of the log or the inbox: 4 MB of entries or records, and their frames. */
         private const val PAGE_MAX = 4 * 1024 * 1024 + 64 * 1024
 
+        /** The largest stored object (spec §8.7). */
+        private const val OBJECT_MAX = 65_725
+
+        /** A link message or response: a request's bundle and name, or a response with many circles' secrets. */
+        private const val LINK_MAX = 1024 * 1024
+
         /** The largest `ShareUpdate` a server takes (API.md §11). */
         private const val SHARE_UPDATE_MAX = 2048
 
@@ -349,6 +435,7 @@ class ServerApi(private val transport: Transport, val url: String, private val c
                 head = o?.let { hash(it, "head") },
                 retryAfterS = retryAfterS ?: o?.long("retry_after"),
                 apiMin = o?.long("api_min"),
+                rev = o?.long("rev")?.takeIf { it >= 0 }?.toULong(),
             )
         }
 

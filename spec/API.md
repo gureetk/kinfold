@@ -1,6 +1,6 @@
 # Kinfold HTTP API, version 0
 
-**Status:** draft 0.3, November 2026. Not stable. It carries the objects of [PROTOCOL.md](PROTOCOL.md) draft 0.3 and applies the November 2026 design review. The server in `server/` implements §1 to §13 and the part of §16 that a first device needs, with one gap: the share viewer shows a position as text, not yet on the coarse map.
+**Status:** draft 0.3, November 2026. Not stable. It carries the objects of [PROTOCOL.md](PROTOCOL.md) draft 0.3 and applies the November 2026 design review. The server in `server/` implements §1 to §13 and the part of §16 that a first device needs.
 **License:** [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 Section numbers written "spec §…" point into PROTOCOL.md. Where the two documents disagree about bytes, the spec wins.
@@ -23,7 +23,8 @@ Section numbers written "spec §…" point into PROTOCOL.md. Where the two docum
 14. The iOS relay
 15. What the server keeps and enforces
 16. Admin API (outline)
-17. Open items
+17. Stored objects
+18. Open items
 
 ---
 
@@ -71,13 +72,15 @@ Errors are JSON: `{"error": "<code>", "message": "<text for developers>"}` plus 
 | 409 | `already_registered` | Registering an account or device that is already registered |
 | 409 | `stale_grant` | A watch grant no newer than the one registered, or than one the watched account deleted (§8) |
 | 409 | `stale_update` | A share update whose `seq` isn't above the one the server keeps (§11) |
+| 409 | `stale_rev` | A stored object whose `rev` doesn't follow the revision the server holds (§17). Carries `rev`, the one it holds, 0 for none |
+| 409 | `too_many_objects` | A stored object that would take the account that owns it past its share of the circle (§3, §17) |
 | 410 | `gone` | An invite, link mailbox or share link that has ended |
 | 413 | `too_large` | A body over the endpoint's limit (§3) |
 | 422 | `bad_grant` | A watch grant that isn't valid (spec §14.1), or whose IDs aren't the path's |
 | 422 | a reason code from spec §16.5 | A protocol object was read and refused: `bad_signature`, `stale_head`, `bad_wraps` and so on. For log entries and envelopes the answer carries the circle's current `seq` and `head`, so the sender can see how far behind it is |
 | 426 | `update_required` | The client's API revision is too old. Carries `api_min` |
 | 429 | `rate_limited` | Too many requests. Carries a `Retry-After` header |
-| 503 | `repair_mode` | A normal log append while the server is in repair mode (§6) |
+| 503 | `repair_mode` | A normal log append or object write while the server is in repair mode (§6) |
 | 503 | `unavailable` | The server is starting, stopping, or its clock isn't synchronized; or the search add-on isn't answering (§13) |
 
 A server whose clock isn't synchronized MUST NOT answer anything but `/healthz`: a wrong `Kinfold-Time` would mislead every phone.
@@ -101,6 +104,8 @@ Sizes that every implementation must agree on are in spec §16.6. The API adds t
 | Search text | 256 bytes |
 | Log page | 1,024 entries or 4 MB, whichever comes first |
 | Inbox page | 256 records or 4 MB |
+| Stored object | 65,725 bytes |
+| Object page | 256 objects or 4 MB |
 
 Default rate limits. The operator can change them (`kinfold limits`, §16); clients MUST handle 429 at any of them. A limit per address counts the address of the connection. On a connection from a reverse proxy the operator has named (`kinfold serve --trusted-proxy`), it counts the client's address instead: the last address in `X-Forwarded-For` that isn't itself a named proxy. The server ignores that header on every other connection, so a client can't choose the address it is counted under. An IPv6 address counts by its /64, which one machine can hold whole. The server keeps the address in memory for the length of the window and never writes it down. A refused request counts like an accepted one. So does an envelope posted again, which the server checks again (§1); a log entry posted again doesn't.
 
@@ -108,6 +113,7 @@ Default rate limits. The operator can change them (`kinfold limits`, §16); clie
 | --- | --- | --- |
 | Login challenges | 10 a minute per device ID, 60 a minute per address | `challenges_per_device`, `challenges_per_address` |
 | Log appends | 30 an hour per device, 500 a day per circle | `appends_per_device`, `appends_per_circle` |
+| Object writes | 600 an hour per device, 10,000 a day per circle, the repair path included. A phone that puts back a removed device's objects (spec §8.7) writes one for each of them at once | `objects_per_device`, `objects_per_circle` |
 | Envelopes | 20 a minute and 600 an hour per device | `envelopes_per_minute`, `envelopes_per_hour` |
 | Stream connections | 10 a minute per device; the next is closed with 4429 | `streams_per_minute` |
 | `Kinfold-Wake: notify` | 60 an hour per device | `wake_notify` |
@@ -118,6 +124,7 @@ Default rate limits. The operator can change them (`kinfold limits`, §16); clie
 | Link mailboxes with a session | 20 an hour per device | `links_per_device` |
 | Share links | 5 open per device; one update every 5 seconds | `shares_per_device`; the 5 seconds are fixed |
 | Search | 30 a minute per device | `search_per_minute` |
+| Stored objects | 4,096 objects and 4 MB per account in each circle, counting each object's latest revision against the account that owns it (§17) | Fixed |
 | Stored envelopes | 512 MB per circle; the oldest are dropped first, by the sweep each minute (§15). Their replay records stay, so a dropped envelope can't be stored again | Fixed |
 
 ---
@@ -206,9 +213,10 @@ Default rate limits. The operator can change them (`kinfold limits`, §16); clie
 - reports `"repair": true` in the discovery document;
 - refuses normal appends with 503 `repair_mode`, so a phone that slept through the outage can't branch the log;
 - accepts, on the repair path, the entry that follows its head from any active device of the circle, whoever authored it. Steps 1 to 9 still apply. `created_at` may be any age but not more than 10 minutes ahead (spec §6.7);
-- accepts on `POST /v1/circles`, from any phone or tablet, the `GENESIS` of a circle the backup lost entirely, with the same rule for `created_at`. Its other entries then follow on the repair path.
+- accepts on `POST /v1/circles`, from any phone or tablet, the `GENESIS` of a circle the backup lost entirely, with the same rule for `created_at`. Its other entries then follow on the repair path;
+- refuses normal object writes with 503 `repair_mode`, and takes on the objects' repair path a revision from any phone or tablet of the circle, whoever wrote it, by the rules of spec §8.7 (§17).
 
-Phones notice on their own: an envelope whose `log_head` the server doesn't know is refused with `unknown_log_head` and the server's `seq`, and a phone that holds more of the log than that re-posts what is missing. Repair mode ends when the operator switches it off, or by itself after 72 hours. Outside repair mode the repair path answers 404.
+Phones notice on their own: an envelope whose `log_head` the server doesn't know is refused with `unknown_log_head` and the server's `seq`, and a phone that holds more of the log than that re-posts what is missing. Once a circle's log is repaired, the phone lists its objects and re-posts the revisions the server lacks. Repair mode ends when the operator switches it off, or by itself after 72 hours. Outside repair mode the repair path answers 404.
 
 ---
 
@@ -247,7 +255,7 @@ A recipient with an open stream gets the record at once whatever the header says
 | 0x10 `post` | device → server | `u32 id ‖ u8 wake ‖ envelope`, with wake 0 none, 1 notify, 2 locate. Only with the `stream_post` feature |
 | 0x11 `result` | server → device | `u32 id ‖ u16 status ‖ JSON`: the answer the upload call would have given |
 
-On connecting, the server sends a `time` message, what the inbox holds after `since`, and a `cursor`. Then it sends live records as they are stored, each batch followed by a `cursor`, and log frames and events as they happen; a connection that falls behind gets only the latest log frame of each circle. A `cursor` message carries the cursor's text, the same as `Kinfold-Cursor`. A device keeps the last cursor it received and reconnects with it. Devices ping at their own pace with WebSocket pings; the server closes a connection on which nothing has come from the device, not even a ping, for 35 minutes. A device sends nothing else: without `stream_post`, a message from it closes the stream with 1008. One device has one stream: a second connection closes the first.
+On connecting, the server sends a `time` message, what the inbox holds after `since`, and a `cursor`. Then it sends live records as they are stored, each batch followed by a `cursor`, and log frames and events as they happen; a connection that falls behind gets only the latest log frame of each circle. Frames and events aren't kept for a device without a stream, so a device fetches each circle's log (§6) whenever its stream opens, not only when it starts: the log may have grown while it had none. A `cursor` message carries the cursor's text, the same as `Kinfold-Cursor`. A device keeps the last cursor it received and reconnects with it. Devices ping at their own pace with WebSocket pings; the server closes a connection on which nothing has come from the device, not even a ping, for 35 minutes. A device sends nothing else: without `stream_post`, a message from it closes the stream with 1008. One device has one stream: a second connection closes the first.
 
 **Posting on the stream.** With `stream_post`, a device may send `post` messages instead of calling `POST /v1/circles/{id}/envelopes`:
 - Each post is checked and stored as that call would do it. The circle is the one the envelope names, and the session is the one that opened the stream.
@@ -273,6 +281,7 @@ Reconnecting backs off from 1 second to 5 minutes, with jitter.
 | `removed` | `circle_id`, `seq` | This device left the circle at that entry. Fetch the log and check it |
 | `join_request` | `invite_id` | A join request is waiting (§9) |
 | `share_view` | `link_id`, `views` | A share link was opened (§11) |
+| `objects` | `circle_id` | A stored object of the circle changed. List from the last cursor (§17) |
 | `watch_ended` | `circle_id`, `watched_device_id`, `reason` | A watch this account held has ended: `expired`, `deleted` or `device_removed` (§8) |
 | `push_dropped` | — | The push address stopped working; register again (§12) |
 | `notice` | `code` | `repair_mode`, `moving` or `restarting` |
@@ -367,7 +376,8 @@ The server can read none of the messages. Knowing `link_id` is what lets the new
 - **The viewer's call**, `latest`, needs no session but sends `Kinfold-Api` like any `/v1/` call; it waits up to 25 seconds (`wait`). An unknown link is 404.
 - **Ending.** `DELETE` ends a link at once and drops its update; `GET /v1/shares/{link_id}` and `DELETE` from another account are 403.
 - **Views.** The server counts page loads per link, at most 60 a minute, and tells the creating device with a `share_view` event, so the person sharing sees that the link was opened. Loads of an ended link don't count. It stores no addresses. `last_view_at` is 0 before the first view.
-- **The viewer page** is the same static page for every link, whatever the ID, with its script and styles under `/assets/`; the key never leaves the part of the URL after `#`. It is served with a content security policy that allows scripts, styles, workers and connections from this server only, and with `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and `frame-ancestors 'none'`. Its map comes from the coarse archive (§13).
+- **The viewer page** is the same static page for every link, whatever the ID, with its scripts, styles and map files under `/assets/`: MapLibre GL JS, PMTiles, the apps' map style and its glyphs (`/assets/glyphs/{font}/{range}.pbf`). The key never leaves the part of the URL after `#`. The page and its files are served with a content security policy that allows scripts, styles, workers, images and connections from this server only, and `data:` images for the map's controls, and with `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and `frame-ancestors 'none'`.
+- **The viewer's map** comes from the coarse archive (§13), read by range, so the server sees roughly where the shared person is (spec §12). The page shows the position as a dot inside a circle as wide as its accuracy, the dot grey for an approximate position, and follows each update until the viewer moves the map. Without a coarse archive it shows the position as text alone.
 - What a share link trusts is in spec §12. The app says so when a link is made.
 
 ---
@@ -482,12 +492,13 @@ The relay is a separate small service run by the project (spec §14.4). It has t
 
 ## 15. What the server keeps and enforces
 
-The server holds, for each circle, the log and the public state of spec §6.1: members, admin flags, devices with their kinds and current bundles, the epoch and its commitments, the rekey flag, the options and the spent invite IDs. It never holds an epoch secret.
+The server holds, for each circle, the log and the public state of spec §6.1: members, admin flags, devices with their kinds and current bundles, the epoch and its commitments, the rekey flag, the options and the spent invite IDs. It also holds the latest revision of each stored object, deletions included, with the account that owns it (§17). It never holds an epoch secret.
 
 It enforces:
 
 - every log rule a server can check: spec §6.3 steps 1 to 9, with `created_at` within 10 minutes of its clock;
 - the envelope checks of spec §7.5, including that a circle envelope names every receiving device;
+- the stored object checks of spec §8.7, and each account's share of a circle's objects (§17);
 - watch grants (spec §14.1) and login (spec §13.2);
 - who may call what: the **Who** columns here, which repeat for the API what spec §6.3 says about device kinds for the log;
 - the limits of §3.
@@ -501,7 +512,8 @@ What has run out is refused at once and deleted by a sweep every minute:
 - watches the watched account deleted, when their grant would have run out (§8);
 - closed circles 30 days after their last member left, with everything that names them;
 - link mailboxes within a minute of ending, and share links when they expire, at most 24 hours after they were made (§10, §11);
-- a circle's oldest envelopes, while its stored envelopes hold more than 512 MB (§3).
+- a circle's oldest envelopes, while its stored envelopes hold more than 512 MB (§3);
+- a stored object whose latest revision a device wrote that stopped being a receiving device at least 30 days ago: its bytes go, and its ID and `rev` stay, so that a later revision continues from them (spec §8.7).
 
 A silence check runs once a minute.
 
@@ -552,9 +564,30 @@ The web console adds its own protections, since a console on `localhost` is a kn
 
 ---
 
-## 17. Open items
+## 17. Stored objects
 
-- **Stored objects** (spec §8.7): endpoints to put, list and fetch encrypted objects, and how the server drops old revisions. Needed before places ship.
+| Method and path | Who | Body | Result |
+| --- | --- | --- | --- |
+| `PUT /v1/circles/{id}/objects/{object_id}` | P | One `StoredObject` (spec §8.7) | `200 {"rev"}` |
+| `GET /v1/circles/{id}/objects?since={cursor}&limit={n}` | R | — | Frames, one stored object each |
+| `GET /v1/circles/{id}/objects/{object_id}` | R | — | One stored object |
+| `PUT /v1/circles/{id}/objects/{object_id}/repair` | P | One `StoredObject` | `200 {"rev"}`. Only in repair mode |
+
+**Writing.** On the normal path the object's author MUST be the session's device (403 `forbidden` otherwise). On both paths its `object_id` MUST be the path's (400 `bad_request` otherwise). The server makes the checks of spec §8.7 in their order. Steps 1 to 6, `bad_epoch` and `rekey_pending` get 422 with the reason and the circle's `seq` and `head`, as for envelopes. A `rev` that isn't one more than that of the revision the server holds gets 409 `stale_rev` with `rev`, the one it holds, 0 when it holds none; the phone fetches that revision and builds its change again. If the fetch answers 404, the server has cleared the object (§15), or if the revision fails the phone's checks (spec §8.7), the phone builds on the revision it accepted instead, with `rev` one more than the one in the answer. The same bytes as the revision the server holds answer 200 with their `rev`. On success the server tells every receiving device of the circle but the writer with an `objects` event (§7).
+
+**Owners and shares.** An object belongs to the account that wrote the first revision of it the server stored, for as long as that account is in the circle. An account's objects in a circle may hold at most 4,096 objects and 4 MB, counting each object's latest revision (§3), so one member can't use up the circle's room. Deletions count too, since the server keeps them; a place's deletion takes 445 bytes, so the bytes allow about 9,400 of them. A new object, or a larger revision, that would take its owner past either is refused with 409 `too_many_objects`. When the owner leaves the circle, the object passes to the account of the device that next writes it. That write isn't refused for the share unless it is larger than the revision it replaces: it is how phones put back, with the same payload, what a removed member's devices wrote (spec §8.7). Junk a removed member wrote, which no phone puts back, is cleared after 30 days (§15).
+
+The repair path puts back what the server held before, whose owners may have changed since, so it doesn't apply each account's share. Instead it refuses with 409 `too_many_objects` a revision that would take the circle's objects together past the shares of all its members (4,096 objects and 4 MB for each member). That bounds what a member can store while repair mode lasts; a real repair reaches it only if departed members owned much of the circle's room. An object the server lost belongs to the account that wrote the first revision put back.
+
+**Listing.** Each frame is the latest revision of an object that changed after `since`, oldest change first, and an object appears once however often it changed. Leave `since` out to get every object the server serves. `Kinfold-Cursor` and `Kinfold-More` work as in the inbox (§7), and a device keeps the last cursor of each circle. Events aren't kept for a device without a stream, so a device lists each circle's objects whenever its stream opens, as well as on each `objects` event. A cursor stays good across a restore: whatever the server stores after it is restored comes after every cursor it issued before, so a device misses only the revisions the backup lost, which it posts again on the repair path. Listing never makes a device forget an object (spec §8.7). A cleared object is neither listed nor served: `GET` answers 404, as for an object the server never held.
+
+**Repair mode.** While the server is in repair mode (§6), the normal `PUT` answers 503 `repair_mode`. The repair path takes a revision that passes the repair rules of spec §8.7 from any phone or tablet of the circle, whoever wrote it, and answers as the normal path does. Outside repair mode it answers 404.
+
+---
+
+## 18. Open items
+
+- **Profiles as stored objects** (spec §8.6, §8.7), so that a phone offline for longer than 30 days still gets everyone's profile.
 - **Batch upload.** One call for several envelopes after a phone has been offline.
 - **Quotas.** What a phone is told, and shows, when a circle's stored envelopes hit the limit.
 - **Relay abuse limits** and whether registering with the relay should need Apple's app attestation.

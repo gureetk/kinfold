@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
+package ca.gureet.kinfold.core.client
+
+import ca.gureet.kinfold.core.Protocol
+import ca.gureet.kinfold.core.ProtocolException
+import ca.gureet.kinfold.core.crypto.HpkeKey
+import ca.gureet.kinfold.core.crypto.Label
+import ca.gureet.kinfold.core.crypto.Primitives
+import ca.gureet.kinfold.core.identity.Wrap
+import ca.gureet.kinfold.core.log.Body
+import ca.gureet.kinfold.core.log.CircleState
+import ca.gureet.kinfold.core.log.Details
+import ca.gureet.kinfold.core.log.Device
+import ca.gureet.kinfold.core.log.EntryHeader
+import ca.gureet.kinfold.core.log.EntryType
+import ca.gureet.kinfold.core.log.LogEntry
+import ca.gureet.kinfold.core.wire.Bytes
+import ca.gureet.kinfold.core.wire.encode
+
+/**
+ * Epoch wraps (PROTOCOL.md §5.6): a new epoch's secret, sealed to every receiving device active
+ * after the entry that starts it.
+ */
+internal object EpochWraps {
+    /** What opening this device's wrap in an entry gave. */
+    sealed class Opened {
+        /** The entry has no wrap for this device, as for a device that joined after it. */
+        data object NotARecipient : Opened()
+
+        /** It has one, but it doesn't open with any key this device holds: locked out of the epoch. */
+        data object Failed : Opened()
+
+        class Secret(val secret: ByteArray) : Opened()
+    }
+
+    /** info = H("epoch-wrap", circle_id ‖ u64(seq) ‖ prev_hash ‖ u32(new epoch) ‖ recipient_device_id ‖ key_id), from the entry's header. */
+    suspend fun info(p: Primitives, header: EntryHeader, newEpoch: Long, recipient: Bytes, keyId: Bytes): ByteArray = p.h(
+        Label.EPOCH_WRAP,
+        encode {
+            bytes(header.circleId)
+            u64(header.seq)
+            bytes(header.prevHash)
+            u32(newEpoch)
+            bytes(recipient)
+            bytes(keyId)
+        },
+    )
+
+    /** [secret], for the epoch after [header]'s, sealed to each of [devices] under its current key, in device ID order. */
+    suspend fun seal(p: Primitives, header: EntryHeader, devices: List<Device>, secret: ByteArray): List<Wrap> =
+        devices.sortedBy { it.id }.map { d ->
+            val bundle = d.bundle ?: throw ClientException("a receiving device has no key bundle")
+            val keyId = d.keyId ?: bundle.keyId(p)
+            Wrap.seal(p, d.id, keyId, bundle.dekPub.toByteArray(), info(p, header, header.epoch + 1, d.id, keyId), secret)
+        }
+
+    /** This device's wrap in [raw], an entry that starts an epoch, opened with the key its `key_id` names among [keys]. */
+    suspend fun open(p: Primitives, raw: ByteArray, me: Bytes, keys: Map<Bytes, HpkeKey>): Opened {
+        val entry = LogEntry.parse(raw)
+        val type = EntryType.of(entry.header.typeCode) ?: return Opened.NotARecipient
+        val wraps = try {
+            when (val b = Body.parse(type, entry.body)) {
+                is Body.RemoveMember -> b.wraps
+                is Body.RemoveDevice -> b.wraps
+                is Body.Rekey -> b.wraps
+                else -> return Opened.NotARecipient
+            }
+        } catch (_: ProtocolException) {
+            return Opened.NotARecipient
+        }
+        val wrap = wraps.firstOrNull { it.recipient == me } ?: return Opened.NotARecipient
+        val key = keys[wrap.keyId] ?: return Opened.Failed
+        val secret = wrap.open(key, info(p, entry.header, entry.header.epoch + 1, me, wrap.keyId)) ?: return Opened.Failed
+        return Opened.Secret(secret)
+    }
+}
+
+/** A removal's body when it starts no epoch (§5.3): a zero commitment and no wraps. */
+internal val NO_EPOCH: Pair<Bytes, List<Wrap>> = Bytes.zero(32) to emptyList()
+
+/** Nothing left to do: the change the caller asked for is already made, by someone else or before. */
+internal class AlreadyDone : Exception("already done")
+
+/** The header of the entry this device appends next to [state]. */
+internal fun Client.nextHeader(state: CircleState, type: EntryType): EntryHeader = EntryHeader(
+    Protocol.VERSION, Protocol.SUITE, type.code, state.circleId ?: throw ClientException("the circle has no log yet"),
+    (state.seq + 1).toULong(), state.head, clock.now(), keys.deviceId, state.epoch,
+)
+
+/** A new epoch for the entry [header] starts on [state]: its commitment, and its secret wrapped to every receiving device that [stays]. */
+private suspend fun Client.newEpoch(state: CircleState, header: EntryHeader, stays: (Device) -> Boolean): Pair<Bytes, List<Wrap>> {
+    val secret = p.random(32)
+    val wraps = EpochWraps.seal(p, header, state.receivingDevices().filter(stays), secret)
+    return Details.epochCommit(p, state.epoch + 1, secret) to wraps
+}
+
+private fun Client.isAdmin(state: CircleState): Boolean = state.members[keys.accountId]?.admin == true
+
+/**
+ * Removes [account] from [circleId] (PROTOCOL.md §6.4). An admin removing someone else starts a new
+ * epoch, wrapped to every device that stays, so the person removed can read nothing sent after.
+ * Anyone may remove themselves, which is leaving ([leave]); that starts no epoch, since they would
+ * know its secret, and leaves a rekey pending for an admin. Refused locally, as the log would
+ * refuse it, when this device may not (§6.7).
+ */
+suspend fun Client.removeMember(circleId: Bytes, account: Bytes) {
+    if (account == keys.accountId) return leave(circleId)
+    beforeRemoving(circleId)
+    try {
+        appendEntry(circleId) { st, _ ->
+            if (account !in st.members) throw AlreadyDone()
+            val header = nextHeader(st, EntryType.REMOVE_MEMBER)
+            val (commit, wraps) = if (isAdmin(st)) newEpoch(st, header) { it.accountId != account } else NO_EPOCH
+            LogEntry.build(p, keys.signing, header, Body.RemoveMember(account, commit, wraps).encode())
+        }
+    } catch (_: AlreadyDone) {
+        return
+    }
+    putBack(circleId)
+}
+
+/**
+ * The device that removes another holds the latest revision of every object first, so that it can
+ * put back at once what the removed device wrote, once the removal is in the log (§8.7, Rewriting).
+ */
+private suspend fun Client.beforeRemoving(circleId: Bytes) {
+    attempt { syncObjects(circleId) }.exceptionOrNull()?.let { listener.failed("listing a circle's objects", it) }
+}
+
+/**
+ * This account leaves [circleId] (§6.4): every one of its devices is out, and this one forgets the
+ * circle. Its removal starts no epoch and leaves a rekey pending. The only admin can't leave while
+ * others remain: they make someone else an admin first ([setAdmin]).
+ */
+suspend fun Client.leave(circleId: Bytes) {
+    val me = keys.accountId
+    appendEntry(circleId, syncAfter = false) { st, _ ->
+        val header = nextHeader(st, EntryType.REMOVE_MEMBER)
+        LogEntry.build(p, keys.signing, header, Body.RemoveMember(me, NO_EPOCH.first, NO_EPOCH.second).encode())
+    }
+    dropCircle(circleId)
+}
+
+/**
+ * Removes the device [deviceId] from [circleId] (§6.4): one of this account's, or, for an admin,
+ * anyone's. An admin removing a device from another of their devices starts a new epoch wrapped
+ * to every other receiving device; otherwise, and for a recovery device, none starts, and a
+ * receiving device's removal leaves a rekey pending. Removing this device itself leaves the
+ * circle from this device, which then forgets it.
+ */
+suspend fun Client.removeDevice(circleId: Bytes, deviceId: Bytes) {
+    val self = deviceId == keys.deviceId
+    if (!self) beforeRemoving(circleId)
+    try {
+        appendEntry(circleId, syncAfter = !self) { st, _ ->
+            val target = st.device(deviceId) ?: throw AlreadyDone()
+            val header = nextHeader(st, EntryType.REMOVE_DEVICE)
+            val starts = !self && target.kind.receives && isAdmin(st)
+            val (commit, wraps) = if (starts) newEpoch(st, header) { it.id != deviceId } else NO_EPOCH
+            LogEntry.build(p, keys.signing, header, Body.RemoveDevice(deviceId, commit, wraps).encode())
+        }
+    } catch (_: AlreadyDone) {
+        return
+    }
+    if (self) dropCircle(circleId) else putBack(circleId)
+}
+
+/**
+ * Starts a new epoch in [circleId] while a rekey is pending (§6.4), as an admin's phone or tablet
+ * does after someone leaves or removes their own device. False if none is pending any more:
+ * another admin's device got there first.
+ */
+suspend fun Client.rekey(circleId: Bytes): Boolean = try {
+    appendEntry(circleId) { st, _ ->
+        if (!st.rekeyPending) throw AlreadyDone()
+        val header = nextHeader(st, EntryType.REKEY)
+        val (commit, wraps) = newEpoch(st, header) { true }
+        LogEntry.build(p, keys.signing, header, Body.Rekey(commit, wraps).encode())
+    }
+    true
+} catch (_: AlreadyDone) {
+    false
+}
+
+/** Makes [account] an admin of [circleId], or not (§6.4). The last admin can't stop being one. */
+suspend fun Client.setAdmin(circleId: Bytes, account: Bytes, admin: Boolean) {
+    try {
+        appendEntry(circleId) { st, _ ->
+            val m = st.members[account] ?: throw ClientException("they aren't in the circle")
+            if (m.admin == admin) throw AlreadyDone()
+            LogEntry.build(p, keys.signing, nextHeader(st, EntryType.SET_ADMIN), Body.SetAdmin(account, admin).encode())
+        }
+    } catch (_: AlreadyDone) {
+    }
+}

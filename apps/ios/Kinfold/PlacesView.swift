@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
+//
+// The family's places (plan §8): the list, making, changing and deleting one, and what the family
+// is told of this person's own arrivals.
+
+import KinfoldCore
+import SwiftUI
+
+/** What the screens need for places besides the core: the radii and the name's length, and a radius in words. */
+enum PlaceLimits {
+    /** The smallest radius, the core's Places.MIN_RADIUS_M. The screen offers up to 1 km, though the core takes 5 km. */
+    static let minRadius = 50.0
+    static let maxRadius = 1_000.0
+    /** The core's Places.DEFAULT_RADIUS_M. */
+    static let defaultRadius: Int64 = 150
+    /** The core's Places.MAX_NAME. */
+    static let maxName = 60
+
+    /** "150 m", "1.2 km". */
+    static func radius(_ m: Int64) -> String {
+        m >= 1000 ? "\(m / 1000).\(m % 1000 / 100) km" : "\(m) m"
+    }
+}
+
+/** A place being made at a point, or one being changed. */
+struct PlaceEdit: Identifiable {
+    let id = UUID()
+    let place: Place?
+    let latE7: Int64
+    let lonE7: Int64
+}
+
+/**
+ * The family's places, each with its radius, whether this phone is there, and whether this phone
+ * tells its person of arrivals and departures. A place is made here at the phone's own position, or
+ * anywhere by a long press on the map. What the family is told of this person's own arrivals is
+ * chosen at the bottom: an adult's choice; a teen's phone always tells.
+ */
+struct PlacesView: View {
+    @EnvironmentObject private var model: Model
+    @State private var editing: PlaceEdit?
+
+    var body: some View {
+        Form {
+            if let state = model.family {
+                Section {
+                    if state.places.isEmpty {
+                        Text("No places yet.").foregroundStyle(.secondary)
+                    }
+                    ForEach(state.places, id: \.id) { place in
+                        HStack {
+                            Button {
+                                editing = PlaceEdit(place: place, latE7: place.latE7, lonE7: place.lonE7)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(place.name)
+                                    Text(PlaceLimits.radius(place.radiusM) + (place.here?.boolValue == true ? " · you're here" : ""))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            Toggle("Alerts", isOn: Binding(
+                                get: { place.alerts },
+                                set: { model.app.setPlaceAlerts(place: place, on: $0) }
+                            ))
+                            .labelsHidden()
+                            .accessibilityLabel("Alerts for \(place.name)")
+                        }
+                    }
+                    let seen = state.people.first(where: { $0.isMe })?.seen
+                    Button("Add a place where you are") {
+                        if let seen { editing = PlaceEdit(place: nil, latE7: seen.latE7, lonE7: seen.lonE7) }
+                    }
+                    .disabled(seen == nil)
+                } footer: {
+                    Text("Places are circles on the map, such as home or school. The family's phones say when someone arrives or leaves. Each phone works this out for itself, so your server never learns where your places are. You can also press and hold the map where a place is.")
+                }
+                Section {
+                    if state.canChoosePlaceArrivals {
+                        Toggle(isOn: Binding(
+                            get: { state.placeArrivals },
+                            set: { model.app.setPlaceSharing(arrivals: $0, whileApprox: state.placeArrivalsWhileApprox) }
+                        )) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Tell the family when you arrive or leave")
+                                Text("Each family member chooses which places they hear about.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    } else {
+                        Text("As a teen, your family is told when you arrive at a place or leave it.")
+                    }
+                    Toggle(isOn: Binding(
+                        get: { state.placeArrivalsWhileApprox },
+                        set: { model.app.setPlaceSharing(arrivals: state.placeArrivals, whileApprox: $0) }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Also while sharing approximately")
+                            Text("Arriving at a place says more about where you are than the area does, so this is off unless you turn it on.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .disabled(!state.placeArrivals)
+                } header: {
+                    Text("Your arrivals")
+                }
+            }
+        }
+        .navigationTitle("Places")
+        .sheet(item: $editing) { PlaceSheet(edit: $0) }
+    }
+}
+
+/**
+ * Makes a place at a point, or changes or deletes one. A teen sees someone else's place without
+ * the means to change it (§8.2).
+ */
+struct PlaceSheet: View {
+    let edit: PlaceEdit
+    @EnvironmentObject private var model: Model
+    @Environment(\.dismiss) private var dismiss
+    @State private var name: String
+    @State private var radius: Double
+    @State private var busy = false
+    @State private var failed = false
+    @State private var deleting = false
+
+    init(edit: PlaceEdit) {
+        self.edit = edit
+        _name = State(initialValue: edit.place?.name ?? "")
+        _radius = State(initialValue: min(Double(edit.place?.radiusM ?? PlaceLimits.defaultRadius), PlaceLimits.maxRadius))
+    }
+
+    private var canChange: Bool { edit.place?.canChange ?? true }
+
+    /** The radius in steps of 25 m. */
+    private var metres: Int64 { Int64((radius / 25).rounded()) * 25 }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if canChange {
+                    Section {
+                        TextField("Name", text: $name)
+                            .onChange(of: name) { _, new in
+                                if new.count > PlaceLimits.maxName { name = String(new.prefix(PlaceLimits.maxName)) }
+                            }
+                    }
+                    Section {
+                        Text("Radius: " + PlaceLimits.radius(metres))
+                        Slider(value: $radius, in: PlaceLimits.minRadius ... PlaceLimits.maxRadius, step: 25)
+                            .accessibilityValue(PlaceLimits.radius(metres))
+                    } footer: {
+                        Text("Someone is at the place while their phone is inside this circle.")
+                    }
+                    if failed {
+                        Text("That didn't go through. Check that you're connected, and try again.").foregroundStyle(.red)
+                    }
+                    if edit.place != nil {
+                        Section {
+                            Button("Delete this place", role: .destructive) { deleting = true }
+                                .disabled(busy)
+                        }
+                    }
+                } else {
+                    Text(PlaceLimits.radius(edit.place?.radiusM ?? 0) + ". Only an adult, or the teen who made it, can change it.")
+                }
+            }
+            .navigationTitle(edit.place == nil ? "Add a place" : edit.place!.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(canChange ? "Cancel" : "Close") { dismiss() }
+                }
+                if canChange {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(busy ? "Saving…" : "Save") { save() }
+                            .disabled(busy || name.trimmed.isEmpty)
+                    }
+                }
+            }
+            .confirmationDialog("Delete \(edit.place?.name ?? "this place")?", isPresented: $deleting, titleVisibility: .visible) {
+                Button("Delete", role: .destructive) { delete() }
+                Button("Keep it", role: .cancel) {}
+            } message: {
+                Text("It goes from every phone in the family, and nobody hears of arrivals there any more.")
+            }
+        }
+    }
+
+    private func save() {
+        busy = true
+        failed = false
+        let done: (Place?) -> Void = { place in
+            busy = false
+            if place != nil { dismiss() } else { failed = true }
+        }
+        if let place = edit.place {
+            model.app.changePlace(place: place, name: name.trimmed, latE7: edit.latE7, lonE7: edit.lonE7, radiusM: metres, done: done)
+        } else {
+            model.app.addPlace(name: name.trimmed, latE7: edit.latE7, lonE7: edit.lonE7, radiusM: metres, done: done)
+        }
+    }
+
+    private func delete() {
+        guard let place = edit.place else { return }
+        busy = true
+        failed = false
+        model.app.deletePlace(place: place) { ok in
+            busy = false
+            if ok.boolValue { dismiss() } else { failed = true }
+        }
+    }
+}

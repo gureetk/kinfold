@@ -3,6 +3,7 @@ package ca.gureet.kinfold.core.app
 
 import ca.gureet.kinfold.core.client.Client
 import ca.gureet.kinfold.core.client.Joined
+import ca.gureet.kinfold.core.client.LinkAsk
 import ca.gureet.kinfold.core.client.PendingInvite
 import ca.gureet.kinfold.core.client.Region
 import ca.gureet.kinfold.core.client.Regions
@@ -19,8 +20,11 @@ import ca.gureet.kinfold.core.client.wallMillis
 import ca.gureet.kinfold.core.crypto.CryptoKitCrypto
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.crypto.toByteArray
+import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.core.identity.SafetyCode
 import ca.gureet.kinfold.core.log.Role
+import ca.gureet.kinfold.core.log.Rules
+import ca.gureet.kinfold.core.log.Window
 import ca.gureet.kinfold.core.push.PushMessage
 import ca.gureet.kinfold.core.push.PushReceipt
 import ca.gureet.kinfold.core.rendezvous.Invite
@@ -78,11 +82,29 @@ interface IosHooks {
     fun familyChanged(state: FamilyState)
 }
 
-/** An invite as the join screen shows it, before anything is sent (PROTOCOL.md §9.1). */
-class InviteTerms(val code: String, val circleName: String, val inviterName: String, val adult: Boolean, val expiresAt: Long)
+/**
+ * An invite as the join screen shows it, before anything is sent (PROTOCOL.md §9.1): an adult's,
+ * or a teen's whose [teen] terms can be agreed to ([TeenRules.termsOk]). Neither, and it can't be used.
+ */
+class InviteTerms(val code: String, val circleName: String, val inviterName: String, val adult: Boolean, val expiresAt: Long, val teen: TeenInvite?)
+
+/** What a teen agrees to when they join (§9): when their teen settings may end, their guardians in words, and their rules. */
+class TeenInvite(val until: Long, val guardians: String, val rules: Rules)
+
+/** One line of a teen's rules as the screens show them ([TeenWords.lines]). */
+class RuleLine(val label: String, val value: String)
 
 /** A region as the map screen offers it. */
 class RegionOffer(val region: Region, val id: String, val name: String, val size: Long, val sha256: String, val etag: String)
+
+/** A code for another phone or tablet to scan, and when it stops working, in trusted time. */
+class LinkShown(val qr: String, val endsAtMs: Long)
+
+/**
+ * A phone or tablet asking to be added to this person's account: its kind (a [DeviceKind] name),
+ * the name it gave itself, the six digits both screens show, and by when the person must confirm.
+ */
+class DeviceAsk(val kind: String, val name: String, val digits: String, val confirmByMs: Long)
 
 /**
  * The core as the iOS app holds it, in calls that Swift makes without Kotlin's coroutines: each
@@ -362,12 +384,17 @@ class IosApp(dir: String, sealer: IosSealer, private val ios: IosPlatform, priva
     /** The invite in [code] as the join screen shows it, or null if it isn't one. */
     fun inviteTerms(code: String): InviteTerms? = try {
         val invite = Invite.fromCode(code.trim())
-        val adult = try {
-            invite.terms.role == Role.ADULT.code
+        val terms = try {
+            invite.terms
         } catch (_: Exception) {
-            false
+            null
         }
-        InviteTerms(code.trim(), invite.circleName, invite.inviterName, adult, invite.expiresAt.toLong())
+        val teen = terms?.takeIf { TeenRules.termsOk(it, wallMillis()) }?.let { t ->
+            val names = invite.guardianNames.filter { it.isNotBlank() }
+            val guardians = if (names.size == t.guardians.size) names.joinToString(", ") else "${t.guardians.size} adults in the family"
+            TeenInvite(t.teenUntil.toLong(), guardians, t.rules)
+        }
+        InviteTerms(code.trim(), invite.circleName, invite.inviterName, terms?.role == Role.ADULT.code, invite.expiresAt.toLong(), teen)
     } catch (e: CancellationException) {
         throw e
     } catch (_: Exception) {
@@ -448,6 +475,68 @@ class IosApp(dir: String, sealer: IosSealer, private val ios: IosPlatform, priva
         }
     }
 
+    /**
+     * Adds this phone to its person's account from the code their other phone shows (PROTOCOL.md
+     * §10, direction 1), read by this app's own scanner and nothing else. [digits] gets the six
+     * digits to compare with the other phone's screen; [done] gets null once this phone is in, or
+     * what went wrong.
+     */
+    fun linkThisPhone(code: String, tablet: Boolean, digits: (String) -> Unit, done: (String?) -> Unit) {
+        if (flow?.isActive == true) return
+        flow = scope.launch {
+            try {
+                val link = home.startLink(code, if (tablet) DeviceKind.TABLET else DeviceKind.PHONE)
+                digits(link.code)
+                val c = home.finishLink(link)
+                if (c == null) {
+                    log("add_device", "state" to "not_confirmed")
+                    done("Your other phone didn't add this one. Show a new code there and try again.")
+                    return@launch
+                }
+                log("add_device", "state" to "added", "circles" to c.circles().size)
+                family.started(c)
+                connect()
+                done(null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("add_device", "state" to "failed", "error" to describe(e))
+                done(explain(e))
+            }
+        }
+    }
+
+    /**
+     * Makes this phone the person's from a recovery kit read by this app's own scanner (PROTOCOL.md
+     * §10.4), taking their other phones and tablets out if [othersLost]. [done] gets what went
+     * wrong, or null and something to read before going on, if anything.
+     */
+    fun recover(code: String, myName: String, othersLost: Boolean, tablet: Boolean, done: (String?, String?) -> Unit) {
+        if (flow?.isActive == true) return
+        flow = scope.launch {
+            try {
+                val r = home.recover(code, othersLost, if (tablet) DeviceKind.TABLET else DeviceKind.PHONE)
+                log("recovery", "state" to "recovered", "circles" to r.circles.size, "missed" to r.missed.size, "others_lost" to othersLost)
+                family.setMyName(myName)
+                family.started(r.client)
+                connect()
+                done(
+                    null,
+                    when {
+                        r.circles.isEmpty() -> "Your kit couldn't open your family: a newer kit may have replaced it. This phone is set up, and someone in the family can invite you again."
+                        r.missed.isNotEmpty() -> "Your kit couldn't open every family you were in. For those, someone there can invite you again."
+                        else -> null
+                    },
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("recovery", "state" to "failed", "error" to describe(e))
+                done(explain(e), null)
+            }
+        }
+    }
+
     /** Stops a setup or a join under way. */
     fun cancel() {
         flow?.cancel()
@@ -460,6 +549,13 @@ class IosApp(dir: String, sealer: IosSealer, private val ios: IosPlatform, priva
             m.contains("declined") -> "The inviter didn't let this phone in."
             m.contains("no answer") -> "Nobody let this phone in in time. Ask for a new invite."
             m.contains("another server") -> "That invite is for another server than the one this phone uses."
+            m.contains("ran out") -> "That code has run out. Show a new one on your other phone and scan it again."
+            m.contains("didn't answer") -> "Your other phone didn't answer in time. Keep Kinfold open there, show a new code and try again."
+            m.contains("isn't a recovery kit") -> "That isn't a Kinfold recovery kit."
+            m.contains("doesn't know this kit") -> "That kit no longer works: a newer kit replaced it, or it was removed."
+            m.contains("isn't a code for adding") || m.contains("not a phone") -> "That isn't a code for adding a phone. On your other phone, open Your family and choose Add a phone or tablet."
+            m.contains("identity key has been replaced") -> "Your account's key was replaced, which this version of Kinfold can't follow yet."
+            m.contains("set up already") -> "This phone is set up already."
             e is TransportException -> "Couldn't reach the family's server. Check the connection and try again."
             else -> "That didn't work: " + describe(e)
         }
@@ -467,11 +563,14 @@ class IosApp(dir: String, sealer: IosSealer, private val ios: IosPlatform, priva
 
     // ---- the family ----
 
-    /** Makes an invite (§9.1); [done] gets the pending invite, whose `code` the QR code shows, or null. */
-    fun invite(done: (PendingInvite?) -> Unit) {
+    /**
+     * Makes an invite (§9.1), an adult's, or a teen's with [teen]'s terms; [done] gets the pending
+     * invite, whose `code` the QR code shows, or null.
+     */
+    fun invite(teen: TeenTerms?, done: (PendingInvite?) -> Unit) {
         scope.launch {
             val pending = try {
-                family.invite()
+                family.invite(teen)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -497,6 +596,91 @@ class IosApp(dir: String, sealer: IosSealer, private val ios: IosPlatform, priva
     fun allow(ask: Ask, done: (String?) -> Unit) = act("letting someone in", done) { family.allow(ask) }
 
     fun decline(ask: Ask, done: (String?) -> Unit) = act("declining", done) { family.decline(ask) }
+
+    // ---- who is in the family (PROTOCOL.md §6.4) ----
+
+    /** As an admin: removes [account] from the family. [done] gets null, or why it didn't work. */
+    fun removePerson(account: Bytes, done: (String?) -> Unit) = act("removing someone", done) { family.remove(account) }
+
+    /** As an admin: makes [account] an admin, or not. */
+    fun setAdmin(account: Bytes, admin: Boolean, done: (String?) -> Unit) = act("changing who is an admin", done) { family.setAdmin(account, admin) }
+
+    /** Removes one of this person's devices, such as a lost phone. */
+    fun removeDevice(deviceId: Bytes, done: (String?) -> Unit) = act("removing a device", done) { family.removeDevice(deviceId) }
+
+    // ---- this person's other devices (PROTOCOL.md §10) ----
+
+    private var offer: Job? = null
+    private var asking: LinkAsk? = null
+
+    /**
+     * Shows a code for another phone or tablet of this person's to scan (§10, direction 1). [shown]
+     * gets the code for the QR code, on this screen only, and when it stops working; [asked] gets
+     * the device asking, once its request checks out; [failed] gets what went wrong in words, or
+     * that nothing asked in time. [stopOffer] ends it, as when the screen closes.
+     */
+    fun offerLink(shown: (LinkShown) -> Unit, asked: (DeviceAsk) -> Unit, failed: (String) -> Unit) {
+        offer?.cancel()
+        asking = null
+        offer = scope.launch {
+            try {
+                val o = family.offerLink()
+                shown(LinkShown(o.qr, o.expiresAt.toLong()))
+                val ask = family.awaitLinkAsk(o)
+                if (ask == null) {
+                    failed("The code ran out before a phone scanned it.")
+                    return@launch
+                }
+                asking = ask
+                asked(DeviceAsk(ask.kind.name, ask.name.replace('\n', ' ').trim().take(60), ask.code, ask.expiresAt.toLong()))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("add_device", "state" to "failed", "error" to describe(e))
+                failed(explain(e))
+            }
+        }
+    }
+
+    fun stopOffer() {
+        offer?.cancel()
+        offer = null
+        asking = null
+    }
+
+    /**
+     * Adds the device that asked, once the person has seen the same six digits on both screens and
+     * passed the phone's passcode, Face ID or Touch ID, since the identity key goes to it. [done]
+     * gets null, or what went wrong.
+     */
+    fun confirmLink(done: (String?) -> Unit) {
+        val ask = asking ?: return done("Nothing is asking to be added any more. Show a new code.")
+        asking = null
+        act("adding a device", done) { family.confirmLink(ask) }
+    }
+
+    /**
+     * Makes a recovery kit (§10.4), once the person has passed the same check, replacing any
+     * earlier one. [done] gets its code, to show once for printing, or null and why not.
+     */
+    fun makeRecoveryKit(done: (String?, String?) -> Unit) {
+        scope.launch {
+            try {
+                done(family.makeRecoveryKit(), null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("failed", "what" to "making a recovery kit", "error" to describe(e))
+                done(null, explain(e))
+            }
+        }
+    }
+
+    /** Takes the recovery kit out, after the same check: the printed one stops working. */
+    fun removeRecoveryKit(done: (String?) -> Unit) = act("removing the recovery kit", done) { family.removeRecoveryKit() }
+
+    /** This person leaves the family, and this phone forgets it. */
+    fun leaveFamily(done: (String?) -> Unit) = act("leaving the family", done) { family.leave() }
 
     fun askForLive(account: Bytes) {
         scope.launch { family.askForLive(account) }
@@ -605,6 +789,82 @@ class IosApp(dir: String, sealer: IosSealer, private val ios: IosPlatform, priva
         scope.launch { done(family.setHistoryDays(days.coerceIn(1, History.MAX_DAYS))) }
     }
 
+    // ---- places ----
+
+    /** Makes a place; [done] gets it, or null if its name or radius doesn't do or the server can't be reached. */
+    fun addPlace(name: String, latE7: Long, lonE7: Long, radiusM: Long, done: (Place?) -> Unit) {
+        scope.launch { done(maybe("making a place") { family.places.add(name, latE7, lonE7, radiusM) }) }
+    }
+
+    /** Changes [place]; [done] gets it as it now is, or null if that didn't do, someone deleted it meanwhile, or the server can't be reached. */
+    fun changePlace(place: Place, name: String, latE7: Long, lonE7: Long, radiusM: Long, done: (Place?) -> Unit) {
+        scope.launch { done(maybe("changing a place") { family.places.change(place, name, latE7, lonE7, radiusM) }) }
+    }
+
+    /** Deletes [place] for the whole family; [done] gets whether the server has the deletion. */
+    fun deletePlace(place: Place, done: (Boolean) -> Unit) {
+        scope.launch { done(attempt("deleting a place") { family.places.delete(place) }) }
+    }
+
+    /** Whether this phone tells its person when someone arrives at [place] or leaves it. */
+    fun setPlaceAlerts(place: Place, on: Boolean) {
+        scope.launch { attempt("changing a place's alerts") { family.places.setAlerts(place, on); true } }
+    }
+
+    /** Whether this phone tells the family when its person arrives somewhere or leaves, and whether it does so while approximate. */
+    fun setPlaceSharing(arrivals: Boolean, whileApprox: Boolean) {
+        scope.launch { attempt("changing place sharing") { family.places.setSharing(arrivals, whileApprox); true } }
+    }
+
+    // ---- teens and guardians ----
+
+    /**
+     * As a teen: asks the guardians to pause ([TeenRules.PAUSE]) or share approximately
+     * ([TeenRules.APPROX]), [startInMin] minutes from now for [forMin] minutes (§8.4). [done] gets
+     * whether the ask went.
+     */
+    fun askToPause(kind: Int, startInMin: Int, forMin: Int, note: String, done: (Boolean) -> Unit) {
+        scope.launch {
+            val start = now() + startInMin * 60_000L
+            done(attempt("asking to pause") { family.teens.askToPause(kind, start, start + forMin * 60_000L, note) })
+        }
+    }
+
+    /** As a guardian: allows a teen's ask; [done] gets whether the grant is in the circle's log. */
+    fun allowPause(ask: PauseAsk, done: (Boolean) -> Unit) = teenAct("allowing a pause", done) { family.teens.allow(ask) }
+
+    /** As a guardian: declines a teen's ask, with a [note] for them if it isn't blank. */
+    fun declinePause(ask: PauseAsk, note: String, done: (Boolean) -> Unit) = teenAct("declining a pause", done) { family.teens.decline(ask, note) }
+
+    /** As a guardian: ends a granted pause early, or takes back one that hasn't started. */
+    fun revokePause(teen: Bytes, pauseId: Bytes, done: (Boolean) -> Unit) = teenAct("ending a pause", done) { family.teens.revoke(teen, pauseId) }
+
+    /** As a guardian: replaces a teen's rules ([rules] makes them). */
+    fun setTeenRules(teen: Bytes, rules: Rules, done: (Boolean) -> Unit) = teenAct("changing a teen's rules", done) { family.teens.setRules(teen, rules) }
+
+    /** As a guardian: replaces a teen's guardians, 1 to 8 adults in the family. */
+    fun setGuardians(teen: Bytes, guardians: List<Bytes>, done: (Boolean) -> Unit) =
+        teenAct("changing a teen's guardians", done) { family.teens.setGuardians(teen, guardians) }
+
+    /** Ends a teen's teen settings: as one of their guardians, or as the teen once their date has come. */
+    fun endTeen(teen: Bytes, done: (Boolean) -> Unit) = teenAct("ending teen settings", done) { family.teens.end(teen) }
+
+    private fun teenAct(what: String, done: (Boolean) -> Unit, block: suspend () -> Boolean) {
+        scope.launch { done(attempt(what, block)) }
+    }
+
+    /** [base] with what the rules screen changes: speed and phone-use alerts stay as they are. */
+    fun rules(base: Rules, pauseMode: Int, approxMode: Int, historyDays: Int, silenceMin: Int, tz: String, schedule: List<Window>): Rules =
+        Rules(pauseMode, approxMode, base.speedAlertKmh, base.phoneUseAlerts, historyDays, silenceMin, tz.encodeToByteArray(), schedule)
+
+    /** A new teen's rules (§5.5). */
+    val defaultRules: Rules get() = Rules.DEFAULT
+
+    fun ruleLines(rules: Rules): List<RuleLine> = TeenWords.lines(rules).map { RuleLine(it.first, it.second) }
+
+    /** [n] minutes in words: "45 minutes", "1 hour 30 minutes". */
+    fun minutes(n: Int): String = Family.minutes(n)
+
     /** Live updates for an SOS on this phone, if one is on and they aren't already. */
     private fun sosLive() {
         if (family.sosOn() && motion.mode != Mode.LIVE) startLive(Family.SOS_LASTS_MS)
@@ -623,6 +883,15 @@ class IosApp(dir: String, sealer: IosSealer, private val ios: IosPlatform, priva
     } catch (e: Exception) {
         log("failed", "what" to what, "error" to describe(e))
         false
+    }
+
+    private suspend fun <T : Any> maybe(what: String, block: suspend () -> T?): T? = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        log("failed", "what" to what, "error" to describe(e))
+        null
     }
 
     private fun act(what: String, done: (String?) -> Unit, block: suspend () -> Unit) {
