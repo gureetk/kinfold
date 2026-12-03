@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 //
-// What seals the core's secret files: the device's keys, the epoch secrets and the app's records.
-// The app and both extensions compile it.
+// What seals the core's secret files: the device's keys, the epoch secrets and the app's records;
+// and, for the app, the vault that seals the identity key inside them. The app and both extensions
+// compile it.
 
 import CryptoKit
 import Foundation
 import KinfoldCore
+import LocalAuthentication
 import Security
 
 /**
@@ -74,5 +76,83 @@ final class KeychainSealer: NSObject, IosSealer {
         if let group { add[kSecAttrAccessGroup as String] = group }
         let status = SecItemAdd(add as CFDictionary, nil)
         return status == errSecSuccess ? (key, 0) : (nil, status)
+    }
+}
+
+/**
+ * The identity key's vault (PROTOCOL.md §4.1): a P-256 key in the Secure Enclave whose private half
+ * works only after Face ID, Touch ID or the passcode, for each use, and only while the phone has a
+ * passcode. Sealing is ECIES to its public half (X9.63 with SHA-256, then AES-GCM, done by the
+ * Security framework), which asks nobody; opening asks the person, then decrypts in the Secure
+ * Enclave with that check. Turning the passcode off deletes the key, and with it the sealed
+ * identity key. Only the app has a vault: the extensions never use the identity key.
+ *
+ * Without a passcode, or a Secure Enclave (the simulator), [seal] gives nil and the core keeps
+ * the identity key as it keeps the phone's other keys.
+ */
+final class EnclaveVault: NSObject, IosIdentityVault {
+    private static let tag = Data("ca.gureet.kinfold.identity-vault".utf8)
+    private static let algorithm: SecKeyAlgorithm = .eciesEncryptionCofactorVariableIVX963SHA256AESGCM
+    /** A sealed identity key: this byte, then the Security framework's ECIES ciphertext. */
+    private static let format: UInt8 = 1
+
+    func seal(seed: Data) -> Data? {
+        // True only with a passcode set: Face ID or Touch ID alone needs one too.
+        guard LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: nil),
+              let key = Self.privateKey(context: nil) ?? Self.create(),
+              let pub = SecKeyCopyPublicKey(key),
+              let sealed = SecKeyCreateEncryptedData(pub, Self.algorithm, seed as CFData, nil) as Data?
+        else { return nil }
+        return Data([Self.format]) + sealed
+    }
+
+    func open(sealed: Data, reason: String, done: @escaping (Data?, String?) -> Void) {
+        guard sealed.first == Self.format else { return done(nil, "lost") }
+        let context = LAContext()
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil) else { return done(nil, "no_lock") }
+        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { ok, error in
+            guard ok else {
+                switch (error as? LAError)?.code {
+                case .passcodeNotSet: done(nil, "no_lock")
+                case .notInteractive: done(nil, "not_now")
+                default: done(nil, "cancelled")
+                }
+                return
+            }
+            // The key, with the check just passed, so that decrypting doesn't ask again.
+            guard let key = Self.privateKey(context: context),
+                  let seed = SecKeyCreateDecryptedData(key, Self.algorithm, sealed.dropFirst() as CFData, nil) as Data?
+            else { return done(nil, "lost") }
+            done(seed, nil)
+        }
+    }
+
+    private static func privateKey(context: LAContext?) -> SecKey? {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassKey,
+            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+            kSecAttrTokenID as String: kSecAttrTokenIDSecureEnclave,
+            kSecAttrApplicationTag as String: tag,
+            kSecReturnRef as String: true,
+        ]
+        if let context { query[kSecUseAuthenticationContext as String] = context }
+        var found: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &found) == errSecSuccess, let found, CFGetTypeID(found) == SecKeyGetTypeID() else { return nil }
+        return (found as! SecKey)
+    }
+
+    private static func create() -> SecKey? {
+        guard let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, [.privateKeyUsage, .userPresence], nil) else { return nil }
+        let attributes: [String: Any] = [
+            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+            kSecAttrKeySizeInBits as String: 256,
+            kSecAttrTokenID as String: kSecAttrTokenIDSecureEnclave,
+            kSecPrivateKeyAttrs as String: [
+                kSecAttrIsPermanent as String: true,
+                kSecAttrApplicationTag as String: tag,
+                kSecAttrAccessControl as String: access,
+            ] as [String: Any],
+        ]
+        return SecKeyCreateRandomKey(attributes as CFDictionary, nil)
     }
 }

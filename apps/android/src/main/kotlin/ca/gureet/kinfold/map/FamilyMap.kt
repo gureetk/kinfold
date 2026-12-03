@@ -57,8 +57,9 @@ import kotlin.math.sin
 
 /**
  * The family on the map: each person's latest position, as a dot with their initials and a label
- * with their name and its age, over the family's [places] as tangerine circles. A long press
- * hands [onLongPress] the point, for a new place. The map is drawn from files on the phone only
+ * with their name and its age, and which device it came from when they have several; a teen's
+ * devices each have a dot of their own (plan §5). Under them, the family's [places] as tangerine
+ * circles. A long press hands [onLongPress] the point, for a new place. The map is drawn from files on the phone only
  * (`apps/maps`): the world map inside the app, and the region downloaded from the server. It asks
  * no server for tiles, so nothing learns what anyone looks at.
  */
@@ -251,9 +252,10 @@ private fun addFamily(s: Style) {
 /** The family as GeoJSON, for the map only: positions never go to the log. */
 private fun geoJson(people: List<Person>, nowMs: Long): String {
     val features = JSONArray()
-    for (p in people) {
-        val s = p.seen ?: continue
+    for (p in people) for (pin in p.pins) {
+        val s = pin.seen
         val stale = nowMs - s.ts > STALE_MS
+        val who = if (p.isMe) "You" else p.name ?: "Someone"
         features.put(
             JSONObject()
                 .put("type", "Feature")
@@ -262,7 +264,7 @@ private fun geoJson(people: List<Person>, nowMs: Long): String {
                     "properties",
                     JSONObject()
                         .put("initials", initials(p.name))
-                        .put("label", (if (p.isMe) "You" else p.name ?: "Someone") + " · " + ago(nowMs, s.ts))
+                        .put("label", listOfNotNull(who, pin.device?.label, ago(nowMs, s.ts)).joinToString(" · "))
                         .put("color", if (stale) "#9E978C" else if (p.isMe) "#1E2130" else "#E8701F"),
                 ),
         )
@@ -309,7 +311,7 @@ private fun placeNames(places: List<Place>): String {
 
 /** Shows everyone who has a position, once; after that the person moves the map. Whether it did. */
 private fun fit(m: MapLibreMap, people: List<Person>): Boolean {
-    val points = people.mapNotNull { p -> p.seen?.let { LatLng(it.latE7 / 1e7, it.lonE7 / 1e7) } }
+    val points = people.flatMap { p -> p.pins.map { LatLng(it.seen.latE7 / 1e7, it.seen.lonE7 / 1e7) } }
     when {
         points.isEmpty() -> return false
         points.size == 1 -> m.moveCamera(CameraUpdateFactory.newLatLngZoom(points[0], 14.0))

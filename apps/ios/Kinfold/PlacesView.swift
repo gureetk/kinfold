@@ -16,10 +16,8 @@ enum PlaceLimits {
     /** The core's Places.MAX_NAME. */
     static let maxName = 60
 
-    /** "150 m", "1.2 km". */
-    static func radius(_ m: Int64) -> String {
-        m >= 1000 ? "\(m / 1000).\(m % 1000 / 100) km" : "\(m) m"
-    }
+    /** "150 m", "1.2 km", or "490 ft", "0.7 mi" (plan §11). */
+    static func radius(_ m: Int64, _ units: Units) -> String { units.distance(m: m) }
 }
 
 /** A place being made at a point, or one being changed. */
@@ -54,7 +52,7 @@ struct PlacesView: View {
                             } label: {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(place.name)
-                                    Text(PlaceLimits.radius(place.radiusM) + (place.here?.boolValue == true ? " · you're here" : ""))
+                                    Text(PlaceLimits.radius(place.radiusM, state.units) + (place.here?.boolValue == true ? " · you're here" : ""))
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
@@ -70,7 +68,7 @@ struct PlacesView: View {
                             .accessibilityLabel("Alerts for \(place.name)")
                         }
                     }
-                    let seen = state.people.first(where: { $0.isMe })?.seen
+                    let seen = state.myPosition
                     Button("Add a place where you are") {
                         if let seen { editing = PlaceEdit(place: nil, latE7: seen.latE7, lonE7: seen.lonE7) }
                     }
@@ -141,6 +139,8 @@ struct PlaceSheet: View {
     /** The radius in steps of 25 m. */
     private var metres: Int64 { Int64((radius / 25).rounded()) * 25 }
 
+    private var units: Units { model.family?.units ?? Units.metric }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -152,9 +152,9 @@ struct PlaceSheet: View {
                             }
                     }
                     Section {
-                        Text("Radius: " + PlaceLimits.radius(metres))
+                        Text("Radius: " + PlaceLimits.radius(metres, units))
                         Slider(value: $radius, in: PlaceLimits.minRadius ... PlaceLimits.maxRadius, step: 25)
-                            .accessibilityValue(PlaceLimits.radius(metres))
+                            .accessibilityValue(PlaceLimits.radius(metres, units))
                     } footer: {
                         Text("Someone is at the place while their phone is inside this circle.")
                     }
@@ -168,7 +168,7 @@ struct PlaceSheet: View {
                         }
                     }
                 } else {
-                    Text(PlaceLimits.radius(edit.place?.radiusM ?? 0) + ". Only an adult, or the teen who made it, can change it.")
+                    Text(PlaceLimits.radius(edit.place?.radiusM ?? 0, units) + ". Only an adult, or the teen who made it, can change it.")
                 }
             }
             .navigationTitle(edit.place == nil ? "Add a place" : edit.place!.name)

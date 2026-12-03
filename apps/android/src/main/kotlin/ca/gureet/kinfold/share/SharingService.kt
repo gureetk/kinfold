@@ -199,7 +199,10 @@ class SharingService : Service() {
         getSystemService(NotificationManager::class.java).notify(Notifications.SHARING_ID, notification())
     }
 
-    private fun notification() = Notifications.sharing(this, Kinfold.family.ui.value.circleName, Kinfold.family.precision(), Kinfold.sosActive, status)
+    private fun notification() = Kinfold.family.ui.value.let { ui ->
+        // The family's name stays out of it while the person hides names in notifications.
+        Notifications.sharing(this, ui.circleName.takeUnless { ui.hideNames }, Kinfold.family.precision(), Kinfold.sosActive, status)
+    }
 
     companion object {
         const val WHY = "why"

@@ -91,27 +91,21 @@ struct HistoryView: View {
         return min % 60 == 0 ? "\(min / 60) h" : "\(min / 60) h \(min % 60) min"
     }
 
-    /** "450 m", "3.2 km", "120 km". */
-    static func distance(_ m: Int64) -> String {
-        if m < 1_000 { return "\(m) m" }
-        if m < 99_950 {
-            let tenths = (m + 50) / 100
-            return "\(tenths / 10).\(tenths % 10) km"
-        }
-        return "\((m + 500) / 1_000) km"
-    }
+    /** "450 m", "3.2 km", "120 km", or in feet and miles, as the person chose (plan §11). */
+    static func distance(_ m: Int64, _ units: Units) -> String { units.distance(m: m) }
 }
 
 private struct SegmentRow: View {
     let segment: Segment
     let selected: Bool
+    @EnvironmentObject private var model: Model
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             if let stay = segment as? Stay {
                 Text(stay.approx ? "Stayed in one area (approximate)" : "Stayed in one place").font(.headline)
             } else if let move = segment as? Move {
-                Text("Moved \(HistoryView.distance(move.distanceM))").font(.headline)
+                Text("Moved \(HistoryView.distance(move.distanceM, model.family?.units ?? Units.metric))").font(.headline)
             }
             Text("\(Shared.timeOfDay(segment.from)) – \(Shared.timeOfDay(segment.to)) · \(HistoryView.duration(segment.to - segment.from))")
                 .font(.subheadline)

@@ -239,8 +239,8 @@ class ClientServerTest {
         assertEquals("B", ask.name)
         assertEquals(b.keys.deviceId, ask.deviceId)
         assertEquals(b.keys.accountId, ask.accountId)
-        val aKey = a.keys.identity.publicKey
-        val bKey = b.keys.identity.publicKey
+        val aKey = a.keys.identityPub
+        val bKey = b.keys.identityPub
         assertEquals(SafetyCode.code(p, bKey, aKey), SafetyCode.code(p, ask.ikPub.toByteArray(), aKey))
         val admitted = a.admit(pending, ask)
         assertEquals(b.keys.deviceId, admitted.deviceId)

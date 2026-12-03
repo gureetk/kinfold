@@ -87,7 +87,7 @@ suspend fun Client.offerLink(): LinkOffer {
     val secret = Bytes.of(p.random(16))
     val link = LinkCode(
         Linking.FROM_EXISTING, serverUrl, serverKey, secret, clock.now() + DeviceLinks.LIFE_MS,
-        keys.accountId, Bytes.of(keys.identity.publicKey),
+        keys.accountId, Bytes.of(keys.identityPub),
     )
     val linkId = Linking.linkId(p, secret)
     authed { api.createLinkBox(linkId, Linking.FROM_EXISTING, link.expiresAt) }
@@ -135,12 +135,16 @@ private suspend fun Client.waitLinkSlot(offer: LinkOffer, slot: String): ByteArr
  * the answer can't be posted, the device is taken out again, since it would never get its keys.
  */
 suspend fun Client.confirmLink(ask: LinkAsk) {
-    val offer = ask.offer
     if (clock.now() > ask.expiresAt) throw ClientException("the code ran out: start again")
+    withIdentityKey(IdentityUse.ADD_DEVICE) { seed, ik -> confirmLink(ask, seed, ik) }
+}
+
+private suspend fun Client.confirmLink(ask: LinkAsk, seed: ByteArray, ik: SigningKey) {
+    val offer = ask.offer
     // A circle still on an earlier identity key would refuse a certificate under the current one.
-    finishRotation()
+    finishRotation(seed)
     val req = ask.request
-    val cert = DeviceCert.issue(p, keys.identity, keys.accountId, req.dskPub.toByteArray(), req.kind, clock.now())
+    val cert = DeviceCert.issue(p, ik, keys.accountId, req.dskPub.toByteArray(), req.kind, clock.now())
     val newId = cert.deviceId(p)
     registerDevice(cert, req.bundle)
     val added = ArrayList<Bytes>()
@@ -158,7 +162,7 @@ suspend fun Client.confirmLink(ask: LinkAsk) {
         val payload = Json.Obj(
             linkedMapOf(
                 "cert" to Json.Str(Base64Url.encode(cert.encode())),
-                "ik" to Json.Str(Base64Url.encode(keys.identitySeed())),
+                "ik" to Json.Str(Base64Url.encode(seed)),
                 "chain" to Json.Str(Base64Url.encode(keys.chain.encode())),
                 "confirm" to Json.Str(Base64Url.encode(Linking.linkConfirm(p, offer.link.secret))),
                 "circles" to Json.Arr(answers),
@@ -221,9 +225,10 @@ class DeviceLink private constructor(
      * Waits for the other phone's answer and checks it (§10.3): then this device is the account's,
      * logged in, with each circle's log verified, its own `ADD_DEVICE` found there, and the epoch
      * secrets that match the log. Null if no answer came: the person didn't confirm in time, or
-     * declined. [listener] hears the new client from its start.
+     * declined. [listener] hears the new client from its start, and [adopted] has it just before
+     * then, so that whatever the listener calls can find it.
      */
-    suspend fun finish(listener: ClientListener = ClientListener.NONE): Client? {
+    suspend fun finish(listener: ClientListener = ClientListener.NONE, adopted: suspend (Client) -> Unit = {}): Client? {
         val msg = waitSlot("response", link.expiresAt + DeviceLinks.GRACE_MS) ?: return null
         val obj = try {
             Linking.openResponse(p, link.secret, checkNotNull(link.accountId), checkNotNull(link.ikPub), msg, p.crypto.x25519(half.dekPrivate), Bytes.of(half.dskPub), kind)
@@ -235,12 +240,13 @@ class DeviceLink private constructor(
         val keys = try {
             // openResponse has checked that the chain proves the account (§10.3).
             val chain = IdentityChain.parse(obj.string("chain")?.let { Base64Url.decode(it) } ?: ByteArray(0))
-            DeviceKeys.whole(p, kind, ik, chain, half, cert)
+            DeviceKeys.whole(p, kind, ik, chain, half, cert, storage.identityVault)
         } catch (_: ProtocolException) {
             throw ClientException("the other phone's certificate doesn't fit this device's keys")
         }
         val client = Client.adopt(p, transport, storage, clock, link.serverUrl, link.serverKey, keys)
         client.listener = listener
+        adopted(client)
         client.start()
         client.takeLinkedCircles((obj["circles"] as? Json.Arr)?.items ?: emptyList())
         return client
@@ -350,15 +356,17 @@ private suspend fun Client.addsThisDevice(circleId: Bytes): Boolean {
  */
 suspend fun Client.makeRecoveryKit(): RecoveryKit {
     if (!keys.kind.isPhoneOrTablet) throw ClientException("only a phone or tablet makes a recovery kit")
-    finishRotation()
-    removeRecoveryDevice()
-    val seed = p.random(32)
-    val now = clock.now()
-    val cert = DeviceCert.issue(p, keys.identity, keys.accountId, p.crypto.ed25519(seed).publicKey, DeviceKind.RECOVERY, now)
-    registerDevice(cert, null)
-    lock.withLock { storageWrite(Names.RECOVERY, cert.encode()) }
-    for (id in circles()) appendRecovery(id, cert)
-    return RecoveryKit(serverUrl, serverKey, keys.accountId, Bytes.of(keys.identitySeed()), keys.chain, Bytes.of(seed), now)
+    return withIdentityKey(IdentityUse.RECOVERY_KIT) { ikSeed, ik ->
+        finishRotation(ikSeed)
+        removeRecoveryDevice()
+        val seed = p.random(32)
+        val now = clock.now()
+        val cert = DeviceCert.issue(p, ik, keys.accountId, p.crypto.ed25519(seed).publicKey, DeviceKind.RECOVERY, now)
+        registerDevice(cert, null)
+        lock.withLock { storageWrite(Names.RECOVERY, cert.encode()) }
+        for (id in circles()) appendRecovery(id, cert)
+        RecoveryKit(serverUrl, serverKey, keys.accountId, Bytes.of(ikSeed), keys.chain, Bytes.of(seed), now)
+    }
 }
 
 /**
@@ -415,7 +423,8 @@ class Recovered(val client: Client, val circles: List<Bytes>, val missed: List<B
  * logs in as itself, catches up, and asks each circle for the epoch secrets it lacks
  * (`refresh_req`, §8.5). Every member is told that a kit was used (§6.8). [Recovered.missed] are
  * circles the recovery device isn't in, which the kit can't open. [listener] hears the new client
- * from its start.
+ * from its start, and [adopted] has it just before then, so that whatever the listener calls can
+ * find it.
  */
 suspend fun Client.Companion.recover(
     p: Primitives,
@@ -425,6 +434,7 @@ suspend fun Client.Companion.recover(
     othersLost: Boolean,
     kind: DeviceKind = DeviceKind.PHONE,
     listener: ClientListener = ClientListener.NONE,
+    adopted: suspend (Client) -> Unit = {},
 ): Recovered {
     check(storage.read(Names.DEVICE) == null) { "this storage already holds a device" }
     if (!kind.isPhoneOrTablet) throw ClientException("only a phone or tablet recovers an account")
@@ -455,7 +465,7 @@ suspend fun Client.Companion.recover(
         throw e
     }
     val keys = try {
-        DeviceKeys.createFor(p, kind, ikSeed, kit.chain, clock.now())
+        DeviceKeys.createFor(p, kind, ikSeed, kit.chain, storage.identityVault, clock.now())
     } catch (_: ProtocolException) {
         throw ClientException("the kit's identity key isn't its account's")
     }
@@ -476,6 +486,7 @@ suspend fun Client.Companion.recover(
     }
     val client = adopt(p, transport, storage, clock, kit.serverUrl, kit.serverKey, keys)
     client.listener = listener
+    adopted(client)
     client.start()
     for (id in done) {
         client.addCircle(id)

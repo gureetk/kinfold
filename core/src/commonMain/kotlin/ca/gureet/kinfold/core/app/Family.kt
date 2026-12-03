@@ -39,6 +39,7 @@ import ca.gureet.kinfold.core.client.removeDevice
 import ca.gureet.kinfold.core.client.removeMember
 import ca.gureet.kinfold.core.client.removeRecoveryDevice
 import ca.gureet.kinfold.core.client.rotateIdentity
+import ca.gureet.kinfold.core.client.sealIdentity
 import ca.gureet.kinfold.core.client.setAdmin
 import ca.gureet.kinfold.core.client.shareInfo
 import ca.gureet.kinfold.core.client.shares
@@ -49,7 +50,9 @@ import ca.gureet.kinfold.core.identity.SafetyCode
 import ca.gureet.kinfold.core.log.CircleState
 import ca.gureet.kinfold.core.log.Device
 import ca.gureet.kinfold.core.log.LogEntry
+import ca.gureet.kinfold.core.log.Member
 import ca.gureet.kinfold.core.log.Role
+import ca.gureet.kinfold.core.log.Window
 import ca.gureet.kinfold.core.payload.Approx
 import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.payload.PositionE7
@@ -103,7 +106,34 @@ data class Person(
     val sos: Sos? = null,
     /** Their teen settings, if they are a teen (§5.5). */
     val teen: TeenInfo? = null,
+    /** Each of their phones and tablets, in the order they joined, with what each last sent. */
+    val byDevice: List<PersonDevice> = emptyList(),
+    /** The device [seen] came from, while it is still one of theirs. */
+    val seenFrom: PersonDevice? = null,
+    /**
+     * What the map shows for them. Usually one dot, their newest position, naming its device when
+     * they have several. A teen's devices are never merged (plan §5): each one that has sent a
+     * position has a dot of its own, so a phone left somewhere stays on the map, going stale.
+     */
+    val pins: List<Pin> = emptyList(),
 )
+
+/** One of a person's phones or tablets, with what this phone last heard from it. */
+data class PersonDevice(
+    val id: Bytes,
+    val kind: DeviceKind,
+    /** Its name as their profile gave it (§8.2), or the kind of device; numbered when two are alike. */
+    val label: String,
+    val seen: Seen?,
+    /** When it last sent a position or a heartbeat, by its own trusted time. */
+    val heardAt: Long?,
+    val battery: Int?,
+    val charging: Boolean?,
+    val thisPhone: Boolean,
+)
+
+/** A dot on the map: a position, and the device it came from when its person has several. */
+data class Pin(val seen: Seen, val device: PersonDevice?)
 
 /** Someone's SOS: when it started, and the latest position it carried, always exact. */
 data class Sos(val startedAt: Long, val ts: Long, val latE7: Long, val lonE7: Long, val accM: Long, val note: String?)
@@ -121,7 +151,13 @@ data class LiveAsk(val from: Bytes, val at: Long, val honored: Boolean)
 data class SharedLink(val linkId: Bytes, val url: String, val createdAt: Long, val expiresAt: Long, val views: Long, val lastViewAt: Long)
 
 /** One of this person's devices in the family (§6.4): this phone, or another they may remove, such as a lost one. */
-data class MyDevice(val id: Bytes, val kind: DeviceKind, val thisPhone: Boolean)
+data class MyDevice(
+    val id: Bytes,
+    val kind: DeviceKind,
+    val thisPhone: Boolean,
+    /** A phone's or tablet's name as its profile gave it, numbered when two are alike; null for other kinds. */
+    val label: String? = null,
+)
 
 /** What the screens show. */
 data class FamilyState(
@@ -155,6 +191,20 @@ data class FamilyState(
     val canChooseHistory: Boolean = true,
     /** This person's devices in the family, this phone first (§6.4). */
     val myDevices: List<MyDevice> = emptyList(),
+    /** Whether notifications leave out names, places and notes (plan §10, lock-screen privacy); the alerts list keeps them. */
+    val hideNames: Boolean = false,
+    /** How distances and speeds read (plan §11). */
+    val units: Units = Units.METRIC,
+    /** An adult's own schedule ([Schedules]): its windows and the zone they're read in. */
+    val schedule: List<Window> = emptyList(),
+    val scheduleTz: String = "",
+    /** When the window of the schedule that decides how this phone shares now ends; null while none does. */
+    val scheduledUntil: Long? = null,
+    /**
+     * This phone's own latest position, for what it sends or saves as where the person is: never
+     * another of their devices', which may be somewhere else.
+     */
+    val myPosition: Seen? = null,
     /** Whether this person may leave now: not while they are the only admin and others stay (§6.4 `last_admin`). */
     val canLeave: Boolean = true,
     /** The family's places, by name (§8.2 `place`). */
@@ -273,6 +323,10 @@ class Family(internal val host: FamilyHost) {
                 log("key", "state" to "renewed", "why" to why, "rotated" to r.rotated, "published" to r.published, "dropped" to r.dropped, "kept" to c.keys.retired.size)
             }
         }
+        // An identity key kept as it is, on a phone that now has a lock, or since an update (§4.1).
+        attempt("sealing the account's key") {
+            if (c.sealIdentity()) log("identity", "state" to "sealed", "why" to why)
+        }
         // A replaced identity key that some circle didn't take yet (§6.4).
         attempt("replacing the account's key") {
             val r = c.finishRotation()
@@ -388,7 +442,7 @@ class Family(internal val host: FamilyHost) {
                 log("failed", "what" to "fetching join requests", "error" to describe(e))
                 continue
             }
-            for (a in found) asks.add(Ask(pending, a, SafetyCode.code(c.p, c.keys.identity.publicKey, a.ikPub.toByteArray())))
+            for (a in found) asks.add(Ask(pending, a, SafetyCode.code(c.p, c.keys.identityPub, a.ikPub.toByteArray())))
         }
         state.value = state.value.copy(asks = asks)
         if (asks.isNotEmpty()) log("join_request", "waiting" to asks.size)
@@ -755,9 +809,13 @@ class Family(internal val host: FamilyHost) {
             if (!teens.choose(mine, to)) return false
         } else {
             lock.withLock {
-                if (rec.precision == to) return true
+                // Unchanged, unless a schedule's window decides otherwise now: choosing overrides it.
+                val now = host.now().toLong()
+                val scheduled = Schedules.effective(rec.schedule, rec.scheduleTz, rec.precision, rec.choiceAt, now).precision
+                if (rec.precision == to && scheduled == to) return true
+                if (rec.precision != to) rec.approx.reset()
                 rec.precision = to
-                rec.approx.reset()
+                rec.choiceAt = now
                 save()
             }
         }
@@ -893,7 +951,8 @@ class Family(internal val host: FamilyHost) {
      * saw a moment ago; the family's own updates wait for §8.3's rules as before.
      */
     private suspend fun coarsenLinks(c: Client) {
-        val last = lock.withLock { rec.seen[b64(c.keys.accountId)] } ?: return
+        // This phone's own, which its links showed; another of the person's devices may be elsewhere.
+        val last = lock.withLock { rec.seenBy[b64(c.keys.deviceId)] ?: rec.seen[b64(c.keys.accountId)]?.takeIf { rec.seenFrom[b64(c.keys.accountId)] == null } } ?: return
         if (links(c).isEmpty()) return
         val cell = Approx.snap(PositionE7(last.latE7, last.lonE7))
         postLinks(c, last.copy(latE7 = cell.lat, lonE7 = cell.lon, accM = maxOf(last.accM, Approx.MIN_ACCURACY_M.toLong())), "approx")
@@ -1057,15 +1116,29 @@ class Family(internal val host: FamilyHost) {
             "sos" -> sos(d)
             "profile" -> {
                 val name = p.string("name")?.trim()?.take(MAX_NAME)?.takeIf { it.isNotEmpty() } ?: return null
-                val mine = client()?.keys?.accountId == from
-                lock.withLock {
+                val c = client()
+                val mine = c?.keys?.accountId == from
+                // Names for the sender's own phones and tablets only: no one names another's devices.
+                val st = c?.state(d.circleId)
+                val devices = (p.fields["devices"] as? Json.Obj)?.fields?.mapNotNull { (k, v) ->
+                    val id = Base64Url.decode(k)?.let { Bytes.of(it) } ?: return@mapNotNull null
+                    if (st?.device(id)?.takeIf { it.accountId == from && it.kind.isPhoneOrTablet } == null) return@mapNotNull null
+                    val dn = (v as? Json.Str)?.value?.filter { !it.isISOControl() }?.trim()?.take(MAX_NAME)?.trim()?.takeIf { it.isNotEmpty() }
+                    dn?.let { k to it }
+                } ?: emptyList()
+                val learned = lock.withLock {
                     rec.names[b64(from)] = name
+                    devices.forEach { (k, dn) -> rec.deviceNames[k] = dn }
                     // A phone just added to its person's account (§10) learns their name from their other one.
-                    if (mine && rec.myName == null) rec.myName = name
+                    val learned = mine && rec.myName == null
+                    if (learned) rec.myName = name
                     save()
+                    learned
                 }
-                log("profile", "state" to "received", "from" to b64(d.sender.id))
+                log("profile", "state" to "received", "from" to b64(d.sender.id), "named" to devices.size)
                 refresh()
+                // ...and sends its own profile, which names it, now that it can.
+                if (learned) maintain("name learned")
             }
             "watch_grant" -> {
                 val c = client() ?: return null
@@ -1096,19 +1169,24 @@ class Family(internal val host: FamilyHost) {
         val lon = p.long("lon")?.takeIf { it in -1_800_000_000L..1_800_000_000L } ?: return
         val acc = p.long("acc")?.takeIf { it >= 0 } ?: return
         val from = d.sender.accountId
-        val newer = lock.withLock {
-            // A lower sequence number never replaces what a higher one set (§7.6), and across a
-            // person's devices the newest position wins.
+        val (newer, changed) = lock.withLock {
+            // A lower sequence number never replaces what a higher one set (§7.6). Each device
+            // keeps its own latest position, and across a person's devices the newest one wins.
             val last = seqs[d.sender.id]
-            if (last != null && d.seq <= last) return@withLock false
+            if (last != null && d.seq <= last) return@withLock false to false
             seqs[d.sender.id] = d.seq
+            val pos = Seen(ts, lat, lon, acc, p.long("bat"), (p.fields["chg"] as? Json.Bool)?.value, p.string("act"))
+            val ownNewer = keepFromDevice(d.sender.id, pos)
             val key = b64(from)
             val old = rec.seen[key]
-            if (old != null && old.ts >= ts) return@withLock false
-            rec.seen[key] = Seen(ts, lat, lon, acc, p.long("bat"), (p.fields["chg"] as? Json.Bool)?.value, p.string("act"))
+            val newer = old == null || old.ts < ts
+            if (newer) {
+                rec.seen[key] = pos
+                rec.seenFrom[key] = b64(d.sender.id)
+            }
             rec.heard[key] = maxOf(rec.heard[key] ?: 0, ts)
             saveSoon()
-            true
+            newer to (newer || ownNewer)
         }
         val approx = p.string("prec") == "approx"
         history.add(from.hex, listOf(Point(ts, lat, lon, acc, approx)) + if (approx) emptyList() else earlier(p))
@@ -1123,7 +1201,44 @@ class Family(internal val host: FamilyHost) {
             "prev" to (p.fields["prev"] as? Json.Arr)?.items?.size,
             "newer" to newer,
         )
-        if (newer) refresh()
+        if (changed) refresh()
+    }
+
+    /**
+     * Keeps [pos] as [device]'s own latest position if it is newer than the one it has, keeping
+     * the battery it last reported if [pos] carries none. Whether it did. Called under [lock].
+     */
+    private fun keepFromDevice(device: Bytes, pos: Seen): Boolean {
+        val dev = b64(device)
+        rec.heardBy[dev] = maxOf(rec.heardBy[dev] ?: 0, pos.ts)
+        val old = rec.seenBy[dev]
+        if (old != null && old.ts >= pos.ts) return false
+        rec.seenBy[dev] = if (pos.bat == null) pos.copy(bat = old?.bat, charging = old?.charging) else pos
+        return true
+    }
+
+    /** [m]'s phones and tablets as the screens show them, in the order they joined. Called under [lock]. */
+    private fun devicesOf(m: Member, thisPhone: Bytes): List<PersonDevice> {
+        val devices = m.devices.values.filter { it.kind.isPhoneOrTablet }
+        // This phone never receives its own profile, so it names itself.
+        val labels = numbered(devices.map { deviceLabel(rec.deviceNames[b64(it.id)] ?: host.deviceName().takeIf { _ -> it.id == thisPhone }, it.kind) })
+        return devices.mapIndexed { i, d ->
+            val k = b64(d.id)
+            val seen = rec.seenBy[k]
+            val bat = rec.batteryBy[k]?.takeIf { b -> seen?.bat == null || b.ts >= seen.ts }
+            PersonDevice(d.id, d.kind, labels[i], seen, rec.heardBy[k], bat?.pct ?: seen?.bat?.toInt(), bat?.charging ?: seen?.charging, d.id == thisPhone)
+        }
+    }
+
+    /** Forgets what was kept for devices no longer in the circle, such as a lost phone removed. Called under [lock]. */
+    private fun forgetGoneDevices(st: CircleState) {
+        val ids = st.members.values.flatMap { m -> m.devices.keys.map { b64(it) } }.toSet()
+        var gone = false
+        for (map in listOf(rec.seenBy, rec.heardBy, rec.batteryBy, rec.deviceNames)) {
+            if (map.keys.retainAll(ids)) gone = true
+        }
+        if (rec.seenFrom.values.retainAll(ids)) gone = true
+        if (gone) saveSoon()
     }
 
     private suspend fun heard(d: Delivery) {
@@ -1131,6 +1246,8 @@ class Family(internal val host: FamilyHost) {
         lock.withLock {
             val key = b64(d.sender.accountId)
             rec.heard[key] = maxOf(rec.heard[key] ?: 0, ts)
+            val dev = b64(d.sender.id)
+            rec.heardBy[dev] = maxOf(rec.heardBy[dev] ?: 0, ts)
             saveSoon()
         }
         val flags = (d.payload.fields["flags"] as? Json.Arr)?.items?.mapNotNull { (it as? Json.Str)?.value } ?: emptyList()
@@ -1160,6 +1277,7 @@ class Family(internal val host: FamilyHost) {
             val last = statusSeqs[d.sender.id]
             if (last != null && d.seq <= last) return
             statusSeqs[d.sender.id] = d.seq
+            if (pct != null) rec.batteryBy[device] = Bat(pct, charging, ts, device)
             if (pct != null) {
                 val old = rec.battery[key]
                 if (old == null || old.device == device || old.ts < ts) {
@@ -1263,8 +1381,12 @@ class Family(internal val host: FamilyHost) {
             val last = seqs[d.sender.id]
             if (last != null && d.seq <= last) return@withLock
             seqs[d.sender.id] = d.seq
+            keepFromDevice(d.sender.id, pos)
             val old = rec.seen[key]
-            if (old == null || old.ts < pos.ts) rec.seen[key] = pos.copy(bat = old?.bat, charging = old?.charging, act = null)
+            if (old == null || old.ts < pos.ts) {
+                rec.seen[key] = pos.copy(bat = old?.bat, charging = old?.charging, act = null)
+                rec.seenFrom[key] = b64(d.sender.id)
+            }
             rec.heard[key] = maxOf(rec.heard[key] ?: 0, pos.ts)
             saveSoon()
         }
@@ -1292,7 +1414,7 @@ class Family(internal val host: FamilyHost) {
             a
         }
         log("alert", "kind" to kind.wire, "id" to a.id)
-        if (kind.notifies && kind != AlertKind.SILENCE) onAlert?.invoke(a)
+        if (kind.notifies && kind != AlertKind.SILENCE) onAlert?.invoke(if (hidesNames()) a.plain() else a)
         return a
     }
 
@@ -1358,7 +1480,58 @@ class Family(internal val host: FamilyHost) {
         val text = "Kinfold hasn't heard from it$since. It may be off, out of battery or without a connection."
         addAlert(AlertKind.SILENCE, account, title, text)
         refresh()
-        return title to text
+        return if (hidesNames()) AlertKind.SILENCE.plainTitle to AlertKind.SILENCE.plainText else title to text
+    }
+
+    /** Whether notifications leave out names, places and notes. */
+    internal suspend fun hidesNames(): Boolean = lock.withLock { rec.hideNames }
+
+    /** How an adult's phone shares at [nowMs], by their choice and their schedule. Under [lock]. */
+    internal fun adultSharing(nowMs: Long): TeenRules.Effective = Schedules.effective(rec.schedule, rec.scheduleTz, rec.precision, rec.choiceAt, nowMs)
+
+    /**
+     * Sets this adult's own schedule ([Schedules]): [windows] read in the zone [tz]. A window
+     * open now applies at once, and a heartbeat tells the family how the phone shares. False if
+     * the schedule doesn't hold together, or this phone's person is a teen, whose rules decide.
+     */
+    suspend fun setSchedule(windows: List<Window>, tz: String): Boolean {
+        if (!Schedules.isValid(windows, tz)) return false
+        val c = client()
+        val st = c?.circles()?.firstOrNull()?.let { c.state(it) }
+        if (c != null && st?.members?.get(c.keys.accountId)?.role == Role.TEEN) return false
+        lock.withLock {
+            rec.schedule = windows.toList()
+            rec.scheduleTz = if (windows.isEmpty()) "" else tz
+            save()
+        }
+        log("schedule", "windows" to windows.size)
+        teens.tellChange("schedule")
+        refresh()
+        return true
+    }
+
+    /** How distances and speeds read on this phone's screens (plan §11). */
+    suspend fun setUnits(to: Units) {
+        lock.withLock {
+            rec.units = to
+            save()
+        }
+        log("settings", "units" to to.wire)
+        refresh()
+    }
+
+    /**
+     * Makes notifications leave out names, places and notes, or put them back (plan §10,
+     * lock-screen privacy): a notification shows on the lock screen, a watch or a car's display.
+     * The alerts list in the app keeps everything.
+     */
+    suspend fun setHideNames(on: Boolean) {
+        lock.withLock {
+            rec.hideNames = on
+            save()
+        }
+        log("settings", "hide_names" to on)
+        refresh()
     }
 
     /** A watch this account held has ended (API.md §8). */
@@ -1423,6 +1596,8 @@ class Family(internal val host: FamilyHost) {
         lock.withLock {
             rec.seen[key] = fix
             rec.heard[key] = fix.ts
+            rec.seenFrom[key] = b64(c.keys.deviceId)
+            keepFromDevice(c.keys.deviceId, fix)
             saveSoon()
         }
         history.add(c.keys.accountId.hex, listOf(Point(fix.ts, fix.latE7, fix.lonE7, fix.accM, false)))
@@ -1440,10 +1615,15 @@ class Family(internal val host: FamilyHost) {
                 myName = rec.myName,
                 alerts = alerts,
                 unseenAlerts = unseen,
-                precision = rec.precision,
+                precision = lock.withLock { adultSharing(host.now().toLong()).precision },
                 mySos = rec.mySos?.startedAt,
                 mySosSent = rec.mySos?.delivered == true,
                 historyDays = rec.historyDays,
+                hideNames = rec.hideNames,
+                units = rec.units,
+                schedule = rec.schedule,
+                scheduleTz = rec.scheduleTz,
+                scheduledUntil = lock.withLock { adultSharing(host.now().toLong()).until },
             )
             return
         }
@@ -1454,15 +1634,24 @@ class Family(internal val host: FamilyHost) {
         val mine = st?.members?.get(me)
         // A teen's phone shares as their rules allow, which can change with the clock alone.
         val precision = lock.withLock {
-            if (mine?.role == Role.TEEN) TeenRules.effective(mine, rec.precision, rec.teens.choiceAt, nowMs).precision else rec.precision
+            if (mine?.role == Role.TEEN) TeenRules.effective(mine, rec.precision, rec.teens.choiceAt, nowMs).precision else adultSharing(nowMs).precision
         }
         val (teen, pauseAsks) = lock.withLock {
             (if (st != null && mine != null) teens.view(st, mine, nowMs) else null) to teens.waiting(me)
         }
         val people = lock.withLock {
+            if (st != null) forgetGoneDevices(st)
             st?.members?.values?.map { m ->
                 val key = b64(m.accountId)
                 val bat = rec.battery[key]
+                val byDevice = devicesOf(m, c.keys.deviceId)
+                val from = rec.seenFrom[key]?.let { f -> byDevice.firstOrNull { b64(it.id) == f } }
+                val withPosition = byDevice.filter { it.seen != null }
+                val pins = if (m.role == Role.TEEN && withPosition.size > 1) {
+                    withPosition.map { Pin(it.seen!!, it) }
+                } else {
+                    listOfNotNull(rec.seen[key]?.let { Pin(it, from?.takeIf { byDevice.size > 1 }) })
+                }
                 Person(
                     m.accountId,
                     if (m.accountId == me) rec.myName else rec.names[key],
@@ -1477,6 +1666,9 @@ class Family(internal val host: FamilyHost) {
                     if (m.accountId == me) precision.flag else rec.sharing[key]?.how,
                     rec.sos[key]?.takeIf { it.active && nowMs - it.ts < SOS_LASTS_MS }?.let { Sos(it.startedAt, it.ts, it.latE7, it.lonE7, it.accM, it.note) },
                     teens.info(m, me, nowMs),
+                    byDevice,
+                    from,
+                    pins,
                 )
             }?.sortedWith(compareBy({ !it.isMe }, { it.name?.lowercase() ?: "￿" })) ?: emptyList()
         }
@@ -1502,8 +1694,19 @@ class Family(internal val host: FamilyHost) {
             mySosSent = rec.mySos?.delivered == true,
             links = links,
             historyDays = myHistoryDays(st, me),
+            hideNames = lock.withLock { rec.hideNames },
+            units = lock.withLock { rec.units },
+            schedule = lock.withLock { rec.schedule },
+            scheduleTz = lock.withLock { rec.scheduleTz },
+            scheduledUntil = if (mine?.role == Role.TEEN) null else lock.withLock { adultSharing(nowMs).until },
             canChooseHistory = mine?.role != Role.TEEN,
-            myDevices = mine?.devices?.values?.map { MyDevice(it.id, it.kind, it.id == c.keys.deviceId) }
+            myPosition = lock.withLock {
+                // Records from before devices were kept apart don't say where the person's position came from.
+                rec.seenBy[b64(c.keys.deviceId)] ?: rec.seen[b64(me)]?.takeIf { rec.seenFrom[b64(me)] == null }
+            },
+            myDevices = mine?.devices?.values?.map { d ->
+                MyDevice(d.id, d.kind, d.id == c.keys.deviceId, people.firstOrNull { it.isMe }?.byDevice?.firstOrNull { it.id == d.id }?.label)
+            }
                 ?.sortedBy { !it.thisPhone } ?: emptyList(),
             canLeave = st == null || mine?.admin != true || st.members.size == 1 || st.members.values.count { it.admin } > 1,
             places = placeList,
@@ -1515,6 +1718,9 @@ class Family(internal val host: FamilyHost) {
 
     /** The name this phone knows for [account], or null. */
     suspend fun nameOf(account: Bytes): String? = lock.withLock { rec.names[b64(account)] }
+
+    /** The latest position [device] sent, as this phone keeps it. */
+    internal suspend fun latestFrom(device: Bytes): Seen? = lock.withLock { rec.seenBy[b64(device)] }
 
     // ---- keeping the records ----
 
@@ -1612,6 +1818,35 @@ class Family(internal val host: FamilyHost) {
 
         fun b64(b: Bytes): String = Base64Url.encode(b.toByteArray())
 
+        /**
+         * What a phone or tablet is called on the screens: the name its profile gave, or its
+         * kind. An iPhone names itself by its model identifier, such as `Apple iPhone14,5`, which
+         * reads as "iPhone"; a simulator's, such as `Apple arm64`, as its kind.
+         */
+        internal fun deviceLabel(name: String?, kind: DeviceKind): String {
+            val apple = name?.let { APPLE_MODEL.matchEntire(it) }
+            val shown = when {
+                apple == null -> name
+                apple.groupValues[1].startsWith("i") -> apple.groupValues[1].takeWhile { it.isLetter() }
+                else -> null
+            }
+            return shown ?: if (kind == DeviceKind.TABLET) "Tablet" else "Phone"
+        }
+
+        /** [labels] with each one that appears more than once numbered, in order: "Phone 1", "Phone 2". */
+        internal fun numbered(labels: List<String>): List<String> {
+            val counts = labels.groupingBy { it }.eachCount()
+            val next = HashMap<String, Int>()
+            return labels.map { l ->
+                if ((counts[l] ?: 0) < 2) return@map l
+                val n = (next[l] ?: 0) + 1
+                next[l] = n
+                "$l $n"
+            }
+        }
+
+        private val APPLE_MODEL = Regex("""Apple (i(?:Phone|Pad|Pod)[0-9]+,[0-9]+|x86_64|arm64|i386)""")
+
         /** A teen's own asks stay in their list this long after they end. */
         const val ASK_KEPT_MS = 86_400_000L
 
@@ -1635,6 +1870,17 @@ internal class Records {
     val names = HashMap<String, String>()
     val seen = HashMap<String, Seen>()
     val heard = HashMap<String, Long>()
+
+    /**
+     * The same for each phone or tablet, by device ID: its latest position, when it was last
+     * heard from, and its battery; which device each person's [seen] came from; and each
+     * device's name from its person's profile.
+     */
+    val seenBy = HashMap<String, Seen>()
+    val heardBy = HashMap<String, Long>()
+    val batteryBy = HashMap<String, Bat>()
+    val seenFrom = HashMap<String, String>()
+    val deviceNames = HashMap<String, String>()
     var profileAt = 0L
     var profileFor: Set<String> = emptySet()
 
@@ -1667,6 +1913,17 @@ internal class Records {
     /** This phone's own SOS, while it lasts. */
     var mySos: MySos? = null
 
+    /** Whether notifications leave out names, places and notes. */
+    var hideNames = false
+
+    /** How distances and speeds read. */
+    var units = Units.METRIC
+
+    /** An adult's own schedule, the zone it is read in, and when the person last chose how to share ([Schedules.effective]). */
+    var schedule: List<Window> = emptyList()
+    var scheduleTz = ""
+    var choiceAt = 0L
+
     /** The open share links whose first view has been alerted, by link ID. */
     val linksOpened = HashSet<String>()
 
@@ -1693,32 +1950,19 @@ internal class Records {
         val o = LinkedHashMap<String, Json>()
         myName?.let { o["name"] = Json.Str(it) }
         o["names"] = Json.Obj(names.mapValues { Json.Str(it.value) })
-        o["seen"] = Json.Obj(
-            seen.mapValues { (_, s) ->
-                Json.Obj(
-                    buildMap {
-                        put("ts", Json.Num(s.ts))
-                        put("lat", Json.Num(s.latE7))
-                        put("lon", Json.Num(s.lonE7))
-                        put("acc", Json.Num(s.accM))
-                        s.bat?.let { put("bat", Json.Num(it)) }
-                        s.charging?.let { put("chg", Json.Bool(it)) }
-                        s.act?.let { put("act", Json.Str(it)) }
-                    },
-                )
-            },
-        )
+        o["seen"] = Json.Obj(seen.mapValues { seenJson(it.value) })
         o["heard"] = Json.Obj(heard.mapValues { Json.Num(it.value) })
+        o["seen_by"] = Json.Obj(seenBy.mapValues { seenJson(it.value) })
+        o["heard_by"] = Json.Obj(heardBy.mapValues { Json.Num(it.value) })
+        o["battery_by"] = Json.Obj(batteryBy.mapValues { batJson(it.value) })
+        o["seen_from"] = Json.Obj(seenFrom.mapValues { Json.Str(it.value) })
+        o["device_names"] = Json.Obj(deviceNames.mapValues { Json.Str(it.value) })
         o["profile_at"] = Json.Num(profileAt)
         o["profile_for"] = Json.Arr(profileFor.sorted().map { Json.Str(it) })
         o["grants"] = Json.Obj(grants.mapValues { Json.Num(it.value) })
         o["watching"] = Json.Arr(watching.sorted().map { Json.Str(it) })
         o["live"] = Json.Arr(live.map { Json.Arr(listOf(Json.Str(Family.b64(it.from)), Json.Num(it.at), Json.Bool(it.honored))) })
-        o["battery"] = Json.Obj(
-            battery.mapValues { (_, b) ->
-                Json.Arr(listOfNotNull(Json.Num(b.pct.toLong()), b.charging?.let { Json.Bool(it) } ?: Json.Null, Json.Num(b.ts), b.device?.let { Json.Str(it) }))
-            },
-        )
+        o["battery"] = Json.Obj(battery.mapValues { batJson(it.value) })
         o["battery_alert_at"] = Json.Obj(batteryAlertAt.mapValues { Json.Num(it.value) })
         o["sharing"] = Json.Obj(sharing.mapValues { (_, h) -> Json.Arr(listOfNotNull(Json.Str(h.how), Json.Num(h.ts), h.device?.let { Json.Str(it) })) })
         o["sos"] = Json.Obj(sos.mapValues { (_, r) -> r.encode() })
@@ -1736,6 +1980,11 @@ internal class Records {
         )
         o["links_opened"] = Json.Arr(linksOpened.sorted().map { Json.Str(it) })
         o["history_days"] = Json.Num(historyDays.toLong())
+        o["hide_names"] = Json.Bool(hideNames)
+        o["units"] = Json.Str(units.wire)
+        o["schedule"] = Json.Arr(schedule.map { w -> Json.Arr(listOf(w.kind, w.days, w.startMin, w.endMin).map { Json.Num(it.toLong()) }) })
+        o["schedule_tz"] = Json.Str(scheduleTz)
+        o["choice_at"] = Json.Num(choiceAt)
         o["grant_min"] = Json.Obj(grantMin.mapValues { Json.Num(it.value.toLong()) })
         o["teens"] = teens.encode()
         changesCircle?.let { o["changes"] = Json.Arr(listOf(Json.Str(it), Json.Num(changesSeq))) }
@@ -1753,19 +2002,13 @@ internal class Records {
             val r = Records()
             r.myName = o.string("name")
             (o.fields["names"] as? Json.Obj)?.fields?.forEach { (k, v) -> (v as? Json.Str)?.let { r.names[k] = it.value } }
-            (o.fields["seen"] as? Json.Obj)?.fields?.forEach { (k, v) ->
-                val s = v as? Json.Obj ?: return@forEach
-                r.seen[k] = Seen(
-                    s.long("ts") ?: return@forEach,
-                    s.long("lat") ?: return@forEach,
-                    s.long("lon") ?: return@forEach,
-                    s.long("acc") ?: return@forEach,
-                    s.long("bat"),
-                    (s.fields["chg"] as? Json.Bool)?.value,
-                    s.string("act"),
-                )
-            }
+            (o.fields["seen"] as? Json.Obj)?.fields?.forEach { (k, v) -> seenOf(v)?.let { r.seen[k] = it } }
             (o.fields["heard"] as? Json.Obj)?.fields?.forEach { (k, v) -> (v as? Json.Num)?.let { r.heard[k] = it.value } }
+            (o.fields["seen_by"] as? Json.Obj)?.fields?.forEach { (k, v) -> seenOf(v)?.let { r.seenBy[k] = it } }
+            (o.fields["heard_by"] as? Json.Obj)?.fields?.forEach { (k, v) -> (v as? Json.Num)?.let { r.heardBy[k] = it.value } }
+            (o.fields["battery_by"] as? Json.Obj)?.fields?.forEach { (k, v) -> batOf(v)?.let { r.batteryBy[k] = it } }
+            (o.fields["seen_from"] as? Json.Obj)?.fields?.forEach { (k, v) -> (v as? Json.Str)?.let { r.seenFrom[k] = it.value } }
+            (o.fields["device_names"] as? Json.Obj)?.fields?.forEach { (k, v) -> (v as? Json.Str)?.let { r.deviceNames[k] = it.value } }
             r.profileAt = o.long("profile_at") ?: 0
             r.profileFor = ((o.fields["profile_for"] as? Json.Arr)?.items ?: emptyList()).mapNotNull { (it as? Json.Str)?.value }.toSet()
             (o.fields["grants"] as? Json.Obj)?.fields?.forEach { (k, v) -> (v as? Json.Num)?.let { r.grants[k] = it.value } }
@@ -1779,10 +2022,7 @@ internal class Records {
             fun arr(j: Json?): List<Json>? = (j as? Json.Arr)?.items
             fun num(j: Json?): Long? = (j as? Json.Num)?.value
             fun pos(j: Json?): PositionE7? = arr(j)?.let { a -> num(a.getOrNull(0))?.let { lat -> num(a.getOrNull(1))?.let { PositionE7(lat, it) } } }
-            (o.fields["battery"] as? Json.Obj)?.fields?.forEach { (k, v) ->
-                val a = arr(v) ?: return@forEach
-                r.battery[k] = Bat(num(a.getOrNull(0))?.toInt() ?: return@forEach, (a.getOrNull(1) as? Json.Bool)?.value, num(a.getOrNull(2)) ?: return@forEach, (a.getOrNull(3) as? Json.Str)?.value)
-            }
+            (o.fields["battery"] as? Json.Obj)?.fields?.forEach { (k, v) -> batOf(v)?.let { r.battery[k] = it } }
             (o.fields["battery_alert_at"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.batteryAlertAt[k] = it } }
             (o.fields["sharing"] as? Json.Obj)?.fields?.forEach { (k, v) ->
                 val a = arr(v) ?: return@forEach
@@ -1800,6 +2040,15 @@ internal class Records {
                 r.approx.cellSince = num(a.getOrNull(3)) ?: 0
             }
             arr(o.fields["links_opened"])?.forEach { (it as? Json.Str)?.let { s -> r.linksOpened.add(s.value) } }
+            r.hideNames = (o.fields["hide_names"] as? Json.Bool)?.value == true
+            r.units = Units.of(o.string("units"))
+            r.schedule = arr(o.fields["schedule"])?.mapNotNull { j ->
+                val n = arr(j)?.map { num(it)?.toInt() } ?: return@mapNotNull null
+                if (n.size != 4 || n.any { it == null }) return@mapNotNull null
+                Window(n[0]!!, n[1]!!, n[2]!!, n[3]!!).takeIf { it.isValid }
+            }?.take(Schedules.MAX_WINDOWS) ?: emptyList()
+            r.scheduleTz = o.string("schedule_tz") ?: ""
+            r.choiceAt = o.long("choice_at") ?: 0
             r.historyDays = o.long("history_days")?.takeIf { it in 1..History.MAX_DAYS.toLong() }?.toInt() ?: History.DEFAULT_DAYS
             (o.fields["grant_min"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.grantMin[k] = it.toInt() } }
             r.teens = TeenRec.decode(o.fields["teens"])
@@ -1821,6 +2070,44 @@ internal class Records {
                 }
             }
             return r
+        }
+
+        private fun seenJson(s: Seen): Json = Json.Obj(
+            buildMap {
+                put("ts", Json.Num(s.ts))
+                put("lat", Json.Num(s.latE7))
+                put("lon", Json.Num(s.lonE7))
+                put("acc", Json.Num(s.accM))
+                s.bat?.let { put("bat", Json.Num(it)) }
+                s.charging?.let { put("chg", Json.Bool(it)) }
+                s.act?.let { put("act", Json.Str(it)) }
+            },
+        )
+
+        private fun seenOf(v: Json): Seen? {
+            val s = v as? Json.Obj ?: return null
+            return Seen(
+                s.long("ts") ?: return null,
+                s.long("lat") ?: return null,
+                s.long("lon") ?: return null,
+                s.long("acc") ?: return null,
+                s.long("bat"),
+                (s.fields["chg"] as? Json.Bool)?.value,
+                s.string("act"),
+            )
+        }
+
+        private fun batJson(b: Bat): Json =
+            Json.Arr(listOfNotNull(Json.Num(b.pct.toLong()), b.charging?.let { Json.Bool(it) } ?: Json.Null, Json.Num(b.ts), b.device?.let { Json.Str(it) }))
+
+        private fun batOf(v: Json): Bat? {
+            val a = (v as? Json.Arr)?.items ?: return null
+            return Bat(
+                (a.getOrNull(0) as? Json.Num)?.value?.toInt() ?: return null,
+                (a.getOrNull(1) as? Json.Bool)?.value,
+                (a.getOrNull(2) as? Json.Num)?.value ?: return null,
+                (a.getOrNull(3) as? Json.Str)?.value,
+            )
         }
     }
 }

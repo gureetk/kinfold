@@ -82,7 +82,6 @@ fun SosScreen(family: FamilyState, onBack: () -> Unit) {
     var failed by remember { mutableStateOf<Safety.Outcome?>(null) }
     var confirmEnd by remember { mutableStateOf(false) }
     val started = family.mySos
-    val me = family.people.firstOrNull { it.isMe }
     Page(if (started != null) "SOS is on" else "SOS", onBack) {
         if (started == null) {
             Text(
@@ -136,7 +135,7 @@ fun SosScreen(family: FamilyState, onBack: () -> Unit) {
             modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
         ) { Text("Call ${Safety.emergencyNumber(context)}") }
-        OutlinedButton(onClick = { startOther(context, Safety.textIntent(me?.seen)) }, modifier = Modifier.fillMaxWidth()) {
+        OutlinedButton(onClick = { startOther(context, Safety.textIntent(family.myPosition)) }, modifier = Modifier.fillMaxWidth()) {
             Text("Text someone where you are")
         }
         Text(
@@ -281,7 +280,7 @@ fun SosBanners(family: FamilyState, nowMs: Long, onMine: () -> Unit) {
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("${p.name ?: "Someone"} needs help", style = MaterialTheme.typography.titleMedium)
-                Text("SOS since ${Kinfold.timeOfDay(sos.startedAt)} · last position ${ago(nowMs, sos.ts)}, ±${sos.accM} m")
+                Text("SOS since ${Kinfold.timeOfDay(sos.startedAt)} · last position ${ago(nowMs, sos.ts)}, ${family.units.accuracy(sos.accM)}")
                 sos.note?.let { Text(it) }
             }
         }
@@ -366,7 +365,7 @@ fun PrecisionChoice(family: FamilyState) {
     }
     val options = listOf(
         Precision.EXACT to ("Exact" to "Your family sees where you are."),
-        Precision.APPROX to ("Approximate" to "Your family sees the area you're in, about 2 km across, at most every 15 minutes."),
+        Precision.APPROX to ("Approximate" to "Your family sees the area you're in, ${family.units.cellAcross}, at most every 15 minutes."),
         Precision.PAUSED to ("Paused" to "Your family sees that you paused, not where you are."),
     )
     Column(Modifier.selectableGroup()) {
@@ -395,6 +394,7 @@ fun PrecisionChoice(family: FamilyState) {
             }
         }
     }
+    family.scheduledUntil?.let { Text("Your schedule decides this until ${dayAndTime(it)}.", style = MaterialTheme.typography.bodySmall) }
     Text("An SOS always shares your exact location, whatever you choose here.", style = MaterialTheme.typography.bodySmall)
 }
 

@@ -8,10 +8,15 @@ import ca.gureet.kinfold.core.client.HttpRequest
 import ca.gureet.kinfold.core.client.MemoryStorage
 import ca.gureet.kinfold.core.client.Payloads
 import ca.gureet.kinfold.core.client.StreamChange
+import ca.gureet.kinfold.core.client.awaitLinkAsk
+import ca.gureet.kinfold.core.client.confirmLink
 import ca.gureet.kinfold.core.client.join
+import ca.gureet.kinfold.core.client.offerLink
 import ca.gureet.kinfold.core.crypto.Primitives
+import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.core.log.Role
 import ca.gureet.kinfold.core.log.Rules
+import ca.gureet.kinfold.core.log.Window
 import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.payload.Approx
 import ca.gureet.kinfold.core.payload.PositionE7
@@ -47,10 +52,10 @@ import kotlin.time.TimeSource
  * (`core/test-with-server.sh` starts the server and makes both).
  */
 class SafetyServerTest {
-    private class Phone(name: String) : Platform, FamilyHooks {
+    private class Phone(name: String, private val device: String = "Test phone") : Platform, FamilyHooks {
         override fun hasDevice(): Boolean = false
 
-        override fun deviceName(): String = "Test phone"
+        override fun deviceName(): String = device
 
         override var watchConsent: Boolean? = null
 
@@ -235,17 +240,66 @@ class SafetyServerTest {
 
         places(a, alex, m, maya)
 
+        // Maya's own schedule (plan §5): a window open now pauses her phone by itself, and a
+        // heartbeat tells Alex at once. Choosing to share overrides it until the window comes round.
+        fun mayaOn(h: Home): Person? = h.family.ui.value.people.firstOrNull { it.name == "Maya" }
+        assertTrue(m.family.setSchedule(listOf(Window(TeenRules.PAUSE, 127, 0, 1440)), "UTC"))
+        until { mayaOn(a)?.sharing == "paused" }
+        assertEquals(Precision.PAUSED, m.family.ui.value.precision)
+        assertTrue(m.family.ui.value.scheduledUntil != null)
+        assertTrue(m.family.setPrecision(Precision.EXACT))
+        until { mayaOn(a)?.sharing == "sharing" }
+        assertEquals(null, m.family.ui.value.scheduledUntil)
+        assertTrue(m.family.setSchedule(emptyList(), ""))
+
         val sam = Phone("Sam")
         val teenStream = teens(p, server, a, alex, m, maya, sam)
         val jo = Phone("Jo")
         membership(p, server, a, alex, m, maya, jo)
+        val added = devices(p, server, m)
 
         // No phone's log holds a coordinate, a note or the link's key.
         val key = link.url.substringAfter('#')
         for (line in alex.lines + maya.lines + sam.lines + jo.lines) {
             assertTrue(listOf("library", "practice", "tonight", "492827", "492828", "492829", "492840", "492841", "1231207", key).none { it in line }, line)
         }
-        (streams + teenStream).forEach { it.cancelAndJoin() }
+        (streams + teenStream + added).forEach { it.cancelAndJoin() }
+    }
+
+    /**
+     * Maya adds a tablet, then recovers onto a new phone with a kit (§10), each through the app's
+     * own [Home], whose new client's first catch-up tells the family: each finishes and knows the
+     * family.
+     */
+    private suspend fun CoroutineScope.devices(p: Primitives, server: TestServer, m: Home): List<Job> {
+        val tab = Phone("Maya", "Apple iPad13,1")
+        val t = Home(p, server.transport, MemoryStorage(), tab, tab)
+        val offer = m.family.offerLink()
+        val linking = async { t.startLink(offer.qr, DeviceKind.TABLET) }
+        val ask = m.family.awaitLinkAsk(offer) ?: error("no ask from the tablet")
+        val link = linking.await()
+        val finishing = async { t.finishLink(link) }
+        m.family.confirmLink(ask)
+        val tc = finishing.await() ?: error("the tablet wasn't added")
+        assertTrue(t.client === tc)
+        t.family.started(tc)
+        val tabStream = launch { tc.runStream(pingIntervalMs = 2_000) }
+        until { t.family.ui.value.myName == "Maya" && t.family.ui.value.people.any { it.name == "Sam" } }
+
+        val kit = m.family.makeRecoveryKit()
+        val new = Phone("Maya")
+        val r = Home(p, server.transport, MemoryStorage(), new, new)
+        val recovered = r.recover(kit, othersLost = false, DeviceKind.PHONE)
+        assertTrue(r.client === recovered.client)
+        assertEquals(1, recovered.circles.size)
+        r.family.started(recovered.client)
+        val newStream = launch { recovered.client.runStream(pingIntervalMs = 2_000) }
+        until { r.family.ui.value.myName == "Maya" && r.family.ui.value.people.any { it.name == "Sam" } }
+        // Each of Maya's phones and tablets is named as its own profile names it, and the two
+        // phones that name themselves alike are numbered in the order they joined.
+        until { r.family.ui.value.myDevices.mapNotNull { it.label }.toSet() == setOf("Test phone 1", "iPad", "Test phone 2") }
+        assertEquals("Test phone 2", r.family.ui.value.myDevices.single { it.thisPhone }.label)
+        return listOf(tabStream, newStream)
     }
 
     /**
@@ -343,9 +397,52 @@ class SafetyServerTest {
         assertEquals("Sam's phone says it shares an approximate location", alex.notified.last { it.kind == AlertKind.TAMPER }.title)
         assertTrue(maya.notified.none { it.kind == AlertKind.TAMPER })
 
+        // Sam adds a tablet, as a teen may, and both of Sam's devices send a position, the
+        // tablet's the newer. A teen's devices are never merged (plan §5): Alex and Maya each see
+        // a dot for each device, named as its profile names it, and the phone's dot stays.
+        val tab = Phone("Sam", "Apple iPad13,1")
+        val t = Home(p, server.transport, MemoryStorage(), tab, tab)
+        val offer = sc.offerLink()
+        val linking = async { t.startLink(offer.qr, DeviceKind.TABLET) }
+        val linkAsk = sc.awaitLinkAsk(offer) ?: error("no ask from the tablet")
+        val link = linking.await()
+        val finishing = async { t.finishLink(link) }
+        sc.confirmLink(linkAsk)
+        val tc = finishing.await() ?: error("the tablet wasn't added")
+        t.family.started(tc)
+        val tabStream = launch { tc.runStream(pingIntervalMs = 2_000) }
+        until { tab.connected && t.family.ui.value.myName == "Sam" }
+        val circle = sc.circles().first()
+        val at = sc.clock.now()
+        sc.send(circle, Payloads.loc(at - 60_000UL, 492_850_000, -1_231_207_000, 10))
+        tc.send(circle, Payloads.loc(at, 492_860_000, -1_231_207_000, 10))
+        for (h in listOf(a, m)) {
+            until { samOn(h)?.pins?.size == 2 && samOn(h)!!.byDevice.all { it.label != "Tablet" } }
+            val them = samOn(h)!!
+            assertEquals(listOf("Test phone", "iPad"), them.byDevice.map { it.label })
+            assertEquals(listOf(492_850_000L, 492_860_000L), them.pins.map { it.seen.latE7 })
+            assertEquals(listOf("Test phone", "iPad"), them.pins.map { it.device?.label })
+            assertEquals("iPad", them.seenFrom?.label)
+            assertEquals(492_860_000L, them.seen?.latE7)
+        }
+        assertEquals(listOf("Test phone", "iPad"), s.family.ui.value.myDevices.map { it.label })
+        assertEquals(1, samOn(s)!!.byDevice.count { it.thisPhone })
+        // Sam's phone hears the tablet too, but never takes its position for its own: an SOS or
+        // a new place from the phone uses where the phone is.
+        until { samOn(s)?.seen?.latE7 == 492_860_000L }
+        assertEquals(null, s.family.ui.value.myPosition)
+        s.family.mine(Seen(s.now().toLong(), 492_870_000, -1_231_207_000, 10, null, null, null))
+        assertEquals(492_870_000L, s.family.ui.value.myPosition?.latE7)
+
         // Alex ends Sam's teen settings: Sam chooses freely now.
         assertTrue(a.family.teens.end(samOn(a)!!.accountId))
         until { s.family.ui.value.canChoosePrecision && s.family.ui.value.teen == null }
+        // As an adult, Sam has one dot: the newest position, naming the device it came from.
+        until { samOn(a)?.pins?.size == 1 }
+        assertEquals("iPad", samOn(a)!!.pins.single().device?.label)
+        assertEquals(492_860_000L, samOn(a)!!.pins.single().seen.latE7)
+        assertEquals("Test phone", samOn(s)!!.pins.single().device?.label, "on Sam's own phone, its own fix is the newest")
+        tabStream.cancelAndJoin()
         until { sam.notified.any { it.kind == AlertKind.TEEN_ENDED } && maya.notified.any { it.kind == AlertKind.TEEN_ENDED } }
         assertEquals("Your teen settings ended", sam.notified.single { it.kind == AlertKind.TEEN_ENDED }.title)
         assertEquals("Sam's teen settings ended", maya.notified.single { it.kind == AlertKind.TEEN_ENDED }.title)

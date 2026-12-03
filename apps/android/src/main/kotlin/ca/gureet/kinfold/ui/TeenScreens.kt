@@ -42,14 +42,17 @@ import ca.gureet.kinfold.core.app.Family
 import ca.gureet.kinfold.core.app.FamilyState
 import ca.gureet.kinfold.core.app.PauseAsk
 import ca.gureet.kinfold.core.app.Precision
+import ca.gureet.kinfold.core.app.Schedules
 import ca.gureet.kinfold.core.app.TeenRules
 import ca.gureet.kinfold.core.app.TeenTerms
 import ca.gureet.kinfold.core.app.TeenWords
+import ca.gureet.kinfold.core.app.Units
 import ca.gureet.kinfold.core.log.MemberTerms
 import ca.gureet.kinfold.core.log.Rules
 import ca.gureet.kinfold.core.log.Window
 import ca.gureet.kinfold.core.rendezvous.Invite
 import ca.gureet.kinfold.core.wire.Bytes
+import ca.gureet.kinfold.share.SharingService
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
@@ -88,11 +91,11 @@ fun TeenTermsBlock(invite: Invite, terms: MemberTerms) {
 fun teenTermsOk(terms: MemberTerms): Boolean = TeenRules.termsOk(terms, System.currentTimeMillis())
 
 @Composable
-private fun RulesCard(title: String, rules: Rules) {
+private fun RulesCard(title: String, rules: Rules, units: Units = Kinfold.family.ui.value.units) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(title, style = MaterialTheme.typography.titleSmall)
-            for ((label, value) in TeenWords.lines(rules)) {
+            for ((label, value) in TeenWords.lines(rules, units)) {
                 Row(Modifier.fillMaxWidth()) {
                     Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                     Text(value, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
@@ -221,7 +224,7 @@ fun AskPauseScreen(family: FamilyState, onBack: () -> Unit) {
                     Column(Modifier.padding(start = 12.dp)) {
                         Text(TeenWords.ask(k))
                         Text(
-                            if (k == TeenRules.PAUSE) "Your family sees that you paused, not where you are." else "Your family sees the area you're in, about 2 km across.",
+                            if (k == TeenRules.PAUSE) "Your family sees that you paused, not where you are." else "Your family sees the area you're in, ${family.units.cellAcross}.",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
@@ -357,10 +360,10 @@ private fun RulesEditor(account: Bytes, rules: Rules) {
         }
     }
     if (adding) {
-        WindowEditor(onDone = { w ->
+        WindowEditor(onDone = { ws ->
             adding = false
-            if (w != null) {
-                windows.add(w)
+            if (ws != null) {
+                windows.addAll(ws)
                 if (tz.isEmpty()) tz = ZoneId.systemDefault().id
             }
         })
@@ -386,9 +389,13 @@ private fun RulesEditor(account: Bytes, rules: Rules) {
     }) { Text("Save the rules") }
 }
 
-/** A new schedule window: its kind, its days and its times, on the half hour. Null if cancelled. */
+/**
+ * A new schedule window: its kind, its days and its times, on the half hour. With [overnight], an
+ * end at or before the start runs into the next day, as two windows ([Schedules.windows]). Null if
+ * cancelled.
+ */
 @Composable
-private fun WindowEditor(onDone: (Window?) -> Unit) {
+private fun WindowEditor(overnight: Boolean = false, onDone: (List<Window>?) -> Unit) {
     var kind by remember { mutableIntStateOf(TeenRules.PAUSE) }
     var days by remember { mutableIntStateOf(31) }
     var start by remember { mutableIntStateOf(15 * 60) }
@@ -406,11 +413,12 @@ private fun WindowEditor(onDone: (Window?) -> Unit) {
             }
             val halves = (0..48).map { it * 30 }
             Choice("From", halves.dropLast(1), start, { TeenWords.clock(it) }) { start = it }
-            Choice("To", halves.drop(1), end, { TeenWords.clock(it) }) { end = it }
-            val w = Window(kind, days, start, end)
-            if (!w.isValid) Text("Choose at least one day, and an end after the start.", style = MaterialTheme.typography.bodySmall)
+            Choice("To", halves.drop(1), end, { TeenWords.clock(it) + if (overnight && it <= start) " (next day)" else "" }) { end = it }
+            val ws = if (overnight) Schedules.windows(kind, days, start, end) else listOf(Window(kind, days, start, end))
+            val valid = end != start && ws.all { it.isValid }
+            if (!valid) Text(if (overnight) "Choose at least one day, and an end other than the start." else "Choose at least one day, and an end after the start.", style = MaterialTheme.typography.bodySmall)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(enabled = w.isValid, onClick = { onDone(w) }) { Text("Add") }
+                Button(enabled = valid, onClick = { onDone(ws) }) { Text("Add") }
                 TextButton(onClick = { onDone(null) }) { Text("Cancel") }
             }
         }
@@ -544,3 +552,52 @@ fun dayAndTime(ms: Long): String {
 /** A date as the phone writes it. */
 fun dateText(ms: Long): String =
     Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).toLocalDate().format(DateTimeFormatter.ofLocalizedDate(FormatStyle.LONG))
+
+/**
+ * An adult's own schedule (plan §5): times when this phone pauses or shares approximately by
+ * itself, such as every night, read in the zone they were set in. Each change saves at once.
+ */
+@Composable
+fun ScheduleChoice(family: FamilyState) {
+    if (!family.canChoosePrecision) return
+    val scope = rememberCoroutineScope()
+    var adding by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    val here = ZoneId.systemDefault().id
+    val tz = family.scheduleTz.ifEmpty { here }
+    fun save(windows: List<Window>, zone: String) {
+        scope.launch {
+            var ok = false
+            tryHard("changing the schedule") { ok = Kinfold.family.setSchedule(windows, zone) }
+            failed = !ok
+            SharingService.show()
+        }
+    }
+    Text("Your schedule", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+    Text(
+        "Times when this phone pauses, or shares approximately, by itself: every night, say. Your family sees only how you share. " +
+            "Choosing above while a time is on overrides it until it next comes round.",
+        style = MaterialTheme.typography.bodySmall,
+    )
+    for (e in Schedules.entries(family.schedule)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(e.text, Modifier.weight(1f))
+            TextButton(onClick = { save(Schedules.without(family.schedule, e), tz) }) { Text("Remove") }
+        }
+    }
+    if (adding) {
+        WindowEditor(overnight = true) { ws ->
+            adding = false
+            if (ws != null) save(family.schedule + ws, tz)
+        }
+    } else if (family.schedule.size <= Schedules.MAX_WINDOWS - 2) {
+        TextButton(onClick = { adding = true }) { Text("Add a time") }
+    }
+    if (family.schedule.isNotEmpty() && family.scheduleTz != here) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Times in ${family.scheduleTz}", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = { save(family.schedule, here) }) { Text("Use $here") }
+        }
+    }
+    if (failed) Text("That didn't save. Try again.", color = MaterialTheme.colorScheme.error)
+}

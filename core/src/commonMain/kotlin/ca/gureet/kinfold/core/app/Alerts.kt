@@ -83,6 +83,44 @@ enum class AlertKind(val wire: String, val notifies: Boolean, val urgent: Boolea
     PLACE_TROUBLE("place_trouble", notifies = true, urgent = false),
     ;
 
+    /**
+     * What a notification says of this kind of alert while the person hides names and places
+     * (plan §10, lock-screen privacy): only what happened. Also the version an Android lock
+     * screen shows when the phone hides sensitive content.
+     */
+    val plainTitle: String
+        get() = when (this) {
+            SOS -> "SOS from your family"
+            SOS_ENDED -> "An SOS ended"
+            CHECK_IN -> "A check-in from your family"
+            BATTERY -> "A phone in your family is low on battery"
+            SILENCE -> "A phone in your family has gone quiet"
+            PAUSED -> "Someone changed how they share"
+            RESUMED -> "Someone shares their location again"
+            LINK_OPENED -> "Your share link was opened"
+            PAUSE_ASK -> "A teen is asking you something"
+            PAUSE_ANSWER -> "Your guardians answered"
+            TAMPER -> "A teen's phone needs a look"
+            QUIET -> "A teen's phone has gone quiet"
+            TEEN_ENDED -> "Teen settings ended"
+            OUT_OF_FAMILY -> "This phone is no longer in your family"
+            FAMILY -> "Your family changed"
+            DEVICE -> "A device changed in your family"
+            SAFETY_CODE -> "A safety code changed"
+            OLD_KEY -> "A replaced key is in use again"
+            SETTINGS -> "Your family's settings changed"
+            GUARDIANS -> "A teen's rules changed"
+            NAME -> "Your family's name changed"
+            REFUSED -> "Kinfold refused a change"
+            DISAGREE -> "A phone sees your family differently"
+            PLACE -> "Someone arrived at a place or left it"
+            PLACE_TROUBLE -> "Something is wrong with your places"
+        }
+
+    /** The text under [plainTitle]. */
+    val plainText: String
+        get() = if (this == SOS) "Open Kinfold to see who and where." else "Open Kinfold to see more."
+
     companion object {
         fun of(wire: String): AlertKind? = entries.firstOrNull { it.wire == wire }
     }
@@ -103,6 +141,9 @@ data class Alert(
     val text: String,
 ) {
     val tag: String get() = kind.wire.removeSuffix("_end") + ":" + (account?.let { Base64Url.encode(it.toByteArray()) } ?: id.toString())
+
+    /** The alert with no name, place or note in it, as a notification shows it while the person hides them. */
+    fun plain(): Alert = copy(title = kind.plainTitle, text = kind.plainText)
 
     internal fun encode(): Json = Json.Arr(
         listOf(

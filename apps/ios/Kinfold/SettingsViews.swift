@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 //
-// What the person chooses, who asked for live updates, the log to send when sharing misbehaves, and
+// What the person chooses, what notifications show, who asked for live updates, the log to send when sharing misbehaves, and
 // the family's server: whether this phone reaches it, and its health for the server's operators.
 
 import KinfoldCore
@@ -22,7 +22,19 @@ struct SettingsView: View {
                     .disabled(name.trimmed.isEmpty || name.trimmed == current.myName)
             }
             PrecisionSection(state: current)
+            ScheduleSection(state: current)
             HistorySection(state: current)
+            Section("Units") {
+                Picker("Units", selection: Binding(
+                    get: { current.units.wire },
+                    set: { model.app.setUnits(wire: $0) {} }
+                )) {
+                    Text("Metric: metres and kilometres").tag("metric")
+                    Text("Imperial: feet and miles").tag("imperial")
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            }
             Section {
                 Toggle("Share my location", isOn: Binding(
                     get: { model.sharing() },
@@ -34,6 +46,14 @@ struct SettingsView: View {
                 ))
             } footer: {
                 Text("After an hour without an update, your server tells the other adults. Turning it off ends every watch on this phone at once.")
+            }
+            Section {
+                Toggle("Hide names and places in notifications", isOn: Binding(
+                    get: { current.hideNames },
+                    set: { model.app.setHideNames(on: $0) {} }
+                ))
+            } footer: {
+                Text("Notifications then say only what happened, such as \"SOS from your family\", on the lock screen, a watch or CarPlay. Open Kinfold to see who and where. The alerts list keeps everything. Without it, iOS still hides notification previews while the phone is locked, unless Settings › Notifications says to show them always.")
             }
             Section("Who asked for live updates") {
                 let asks = current.liveAsks
@@ -260,7 +280,7 @@ struct FamilyView: View {
             Section {
                 ForEach(Array(devices.enumerated()), id: \.offset) { _, d in
                     HStack {
-                        Text(Self.deviceName(d.kind.name) + (d.thisPhone ? " · this one" : ""))
+                        Text((d.label ?? Self.deviceName(d.kind.name)) + (d.thisPhone ? " · this one" : ""))
                         Spacer()
                         if !d.thisPhone {
                             Button("Remove", role: .destructive) {
@@ -275,7 +295,7 @@ struct FamilyView: View {
                                 } else {
                                     // §4.1: after a phone or tablet is removed as lost, the person is offered a new identity key.
                                     confirm = FamilyConfirm(
-                                        title: "Remove \(Self.deviceName(d.kind.name).lowercased())?",
+                                        title: "Remove \(d.label ?? Self.deviceName(d.kind.name).lowercased())?",
                                         text: "It stops seeing the family at once, and the family gets a new key it never gets. Do this for a phone you've lost or given away. To use it again later, reinstall Kinfold on it and add it from here.",
                                         action: "Remove",
                                         afterwards: d.kind.isPhoneOrTablet ? { offerNewKey = true } : nil,
@@ -353,7 +373,8 @@ struct FamilyView: View {
         }
         .alert("Replace your account's key?", isPresented: $offerNewKey) {
             Button("Replace the key") {
-                passed("Replace your account's key") { go { model.app.rotateIdentity(done: $0) } }
+                // The key's vault asks for the passcode, Face ID or Touch ID itself.
+                if hasLock() { go { model.app.rotateIdentity(done: $0) } }
             }
             Button("Not now", role: .cancel) {}
         } message: {
@@ -372,16 +393,24 @@ struct FamilyView: View {
         }
     }
 
+    /** Whether the phone has a passcode, which a step with the account's key needs; says so if not. */
+    private func hasLock() -> Bool {
+        if Presence.hasLock() { return true }
+        failed = Presence.noLockText
+        return false
+    }
+
     private func makeKit() {
-        passed("Make a recovery kit") {
-            busy = true
-            failed = nil
-            model.app.makeRecoveryKit { code, error in
-                DispatchQueue.main.async {
-                    busy = false
-                    failed = error
-                    kit = code
-                }
+        // The key's vault asks for the passcode, Face ID or Touch ID itself.
+        guard hasLock() else { return }
+        busy = true
+        failed = nil
+        model.app.makeRecoveryKit { code, error in
+            DispatchQueue.main.async {
+                busy = false
+                // Empty: the check was cancelled, and nothing happened.
+                failed = error?.isEmpty == true ? nil : error
+                kit = code
             }
         }
     }
@@ -393,7 +422,8 @@ struct FamilyView: View {
         call { error in
             DispatchQueue.main.async {
                 busy = false
-                failed = error
+                // Empty: the check for the account's key was cancelled, and nothing happened.
+                failed = error?.isEmpty == true ? nil : error
                 if error == nil { then?() }
             }
         }
