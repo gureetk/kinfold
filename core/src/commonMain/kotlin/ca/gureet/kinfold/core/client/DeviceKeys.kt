@@ -24,16 +24,21 @@ internal class Half(internal val dskSeed: ByteArray, internal val dekPrivate: By
  * which it keeps for a while to open what was wrapped to them (§4.5). The private keys are seeds the platform turns into keys (`Crypto.ed25519`,
  * `Crypto.x25519`); [encode] holds them, so whatever stores it must protect it like the keys
  * themselves.
+ *
+ * The identity key's seed is held sealed by the platform's [IdentityVault] (§4.1), which asks for
+ * the person on every use, or as it is where the device has no passcode or screen lock: then it
+ * is sealed once the device has one ([Client.sealIdentity]). Only its public half is ever open here.
  */
 class DeviceKeys private constructor(
     val kind: DeviceKind,
-    private val ikSeed: ByteArray,
+    /** The identity key's seed: [PLAIN] and the seed, or [SEALED] and what the vault made of it. */
+    private val ikSealed: ByteArray,
     private val dskSeed: ByteArray,
     private val dekPrivate: ByteArray,
     val cert: DeviceCert,
     val bundle: KeyBundle,
-    /** The account's identity key, which signs certificates and join consents. */
-    val identity: SigningKey,
+    /** The public half of the account's identity key, which signs certificates and join consents. */
+    val identityPub: ByteArray,
     /** The device's signing key (DSK). */
     val signing: SigningKey,
     /** The device's encryption key (DEK), the one its bundle publishes. */
@@ -60,14 +65,27 @@ class DeviceKeys private constructor(
             for (r in retired) if (r.keyId !in m) m[r.keyId] = r.key
         }
 
-    /** The identity key's seed: what a phone hands a device it links (§10.3) or writes into a recovery kit (§10.4). */
-    internal fun identitySeed(): ByteArray = ikSeed.copyOf()
+    /** Whether the identity key is sealed under the platform's vault, which asks for the person on every use. */
+    val identitySealed: Boolean get() = ikSealed[0] == SEALED
+
+    /** The identity key's seed where it isn't sealed, as on a device without a passcode or screen lock; null where it is. */
+    internal fun plainIdentity(): ByteArray? = if (identitySealed) null else ikSealed.copyOfRange(1, ikSealed.size)
+
+    /** What the vault made of the identity key's seed, for [IdentityVault.open]; null where it isn't sealed. */
+    internal fun sealedIdentity(): ByteArray? = if (identitySealed) ikSealed.copyOfRange(1, ikSealed.size) else null
+
+    /** These keys with the identity key's seed, which [seed] holds, sealed by [vault]: the same object if it can't seal. */
+    internal fun sealedBy(vault: IdentityVault, seed: ByteArray): DeviceKeys {
+        val sealed = vault.seal(seed) ?: return this
+        return DeviceKeys(kind, byteArrayOf(SEALED) + sealed, dskSeed, dekPrivate, cert, bundle, identityPub, signing, encryption, accountId, deviceId, keyId, retired, chain)
+    }
 
     /** Everything, private keys included, in a form [decode] reads. */
     fun encode(): ByteArray = encode {
         u8(FORMAT)
         u8(kind.code)
-        bytes(ikSeed)
+        vec16(ikSealed)
+        bytes(identityPub)
         bytes(dskSeed)
         bytes(dekPrivate)
         bytes(cert.encode())
@@ -91,24 +109,24 @@ class DeviceKeys private constructor(
         val notBefore = if (now > BUNDLE_BACKDATE_MS) now - BUNDLE_BACKDATE_MS else 0UL
         val bundle = KeyBundle.sign(p, signing, accountId, dek.publicKey, notBefore, notBefore + ROTATED_LIFE_MS)
         val kept = retired + Retired(this.dekPrivate, encryption, keyId, now)
-        return DeviceKeys(kind, ikSeed, dskSeed, dekPrivate, cert, bundle, identity, signing, dek, accountId, deviceId, bundle.keyId(p), kept.takeLast(MAX_RETIRED), chain)
+        return DeviceKeys(kind, ikSealed, dskSeed, dekPrivate, cert, bundle, identityPub, signing, dek, accountId, deviceId, bundle.keyId(p), kept.takeLast(MAX_RETIRED), chain)
     }
 
     /**
      * These keys under the account's new identity key, the one with the seed [newIkSeed] that
-     * [newChain] ends in (§4.3): the same device, account and encryption keys, and a certificate
-     * signed by the new key at the trusted time [now], since a certificate presented again must be
-     * under the current key. `malformed` if the chain doesn't run from this account's first key to
-     * the new one and extend this device's own chain.
+     * [newChain] ends in (§4.3), sealed by [vault]: the same device, account and encryption keys,
+     * and a certificate signed by the new key at the trusted time [now], since a certificate
+     * presented again must be under the current key. `malformed` if the chain doesn't run from
+     * this account's first key to the new one and extend this device's own chain.
      */
-    internal suspend fun withIdentity(p: Primitives, newIkSeed: ByteArray, newChain: IdentityChain, now: ULong): DeviceKeys {
+    internal suspend fun withIdentity(p: Primitives, newIkSeed: ByteArray, newChain: IdentityChain, vault: IdentityVault, now: ULong): DeviceKeys {
         val ik = p.crypto.ed25519(newIkSeed)
         if (newChain.links.size <= chain.links.size || newChain.links.take(chain.links.size).map { it.encode().toList() } != chain.links.map { it.encode().toList() }) {
             malformed()
         }
         val newCert = DeviceCert.issue(p, ik, accountId, signing.publicKey, kind, now)
         if (!newChain.provesAccountOf(p, newCert)) malformed()
-        return DeviceKeys(kind, newIkSeed.copyOf(), dskSeed, dekPrivate, newCert, bundle, ik, signing, encryption, accountId, deviceId, keyId, retired, newChain)
+        return DeviceKeys(kind, sealedOf(vault, newIkSeed), dskSeed, dekPrivate, newCert, bundle, ik.publicKey, signing, encryption, accountId, deviceId, keyId, retired, newChain)
     }
 
     /**
@@ -133,14 +151,23 @@ class DeviceKeys private constructor(
             }
         }
         if (!changed) return this
-        return DeviceKeys(kind, ikSeed, dskSeed, dekPrivate, cert, bundle, identity, signing, encryption, accountId, deviceId, keyId, kept, chain)
+        return DeviceKeys(kind, ikSealed, dskSeed, dekPrivate, cert, bundle, identityPub, signing, encryption, accountId, deviceId, keyId, kept, chain)
     }
 
     companion object {
-        /** 3 since the identity chain is kept; 2 held none, and 1 no retired keys either. */
-        private const val FORMAT = 3
+        /** 4 since the identity key can be sealed; 3 held its seed as it is, 2 no chain either, and 1 no retired keys either. */
+        private const val FORMAT = 4
+        private const val FORMAT_PLAIN_IDENTITY = 3
         private const val FORMAT_WITHOUT_CHAIN = 2
         private const val FORMAT_WITHOUT_RETIRED = 1
+
+        /** The first byte of the identity key as kept: its seed follows as it is, or what the vault made of it. */
+        private const val PLAIN: Byte = 0
+        private const val SEALED: Byte = 1
+
+        /** [seed] sealed by [vault], or kept as it is where it can't be. */
+        private fun sealedOf(vault: IdentityVault, seed: ByteArray): ByteArray =
+            vault.seal(seed)?.let { byteArrayOf(SEALED) + it } ?: (byteArrayOf(PLAIN) + seed)
 
         /** A rotated bundle lasts two weeks (§4.5); the device makes the next one after a week. */
         const val ROTATED_LIFE_MS: ULong = 1_209_600_000UL
@@ -158,12 +185,12 @@ class DeviceKeys private constructor(
         private const val BUNDLE_BACKDATE_MS: ULong = 3_600_000UL
 
         /**
-         * New keys for a device of [kind] in a new account, at the trusted time [now]: a fresh
-         * identity key, signing key and encryption key, a certificate, and a bundle that lasts 35
-         * days. A device that runs longer needs a new bundle in an `UPDATE_KEY` entry (§4.5).
+         * New keys for a device of [kind] in a new account, at the trusted time [now]: the
+         * identity key with the fresh seed [ikSeed], sealed by [vault], a signing key and an
+         * encryption key, a certificate, and a bundle that lasts 35 days. A device that runs
+         * longer needs a new bundle in an `UPDATE_KEY` entry (§4.5).
          */
-        suspend fun create(p: Primitives, kind: DeviceKind, now: ULong): DeviceKeys {
-            val ikSeed = p.random(32)
+        suspend fun create(p: Primitives, kind: DeviceKind, now: ULong, ikSeed: ByteArray = p.random(32), vault: IdentityVault = IdentityVault.NONE): DeviceKeys {
             val dskSeed = p.random(32)
             val dekPrivate = p.random(32)
             val ik = p.crypto.ed25519(ikSeed)
@@ -173,19 +200,19 @@ class DeviceKeys private constructor(
             val cert = DeviceCert.issue(p, ik, accountId, dsk.publicKey, kind, now)
             val notBefore = if (now > BUNDLE_BACKDATE_MS) now - BUNDLE_BACKDATE_MS else 0UL
             val bundle = KeyBundle.sign(p, dsk, accountId, dek.publicKey, notBefore, notBefore + BUNDLE_LIFE_MS)
-            return build(p, kind, ikSeed, dskSeed, dekPrivate, cert, bundle, emptyList(), IdentityChain.EMPTY)
+            return build(p, kind, sealedOf(vault, ikSeed), ik.publicKey, dskSeed, dekPrivate, cert, bundle, emptyList(), IdentityChain.EMPTY)
         }
 
         /**
          * New keys for a device of [kind] in the account whose identity key has the seed [ikSeed]
          * and the chain [chain], as a phone recovered with a kit makes them (§10.4): as [create],
-         * with the account's key. `malformed` if the chain doesn't prove the account.
+         * with the account's key, sealed by [vault]. `malformed` if the chain doesn't prove the account.
          */
-        internal suspend fun createFor(p: Primitives, kind: DeviceKind, ikSeed: ByteArray, chain: IdentityChain, now: ULong): DeviceKeys {
+        internal suspend fun createFor(p: Primitives, kind: DeviceKind, ikSeed: ByteArray, chain: IdentityChain, vault: IdentityVault, now: ULong): DeviceKeys {
             val ik = p.crypto.ed25519(ikSeed)
             val half = half(p, accountOf(p, ik.publicKey, chain), now)
             val cert = DeviceCert.issue(p, ik, half.bundle.accountId, half.dskPub, kind, now)
-            return build(p, kind, ikSeed.copyOf(), half.dskSeed, half.dekPrivate, cert, half.bundle, emptyList(), chain)
+            return build(p, kind, sealedOf(vault, ikSeed), ik.publicKey, half.dskSeed, half.dekPrivate, cert, half.bundle, emptyList(), chain)
         }
 
         /** The account an identity key belongs to, by its chain: the first key's hash (§4.2). */
@@ -207,32 +234,50 @@ class DeviceKeys private constructor(
             return Half(dskSeed, dekPrivate, dsk.publicKey, bundle)
         }
 
-        /** [half]'s keys made whole with the certificate, identity key and chain a linking phone sent; `malformed` if they don't fit. */
-        internal suspend fun whole(p: Primitives, kind: DeviceKind, ikSeed: ByteArray, chain: IdentityChain, half: Half, cert: DeviceCert): DeviceKeys =
-            build(p, kind, ikSeed.copyOf(), half.dskSeed, half.dekPrivate, cert, half.bundle, emptyList(), chain)
+        /**
+         * [half]'s keys made whole with the certificate, identity key and chain a linking phone
+         * sent, the identity key sealed by [vault]; `malformed` if they don't fit.
+         */
+        internal suspend fun whole(p: Primitives, kind: DeviceKind, ikSeed: ByteArray, chain: IdentityChain, half: Half, cert: DeviceCert, vault: IdentityVault): DeviceKeys =
+            build(p, kind, sealedOf(vault, ikSeed), p.crypto.ed25519(ikSeed).publicKey, half.dskSeed, half.dekPrivate, cert, half.bundle, emptyList(), chain)
 
-        /** Keys from [encode], or from a format before the chain or retired keys were kept; `malformed` if [data] isn't such a record. */
+        /**
+         * Keys from [encode], or from a format before the identity key could be sealed, the chain
+         * or retired keys were kept; `malformed` if [data] isn't such a record. An identity key
+         * kept as it is stays so until [Client.sealIdentity] seals it.
+         */
         suspend fun decode(p: Primitives, data: ByteArray): DeviceKeys {
             val r = Reader(data)
             val format = r.u8()
-            if (format != FORMAT && format != FORMAT_WITHOUT_CHAIN && format != FORMAT_WITHOUT_RETIRED) malformed()
+            if (format !in FORMAT_WITHOUT_RETIRED..FORMAT) malformed()
             val kind = DeviceKind.of(r.u8()) ?: malformed()
-            val ikSeed = r.bytes(32)
+            val ikSealed: ByteArray
+            val ikPub: ByteArray
+            if (format == FORMAT) {
+                ikSealed = r.vec16()
+                ikPub = r.bytes(32)
+                if (ikSealed.isEmpty() || (ikSealed[0] != PLAIN && ikSealed[0] != SEALED)) malformed()
+            } else {
+                val seed = r.bytes(32)
+                ikSealed = byteArrayOf(PLAIN) + seed
+                ikPub = p.crypto.ed25519(seed).publicKey
+            }
             val dskSeed = r.bytes(32)
             val dekPrivate = r.bytes(32)
             val cert = DeviceCert.read(r)
             val bundle = KeyBundle.read(r)
             val retired = ArrayList<Pair<ByteArray, ULong>>()
             if (format != FORMAT_WITHOUT_RETIRED) repeat(r.u8()) { retired.add(r.bytes(32) to r.u64()) }
-            val chain = if (format == FORMAT) IdentityChain.parse(r.vec16()) else IdentityChain.EMPTY
+            val chain = if (format >= FORMAT_PLAIN_IDENTITY) IdentityChain.parse(r.vec16()) else IdentityChain.EMPTY
             r.finish()
-            return build(p, kind, ikSeed, dskSeed, dekPrivate, cert, bundle, retired, chain)
+            return build(p, kind, ikSealed, ikPub, dskSeed, dekPrivate, cert, bundle, retired, chain)
         }
 
         private suspend fun build(
             p: Primitives,
             kind: DeviceKind,
-            ikSeed: ByteArray,
+            ikSealed: ByteArray,
+            ikPub: ByteArray,
             dskSeed: ByteArray,
             dekPrivate: ByteArray,
             cert: DeviceCert,
@@ -240,21 +285,22 @@ class DeviceKeys private constructor(
             retired: List<Pair<ByteArray, ULong>>,
             chain: IdentityChain,
         ): DeviceKeys {
-            val ik = p.crypto.ed25519(ikSeed)
+            // A seed kept as it is must be the key's; a sealed one is checked when it is opened.
+            if (ikSealed[0] == PLAIN && !p.crypto.ed25519(ikSealed.copyOfRange(1, ikSealed.size)).publicKey.contentEquals(ikPub)) malformed()
             val dsk = p.crypto.ed25519(dskSeed)
             val dek = p.crypto.x25519(dekPrivate)
-            val accountId = accountOf(p, ik.publicKey, chain)
+            val accountId = accountOf(p, ikPub, chain)
             val deviceId = Ids.device(p, dsk.publicKey)
             if (cert.accountId != accountId || cert.dskPub != Bytes.of(dsk.publicKey) || bundle.dekPub != Bytes.of(dek.publicKey)) {
                 malformed()
             }
             // The chain ends in this key, and the certificate is under it (§4.3).
-            if (cert.ikPub != Bytes.of(ik.publicKey) || !chain.provesAccountOf(p, cert)) malformed()
+            if (cert.ikPub != Bytes.of(ikPub) || !chain.provesAccountOf(p, cert)) malformed()
             val old = retired.map { (seed, at) ->
                 val key = p.crypto.x25519(seed)
                 Retired(seed, key, Ids.key(p, key.publicKey), at)
             }
-            return DeviceKeys(kind, ikSeed, dskSeed, dekPrivate, cert, bundle, ik, dsk, dek, accountId, deviceId, bundle.keyId(p), old, chain)
+            return DeviceKeys(kind, ikSealed, dskSeed, dekPrivate, cert, bundle, ikPub.copyOf(), dsk, dek, accountId, deviceId, bundle.keyId(p), old, chain)
         }
     }
 }

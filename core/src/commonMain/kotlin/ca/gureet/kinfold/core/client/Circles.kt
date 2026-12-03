@@ -113,7 +113,7 @@ suspend fun Client.invite(
     val expiresAt = clock.now() + validForMs
     val token = authed { api.createInvite(circleId, inviteId, expiresAt, regToken = true) } ?: Bytes.of(ByteArray(0))
     val invite = Invite(
-        serverUrl, serverKey, circleId, secret, Bytes.of(keys.identity.publicKey), expiresAt, token, salt,
+        serverUrl, serverKey, circleId, secret, Bytes.of(keys.identityPub), expiresAt, token, salt,
         Bytes.of(terms.encode()), circleName, inviterName, guardianNames,
     )
     lock.withLock {
@@ -239,7 +239,7 @@ suspend fun Client.join(invite: Invite, name: String, timeoutMs: Long = 600_000L
     val circleId = invite.circleId
     val inviteId = invite.inviteId(p)
     val termsCommit = invite.termsCommit(p)
-    val consent = Joining.consent(p, keys.identity, circleId, inviteId, keys.cert, keys.bundle, termsCommit)
+    val consent = withIdentityKey(IdentityUse.JOIN) { _, ik -> Joining.consent(p, ik, circleId, inviteId, keys.cert, keys.bundle, termsCommit) }
     val request = Joining.request(p, invite.secret, keys.cert, keys.chain, keys.bundle, termsCommit, consent, name)
     val deadline = monotonicMillis() + timeoutMs
     // Kept from the start, so that the welcome, which can come on the stream at any moment, finds the circle.

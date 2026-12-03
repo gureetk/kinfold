@@ -34,27 +34,42 @@ class RotationProgress(
  * Only a phone or tablet rotates, and an account rotates at most eight times (§4.3).
  */
 suspend fun Client.rotateIdentity(): RotationProgress {
-    rotateHere()
-    val progress = finishRotation()
+    val seed = rotateHere()
+    val progress = try {
+        finishRotation(seed)
+    } finally {
+        seed.fill(0)
+    }
     attempt { removeRecoveryDevice() }.exceptionOrNull()?.let { listener.failed("removing the recovery kit after replacing the account's key", it) }
     return progress
 }
 
 /**
- * The first half of [rotateIdentity]: the new key and its link, kept with this device's keys, and
- * a note that the server lacks the link. Nothing is sent: [finishRotation] does that, now or after
- * a rotation that stopped here (§17, question 7).
+ * The first half of [rotateIdentity]: the old key, opened from the vault (asking for the person),
+ * signs the link to a new one; the new key, sealed, and the link are kept with this device's keys,
+ * with a note that the server lacks the link. Nothing is sent: [finishRotation] does that, now or
+ * after a rotation that stopped here (§17, question 7). Gives the new key's seed, which the
+ * caller wipes once it has sent it to the person's other phones.
  */
-internal suspend fun Client.rotateHere() {
+internal suspend fun Client.rotateHere(): ByteArray {
     if (!keys.kind.isPhoneOrTablet) throw ClientException("only a phone or tablet replaces the account's key")
-    val now = clock.now()
-    lock.withLock {
-        val k = keys
-        if (k.chain.links.size >= IdentityChain.MAX_LINKS) throw ClientException("this account's key has been replaced eight times, the most there can be")
-        val seed = p.random(32)
-        val link = IdentityLink.create(p, k.accountId, k.identity, p.crypto.ed25519(seed))
-        if (storageRead(Names.IDENTITY_SERVER) == null) storageWrite(Names.IDENTITY_SERVER, encode { u8(k.chain.links.size) })
-        replaceKeys(k.withIdentity(p, seed, IdentityChain(k.chain.links + link), now))
+    if (keys.chain.links.size >= IdentityChain.MAX_LINKS) throw ClientException("this account's key has been replaced eight times, the most there can be")
+    val seed = p.random(32)
+    try {
+        val link = withIdentityKey(IdentityUse.NEW_KEY) { _, ik -> IdentityLink.create(p, keys.accountId, ik, p.crypto.ed25519(seed)) }
+        val now = clock.now()
+        lock.withLock {
+            val k = keys
+            // Another of the person's phones may have replaced it meanwhile.
+            if (link.oldIkPub != Bytes.of(k.identityPub)) throw ClientException("the account's key was replaced from another phone meanwhile")
+            if (k.chain.links.size >= IdentityChain.MAX_LINKS) throw ClientException("this account's key has been replaced eight times, the most there can be")
+            if (storageRead(Names.IDENTITY_SERVER) == null) storageWrite(Names.IDENTITY_SERVER, encode { u8(k.chain.links.size) })
+            replaceKeys(k.withIdentity(p, seed, IdentityChain(k.chain.links + link), vault, now))
+        }
+        return seed
+    } catch (e: Throwable) {
+        seed.fill(0)
+        throw e
     }
 }
 
@@ -67,8 +82,13 @@ internal suspend fun Client.rotateHere() {
  * person's phones (§17, question 7), and costs nothing when everything is up to date. A circle
  * whose log shows a key this device doesn't know is left alone: another phone rotated further,
  * and its `ik` brings this one up to date.
+ *
+ * Sending the key needs its seed: [opened], where the caller has it open, or the key as it is
+ * kept on a device without a lock. A sealed key isn't opened for this, since nobody may be there
+ * to ask: the other phones are then owed the key ([Names.IDENTITY_OWED]), and get it the next
+ * time the person opens it for something (adding a device, making a kit).
  */
-suspend fun Client.finishRotation(): RotationProgress {
+suspend fun Client.finishRotation(opened: ByteArray? = null): RotationProgress {
     val serverBehind = attempt { tellServer() }.onFailure { listener.failed("giving the server the account's new key", it) }.isFailure
     val caughtUp = ArrayList<Bytes>()
     val failed = ArrayList<Bytes>()
@@ -93,7 +113,20 @@ suspend fun Client.finishRotation(): RotationProgress {
             continue
         }
         caughtUp.add(id)
-        attempt { sendIdentity(id) }.exceptionOrNull()?.let { listener.failed("giving the account's new key to its other phones", it) }
+    }
+    val owed = lock.withLock { storageRead(Names.IDENTITY_OWED) != null }
+    val sendTo = if (owed) circles() else caughtUp
+    if (sendTo.isNotEmpty()) {
+        val seed = opened?.copyOf() ?: keys.plainIdentity()
+        var sent = false
+        if (seed != null) {
+            try {
+                sent = sendTo.map { id -> attempt { sendIdentity(id, seed) }.onFailure { listener.failed("giving the account's new key to its other phones", it) }.isSuccess }.all { it }
+            } finally {
+                seed.fill(0)
+            }
+        }
+        lock.withLock { if (sent) storageDelete(Names.IDENTITY_OWED) else storageWrite(Names.IDENTITY_OWED, byteArrayOf(1)) }
     }
     return RotationProgress(caughtUp, failed, serverBehind)
 }
@@ -122,40 +155,46 @@ private suspend fun Client.tellServer() {
  */
 internal fun linksMissing(st: CircleState, keys: DeviceKeys): List<IdentityLink>? {
     val shown = st.members[keys.accountId]?.ikPub ?: return null
-    if (shown == Bytes.of(keys.identity.publicKey)) return emptyList()
+    if (shown == Bytes.of(keys.identityPub)) return emptyList()
     val links = keys.chain.links
     val from = links.indexOfFirst { it.oldIkPub == shown }
     return if (from < 0) null else links.subList(from, links.size)
 }
 
-/** Sends the identity key and chain, direct, to the account's other phones and tablets in [circleId] (§8.2 `ik`). */
-private suspend fun Client.sendIdentity(circleId: Bytes) {
+/** Sends the identity key with the seed [seed] and its chain, direct, to the account's other phones and tablets in [circleId] (§8.2 `ik`). */
+private suspend fun Client.sendIdentity(circleId: Bytes, seed: ByteArray) {
     val st = state(circleId) ?: return
-    val mine = st.receivingDevices().filter { it.accountId == keys.accountId && it.id != keys.deviceId && it.kind.isPhoneOrTablet }
-    if (mine.isEmpty()) return
     val k = keys
-    send(circleId, Payloads.identity(k.identitySeed(), k.chain), to = mine.map { it.id }, ttlS = IDENTITY_TTL_S)
+    if (!p.crypto.ed25519(seed).publicKey.contentEquals(k.identityPub)) throw ClientException("the key to send isn't this device's current one")
+    val mine = st.receivingDevices().filter { it.accountId == k.accountId && it.id != k.deviceId && it.kind.isPhoneOrTablet }
+    if (mine.isEmpty()) return
+    send(circleId, Payloads.identity(seed, k.chain), to = mine.map { it.id }, ttlS = IDENTITY_TTL_S)
 }
 
 /**
  * Takes the identity key and chain another phone of this account sent (`ik`): §7.6 has checked
- * that it came from this account and that the key is the one the circle's log now shows. Kept
- * only if the chain extends this device's own; a stored recovery certificate goes, since a kit
- * under the old key adds nothing. Then the circles this device is in catch up to the new key.
+ * that it came from this account and that the key is the one the circle's log now shows. Kept,
+ * sealed by the vault, only if the chain extends this device's own; a stored recovery certificate
+ * goes, since a kit under the old key adds nothing. Then the circles this device is in catch up
+ * to the new key, and its own other phones get it.
  */
 internal suspend fun Client.takeIdentity(payload: Json.Obj) {
     if (!keys.kind.isPhoneOrTablet) return
     val seed = payload.string("ik")?.let { Base64Url.decode(it) }?.takeIf { it.size == 32 } ?: return
     val chain = payload.string("chain")?.let { Base64Url.decode(it) }?.let { attempt { IdentityChain.parse(it) }.getOrNull() } ?: return
-    val taken = lock.withLock {
-        val k = keys
-        if (Bytes.of(p.crypto.ed25519(seed).publicKey) == Bytes.of(k.identity.publicKey)) return@withLock false
-        val next = attempt { k.withIdentity(p, seed, chain, clock.now()) }.getOrNull() ?: return@withLock false
-        replaceKeys(next)
-        storageDelete(Names.RECOVERY)
-        true
+    try {
+        val taken = lock.withLock {
+            val k = keys
+            if (p.crypto.ed25519(seed).publicKey.contentEquals(k.identityPub)) return@withLock false
+            val next = attempt { k.withIdentity(p, seed, chain, vault, clock.now()) }.getOrNull() ?: return@withLock false
+            replaceKeys(next)
+            storageDelete(Names.RECOVERY)
+            true
+        }
+        if (taken) finishRotation(seed)
+    } finally {
+        seed.fill(0)
     }
-    if (taken) finishRotation()
 }
 
 /** Long enough for a phone that is off for a while: the most a server keeps an envelope (§7.2). */

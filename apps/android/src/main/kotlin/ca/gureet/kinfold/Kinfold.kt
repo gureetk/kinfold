@@ -23,6 +23,7 @@ import ca.gureet.kinfold.log.EventLog
 import ca.gureet.kinfold.share.Notifications
 import ca.gureet.kinfold.share.Probes
 import ca.gureet.kinfold.store.AppStorage
+import ca.gureet.kinfold.store.KeystoreIdentityVault
 import ca.gureet.kinfold.store.KeystoreSealer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -58,8 +59,13 @@ object Kinfold {
     /** A build for the emulator test, which trusts a test server's certificate. */
     val isTestBuild: Boolean get() = BuildConfig.TEST_CA.isNotEmpty()
 
-    /** The client's files and the app's own, the secret ones sealed with a key in the Keystore. */
-    val storage: AppStorage by lazy { AppStorage(File(context.filesDir, "kinfold"), KeystoreSealer()) }
+    /**
+     * The client's files and the app's own, the secret ones sealed with a key in the Keystore, and
+     * the identity key under one that asks for the person on every use.
+     */
+    val storage: AppStorage by lazy { AppStorage(File(context.filesDir, "kinfold"), KeystoreSealer(), identityVault) }
+
+    private lateinit var identityVault: KeystoreIdentityVault
 
     /** For work that outlives a screen: setting up, joining, sending, exporting. */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -95,6 +101,8 @@ object Kinfold {
 
     fun init(app: Application) {
         context = app
+        // Before any activity starts, so that the vault knows which one is in front.
+        identityVault = KeystoreIdentityVault(app)
         prefs = app.getSharedPreferences("kinfold", Context.MODE_PRIVATE)
         log = EventLog(File(app.filesDir, "logs"), if (isTestBuild) { line -> Log.i("kinfold", line) } else null) { now() }
         Notifications.channels(app)

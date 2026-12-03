@@ -6,8 +6,12 @@ import ca.gureet.kinfold.core.client.ClientException
 import ca.gureet.kinfold.core.client.ClientListener
 import ca.gureet.kinfold.core.client.Delivery
 import ca.gureet.kinfold.core.client.DeviceLink
+import ca.gureet.kinfold.core.client.IdentityLockedException
+import ca.gureet.kinfold.core.client.IdentityUse
 import ca.gureet.kinfold.core.client.MemoryStorage
+import ca.gureet.kinfold.core.client.Names
 import ca.gureet.kinfold.core.client.Payloads
+import ca.gureet.kinfold.core.client.Storage
 import ca.gureet.kinfold.core.client.Transport
 import ca.gureet.kinfold.core.client.admit
 import ca.gureet.kinfold.core.client.awaitLinkAsk
@@ -23,6 +27,7 @@ import ca.gureet.kinfold.core.client.offerLink
 import ca.gureet.kinfold.core.client.recover
 import ca.gureet.kinfold.core.client.rotateHere
 import ca.gureet.kinfold.core.client.rotateIdentity
+import ca.gureet.kinfold.core.client.sealIdentity
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.core.payload.Json
@@ -164,13 +169,13 @@ class DevicesServerTest {
         val tablet = linked(p, transport, a, "A's tablet", DeviceKind.TABLET)
         val oldKit = a.makeRecoveryKit()
         val account = a.keys.accountId
-        val firstIk = Bytes.of(a.keys.identity.publicKey)
+        val firstIk = Bytes.of(a.keys.identityPub)
 
         // ---- A replaces the key ----
         val r = a.rotateIdentity()
         assertEquals(setOf(circle, second), r.caughtUp.toSet())
         assertTrue(r.failed.isEmpty())
-        val newIk = Bytes.of(a.keys.identity.publicKey)
+        val newIk = Bytes.of(a.keys.identityPub)
         assertNotEquals(firstIk, newIk)
         assertEquals(account, a.keys.accountId, "the account keeps its ID")
         assertEquals(newIk, a.keys.cert.ikPub, "this phone's certificate is under the new key")
@@ -178,7 +183,7 @@ class DevicesServerTest {
         b.sync(circle)
         assertEquals(newIk, b.state(circle)!!.members[account]!!.ikPub, "B's log shows the new key")
         assertEquals(newIk, a.state(second)!!.members[account]!!.ikPub)
-        withTimeout(WAIT_MS) { while (Bytes.of(tablet.keys.identity.publicKey) != newIk) if (tablet.fetchInbox() == 0) delay(200) }
+        withTimeout(WAIT_MS) { while (Bytes.of(tablet.keys.identityPub) != newIk) if (tablet.fetchInbox() == 0) delay(200) }
         assertEquals(1, tablet.keys.chain.links.size, "the tablet has the chain")
         assertEquals(newIk, tablet.keys.cert.ikPub)
         assertFalse(a.hasRecoveryDevice(circle), "the kit under the old key is gone")
@@ -187,7 +192,7 @@ class DevicesServerTest {
         // ---- a phone linked afterwards, and a kit made afterwards ----
         val phone = linked(p, transport, a, "A's new phone", DeviceKind.PHONE)
         assertEquals(account, phone.keys.accountId)
-        assertEquals(newIk, Bytes.of(phone.keys.identity.publicKey))
+        assertEquals(newIk, Bytes.of(phone.keys.identityPub))
         assertEquals(1, phone.keys.chain.links.size)
         assertEquals(setOf(circle, second), phone.circles().toSet())
         val kit = a.makeRecoveryKit()
@@ -198,7 +203,7 @@ class DevicesServerTest {
 
         // ---- two rotations that reached no circle, finished from the chain ----
         repeat(2) { tablet.rotateHere() }
-        val latest = Bytes.of(tablet.keys.identity.publicKey)
+        val latest = Bytes.of(tablet.keys.identityPub)
         assertEquals(newIk, tablet.state(circle)!!.members[account]!!.ikPub, "nothing went up yet")
         val done = tablet.finishRotation()
         assertEquals(setOf(circle, second), done.caughtUp.toSet())
@@ -206,16 +211,97 @@ class DevicesServerTest {
         b.sync(circle)
         assertEquals(latest, b.state(circle)!!.members[account]!!.ikPub, "both links went up, in order")
         assertTrue(tablet.finishRotation().caughtUp.isEmpty(), "nothing more to do")
-        withTimeout(WAIT_MS) { while (Bytes.of(a.keys.identity.publicKey) != latest) if (a.fetchInbox() == 0) delay(200) }
+        withTimeout(WAIT_MS) { while (Bytes.of(a.keys.identityPub) != latest) if (a.fetchInbox() == 0) delay(200) }
         assertEquals(3, a.keys.chain.links.size)
         // The server has every link: a phone linked now registers under the latest key.
         val third = linked(p, transport, a, "A's third phone", DeviceKind.PHONE)
-        assertEquals(latest, Bytes.of(third.keys.identity.publicKey))
+        assertEquals(latest, Bytes.of(third.keys.identityPub))
     }
 
-    private suspend fun CoroutineScope.linked(p: Primitives, transport: Transport, a: Client, name: String, kind: DeviceKind): Client {
+    @Test
+    fun keepTheIdentityKeySealed() {
+        val server = testServer() ?: return skip("no server: core/test-with-server.sh starts one")
+        val admin = server.admin ?: return skip("the operator's commands run only on the JVM")
+        blocking { withTimeout(150_000) { sealed(server.transport, admin) } }
+    }
+
+    /**
+     * §4.1: the identity key sealed under a vault that asks for the person on every use. A's phone
+     * asks once for each step that needs the key (adding a tablet, making a kit, replacing the
+     * key) and for nothing else; a cancelled check changes nothing. B, set up for an invite, joins
+     * without being asked twice. A tablet that takes a new key keeps it sealed without asking. A
+     * rotation that reaches the circles while the key is sealed owes A's other phones the key, and
+     * pays it the next time the person opens it. A key kept as it is, on a phone without a lock,
+     * is sealed once the phone has one.
+     */
+    private suspend fun CoroutineScope.sealed(transport: Transport, admin: (List<String>) -> String) {
+        val p = Primitives(platformCrypto())
+        val code = assertNotNull(Regex("KFS0[A-Za-z0-9_-]*").find(admin(listOf("setup")))?.value, "a setup code")
+        val aVault = TestVault()
+        val a = Client.setUp(p, transport, VaultStorage(aVault), code)
+        assertTrue(a.keys.identitySealed)
+        val circle = a.createCircle("Home")
+        val bVault = TestVault()
+        val b = joined(p, transport, a, circle, VaultStorage(bVault))
+        assertTrue(b.keys.identitySealed)
+        assertTrue(bVault.opened.isEmpty(), "joining right after setting up asks nothing more")
+        assertTrue(aVault.opened.isEmpty(), "founding and admitting don't need the identity key")
+
+        val tabletVault = TestVault()
+        val tablet = linked(p, transport, a, "A's tablet", DeviceKind.TABLET, VaultStorage(tabletVault))
+        assertEquals(listOf(IdentityUse.ADD_DEVICE), aVault.opened)
+        assertTrue(tablet.keys.identitySealed, "the tablet seals the key it was given")
+
+        // A cancelled check: no kit, nothing sent.
+        aVault.refuse = IdentityLockedException.Why.CANCELLED
+        val refused = assertFailsWith<IdentityLockedException> { a.makeRecoveryKit() }
+        assertEquals(IdentityLockedException.Why.CANCELLED, refused.why)
+        assertFalse(a.hasRecoveryDevice(circle))
+        aVault.refuse = null
+        a.makeRecoveryKit()
+        assertTrue(a.hasRecoveryDevice(circle))
+        assertEquals(listOf(IdentityUse.ADD_DEVICE, IdentityUse.RECOVERY_KIT), aVault.opened)
+
+        // Replacing the key asks once; the tablet takes the new key without asking, and keeps it sealed.
+        a.rotateIdentity()
+        assertEquals(IdentityUse.NEW_KEY, aVault.opened.last())
+        assertEquals(3, aVault.opened.size)
+        val newIk = Bytes.of(a.keys.identityPub)
+        assertTrue(a.keys.identitySealed)
+        withTimeout(WAIT_MS) { while (Bytes.of(tablet.keys.identityPub) != newIk) if (tablet.fetchInbox() == 0) delay(200) }
+        assertTrue(tablet.keys.identitySealed)
+        assertTrue(tabletVault.opened.isEmpty())
+
+        // A rotation that reaches the circle while the key is sealed: A's phone is owed the key.
+        tablet.rotateHere().fill(0)
+        val latest = Bytes.of(tablet.keys.identityPub)
+        tablet.finishRotation()
+        b.sync(circle)
+        assertEquals(latest, b.state(circle)!!.members[a.keys.accountId]!!.ikPub)
+        assertNotNull(tablet.storageRead(Names.IDENTITY_OWED), "A's phone is owed the key")
+        a.fetchInbox()
+        assertEquals(newIk, Bytes.of(a.keys.identityPub), "nothing came yet")
+        // The next step that opens the key on the tablet pays it.
+        linked(p, transport, tablet, "A's new phone", DeviceKind.PHONE, VaultStorage())
+        assertEquals(listOf(IdentityUse.NEW_KEY, IdentityUse.ADD_DEVICE), tabletVault.opened)
+        assertNull(tablet.storageRead(Names.IDENTITY_OWED))
+        withTimeout(WAIT_MS) { while (Bytes.of(a.keys.identityPub) != latest) if (a.fetchInbox() == 0) delay(200) }
+        assertTrue(a.keys.identitySealed)
+
+        // A phone without a lock keeps the key as it is, and seals it once it has one.
+        val plainVault = TestVault().apply { canSeal = false }
+        val c = Client.setUp(p, transport, VaultStorage(plainVault), assertNotNull(Regex("KFS0[A-Za-z0-9_-]*").find(admin(listOf("setup")))?.value))
+        assertFalse(c.keys.identitySealed)
+        assertFalse(c.sealIdentity())
+        plainVault.canSeal = true
+        assertTrue(c.sealIdentity())
+        assertTrue(c.keys.identitySealed)
+        assertTrue(plainVault.opened.isEmpty())
+    }
+
+    private suspend fun CoroutineScope.linked(p: Primitives, transport: Transport, a: Client, name: String, kind: DeviceKind, storage: Storage = MemoryStorage()): Client {
         val offer = a.offerLink()
-        val starting = async { DeviceLink.start(p, transport, MemoryStorage(), offer.qr, name, kind) }
+        val starting = async { DeviceLink.start(p, transport, storage, offer.qr, name, kind) }
         val ask = assertNotNull(a.awaitLinkAsk(offer))
         val link = starting.await()
         val finishing = async { link.finish() }
@@ -232,10 +318,10 @@ class DevicesServerTest {
         return true
     }
 
-    private suspend fun CoroutineScope.joined(p: Primitives, transport: Transport, a: Client, circle: Bytes): Client {
+    private suspend fun CoroutineScope.joined(p: Primitives, transport: Transport, a: Client, circle: Bytes, storage: Storage = MemoryStorage()): Client {
         val pending = a.invite(circle, "Home", "A")
         val invite = Invite.fromCode(pending.code)
-        val d = Client.forInvite(p, transport, MemoryStorage(), invite)
+        val d = Client.forInvite(p, transport, storage, invite)
         val joining = async { d.join(invite, "B", timeoutMs = 60_000) }
         var asks = a.joinAsks(pending)
         while (asks.isEmpty()) {
