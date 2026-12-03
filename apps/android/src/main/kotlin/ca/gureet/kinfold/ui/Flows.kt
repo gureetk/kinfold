@@ -2,6 +2,7 @@
 package ca.gureet.kinfold.ui
 
 import ca.gureet.kinfold.Kinfold
+import ca.gureet.kinfold.core.client.IdentityLockedException
 import ca.gureet.kinfold.core.client.Joined
 import ca.gureet.kinfold.core.client.join
 import ca.gureet.kinfold.core.identity.SafetyCode
@@ -103,7 +104,7 @@ object Flows {
             try {
                 family.setMyName(myName)
                 val c = Kinfold.forInvite(invite)
-                val code = SafetyCode.code(c.p, c.keys.identity.publicKey, invite.inviterIkPub.toByteArray())
+                val code = SafetyCode.code(c.p, c.keys.identityPub, invite.inviterIkPub.toByteArray())
                 progress.value = Progress.Waiting(invite.inviterName.ifBlank { "the inviter" }, code)
                 val joined = c.join(invite, myName, timeoutMs = JOIN_WAIT_MS)
                 Kinfold.log.write("joined", "details_matched" to joined.detailsMatched)
@@ -191,6 +192,7 @@ object Flows {
 
     private fun explain(e: Exception): String {
         val m = e.message ?: ""
+        if (e is IdentityLockedException) return Guard.explain(e) ?: "The check was cancelled, so nothing was done."
         return when {
             m.contains("declined") -> "The inviter didn't let this phone in."
             m.contains("no answer") -> "Nobody let this phone in in time. Ask for a new invite."
@@ -200,7 +202,6 @@ object Flows {
             m.contains("isn't a recovery kit") -> "That isn't a Kinfold recovery kit."
             m.contains("doesn't know this kit") -> "That kit no longer works: a newer kit replaced it, or it was removed."
             m.contains("isn't a code for adding") || m.contains("not a phone") -> "That isn't a code for adding a phone. On your other phone, open Your family and choose Add a phone or tablet."
-            m.contains("identity key has been replaced") -> "Your account's key was replaced, which this version of Kinfold can't follow yet."
             m.contains("set up already") -> "This phone is set up already."
             e is java.io.IOException || e::class.simpleName == "TransportException" -> "Couldn't reach the family's server. Check the connection and try again."
             else -> "That didn't work: " + Kinfold.describe(e)
