@@ -203,14 +203,19 @@ struct FamilyMap: UIViewRepresentable {
             let now = Date().timeIntervalSince1970 * 1000
             var coordinates: [CLLocationCoordinate2D] = []
             var features: [MLNShape & MLNFeature] = []
+            // A dot for each person, naming the device it came from when they have several; a
+            // teen's devices each have a dot of their own (plan §5).
             for p in people {
-                guard let s = p.seen else { continue }
-                let c = CLLocationCoordinate2D(latitude: Double(s.latE7) / 1e7, longitude: Double(s.lonE7) / 1e7)
-                let f = MLNPointFeature()
-                f.coordinate = c
-                f.attributes = ["initials": Self.initials(p.name), "label": (p.name ?? "Someone") + " · " + Self.ago(now - Double(s.ts))]
-                features.append(f)
-                coordinates.append(c)
+                for pin in p.pins {
+                    let s = pin.seen
+                    let c = CLLocationCoordinate2D(latitude: Double(s.latE7) / 1e7, longitude: Double(s.lonE7) / 1e7)
+                    let f = MLNPointFeature()
+                    f.coordinate = c
+                    let label = [p.name ?? "Someone", pin.device?.label, Self.ago(now - Double(s.ts))].compactMap { $0 }
+                    f.attributes = ["initials": Self.initials(p.name), "label": label.joined(separator: " · ")]
+                    features.append(f)
+                    coordinates.append(c)
+                }
             }
             source.shape = MLNShapeCollectionFeature(shapes: features)
             guard !fitted, let firstCoordinate = coordinates.first else { return }

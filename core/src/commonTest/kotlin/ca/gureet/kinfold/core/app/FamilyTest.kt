@@ -42,8 +42,13 @@ class FamilyTest {
     private val alice = Bytes.of(ByteArray(16) { 2 })
     private val aliceDevice = Device(Bytes.of(ByteArray(16) { 3 }), alice, Bytes.of(ByteArray(32)), DeviceKind.PHONE, null, null, alice)
 
+    private val aliceTablet = Device(Bytes.of(ByteArray(16) { 4 }), alice, Bytes.of(ByteArray(32)), DeviceKind.TABLET, null, null, alice)
+
     private fun delivery(seq: Long, at: ULong, vararg fields: Pair<String, Json>) =
         Delivery(circle, aliceDevice, 0, Json.Obj(linkedMapOf(*fields)), at, seq.toULong(), at, at)
+
+    private fun fromTablet(seq: Long, at: ULong, vararg fields: Pair<String, Json>) =
+        Delivery(circle, aliceTablet, 0, Json.Obj(linkedMapOf(*fields)), at, seq.toULong(), at, at)
 
     private fun loc(ts: Long, lat: Long) =
         arrayOf("t" to Json.Str("loc"), "ts" to Json.Num(ts), "lat" to Json.Num(lat), "lon" to Json.Num(-1_231_000_000), "acc" to Json.Num(10))
@@ -66,6 +71,43 @@ class FamilyTest {
         // The log has the positions' ages and accuracies, never their coordinates.
         assertTrue(host.lines.none { "491" in it || "492" in it || "-123" in it }, host.lines.joinToString("\n"))
         assertEquals(listOf(true, false, false), host.lines.filter { "\"e\":\"position\"" in it }.map { "\"newer\":true" in it })
+    }
+
+    @Test
+    fun eachDeviceKeepsItsOwnPosition() = blocking {
+        val host = Host()
+        val family = Family(host)
+        val t = host.t.toLong()
+        family.onDelivery(fromTablet(1, host.t, *loc(t, 491_000_000), "bat" to Json.Num(80)), sharing = false)
+        // The phone's position is older than the tablet's: it isn't the person's newest, but
+        // it is the phone's own latest, which a teen's map shows (plan §5).
+        family.onDelivery(delivery(1, host.t, *loc(t - 60_000, 492_000_000)), sharing = false)
+        assertEquals(492_000_000L, family.latestFrom(aliceDevice.id)?.latE7)
+        assertEquals(491_000_000L, family.latestFrom(aliceTablet.id)?.latE7)
+        // Each device's own order still holds: an older fix from the tablet changes nothing.
+        family.onDelivery(fromTablet(2, host.t, *loc(t - 1_000, 493_000_000)), sharing = false)
+        assertEquals(491_000_000L, family.latestFrom(aliceTablet.id)?.latE7)
+        // A check-in from the tablet moves it on, keeping the battery it last said.
+        family.onDelivery(fromTablet(3, host.t, *loc(t + 1_000, 494_000_000).also { it[0] = "t" to Json.Str("checkin") }), sharing = false)
+        assertEquals(494_000_000L, family.latestFrom(aliceTablet.id)?.latE7)
+        assertEquals(80L, family.latestFrom(aliceTablet.id)?.bat)
+        family.flush()
+
+        // They survive in storage, for the next start.
+        val again = Family(host)
+        assertEquals(492_000_000L, again.latestFrom(aliceDevice.id)?.latE7)
+        assertEquals(494_000_000L, again.latestFrom(aliceTablet.id)?.latE7)
+    }
+
+    @Test
+    fun devicesAreNamedPlainly() {
+        assertEquals("Google Pixel 8", Family.deviceLabel("Google Pixel 8", DeviceKind.PHONE))
+        // An iPhone's model identifier reads as what it is; a simulator's as its kind.
+        assertEquals("iPhone", Family.deviceLabel("Apple iPhone14,5", DeviceKind.PHONE))
+        assertEquals("iPad", Family.deviceLabel("Apple iPad13,1", DeviceKind.TABLET))
+        assertEquals("Tablet", Family.deviceLabel("Apple arm64", DeviceKind.TABLET))
+        assertEquals("Phone", Family.deviceLabel(null, DeviceKind.PHONE))
+        assertEquals(listOf("iPhone 1", "iPad", "iPhone 2"), Family.numbered(listOf("iPhone", "iPad", "iPhone")))
     }
 
     @Test

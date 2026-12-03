@@ -50,7 +50,6 @@ fun PlacesScreen(family: FamilyState, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     var editing by remember { mutableStateOf<Place?>(null) }
     var adding by remember { mutableStateOf<Pair<Long, Long>?>(null) }
-    val me = family.people.firstOrNull { it.isMe }
     Page("Places", onBack) {
         Text(
             "Places are circles on the map, such as home or school. The family's phones say when someone arrives or leaves. " +
@@ -78,7 +77,7 @@ fun PlacesScreen(family: FamilyState, onBack: () -> Unit) {
                 }
             }
         }
-        val seen = me?.seen
+        val seen = family.myPosition
         Button(
             enabled = seen != null,
             modifier = Modifier.fillMaxWidth(),

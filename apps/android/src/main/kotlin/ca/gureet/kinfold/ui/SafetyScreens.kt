@@ -82,7 +82,6 @@ fun SosScreen(family: FamilyState, onBack: () -> Unit) {
     var failed by remember { mutableStateOf<Safety.Outcome?>(null) }
     var confirmEnd by remember { mutableStateOf(false) }
     val started = family.mySos
-    val me = family.people.firstOrNull { it.isMe }
     Page(if (started != null) "SOS is on" else "SOS", onBack) {
         if (started == null) {
             Text(
@@ -136,7 +135,7 @@ fun SosScreen(family: FamilyState, onBack: () -> Unit) {
             modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
         ) { Text("Call ${Safety.emergencyNumber(context)}") }
-        OutlinedButton(onClick = { startOther(context, Safety.textIntent(me?.seen)) }, modifier = Modifier.fillMaxWidth()) {
+        OutlinedButton(onClick = { startOther(context, Safety.textIntent(family.myPosition)) }, modifier = Modifier.fillMaxWidth()) {
             Text("Text someone where you are")
         }
         Text(

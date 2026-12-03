@@ -260,7 +260,7 @@ struct FamilyView: View {
             Section {
                 ForEach(Array(devices.enumerated()), id: \.offset) { _, d in
                     HStack {
-                        Text(Self.deviceName(d.kind.name) + (d.thisPhone ? " · this one" : ""))
+                        Text((d.label ?? Self.deviceName(d.kind.name)) + (d.thisPhone ? " · this one" : ""))
                         Spacer()
                         if !d.thisPhone {
                             Button("Remove", role: .destructive) {
@@ -275,7 +275,7 @@ struct FamilyView: View {
                                 } else {
                                     // §4.1: after a phone or tablet is removed as lost, the person is offered a new identity key.
                                     confirm = FamilyConfirm(
-                                        title: "Remove \(Self.deviceName(d.kind.name).lowercased())?",
+                                        title: "Remove \(d.label ?? Self.deviceName(d.kind.name).lowercased())?",
                                         text: "It stops seeing the family at once, and the family gets a new key it never gets. Do this for a phone you've lost or given away. To use it again later, reinstall Kinfold on it and add it from here.",
                                         action: "Remove",
                                         afterwards: d.kind.isPhoneOrTablet ? { offerNewKey = true } : nil,

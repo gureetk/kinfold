@@ -202,6 +202,12 @@ struct PersonRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text((person.name ?? "Someone") + (person.isMe ? " (you)" : "")).font(.headline)
                 Text(detail).font(.subheadline).foregroundStyle(.secondary)
+                // Someone with several phones or tablets: each one, and what it last sent (plan §5).
+                if person.byDevice.count > 1 {
+                    ForEach(Array(person.byDevice.enumerated()), id: \.offset) { _, d in
+                        Text(Self.deviceLine(d)).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 if let pct = person.battery?.int32Value {
                     let low = pct <= Safety.lowBattery && person.charging?.boolValue != true
                     Text("\(pct)% battery" + (person.charging?.boolValue == true ? ", charging" : "") + (low ? ", low" : ""))
@@ -235,11 +241,40 @@ struct PersonRow: View {
         let now = Date().timeIntervalSince1970 * 1000
         guard let s = person.seen else {
             if let heard = person.heardAt {
-                return "No position yet · heard from " + FamilyMap.Coordinator.ago(now - Double(heard.int64Value)) + " ago"
+                return "No position yet · heard from " + Self.ago(now, heard.int64Value)
             }
             return "No position yet"
         }
-        return [FamilyMap.Coordinator.ago(now - Double(s.ts)) + " ago", "±\(s.accM) m"].joined(separator: " · ")
+        var parts = [Self.ago(now, s.ts), "±\(s.accM) m"]
+        if person.byDevice.count > 1, let from = person.seenFrom { parts.append("from " + from.label) }
+        return parts.joined(separator: " · ")
+    }
+
+    /** "just now", "5 min ago", "3 h ago". */
+    private static func ago(_ now: Double, _ then: Int64) -> String {
+        let a = FamilyMap.Coordinator.ago(now - Double(then))
+        return a == "now" ? "just now" : a + " ago"
+    }
+
+    /** One of a person's devices: its name, when it last sent a position or was heard from, and its battery. */
+    private static func deviceLine(_ d: PersonDevice) -> String {
+        let now = Date().timeIntervalSince1970 * 1000
+        func ago(_ ms: Int64) -> String { Self.ago(now, ms) }
+        var parts = [d.label + (d.thisPhone ? " (this one)" : "")]
+        let heard = d.heardAt?.int64Value
+        if let seen = d.seen {
+            if let heard, heard > seen.ts {
+                parts.append("position \(ago(seen.ts)), heard from \(ago(heard))")
+            } else {
+                parts.append("position \(ago(seen.ts))")
+            }
+        } else if let heard {
+            parts.append("no position, heard from \(ago(heard))")
+        } else {
+            parts.append("nothing yet")
+        }
+        if let pct = d.battery?.int32Value { parts.append("\(pct)%" + (d.charging?.boolValue == true ? " charging" : "")) }
+        return parts.joined(separator: " · ")
     }
 
     /** An SOS, and how the person shares if not exactly. */

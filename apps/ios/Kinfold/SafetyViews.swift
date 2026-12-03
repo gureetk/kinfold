@@ -23,7 +23,6 @@ struct SosView: View {
     var body: some View {
         let state = model.family
         let started = state?.mySos?.int64Value
-        let me = state?.people.first { $0.isMe }
         List {
             if let started {
                 Section {
@@ -72,7 +71,7 @@ struct SosView: View {
                     Label("Call \(Safety.emergencyNumber())", systemImage: "phone.fill")
                 }
                 Button {
-                    open(Safety.textUrl(me?.seen))
+                    open(Safety.textUrl(state?.myPosition))
                 } label: {
                     Label("Text Someone Where You Are", systemImage: "message.fill")
                 }
