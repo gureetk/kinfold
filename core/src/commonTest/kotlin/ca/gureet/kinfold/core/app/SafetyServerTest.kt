@@ -10,6 +10,7 @@ import ca.gureet.kinfold.core.client.Payloads
 import ca.gureet.kinfold.core.client.StreamChange
 import ca.gureet.kinfold.core.client.join
 import ca.gureet.kinfold.core.crypto.Primitives
+import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.core.log.Role
 import ca.gureet.kinfold.core.log.Rules
 import ca.gureet.kinfold.core.payload.Json
@@ -47,10 +48,10 @@ import kotlin.time.TimeSource
  * (`core/test-with-server.sh` starts the server and makes both).
  */
 class SafetyServerTest {
-    private class Phone(name: String) : Platform, FamilyHooks {
+    private class Phone(name: String, private val device: String = "Test phone") : Platform, FamilyHooks {
         override fun hasDevice(): Boolean = false
 
-        override fun deviceName(): String = "Test phone"
+        override fun deviceName(): String = device
 
         override var watchConsent: Boolean? = null
 
@@ -239,13 +240,46 @@ class SafetyServerTest {
         val teenStream = teens(p, server, a, alex, m, maya, sam)
         val jo = Phone("Jo")
         membership(p, server, a, alex, m, maya, jo)
+        val added = devices(p, server, m)
 
         // No phone's log holds a coordinate, a note or the link's key.
         val key = link.url.substringAfter('#')
         for (line in alex.lines + maya.lines + sam.lines + jo.lines) {
             assertTrue(listOf("library", "practice", "tonight", "492827", "492828", "492829", "492840", "492841", "1231207", key).none { it in line }, line)
         }
-        (streams + teenStream).forEach { it.cancelAndJoin() }
+        (streams + teenStream + added).forEach { it.cancelAndJoin() }
+    }
+
+    /**
+     * Maya adds a tablet, then recovers onto a new phone with a kit (§10), each through the app's
+     * own [Home], whose new client's first catch-up tells the family: each finishes and knows the
+     * family.
+     */
+    private suspend fun CoroutineScope.devices(p: Primitives, server: TestServer, m: Home): List<Job> {
+        val tab = Phone("Maya", "Apple iPad13,1")
+        val t = Home(p, server.transport, MemoryStorage(), tab, tab)
+        val offer = m.family.offerLink()
+        val linking = async { t.startLink(offer.qr, DeviceKind.TABLET) }
+        val ask = m.family.awaitLinkAsk(offer) ?: error("no ask from the tablet")
+        val link = linking.await()
+        val finishing = async { t.finishLink(link) }
+        m.family.confirmLink(ask)
+        val tc = finishing.await() ?: error("the tablet wasn't added")
+        assertTrue(t.client === tc)
+        t.family.started(tc)
+        val tabStream = launch { tc.runStream(pingIntervalMs = 2_000) }
+        until { t.family.ui.value.myName == "Maya" && t.family.ui.value.people.any { it.name == "Sam" } }
+
+        val kit = m.family.makeRecoveryKit()
+        val new = Phone("Maya")
+        val r = Home(p, server.transport, MemoryStorage(), new, new)
+        val recovered = r.recover(kit, othersLost = false, DeviceKind.PHONE)
+        assertTrue(r.client === recovered.client)
+        assertEquals(1, recovered.circles.size)
+        r.family.started(recovered.client)
+        val newStream = launch { recovered.client.runStream(pingIntervalMs = 2_000) }
+        until { r.family.ui.value.myName == "Maya" && r.family.ui.value.people.any { it.name == "Sam" } }
+        return listOf(tabStream, newStream)
     }
 
     /**
