@@ -3,6 +3,7 @@ package ca.gureet.kinfold.core.app
 
 import ca.gureet.kinfold.core.client.Client
 import ca.gureet.kinfold.core.client.Joined
+import ca.gureet.kinfold.core.client.LinkAsk
 import ca.gureet.kinfold.core.client.PendingInvite
 import ca.gureet.kinfold.core.client.Region
 import ca.gureet.kinfold.core.client.Regions
@@ -19,6 +20,7 @@ import ca.gureet.kinfold.core.client.wallMillis
 import ca.gureet.kinfold.core.crypto.CryptoKitCrypto
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.crypto.toByteArray
+import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.core.identity.SafetyCode
 import ca.gureet.kinfold.core.log.Role
 import ca.gureet.kinfold.core.log.Rules
@@ -94,6 +96,15 @@ class RuleLine(val label: String, val value: String)
 
 /** A region as the map screen offers it. */
 class RegionOffer(val region: Region, val id: String, val name: String, val size: Long, val sha256: String, val etag: String)
+
+/** A code for another phone or tablet to scan, and when it stops working, in trusted time. */
+class LinkShown(val qr: String, val endsAtMs: Long)
+
+/**
+ * A phone or tablet asking to be added to this person's account: its kind (a [DeviceKind] name),
+ * the name it gave itself, the six digits both screens show, and by when the person must confirm.
+ */
+class DeviceAsk(val kind: String, val name: String, val digits: String, val confirmByMs: Long)
 
 /**
  * The core as the iOS app holds it, in calls that Swift makes without Kotlin's coroutines: each
@@ -464,6 +475,68 @@ class IosApp(dir: String, sealer: IosSealer, private val ios: IosPlatform, priva
         }
     }
 
+    /**
+     * Adds this phone to its person's account from the code their other phone shows (PROTOCOL.md
+     * §10, direction 1), read by this app's own scanner and nothing else. [digits] gets the six
+     * digits to compare with the other phone's screen; [done] gets null once this phone is in, or
+     * what went wrong.
+     */
+    fun linkThisPhone(code: String, tablet: Boolean, digits: (String) -> Unit, done: (String?) -> Unit) {
+        if (flow?.isActive == true) return
+        flow = scope.launch {
+            try {
+                val link = home.startLink(code, if (tablet) DeviceKind.TABLET else DeviceKind.PHONE)
+                digits(link.code)
+                val c = home.finishLink(link)
+                if (c == null) {
+                    log("add_device", "state" to "not_confirmed")
+                    done("Your other phone didn't add this one. Show a new code there and try again.")
+                    return@launch
+                }
+                log("add_device", "state" to "added", "circles" to c.circles().size)
+                family.started(c)
+                connect()
+                done(null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("add_device", "state" to "failed", "error" to describe(e))
+                done(explain(e))
+            }
+        }
+    }
+
+    /**
+     * Makes this phone the person's from a recovery kit read by this app's own scanner (PROTOCOL.md
+     * §10.4), taking their other phones and tablets out if [othersLost]. [done] gets what went
+     * wrong, or null and something to read before going on, if anything.
+     */
+    fun recover(code: String, myName: String, othersLost: Boolean, tablet: Boolean, done: (String?, String?) -> Unit) {
+        if (flow?.isActive == true) return
+        flow = scope.launch {
+            try {
+                val r = home.recover(code, othersLost, if (tablet) DeviceKind.TABLET else DeviceKind.PHONE)
+                log("recovery", "state" to "recovered", "circles" to r.circles.size, "missed" to r.missed.size, "others_lost" to othersLost)
+                family.setMyName(myName)
+                family.started(r.client)
+                connect()
+                done(
+                    null,
+                    when {
+                        r.circles.isEmpty() -> "Your kit couldn't open your family: a newer kit may have replaced it. This phone is set up, and someone in the family can invite you again."
+                        r.missed.isNotEmpty() -> "Your kit couldn't open every family you were in. For those, someone there can invite you again."
+                        else -> null
+                    },
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("recovery", "state" to "failed", "error" to describe(e))
+                done(explain(e), null)
+            }
+        }
+    }
+
     /** Stops a setup or a join under way. */
     fun cancel() {
         flow?.cancel()
@@ -476,6 +549,13 @@ class IosApp(dir: String, sealer: IosSealer, private val ios: IosPlatform, priva
             m.contains("declined") -> "The inviter didn't let this phone in."
             m.contains("no answer") -> "Nobody let this phone in in time. Ask for a new invite."
             m.contains("another server") -> "That invite is for another server than the one this phone uses."
+            m.contains("ran out") -> "That code has run out. Show a new one on your other phone and scan it again."
+            m.contains("didn't answer") -> "Your other phone didn't answer in time. Keep Kinfold open there, show a new code and try again."
+            m.contains("isn't a recovery kit") -> "That isn't a Kinfold recovery kit."
+            m.contains("doesn't know this kit") -> "That kit no longer works: a newer kit replaced it, or it was removed."
+            m.contains("isn't a code for adding") || m.contains("not a phone") -> "That isn't a code for adding a phone. On your other phone, open Your family and choose Add a phone or tablet."
+            m.contains("identity key has been replaced") -> "Your account's key was replaced, which this version of Kinfold can't follow yet."
+            m.contains("set up already") -> "This phone is set up already."
             e is TransportException -> "Couldn't reach the family's server. Check the connection and try again."
             else -> "That didn't work: " + describe(e)
         }
@@ -527,6 +607,77 @@ class IosApp(dir: String, sealer: IosSealer, private val ios: IosPlatform, priva
 
     /** Removes one of this person's devices, such as a lost phone. */
     fun removeDevice(deviceId: Bytes, done: (String?) -> Unit) = act("removing a device", done) { family.removeDevice(deviceId) }
+
+    // ---- this person's other devices (PROTOCOL.md §10) ----
+
+    private var offer: Job? = null
+    private var asking: LinkAsk? = null
+
+    /**
+     * Shows a code for another phone or tablet of this person's to scan (§10, direction 1). [shown]
+     * gets the code for the QR code, on this screen only, and when it stops working; [asked] gets
+     * the device asking, once its request checks out; [failed] gets what went wrong in words, or
+     * that nothing asked in time. [stopOffer] ends it, as when the screen closes.
+     */
+    fun offerLink(shown: (LinkShown) -> Unit, asked: (DeviceAsk) -> Unit, failed: (String) -> Unit) {
+        offer?.cancel()
+        asking = null
+        offer = scope.launch {
+            try {
+                val o = family.offerLink()
+                shown(LinkShown(o.qr, o.expiresAt.toLong()))
+                val ask = family.awaitLinkAsk(o)
+                if (ask == null) {
+                    failed("The code ran out before a phone scanned it.")
+                    return@launch
+                }
+                asking = ask
+                asked(DeviceAsk(ask.kind.name, ask.name.replace('\n', ' ').trim().take(60), ask.code, ask.expiresAt.toLong()))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("add_device", "state" to "failed", "error" to describe(e))
+                failed(explain(e))
+            }
+        }
+    }
+
+    fun stopOffer() {
+        offer?.cancel()
+        offer = null
+        asking = null
+    }
+
+    /**
+     * Adds the device that asked, once the person has seen the same six digits on both screens and
+     * passed the phone's passcode, Face ID or Touch ID, since the identity key goes to it. [done]
+     * gets null, or what went wrong.
+     */
+    fun confirmLink(done: (String?) -> Unit) {
+        val ask = asking ?: return done("Nothing is asking to be added any more. Show a new code.")
+        asking = null
+        act("adding a device", done) { family.confirmLink(ask) }
+    }
+
+    /**
+     * Makes a recovery kit (§10.4), once the person has passed the same check, replacing any
+     * earlier one. [done] gets its code, to show once for printing, or null and why not.
+     */
+    fun makeRecoveryKit(done: (String?, String?) -> Unit) {
+        scope.launch {
+            try {
+                done(family.makeRecoveryKit(), null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("failed", "what" to "making a recovery kit", "error" to describe(e))
+                done(null, explain(e))
+            }
+        }
+    }
+
+    /** Takes the recovery kit out, after the same check: the printed one stops working. */
+    fun removeRecoveryKit(done: (String?) -> Unit) = act("removing the recovery kit", done) { family.removeRecoveryKit() }
 
     /** This person leaves the family, and this phone forgets it. */
     fun leaveFamily(done: (String?) -> Unit) = act("leaving the family", done) { family.leave() }

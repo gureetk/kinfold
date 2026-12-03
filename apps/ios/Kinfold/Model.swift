@@ -26,6 +26,12 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
     /** What went wrong in the last setup or join. */
     @Published var flowError: String?
     @Published private(set) var joining = false
+    /** While this phone is being added to its person's account (§10): the six digits to compare, once known. */
+    @Published private(set) var linkDigits: String?
+    @Published private(set) var linking = false
+    /** While a recovery kit is used (§10.4), and until the person has read [recoverNote]. */
+    @Published private(set) var recovering = false
+    @Published private(set) var recoverNote: String?
     @Published private(set) var authorization: CLAuthorizationStatus = .notDetermined
     /** Whether the alerts list shows: the person tapped a notification of one. */
     @Published var showAlerts = false
@@ -149,11 +155,55 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
         })
     }
 
+    /** Whether the phone is on its way into a family, so the start screens stay until it is in. */
+    var gettingIn: Bool { joining || linking || recovering }
+
+    /** Adds this phone to its person's account from the code their other phone shows, read by the app's own scanner. */
+    func linkThisPhone(code: String) {
+        flowError = nil
+        linking = true
+        linkDigits = nil
+        flow = "Connecting to your server"
+        app.linkThisPhone(code: code, tablet: UIDevice.current.userInterfaceIdiom == .pad, digits: { [weak self] digits in
+            self?.flow = nil
+            self?.linkDigits = digits
+        }, done: { [weak self] error in
+            self?.flow = nil
+            self?.linkDigits = nil
+            self?.linking = false
+            self?.flowError = error
+        })
+    }
+
+    /** Makes this phone the person's from a recovery kit read by the app's own scanner. */
+    func recover(kit: String, myName: String, othersLost: Bool) {
+        flowError = nil
+        recovering = true
+        flow = "Recovering your account"
+        app.recover(code: kit, myName: myName, othersLost: othersLost, tablet: UIDevice.current.userInterfaceIdiom == .pad) { [weak self] error, note in
+            self?.flow = nil
+            self?.flowError = error
+            if let note {
+                self?.recoverNote = note
+            } else {
+                self?.recovering = false
+            }
+        }
+    }
+
+    /** The person read what recovering said. */
+    func recoverNoteRead() {
+        recoverNote = nil
+        recovering = false
+    }
+
     func cancelFlow() {
         app.cancel()
         flow = nil
         waiting = nil
         joining = false
+        linkDigits = nil
+        linking = false
     }
 
     // ---- sharing ----
