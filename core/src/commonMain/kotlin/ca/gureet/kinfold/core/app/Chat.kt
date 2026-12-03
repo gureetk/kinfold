@@ -53,7 +53,9 @@ class Chat internal constructor(private val f: Family) {
     init {
         // A message still sending when the app last stopped didn't get its answer: offer to send it again.
         if (rec.messages.any { it.state == ChatState.SENDING }) {
-            rec.messages.replaceAll { if (it.state == ChatState.SENDING) it.copy(state = ChatState.FAILED) else it }
+            for (i in rec.messages.indices) {
+                if (rec.messages[i].state == ChatState.SENDING) rec.messages[i] = rec.messages[i].copy(state = ChatState.FAILED)
+            }
             save()
         }
     }
