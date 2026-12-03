@@ -59,6 +59,8 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -327,7 +329,8 @@ class ClientServerTest {
 
         // B starts again from what it kept: the same circle and head, nothing new in the inbox,
         // and sequence numbers that carry on, so A takes its next position.
-        val b2 = assertNotNull(Client.load(p, transport, bStorage))
+        val b2Transport = Holding(transport)
+        val b2 = assertNotNull(Client.load(p, b2Transport, bStorage))
         val b2Saw = Recorder()
         b2.listener = b2Saw
         b2.start()
@@ -412,7 +415,7 @@ class ClientServerTest {
         val e = assertFailsWith<ApiException> { b2.registerPush(apnsRegistration(ByteArray(32), null, "sandbox")) }
         assertEquals(403, e.status)
 
-        places(p, transport, bStorage, circle, a, aSaw, b2, b2Saw)
+        places(p, transport, bStorage, circle, a, aSaw, b2, b2Saw, b2Transport)
         membership(p, transport, circle, a, aSaw, b2, b2Saw)
 
         aStream.cancelAndJoin()
@@ -432,7 +435,7 @@ class ClientServerTest {
      * server is built again on A's. A deletion stands against a change made after it. B, started
      * again, holds what it held.
      */
-    private suspend fun places(p: Primitives, transport: Transport, bStorage: MemoryStorage, circle: Bytes, a: Client, aSaw: Recorder, b2: Client, b2Saw: Recorder) {
+    private suspend fun places(p: Primitives, transport: Transport, bStorage: MemoryStorage, circle: Bytes, a: Client, aSaw: Recorder, b2: Client, b2Saw: Recorder, b2Transport: Holding) {
         fun edited(o: Json.Obj, vararg changes: Pair<String, Json>) = Json.Obj(o.fields + changes)
         val n = Bytes.of(p.random(8))
         val home = assertNotNull(a.writeObject(circle, Payloads.place(p, a.keys.accountId, n, "Home", 492_827_000, -1_231_207_000, 150)))
@@ -463,9 +466,29 @@ class ClientServerTest {
         assertEquals(200L, merged.payload.long("r"))
         assertEquals(200L, aSaw.objectChange { it.rev == 4UL }.payload.long("r"))
 
+        // B's next change is on its way when A renames the place, and a listing runs before B's
+        // answer comes, as one does when the stream says A's revision arrived. The listing leaves
+        // B's write to itself: sending the same bytes again would, on the server's refusal, put
+        // B's whole revision over A's and lose the new name.
+        val held = b2Transport.holdNext { it.method == "PUT" && "/objects/" in it.url }
+        val widened = coroutineScope {
+            val writing = async { b2.writeObject(circle, home.objectId) { o -> edited(o!!.payload, "r" to Json.Num(300)) } }
+            held.arrived.await()
+            assertEquals(5UL, a.writeObject(circle, edited(merged.payload, "name" to Json.Str("Our place")))?.rev)
+            b2.syncObjects(circle)
+            held.release.complete(Unit)
+            assertNotNull(writing.await())
+        }
+        assertEquals(6UL, widened.rev)
+        assertEquals("Our place", widened.payload.string("name"))
+        assertEquals(300L, widened.payload.long("r"))
+        val widenedAtA = aSaw.objectChange { it.rev == 6UL }
+        assertEquals("Our place", widenedAtA.payload.string("name"))
+        assertEquals(300L, widenedAtA.payload.long("r"))
+
         // A deletes it, and the deletion stands: a change B makes afterwards, on top of it, writes nothing.
         assertTrue(assertNotNull(a.writeObject(circle, Payloads.placeDeletion(p, a.keys.accountId, n))).deleted)
-        assertTrue(b2Saw.objectChange { it.rev == 5UL }.deleted)
+        assertTrue(b2Saw.objectChange { it.rev == 7UL }.deleted)
         assertNull(b2.writeObject(circle, Payloads.place(p, a.keys.accountId, n, "Home", 1, 2, 3)))
         assertEquals(listOf(home.objectId), b2.storedObjects(circle, "place").map { it.objectId })
         assertEquals(0, b2.syncObjects(circle))
@@ -473,7 +496,7 @@ class ClientServerTest {
         // What B kept is there after a start.
         val again = assertNotNull(Client.load(p, transport, bStorage))
         val kept = assertNotNull(again.storedObject(circle, home.objectId))
-        assertEquals(5UL, kept.rev)
+        assertEquals(7UL, kept.rev)
         assertEquals(a.keys.deviceId, kept.author)
         assertTrue(kept.deleted)
     }
@@ -583,6 +606,28 @@ class ClientServerTest {
                 throw TransportException("the answer was lost")
             }
             return response
+        }
+    }
+
+    /** [inner], but the next request [holdNext] matches waits, once it has [Hold.arrived], until the test [Hold.release]s it. */
+    private class Holding(private val inner: Transport) : Transport by inner {
+        class Hold(val match: (HttpRequest) -> Boolean) {
+            val arrived = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+        }
+
+        private val lock = Mutex()
+        private var hold: Hold? = null
+
+        suspend fun holdNext(match: (HttpRequest) -> Boolean): Hold = Hold(match).also { lock.withLock { hold = it } }
+
+        override suspend fun exchange(request: HttpRequest): HttpResponse {
+            val h = lock.withLock { hold?.takeIf { it.match(request) }?.also { hold = null } }
+            if (h != null) {
+                h.arrived.complete(Unit)
+                h.release.await()
+            }
+            return inner.exchange(request)
         }
     }
 
