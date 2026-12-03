@@ -2,8 +2,12 @@
 package ca.gureet.kinfold.core.app
 
 import ca.gureet.kinfold.core.client.Client
+import ca.gureet.kinfold.core.client.DeviceLink
+import ca.gureet.kinfold.core.client.Recovered
 import ca.gureet.kinfold.core.client.Storage
 import ca.gureet.kinfold.core.client.Transport
+import ca.gureet.kinfold.core.client.recover
+import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.rendezvous.Invite
 import kotlinx.coroutines.sync.Mutex
@@ -102,6 +106,26 @@ class Home(val p: Primitives, val transport: Transport, val storage: Storage, pr
             it.listener = listener
             client = it
         }
+    }
+
+    /**
+     * Starts adding this phone to its person's account from the code another of their phones shows
+     * (PROTOCOL.md §10): the six digits to compare come with it. Then [finishLink].
+     */
+    suspend fun startLink(code: String, kind: DeviceKind): DeviceLink {
+        check(client == null && !platform.hasDevice()) { "this phone is set up already" }
+        return DeviceLink.start(p, transport, storage, code, platform.deviceName(), kind)
+    }
+
+    /** The phone as its person's, once the other phone confirmed: null if it didn't in time. */
+    suspend fun finishLink(link: DeviceLink): Client? = lock.withLock {
+        link.finish(listener)?.also { client = it }
+    }
+
+    /** This phone as its person's, from a recovery kit (PROTOCOL.md §10.4); see [Client.Companion.recover]. */
+    suspend fun recover(code: String, othersLost: Boolean, kind: DeviceKind): Recovered = lock.withLock {
+        check(client == null && !platform.hasDevice()) { "this phone is set up already" }
+        Client.recover(p, transport, storage, code, othersLost, kind, listener).also { client = it.client }
     }
 
     /** Sets the phone up from an invite, registering with the token it carries (PROTOCOL.md §9.2), or loads the device set up before. */

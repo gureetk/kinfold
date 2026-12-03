@@ -1188,6 +1188,21 @@ class Client private constructor(
             return create(p, transport, storage, invite.serverUrl, invite.serverKey, invite.regToken, kind).also { it.start() }
         }
 
+        /**
+         * A device whose keys another device of its account registered with the server: linked
+         * (§10.3) or recovered with a kit (§10.4). It keeps the server and the keys, and needs no
+         * registration of its own.
+         */
+        internal fun adopt(p: Primitives, transport: Transport, storage: Storage, clock: TrustedClock, url: String, key: Bytes, keys: DeviceKeys): Client {
+            check(storage.read(Names.DEVICE) == null) { "this storage already holds a device" }
+            storage.write(Names.SERVER, encode {
+                vec16(url.encodeToByteArray())
+                bytes(key)
+            })
+            storage.write(Names.DEVICE, keys.encode())
+            return Client(p, transport, storage, clock, url, key, keys)
+        }
+
         private suspend fun create(p: Primitives, transport: Transport, storage: Storage, url: String, key: Bytes, token: Bytes, kind: DeviceKind): Client {
             check(storage.read(Names.DEVICE) == null) { "this storage already holds a device" }
             if (!url.startsWith("https://") || url.endsWith("/")) throw ClientException("a server's address is https, without a trailing slash")
@@ -1220,6 +1235,9 @@ internal object Names {
     const val INVITES = "invites"
     const val SHARES = "shares"
     const val SHARE_SEQ = "share-seq"
+
+    /** The certificate of the account's recovery device, once this phone has made a kit (§10.4). */
+    const val RECOVERY = "recovery"
 
     fun log(circleId: Bytes): String = "log-" + circleId.hex
 

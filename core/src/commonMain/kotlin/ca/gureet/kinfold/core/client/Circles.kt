@@ -69,6 +69,7 @@ suspend fun Client.createCircle(name: String): Bytes {
         dropCircle(circleId)
         throw e
     }
+    spreadRecovery()
     return circleId
 }
 
@@ -265,6 +266,7 @@ suspend fun Client.join(invite: Invite, name: String, timeoutMs: Long = 600_000L
     while (true) {
         val state = state(circleId) ?: throw ClientException("this device left the circle while joining")
         if (state.epoch in secrets(circleId)) {
+            spreadRecovery()
             val seq = state.hashes.indexOf(head).toLong()
             return Joined(circleId, state.flags.none { it.first == seq && it.second == Reason.BAD_DETAILS })
         }

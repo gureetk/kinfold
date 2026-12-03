@@ -80,6 +80,9 @@ class CircleHead(val circleId: Bytes, val seq: Long, val head: Bytes)
 /** A share link as the server reports it to the account that made it (API.md §11). `lastViewAt` is 0 before the first view. */
 class ShareInfo(val expiresAt: ULong, val views: Long, val lastViewAt: ULong)
 
+/** A device the server has registered for this account (API.md §5). */
+class RegisteredDevice(val deviceId: Bytes, val kind: Int, val createdAt: ULong)
+
 /**
  * The server's health as `GET /v1/server/status` tells an account its operator marked as one of
  * the operators (API.md §4). Each is null where the server doesn't know it. [freeDisk] is in bytes.
@@ -125,6 +128,46 @@ class ServerApi(private val transport: Transport, val url: String, private val c
         val body = frames(cert.encode(), chain.encode(), bundle.encode(), regToken.toByteArray())
         val o = obj(call("POST", "/v1/accounts", body, OCTETS))
         return (id(o, "account_id") ?: malformedAnswer("registration")) to (id(o, "device_id") ?: malformedAnswer("registration"))
+    }
+
+    /**
+     * Registers another device of this account (API.md §5): a linked or recovered phone or tablet
+     * with its bundle, or a recovery device without one. The same device again is 409
+     * `already_registered`.
+     */
+    suspend fun addDevice(cert: DeviceCert, bundle: KeyBundle?) {
+        val body = if (bundle == null) frames(cert.encode()) else frames(cert.encode(), bundle.encode())
+        call("POST", "/v1/devices", body, OCTETS)
+    }
+
+    /** The account's registered devices. */
+    suspend fun devices(): List<RegisteredDevice> = array(call("GET", "/v1/devices")).map {
+        val o = it as? Json.Obj ?: malformedAnswer("devices")
+        RegisteredDevice(id(o, "device_id") ?: malformedAnswer("devices"), o.long("kind")?.toInt() ?: malformedAnswer("devices"), time(o, "created_at") ?: 0UL)
+    }
+
+    /** Deregisters one of the account's devices: its sessions, push registration and watches end. */
+    suspend fun deleteDevice(deviceId: Bytes) {
+        call("DELETE", "/v1/devices/${b64(deviceId)}")
+    }
+
+    /** A mailbox for linking a device (API.md §10), which ends at [expiresAt]. */
+    suspend fun createLinkBox(linkId: Bytes, direction: Int, expiresAt: ULong) {
+        val body = Json.Obj(
+            mapOf("link_id" to Json.Str(b64(linkId)), "direction" to Json.Num(direction.toLong()), "expires_at" to Json.Num(expiresAt.toLong())),
+        ).encode()
+        call("POST", "/v1/links", body, JSON)
+    }
+
+    /** Writes a link mailbox's [slot] once (`offer`, `commit`, `nonce`, `request` or `response`). */
+    suspend fun putLinkSlot(linkId: Bytes, slot: String, message: ByteArray) {
+        call("PUT", "/v1/links/${b64(linkId)}/$slot", message, OCTETS)
+    }
+
+    /** A link mailbox's [slot], waiting up to [waitS] seconds for it; null while it is empty. */
+    suspend fun linkSlot(linkId: Bytes, slot: String, waitS: Int): ByteArray? {
+        val r = call("GET", "/v1/links/${b64(linkId)}/$slot?wait=$waitS", max = LINK_MAX, waitS = waitS)
+        return if (r.status == 204) null else r.body
     }
 
     suspend fun challenge(deviceId: Bytes): Challenge {
@@ -368,6 +411,9 @@ class ServerApi(private val transport: Transport, val url: String, private val c
 
         /** The largest stored object (spec §8.7). */
         private const val OBJECT_MAX = 65_725
+
+        /** A link message or response: a request's bundle and name, or a response with many circles' secrets. */
+        private const val LINK_MAX = 1024 * 1024
 
         /** The largest `ShareUpdate` a server takes (API.md §11). */
         private const val SHARE_UPDATE_MAX = 2048

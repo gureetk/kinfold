@@ -1,0 +1,564 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
+package ca.gureet.kinfold.core.client
+
+import ca.gureet.kinfold.core.ProtocolException
+import ca.gureet.kinfold.core.crypto.Primitives
+import ca.gureet.kinfold.core.crypto.SigningKey
+import ca.gureet.kinfold.core.identity.DeviceCert
+import ca.gureet.kinfold.core.identity.DeviceKind
+import ca.gureet.kinfold.core.identity.IdentityChain
+import ca.gureet.kinfold.core.identity.Ids
+import ca.gureet.kinfold.core.identity.KeyBundle
+import ca.gureet.kinfold.core.log.Body
+import ca.gureet.kinfold.core.log.CircleState
+import ca.gureet.kinfold.core.log.Details
+import ca.gureet.kinfold.core.log.EntryHeader
+import ca.gureet.kinfold.core.log.EntryType
+import ca.gureet.kinfold.core.log.LogEntry
+import ca.gureet.kinfold.core.log.MemberLog
+import ca.gureet.kinfold.core.log.Outcome
+import ca.gureet.kinfold.core.payload.EpochSecrets
+import ca.gureet.kinfold.core.payload.Json
+import ca.gureet.kinfold.core.Protocol
+import ca.gureet.kinfold.core.rendezvous.LinkCode
+import ca.gureet.kinfold.core.rendezvous.LinkRequest
+import ca.gureet.kinfold.core.rendezvous.Linking
+import ca.gureet.kinfold.core.rendezvous.RecoveryKit
+import ca.gureet.kinfold.core.rendezvous.RendezvousException
+import ca.gureet.kinfold.core.server.Login
+import ca.gureet.kinfold.core.server.ServerInfo
+import ca.gureet.kinfold.core.wire.Base64Url
+import ca.gureet.kinfold.core.wire.Bytes
+import ca.gureet.kinfold.core.log.Result as LogResult
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.sync.withLock
+
+// Adding a phone or tablet to its person's account (PROTOCOL.md §10, direction 1), and recovery
+// kits (§10.4). Both move the identity key, so the app asks for the phone's passcode or biometrics
+// before [confirmLink] and [makeRecoveryKit].
+
+/** The limits of linking a device. */
+object DeviceLinks {
+    /**
+     * How long a link code lasts, by trusted time: under the 120 seconds §10.1 allows, for clocks.
+     * The whole exchange, comparing the codes included, happens in that time.
+     */
+    const val LIFE_MS: ULong = 110_000UL
+
+    /** The phone doesn't start adding a device with less of the code's time left than this. */
+    const val FINISH_MS: ULong = 15_000UL
+
+    /** The new device waits this long past the code's end for an answer that was posted in time. */
+    const val GRACE_MS: ULong = 15_000UL
+
+    /** The longest one read of a mailbox slot waits (API.md §10). */
+    internal const val WAIT_S = 25
+}
+
+/** This phone's offer to add a phone or tablet to its person's account: the code it shows (§10.1). */
+class LinkOffer internal constructor(internal val link: LinkCode, internal val linkId: Bytes) {
+    /** What the QR code holds, for this phone's own screen and nowhere else (§10.1). */
+    val qr: String get() = link.code
+
+    /** When the code stops working, by trusted time. */
+    val expiresAt: ULong get() = link.expiresAt
+}
+
+/** A new phone or tablet asking to be added, once its request checks out (§10.2 step 5). */
+class LinkAsk internal constructor(internal val offer: LinkOffer, internal val request: LinkRequest) {
+    val kind: DeviceKind get() = request.kind
+
+    /** The name the new device gave itself: its own words, to show as such. */
+    val name: String get() = request.name
+
+    /** The six digits both screens show. The person confirms that they match. */
+    val code: String get() = request.code
+}
+
+/**
+ * Starts adding a phone or tablet to this account (§10.1, direction 1): a mailbox on the server
+ * and the code to show, good for [DeviceLinks.LIFE_MS]. Only a phone or tablet adds one.
+ */
+suspend fun Client.offerLink(): LinkOffer {
+    if (!keys.kind.isPhoneOrTablet) throw ClientException("only a phone or tablet adds a device")
+    val secret = Bytes.of(p.random(16))
+    val link = LinkCode(
+        Linking.FROM_EXISTING, serverUrl, serverKey, secret, clock.now() + DeviceLinks.LIFE_MS,
+        keys.accountId, Bytes.of(keys.identity.publicKey),
+    )
+    val linkId = Linking.linkId(p, secret)
+    authed { api.createLinkBox(linkId, Linking.FROM_EXISTING, link.expiresAt) }
+    return LinkOffer(link, linkId)
+}
+
+/**
+ * Waits for the new device to answer [offer] (§10.2 steps 2 to 5): its commitment, then this
+ * phone's random value, then its request, which must be the one committed to, from a phone or
+ * tablet, with a bundle valid in this account. Null if the code ran out first.
+ */
+suspend fun Client.awaitLinkAsk(offer: LinkOffer): LinkAsk? {
+    val secret = offer.link.secret
+    val commit = waitLinkSlot(offer, "commit") ?: return null
+    val rOld = p.random(32)
+    authed { api.putLinkSlot(offer.linkId, "nonce", Linking.seal(p, secret, Linking.NONCE, rOld)) }
+    val request = waitLinkSlot(offer, "request") ?: return null
+    val req = try {
+        Linking.openRequest(p, secret, Linking.FROM_EXISTING, keys.accountId, commit, rOld, request, clock.now())
+    } catch (e: RendezvousException) {
+        throw ClientException("the new device's request doesn't check out (${e.message})")
+    }
+    return LinkAsk(offer, req)
+}
+
+/** A slot of [offer]'s mailbox, waiting for it until the code runs out; null then. */
+private suspend fun Client.waitLinkSlot(offer: LinkOffer, slot: String): ByteArray? {
+    while (clock.now() < offer.expiresAt) {
+        val left = ((offer.expiresAt - clock.now()) / 1000UL).toLong().coerceIn(1, DeviceLinks.WAIT_S.toLong()).toInt()
+        try {
+            authed { api.linkSlot(offer.linkId, slot, left) }?.let { return it }
+        } catch (e: ApiException) {
+            if (e.status == 404 || e.status == 410) return null
+            throw e
+        }
+    }
+    return null
+}
+
+/**
+ * Adds the device that [ask] is from (§10.2 step 6, §10.3), once the person has seen the same six
+ * digits on both screens and passed the phone's passcode or biometric check: registers it with the
+ * server, appends `ADD_DEVICE` to every circle, and answers with its certificate, the identity key
+ * and each circle's epoch secrets. Refused with too little of the code's time left to finish; if
+ * the answer can't be posted, the device is taken out again, since it would never get its keys.
+ */
+suspend fun Client.confirmLink(ask: LinkAsk) {
+    val offer = ask.offer
+    if (clock.now() + DeviceLinks.FINISH_MS > offer.expiresAt) throw ClientException("the code ran out: start again")
+    val req = ask.request
+    val cert = DeviceCert.issue(p, keys.identity, keys.accountId, req.dskPub.toByteArray(), req.kind, clock.now())
+    val newId = cert.deviceId(p)
+    registerDevice(cert, req.bundle)
+    val added = ArrayList<Bytes>()
+    try {
+        val answers = ArrayList<Json>()
+        for (id in circles()) {
+            appendDevice(id, cert, req.bundle)
+            added.add(id)
+            val st = state(id) ?: continue
+            val held = secrets(id)
+            // Every epoch from 0 to the current one, in order (§10.3); one this phone lacks is left empty and dropped there.
+            val epochs = (0..st.epoch).map { e -> Json.Str(held[e]?.let { Base64Url.encode(it) } ?: "") }
+            answers.add(Json.Obj(linkedMapOf("id" to Json.Str(Base64Url.encode(id.toByteArray())), "epochs" to Json.Arr(epochs))))
+        }
+        val payload = Json.Obj(
+            linkedMapOf(
+                "cert" to Json.Str(Base64Url.encode(cert.encode())),
+                "ik" to Json.Str(Base64Url.encode(keys.identitySeed())),
+                "chain" to Json.Str(""),
+                "confirm" to Json.Str(Base64Url.encode(Linking.linkConfirm(p, offer.link.secret))),
+                "circles" to Json.Arr(answers),
+            ),
+        )
+        val response = Linking.response(p, offer.link.secret, keys.signing, keys.cert, req.bundle.dekPub.toByteArray(), newId, payload.encode())
+        authed { api.putLinkSlot(offer.linkId, "response", response) }
+    } catch (e: Exception) {
+        if (e !is CancellationException) takeBack(newId, added)
+        throw e
+    }
+}
+
+/** Registers another device of this account with the server; one registered already counts. */
+private suspend fun Client.registerDevice(cert: DeviceCert, bundle: KeyBundle?) {
+    try {
+        authed { api.addDevice(cert, bundle) }
+    } catch (e: ApiException) {
+        if (e.error != "already_registered") throw e
+    }
+}
+
+/** Appends `ADD_DEVICE` for [cert] to [circleId], unless the device is in it already. */
+private suspend fun Client.appendDevice(circleId: Bytes, cert: DeviceCert, bundle: KeyBundle) {
+    val id = cert.deviceId(p)
+    try {
+        appendEntry(circleId) { st, _ ->
+            if (st.device(id) != null) throw AlreadyDone()
+            LogEntry.build(p, keys.signing, nextHeader(st, EntryType.ADD_DEVICE), Body.AddDevice(cert, bundle).encode())
+        }
+    } catch (_: AlreadyDone) {
+    }
+}
+
+/** Takes out again a device that never got its keys: from [circles], then from the server. */
+private suspend fun Client.takeBack(deviceId: Bytes, circles: List<Bytes>) {
+    for (id in circles) attempt { removeDevice(id, deviceId) }.exceptionOrNull()?.let { listener.failed("taking back a device that wasn't linked", it) }
+    attempt { authed { api.deleteDevice(deviceId) } }.exceptionOrNull()?.let { listener.failed("deregistering a device that wasn't linked", it) }
+}
+
+/**
+ * A phone or tablet being added to its person's account by a phone they already have (§10,
+ * direction 1), from the code that phone shows. [start] posts its request; the person compares
+ * [code] with the other phone's screen; [finish] waits for the answer.
+ */
+class DeviceLink private constructor(
+    private val p: Primitives,
+    private val transport: Transport,
+    private val storage: Storage,
+    private val clock: TrustedClock,
+    private val api: ServerApi,
+    private val link: LinkCode,
+    private val linkId: Bytes,
+    private val kind: DeviceKind,
+    private val half: Half,
+    /** The six digits to compare with the other phone's screen. */
+    val code: String,
+) {
+    /**
+     * Waits for the other phone's answer and checks it (§10.3): then this device is the account's,
+     * logged in, with each circle's log verified, its own `ADD_DEVICE` found there, and the epoch
+     * secrets that match the log. Null if no answer came: the person didn't confirm in time, or
+     * declined. [listener] hears the new client from its start.
+     */
+    suspend fun finish(listener: ClientListener = ClientListener.NONE): Client? {
+        val msg = waitSlot("response", link.expiresAt + DeviceLinks.GRACE_MS) ?: return null
+        val obj = try {
+            Linking.openResponse(p, link.secret, checkNotNull(link.accountId), checkNotNull(link.ikPub), msg, p.crypto.x25519(half.dekPrivate), Bytes.of(half.dskPub), kind)
+        } catch (e: RendezvousException) {
+            throw ClientException("the other phone's answer doesn't check out (${e.message})")
+        }
+        val ik = obj.string("ik")?.let { Base64Url.decode(it) } ?: throw ClientException("the other phone sent no identity key")
+        if ((obj.string("chain")?.let { Base64Url.decode(it) }?.size ?: 0) != 0) {
+            throw ClientException("this account's identity key has been replaced, which linking doesn't handle yet")
+        }
+        val cert = DeviceCert.parse(Base64Url.decode(obj.string("cert") ?: "") ?: ByteArray(0))
+        val keys = try {
+            DeviceKeys.whole(p, kind, ik, half, cert)
+        } catch (_: ProtocolException) {
+            throw ClientException("the other phone's certificate doesn't fit this device's keys")
+        }
+        val client = Client.adopt(p, transport, storage, clock, link.serverUrl, link.serverKey, keys)
+        client.listener = listener
+        client.start()
+        client.takeLinkedCircles((obj["circles"] as? Json.Arr)?.items ?: emptyList())
+        return client
+    }
+
+    private suspend fun waitSlot(slot: String, until: ULong): ByteArray? {
+        while (clock.now() < until) {
+            val left = ((until - clock.now()) / 1000UL).toLong().coerceIn(1, DeviceLinks.WAIT_S.toLong()).toInt()
+            try {
+                api.linkSlot(linkId, slot, left)?.let { return it }
+            } catch (e: ApiException) {
+                if (e.status == 404 || e.status == 410) return null
+                throw e
+            }
+        }
+        return null
+    }
+
+    companion object {
+        /**
+         * Reads the code another phone of the person shows (§10.1), from this app's own scanner
+         * only, checks that the server is the one the code names, makes this device's keys and
+         * posts its request (§10.2 steps 2 to 4). [name] is what the other phone shows for it.
+         */
+        suspend fun start(p: Primitives, transport: Transport, storage: Storage, code: String, name: String, kind: DeviceKind = DeviceKind.PHONE): DeviceLink {
+            check(storage.read(Names.DEVICE) == null) { "this storage already holds a device" }
+            val link = try {
+                LinkCode.fromCode(code.trim())
+            } catch (_: ProtocolException) {
+                throw ClientException("that isn't a code for adding a device")
+            } catch (_: RendezvousException) {
+                throw ClientException("that isn't a code for adding a device")
+            }
+            if (link.direction != Linking.FROM_EXISTING) throw ClientException("that code is for adding a browser or a home hub, not a phone")
+            if (!Linking.kindFits(link.direction, kind)) throw ClientException("only a phone or tablet is added this way")
+            if (!link.serverUrl.startsWith("https://") || link.serverUrl.endsWith("/")) throw ClientException("a server's address is https, without a trailing slash")
+            val clock = TrustedClock()
+            val api = ServerApi(transport, link.serverUrl, clock)
+            ServerInfo.check(p, api.discovery().serverInfo, link.serverUrl, link.serverKey)
+            if (clock.now() >= link.expiresAt) throw ClientException("the code ran out: show a new one")
+            val accountId = checkNotNull(link.accountId)
+            val half = DeviceKeys.half(p, accountId, clock.now())
+            val body = Linking.requestBody(Bytes.of(half.dskPub), kind, half.bundle, name)
+            val rNew = p.random(32)
+            val linkId = Linking.linkId(p, link.secret)
+            api.putLinkSlot(linkId, "commit", Linking.seal(p, link.secret, Linking.COMMIT, Linking.commit(p, link.secret, rNew, body)))
+            val pending = DeviceLink(p, transport, storage, clock, api, link, linkId, kind, half, "")
+            val nonce = pending.waitSlot("nonce", link.expiresAt) ?: throw ClientException("the other phone didn't answer in time")
+            val rOld = try {
+                Linking.open(p, link.secret, Linking.NONCE, nonce)
+            } catch (_: RendezvousException) {
+                throw ClientException("the other phone's answer doesn't check out")
+            }
+            if (rOld.size != 32) throw ClientException("the other phone's answer doesn't check out")
+            api.putLinkSlot(linkId, "request", Linking.seal(p, link.secret, Linking.REQUEST, rNew + body))
+            return DeviceLink(p, transport, storage, clock, api, link, linkId, kind, half, Linking.code(p, link.secret, rOld, rNew, body))
+        }
+    }
+}
+
+/**
+ * The circles a linking phone named (§10.3), for this new device: each one's log fetched and
+ * verified, kept only if it holds the `ADD_DEVICE` with the certificate this device received
+ * (§9.4), with the secrets that match the log, and a `refresh_req` for those still missing.
+ */
+private suspend fun Client.takeLinkedCircles(circles: List<Json>) {
+    for (item in circles) {
+        val c = item as? Json.Obj ?: continue
+        val id = c.string("id")?.let { Base64Url.decode(it) }?.takeIf { it.size == 16 }?.let { Bytes.of(it) } ?: continue
+        addCircle(id)
+        val taken = attempt {
+            sync(id)
+            if (!addsThisDevice(id)) throw ClientException("the circle's log doesn't add this device as the other phone said")
+            val st = state(id) ?: throw ClientException("not in the circle")
+            val payload = Json.Obj(linkedMapOf("head" to Json.Str(Base64Url.encode(st.head.toByteArray())), "epochs" to (c["epochs"] ?: Json.Arr(emptyList()))))
+            val got = EpochSecrets.from(p, st, payload)
+            if (got is EpochSecrets.Received.Secrets) takeSecrets(id, got.byEpoch)
+            askForMissingSecrets(id)
+        }
+        taken.exceptionOrNull()?.let {
+            dropCircle(id)
+            listener.failed("taking a circle the other phone named", it)
+        }
+    }
+}
+
+/** Whether [circleId]'s log holds an `ADD_DEVICE` with this device's own certificate. */
+private suspend fun Client.addsThisDevice(circleId: Bytes): Boolean {
+    val mine = keys.cert.encode()
+    for (raw in entries(circleId)) {
+        val entry = LogEntry.parse(raw)
+        if (entry.header.typeCode != EntryType.ADD_DEVICE.code) continue
+        val body = Body.parse(EntryType.ADD_DEVICE, entry.body) as? Body.AddDevice ?: continue
+        if (body.cert.encode().contentEquals(mine)) return true
+    }
+    return false
+}
+
+// ---- recovery kits (§10.4) ----
+
+/**
+ * Makes a recovery kit for this account (§10.4), once the person has passed the phone's passcode
+ * or biometric check: takes out the account's old recovery device first, if it has one, then
+ * makes the recovery signing key, registers its device with the server and appends `ADD_RECOVERY`
+ * to every circle. Gives the kit, to show once for printing or writing down; this phone keeps only
+ * the recovery device's certificate, to add it to circles the account joins later.
+ */
+suspend fun Client.makeRecoveryKit(): RecoveryKit {
+    if (!keys.kind.isPhoneOrTablet) throw ClientException("only a phone or tablet makes a recovery kit")
+    removeRecoveryDevice()
+    val seed = p.random(32)
+    val now = clock.now()
+    val cert = DeviceCert.issue(p, keys.identity, keys.accountId, p.crypto.ed25519(seed).publicKey, DeviceKind.RECOVERY, now)
+    registerDevice(cert, null)
+    lock.withLock { storageWrite(Names.RECOVERY, cert.encode()) }
+    for (id in circles()) appendRecovery(id, cert)
+    return RecoveryKit(serverUrl, serverKey, keys.accountId, Bytes.of(keys.identitySeed()), IdentityChain(emptyList()), Bytes.of(seed), now)
+}
+
+/**
+ * Takes the account's recovery device out (§10.4), once the person has passed the same check:
+ * from every circle, then from the server, so that its kit adds nothing any more.
+ */
+suspend fun Client.removeRecoveryDevice() {
+    for (id in circles()) {
+        val st = state(id) ?: continue
+        val old = st.members[keys.accountId]?.devices?.values?.filter { it.kind == DeviceKind.RECOVERY } ?: continue
+        for (d in old) removeDevice(id, d.id)
+    }
+    for (d in authed { api.devices() }) {
+        if (d.kind == DeviceKind.RECOVERY.code) authed { api.deleteDevice(d.deviceId) }
+    }
+    lock.withLock { storageDelete(Names.RECOVERY) }
+}
+
+/** Whether this account has a recovery device in [circleId]. */
+suspend fun Client.hasRecoveryDevice(circleId: Bytes): Boolean =
+    state(circleId)?.members?.get(keys.accountId)?.devices?.values?.any { it.kind == DeviceKind.RECOVERY } == true
+
+/**
+ * Adds the recovery device this phone made a kit for to each circle the account has joined since
+ * (§10.4), as when it creates or joins one. Nothing without a kit, or where the device is already.
+ */
+suspend fun Client.spreadRecovery() {
+    val cert = lock.withLock { storageRead(Names.RECOVERY) }?.let { attempt { DeviceCert.parse(it) }.getOrNull() } ?: return
+    for (id in circles()) {
+        attempt { appendRecovery(id, cert) }.exceptionOrNull()?.let { listener.failed("adding the recovery device to a circle", it) }
+    }
+}
+
+/** Appends `ADD_RECOVERY` for [cert] to [circleId], unless the account has a recovery device there. */
+private suspend fun Client.appendRecovery(circleId: Bytes, cert: DeviceCert) {
+    try {
+        appendEntry(circleId) { st, _ ->
+            if (st.members[keys.accountId]?.devices?.values?.any { it.kind == DeviceKind.RECOVERY } == true) throw AlreadyDone()
+            LogEntry.build(p, keys.signing, nextHeader(st, EntryType.ADD_RECOVERY), Body.AddRecovery(cert).encode())
+        }
+    } catch (_: AlreadyDone) {
+    }
+}
+
+/** What recovering with a kit did in each circle. */
+class Recovered(val client: Client, val circles: List<Bytes>, val missed: List<Bytes>)
+
+/**
+ * A new phone or tablet for the account in a recovery kit (§10.4), when its phones are gone. It
+ * reads the kit from this app's own scanner only, logs in to the server as the kit's recovery
+ * device, registers its own new keys, and in each circle the account is in verifies the log and
+ * appends `ADD_DEVICE` for itself; and, when [othersLost], `REMOVE_DEVICE` for every other phone
+ * and tablet of the account, starting a new epoch when the account is an admin (§6.4). Then it
+ * logs in as itself, catches up, and asks each circle for the epoch secrets it lacks
+ * (`refresh_req`, §8.5). Every member is told that a kit was used (§6.8). [Recovered.missed] are
+ * circles the recovery device isn't in, which the kit can't open. [listener] hears the new client
+ * from its start.
+ */
+suspend fun Client.Companion.recover(
+    p: Primitives,
+    transport: Transport,
+    storage: Storage,
+    kitCode: String,
+    othersLost: Boolean,
+    kind: DeviceKind = DeviceKind.PHONE,
+    listener: ClientListener = ClientListener.NONE,
+): Recovered {
+    check(storage.read(Names.DEVICE) == null) { "this storage already holds a device" }
+    if (!kind.isPhoneOrTablet) throw ClientException("only a phone or tablet recovers an account")
+    val kit = try {
+        RecoveryKit.fromCode(kitCode.trim())
+    } catch (_: ProtocolException) {
+        throw ClientException("that isn't a recovery kit")
+    } catch (_: RendezvousException) {
+        throw ClientException("that isn't a recovery kit")
+    }
+    if (kit.chain.encode().isNotEmpty()) throw ClientException("this account's identity key has been replaced, which recovery doesn't handle yet")
+    if (!kit.serverUrl.startsWith("https://") || kit.serverUrl.endsWith("/")) throw ClientException("a server's address is https, without a trailing slash")
+    val clock = TrustedClock()
+    val api = ServerApi(transport, kit.serverUrl, clock)
+    ServerInfo.check(p, api.discovery().serverInfo, kit.serverUrl, kit.serverKey)
+    val ikSeed = kit.ikSeed.toByteArray()
+    if (Ids.account(p, p.crypto.ed25519(ikSeed).publicKey) != kit.accountId) throw ClientException("the kit's identity key isn't its account's")
+    val recovery = p.crypto.ed25519(kit.recoveryDskSeed.toByteArray())
+    val recoveryId = Ids.device(p, recovery.publicKey)
+    // Logged in as the recovery device (§13.2): the session that lets it register this phone and append for it.
+    val ch = api.challenge(recoveryId)
+    if (!Login.isChallengeSigned(p, kit.serverKey, ch.challenge, recoveryId, ch.expiresAt, ch.sig)) {
+        throw ClientException("the server's login challenge isn't signed by its key")
+    }
+    api.token = try {
+        api.session(recoveryId, ch.challenge, Login.deviceSig(p, recovery, kit.serverKey, ch.challenge, recoveryId)).token
+    } catch (e: ApiException) {
+        if (e.status == 401 || e.status == 403 || e.status == 404) throw ClientException("the server doesn't know this kit: a newer one replaced it, or it was removed")
+        throw e
+    }
+    val keys = DeviceKeys.createFor(p, kind, ikSeed, clock.now())
+    val done = ArrayList<Bytes>()
+    val missed = ArrayList<Bytes>()
+    try {
+        try {
+            api.addDevice(keys.cert, keys.bundle)
+        } catch (e: ApiException) {
+            if (e.error != "already_registered") throw e
+        }
+        for (head in api.circles()) {
+            if (RecoverySteps(p, api, clock, head.circleId, recovery, recoveryId, keys).run(othersLost)) done.add(head.circleId) else missed.add(head.circleId)
+        }
+    } finally {
+        attempt { api.endSession() }
+        api.token = null
+    }
+    val client = adopt(p, transport, storage, clock, kit.serverUrl, kit.serverKey, keys)
+    client.listener = listener
+    client.start()
+    for (id in done) {
+        client.addCircle(id)
+        attempt {
+            client.sync(id)
+            client.askForMissingSecrets(id)
+        }.exceptionOrNull()?.let { client.listener.failed("catching up a recovered circle", it) }
+    }
+    return Recovered(client, done, missed)
+}
+
+/** What the recovery device does in one circle (§10.4). */
+private class RecoverySteps(
+    val p: Primitives,
+    val api: ServerApi,
+    val clock: TrustedClock,
+    val circleId: Bytes,
+    val recovery: SigningKey,
+    val recoveryId: Bytes,
+    val keys: DeviceKeys,
+) {
+    /** False when the recovery device isn't in the circle, so the kit can do nothing there. */
+    suspend fun run(othersLost: Boolean): Boolean {
+        repeat(TRIES) {
+            val st = log() ?: return false
+            if (st.device(recoveryId)?.accountId != keys.accountId) return false
+            try {
+                var now = st
+                if (now.device(keys.deviceId) == null) {
+                    now = post(now, entry(now, EntryType.ADD_DEVICE, Body.AddDevice(keys.cert, keys.bundle).encode()))
+                }
+                if (othersLost) {
+                    val lost = now.members[keys.accountId]?.devices?.values?.filter { it.kind.isPhoneOrTablet && it.id != keys.deviceId }.orEmpty()
+                    for (d in lost.sortedBy { it.id }) now = post(now, removal(now, d.id))
+                }
+                return true
+            } catch (e: ApiException) {
+                // Another entry got there first: read the log again and build on it.
+                if (e.status != 409 || e.error != "conflict") throw e
+            }
+        }
+        throw ClientException("the circle's log kept moving while recovering")
+    }
+
+    /** The circle's whole log, verified; null when the server won't show it to the recovery device. */
+    private suspend fun log(): CircleState? {
+        val entries = ArrayList<ByteArray>()
+        while (true) {
+            val page = try {
+                api.log(circleId, if (entries.isEmpty()) null else entries.size.toLong() - 1)
+            } catch (e: ApiException) {
+                if (e.status == 404) return null
+                throw e
+            }
+            entries.addAll(page.entries)
+            if (page.entries.isEmpty() || entries.size.toLong() - 1 >= page.seq) break
+        }
+        val (state, outcomes) = MemberLog.replay(p, entries, null)
+        if (outcomes.size != entries.size || outcomes.any { it is Outcome.Fatal } || state.circleId != circleId) {
+            throw ClientException("a circle's log doesn't verify")
+        }
+        return state
+    }
+
+    private fun header(st: CircleState, type: EntryType): EntryHeader = EntryHeader(
+        Protocol.VERSION, Protocol.SUITE, type.code, circleId, (st.seq + 1).toULong(), st.head, clock.now(), recoveryId, st.epoch,
+    )
+
+    private suspend fun entry(st: CircleState, type: EntryType, body: ByteArray): ByteArray = LogEntry.build(p, recovery, header(st, type), body)
+
+    /** `REMOVE_DEVICE` for [deviceId]: with a new epoch wrapped to every other receiving device when the account is an admin (§6.4). */
+    private suspend fun removal(st: CircleState, deviceId: Bytes): ByteArray {
+        val header = header(st, EntryType.REMOVE_DEVICE)
+        val (commit, wraps) = if (st.members[keys.accountId]?.admin == true) {
+            val secret = p.random(32)
+            Details.epochCommit(p, st.epoch + 1, secret) to EpochWraps.seal(p, header, st.receivingDevices().filter { it.id != deviceId }, secret)
+        } else {
+            NO_EPOCH
+        }
+        return LogEntry.build(p, recovery, header, Body.RemoveDevice(deviceId, commit, wraps).encode())
+    }
+
+    /** Checks [raw] with the full public rules, as §6.7 asks of an author, posts it, and gives the state after it. */
+    private suspend fun post(st: CircleState, raw: ByteArray): CircleState {
+        val o = MemberLog.apply(p, st, raw, null)
+        if (o !is Outcome.Applied || o.result == LogResult.REJECTED) throw ClientException("the recovery device would write an entry the log refuses")
+        api.append(circleId, raw)
+        return o.state
+    }
+
+    companion object {
+        private const val TRIES = 3
+    }
+}

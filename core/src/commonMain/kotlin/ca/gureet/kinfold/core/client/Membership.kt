@@ -76,13 +76,13 @@ internal object EpochWraps {
 }
 
 /** A removal's body when it starts no epoch (§5.3): a zero commitment and no wraps. */
-private val NO_EPOCH: Pair<Bytes, List<Wrap>> = Bytes.zero(32) to emptyList()
+internal val NO_EPOCH: Pair<Bytes, List<Wrap>> = Bytes.zero(32) to emptyList()
 
 /** Nothing left to do: the change the caller asked for is already made, by someone else or before. */
 internal class AlreadyDone : Exception("already done")
 
 /** The header of the entry this device appends next to [state]. */
-private fun Client.nextHeader(state: CircleState, type: EntryType): EntryHeader = EntryHeader(
+internal fun Client.nextHeader(state: CircleState, type: EntryType): EntryHeader = EntryHeader(
     Protocol.VERSION, Protocol.SUITE, type.code, state.circleId ?: throw ClientException("the circle has no log yet"),
     (state.seq + 1).toULong(), state.head, clock.now(), keys.deviceId, state.epoch,
 )
