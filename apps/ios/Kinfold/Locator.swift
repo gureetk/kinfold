@@ -9,14 +9,20 @@ import Foundation
 /**
  * Fixes from `CLLocationUpdate.liveUpdates`, kept coming in the background by a
  * `CLBackgroundActivitySession`, with significant-change monitoring as the safety net that starts
- * the app again if iOS ended it. A live-view request adds a fix every 5 seconds for its time, even
- * when the phone is still and live updates pause.
+ * the app again if iOS ended it, and a watch on the family's places that does so on time there
+ * (`PlaceWatch`). A live-view request adds a fix every 5 seconds for its time, even when the phone
+ * is still and live updates pause.
  */
 final class Locator: NSObject, CLLocationManagerDelegate {
     var onFix: ((CLLocation) -> Void)?
     var onAuthorization: ((CLAuthorizationStatus) -> Void)?
+    /** The phone crossed the edge of a watched place: true going in. For the log; a fix is on its way. */
+    var onCrossing: ((Bool) -> Void)?
+    /** How many places iOS now watches. For the log. */
+    var onWatching: ((Int) -> Void)?
 
     private let manager = CLLocationManager()
+    private let places = PlaceWatch()
     private var updates: Task<Void, Never>?
     private var session: CLBackgroundActivitySession?
     private var liveTimer: Timer?
@@ -25,6 +31,19 @@ final class Locator: NSObject, CLLocationManagerDelegate {
     override init() {
         super.init()
         manager.delegate = self
+        places.onCrossing = { [weak self] inside in
+            guard let self else { return }
+            self.onCrossing?(inside)
+            // The core decides from the fix whether the person arrived or left. None while
+            // location is off: a crossing iOS reports before the app removes its watch.
+            if self.updates != nil { self.manager.requestLocation() }
+        }
+        places.onWatching = { [weak self] count in self?.onWatching?(count) }
+    }
+
+    /** The family's places, from the core: those to watch while location is on. */
+    func watch(places spots: [PlaceWatch.Spot]) {
+        places.set(spots)
     }
 
     /** Asks for "Always": iOS asks for "While using" first, and offers "Always" later. */
@@ -42,12 +61,16 @@ final class Locator: NSObject, CLLocationManagerDelegate {
         guard updates == nil else { return }
         session = CLBackgroundActivitySession()
         manager.startMonitoringSignificantLocationChanges()
+        places.start()
         updates = Task { [weak self] in
             do {
                 for try await update in CLLocationUpdate.liveUpdates() {
                     if Task.isCancelled { break }
                     guard let location = update.location else { continue }
-                    DispatchQueue.main.async { self?.onFix?(location) }
+                    DispatchQueue.main.async {
+                        self?.places.moved(location)
+                        self?.onFix?(location)
+                    }
                 }
             } catch {
                 // The updates ended; start() makes new ones.
@@ -61,6 +84,7 @@ final class Locator: NSObject, CLLocationManagerDelegate {
         session?.invalidate()
         session = nil
         manager.stopMonitoringSignificantLocationChanges()
+        places.stop()
         liveTimer?.invalidate()
         liveTimer = nil
     }
@@ -127,6 +151,7 @@ final class Locator: NSObject, CLLocationManagerDelegate {
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let location = locations.last else { return }
+        places.moved(location)
         onFix?(location)
     }
 
@@ -136,5 +161,137 @@ final class Locator: NSObject, CLLocationManagerDelegate {
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         onAuthorization?(manager.authorizationStatus)
+    }
+}
+
+/**
+ * Core Location's watch on the family's places (`CLMonitor`): when the phone crosses the edge of
+ * one, iOS starts the app again if it had ended it, and the app asks for a fix. The core still
+ * decides from the fixes whether the person arrived or left; a crossing only makes sure a fix comes
+ * on time. Without it, an app that iOS ended waits for the next significant change, which can come
+ * hundreds of metres late.
+ *
+ * Each place is watched out to the distance at which the core counts the phone as having left
+ * (`Place.leaveRadiusM`), so the app wakes a little before an arrival and just as a departure
+ * counts. iOS watches at most 20 circles for an app: with more places, the 20 nearest, picked again
+ * once the phone is a kilometre from where they were picked. The watch is on while location is
+ * (sharing, or an SOS), and iOS keeps it across launches, so nothing is touched until the app knows
+ * both. On the main thread, but for the work with the monitor.
+ */
+final class PlaceWatch {
+    /** One place to watch; [key] changes when the place moves or changes size. */
+    struct Spot: Equatable {
+        let key: String
+        let latE7: Int64
+        let lonE7: Int64
+        let radiusM: Int64
+
+        var location: CLLocation { CLLocation(latitude: Double(latE7) / 1e7, longitude: Double(lonE7) / 1e7) }
+    }
+
+    /** The most circles iOS watches for one app. */
+    static let limit = 20
+    /** How far the phone goes from where the nearest places were picked before they are picked again. */
+    static let repickM: CLLocationDistance = 1_000
+    /** iOS doesn't promise a crossing of a smaller circle. */
+    static let minRadiusM: CLLocationDistance = 100
+
+    var onCrossing: ((Bool) -> Void)?
+    var onWatching: ((Int) -> Void)?
+
+    private var monitor: CLMonitor?
+    private var spots: [Spot]?
+    private var on: Bool?
+    private var near: CLLocation?
+    private var pickedNear: CLLocation?
+    private var watched: Set<String>?
+    private var work: Task<Void, Never>?
+
+    init() {
+        // Opened at launch, so that the crossing that started the app comes through.
+        Task { [weak self] in
+            let monitor = await CLMonitor("places")
+            DispatchQueue.main.async {
+                self?.monitor = monitor
+                self?.sync()
+            }
+            do {
+                for try await event in await monitor.events {
+                    let inside: Bool
+                    if event.state == .satisfied {
+                        inside = true
+                    } else if event.state == .unsatisfied {
+                        inside = false
+                    } else {
+                        continue
+                    }
+                    DispatchQueue.main.async { self?.onCrossing?(inside) }
+                }
+            } catch {
+                // The events ended; the next launch opens them again.
+            }
+        }
+    }
+
+    func set(_ spots: [Spot]) {
+        guard spots != self.spots else { return }
+        self.spots = spots
+        sync()
+    }
+
+    func start() {
+        guard on != true else { return }
+        on = true
+        sync()
+    }
+
+    func stop() {
+        guard on != false else { return }
+        on = false
+        sync()
+    }
+
+    /** A fix: with more places than iOS watches, the nearest are picked again once the phone is far enough. */
+    func moved(_ location: CLLocation) {
+        near = location
+        guard let spots, spots.count > Self.limit else { return }
+        if let pickedNear, location.distance(from: pickedNear) < Self.repickM { return }
+        sync()
+    }
+
+    private func sync() {
+        guard let monitor, let on else { return }
+        var want: [Spot] = []
+        if on {
+            guard let spots else { return }
+            want = spots
+            if want.count > Self.limit {
+                if let near {
+                    want.sort { $0.location.distance(from: near) < $1.location.distance(from: near) }
+                }
+                want = Array(want.prefix(Self.limit))
+                pickedNear = near
+            }
+        }
+        let chosen = want
+        let keys = Set(chosen.map(\.key))
+        if keys == watched { return }
+        watched = keys
+        onWatching?(chosen.count)
+        let before = work
+        work = Task {
+            await before?.value
+            let have = Set(await monitor.identifiers)
+            for key in have where !keys.contains(key) {
+                await monitor.remove(key)
+            }
+            for spot in chosen where !have.contains(spot.key) {
+                let condition = CLMonitor.CircularGeographicCondition(
+                    center: CLLocationCoordinate2D(latitude: Double(spot.latE7) / 1e7, longitude: Double(spot.lonE7) / 1e7),
+                    radius: max(Double(spot.radiusM), PlaceWatch.minRadiusM)
+                )
+                await monitor.add(condition, identifier: spot.key, assuming: .unsatisfied)
+            }
+        }
     }
 }

@@ -50,6 +50,12 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
         app.log(event: "storage", keys: ["app_group"], values: [KotlinBoolean(value: Shared.inGroup)])
         maps.model = self
         locator.onFix = { [weak self] location in self?.fix(location) }
+        locator.onCrossing = { [weak self] inside in
+            self?.app.log(event: "region", keys: ["state"], values: [inside ? "entered" : "exited"])
+        }
+        locator.onWatching = { [weak self] count in
+            self?.app.log(event: "region", keys: ["watching"], values: [KotlinInt(value: Int32(count))])
+        }
         locator.onAuthorization = { [weak self] status in
             self?.authorization = status
             self?.app.log(event: "permission", keys: ["location"], values: [Self.describe(status)])
@@ -357,6 +363,9 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
 
     func familyChanged(state: FamilyState) {
         family = state
+        locator.watch(places: state.places.map {
+            PlaceWatch.Spot(key: "\($0.id.hex)-\($0.latE7)-\($0.lonE7)-\($0.leaveRadiusM)", latE7: $0.latE7, lonE7: $0.lonE7, radiusM: $0.leaveRadiusM)
+        })
         if state.setUp && !pushesAsked {
             pushesAsked = true
             registerForPushes()

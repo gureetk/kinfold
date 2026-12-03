@@ -38,7 +38,13 @@ data class Place(
     /** Whether this phone is inside it, as it last worked out from its own fixes; null when it can't tell yet. */
     val here: Boolean?,
     internal val n: Bytes,
-)
+) {
+    /**
+     * How far from the centre the phone has to be before it counts as having left: the radius and a
+     * margin, a fifth of the radius or 30 m (plan §9). The circle an iPhone asks iOS to watch.
+     */
+    val leaveRadiusM: Long get() = radiusM + maxOf(Places.MIN_MARGIN_M, radiusM / 5)
+}
 
 /**
  * The family's places on this phone (plan §8, §10): making, changing and deleting them; working
@@ -403,10 +409,9 @@ internal class Fence(
         if (seen.accM > Places.MAX_ACCURACY_M) return false
         val d = distanceM(seen.latE7, seen.lonE7, pl.latE7, pl.lonE7)
         val r = pl.radiusM
-        val margin = maxOf(Places.MIN_MARGIN_M, r / 5)
         val looks = when {
             d <= r && seen.accM <= maxOf(r, Places.INSIDE_ACCURACY_M) -> true
-            d > r + margin && d - seen.accM > r -> false
+            d > pl.leaveRadiusM && d - seen.accM > r -> false
             else -> null
         }
         if (looks == null) {
