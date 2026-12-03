@@ -14,6 +14,10 @@ License: GPL-3.0-or-later with the app-store permission in `LICENSES/LicenseRef-
 
 Codes come only from the app's scanner or the keyboard, never from a link or another app. Invites are QR codes only until the project has a link origin (§9.1).
 
+**A second phone or tablet** (PROTOCOL.md §10, direction 1). On a phone already in the family, Your family › **Add a phone or tablet** shows a code as a QR code, on that screen only, for under two minutes. The new device chooses **Add this phone to my account** and scans it; then both show the same six digits. The first phone says what kind of device is asking, its name and that it will see the family, and adds it after **They match: add it** and the phone's fingerprint, face or screen lock, since the account's identity key goes to it. The new device needs no invite and learns its person's name from their other phone.
+
+**Recovery kit** (§10.4). Your family › **Make a recovery kit**, after the same check, makes a kit and shows it once as a QR code, to print through Android's print dialog; making another removes the old one, and removing it in the device list needs the check too. On a new phone, **Use a recovery kit** scans it, asks the person's name and whether their old phones and tablets are lost, and makes the phone theirs, taking the old ones out if so. Everyone in the family is told. Link codes and kits are read only by the camera, never typed or pasted (§10.1), and the screens that show them keep out of screenshots and the recent-apps list.
+
 **Sharing** is spike 2's design (`spikes/README.md`), now in the app:
 
 - a foreground service of type `location`, started by the person and again after a reboot or an update, with a notification saying the location is shared;
@@ -49,7 +53,7 @@ Codes come only from the app's scanner or the keyboard, never from a link or ano
 
 In the app's private files, which no backup or transfer to a new phone takes (`res/xml/no_backup.xml`):
 
-- the core's storage: the device's keys, the server it trusts, each circle's verified log and epoch secrets, its replay record, its place in the inbox and its sequence number, and the secrets of its open share links until they end;
+- the core's storage: the device's keys, the server it trusts, each circle's verified log and epoch secrets, its replay record, its place in the inbox and its sequence number, the secrets of its open share links until they end, and the certificate of the recovery kit if this phone made one (never the kit itself);
 - `app-family`: names from profiles, each person's latest position, battery, SOS and how they share, the watches, the live-view requests, the alerts list, this phone's precision, its own SOS and its number of days of history;
 - `app-hist-…`: each person's positions, one file a day, for the days of history; `app-hist` lists them;
 - `maps/region.pmtiles`: the downloaded region. It isn't sealed: anyone with a session on the server can download the same file.
@@ -74,6 +78,7 @@ JSON lines, a file per UTC day, kept for 30 days, in the format of the harness's
 | `pause`, `policy`, `tamper`, `quiet` | A teen's asks and their answers (the kind and how long, never the note), rule and guardian changes, tamper alerts and a guardian's own silence alerts |
 | `link` | A share link made (how long it lasts, how many are open), opened for the first time, ended here or found ended on the server. Never its address or ID |
 | `history` | The days of history chosen, and how many day files were deleted as their days passed. Never a position |
+| `add_device`, `recovery` | Adding a phone or tablet to the account, on both phones (the kind of device asking, never its name), and recovery kits made, removed and used (how many circles it opened) |
 | `keepalive`, `state`, `doze`, `saver`, `screen`, `export` | The phone's state: battery, Doze, power saving, the battery exemption, the standby bucket, background restrictions, the network, and how late the watchdog was |
 | `region`, `map` | The region's download (its size and how far it got) and the map: when it is ready to draw, its style loading, and how many features it drew from the world map and from the region at which zoom level |
 | `refused`, `failed`, `push_dropped`, `notice` | What went wrong. Error messages lose any URL, host name or IP address in them (`log/EventLog.kt`) |

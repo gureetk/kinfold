@@ -25,6 +25,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.app.FamilyState
@@ -35,8 +36,11 @@ import ca.gureet.kinfold.core.identity.DeviceKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-/** A step that takes someone or something out of the family, shown for a yes first. */
-private class Confirm(val title: String, val text: String, val action: String, val what: String, val run: suspend () -> Unit)
+/**
+ * A step that takes someone or something out of the family, shown for a yes first; [check] is
+ * the title of the passcode or biometric check it needs as well, if it needs one.
+ */
+private class Confirm(val title: String, val text: String, val action: String, val what: String, val check: String? = null, val run: suspend () -> Unit)
 
 /**
  * Who is in the family (PROTOCOL.md §6.4): everyone with their role, and for admins, making
@@ -44,8 +48,9 @@ private class Confirm(val title: String, val text: String, val action: String, v
  * and leaving. Every removal hands the family a new key the removed device never gets.
  */
 @Composable
-fun FamilyScreen(family: FamilyState, onBack: () -> Unit) {
+fun FamilyScreen(family: FamilyState, onBack: () -> Unit, onAddDevice: () -> Unit, onKit: (String) -> Unit) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val me = family.people.firstOrNull { it.isMe }
     val admin = me?.admin == true
     var confirm by remember { mutableStateOf<Confirm?>(null) }
@@ -56,25 +61,46 @@ fun FamilyScreen(family: FamilyState, onBack: () -> Unit) {
     LaunchedEffect(family.circleId) { if (family.circleId == null) onBack() }
 
     // Runs in the app's scope, so that it finishes even if the screen goes, then shows how it went.
-    fun act(what: String, block: suspend () -> Unit) {
+    suspend fun attempt(what: String, block: suspend () -> Unit): Boolean {
         busy = true
         failed = null
+        var error: String? = null
+        Kinfold.scope.launch {
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ClientException) {
+                error = "Couldn't finish $what: ${e.message}"
+            } catch (e: Exception) {
+                error = "Couldn't finish $what. Check that the phone is online and try again."
+                Kinfold.log.write("failed", "what" to what, "error" to Kinfold.describe(e))
+            }
+        }.join()
+        failed = error
+        busy = false
+        return error == null
+    }
+
+    fun act(what: String, block: suspend () -> Unit) {
+        scope.launch { attempt(what, block) }
+    }
+
+    // The phone's passcode or biometrics, for a step that touches the account's keys (§10.4).
+    suspend fun passed(title: String): Boolean = when (Guard.check(context, title, "To be sure it's you")) {
+        Guard.Result.PASSED -> true
+        Guard.Result.CANCELLED -> false
+        Guard.Result.NO_LOCK -> {
+            failed = Guard.NO_LOCK_TEXT
+            false
+        }
+    }
+
+    fun makeKit() {
         scope.launch {
-            var error: String? = null
-            Kinfold.scope.launch {
-                try {
-                    block()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: ClientException) {
-                    error = "Couldn't finish $what: ${e.message}"
-                } catch (e: Exception) {
-                    error = "Couldn't finish $what. Check that the phone is online and try again."
-                    Kinfold.log.write("failed", "what" to what, "error" to Kinfold.describe(e))
-                }
-            }.join()
-            failed = error
-            busy = false
+            if (!passed("Make a recovery kit")) return@launch
+            var kit: String? = null
+            if (attempt("making the recovery kit") { kit = Kinfold.family.makeRecoveryKit() }) kit?.let(onKit)
         }
     }
 
@@ -86,7 +112,7 @@ fun FamilyScreen(family: FamilyState, onBack: () -> Unit) {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer), modifier = Modifier.fillMaxWidth()) {
                 Text(
                     "You're the family's only admin, on this one phone. If you lose it, nobody can remove it, invite anyone or make another admin. " +
-                        "Make another adult an admin.",
+                        "Make another adult an admin, add a second phone or tablet, or make a recovery kit.",
                     Modifier.padding(14.dp),
                     color = MaterialTheme.colorScheme.onErrorContainer,
                 )
@@ -113,18 +139,43 @@ fun FamilyScreen(family: FamilyState, onBack: () -> Unit) {
         HorizontalDivider()
         Text("Your devices", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
         for (d in family.myDevices) DeviceRow(d, canRemove = !d.thisPhone, busy = busy) {
-            confirm = Confirm(
-                "Remove ${deviceName(d.kind).lowercase()}?",
-                "It stops seeing the family at once, and the family gets a new key it never gets. Do this for a phone you've lost or given away. " +
-                    "To use it again, join with a new invite.",
-                "Remove",
-                "removing the device",
-            ) { Kinfold.family.removeDevice(d.id) }
+            confirm = if (d.kind == DeviceKind.RECOVERY) {
+                Confirm(
+                    "Remove your recovery kit?",
+                    "The kit you printed stops working. You can make a new one at any time.",
+                    "Remove",
+                    "removing the recovery kit",
+                    check = "Remove your recovery kit",
+                ) { Kinfold.family.removeRecoveryKit() }
+            } else {
+                Confirm(
+                    "Remove ${deviceName(d.kind).lowercase()}?",
+                    "It stops seeing the family at once, and the family gets a new key it never gets. Do this for a phone you've lost or given away. " +
+                        "To use it again later, reinstall Kinfold on it and add it from here.",
+                    "Remove",
+                    "removing the device",
+                ) { Kinfold.family.removeDevice(d.id) }
+            }
         }
+        OutlinedButton(enabled = !busy, onClick = onAddDevice, modifier = Modifier.fillMaxWidth()) { Text("Add a phone or tablet") }
         Text(
             "Lost a phone? Remove it here from another of your devices, so it can no longer see the family.",
             style = MaterialTheme.typography.bodySmall,
         )
+
+        HorizontalDivider()
+        Text("Recovery kit", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+        val hasKit = family.myDevices.any { it.kind == DeviceKind.RECOVERY }
+        Text(
+            if (hasKit) {
+                "You have a recovery kit. If you've lost the paper, make a new one: the old one then stops working."
+            } else {
+                "A printed kit gets you back into your account on a new phone if you lose all of yours. Anyone who has it can add a phone to your account, and the family would be told."
+            },
+        )
+        OutlinedButton(enabled = !busy, onClick = { makeKit() }, modifier = Modifier.fillMaxWidth()) {
+            Text(if (hasKit) "Make a new recovery kit" else "Make a recovery kit")
+        }
 
         HorizontalDivider()
         Text("Leaving", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
@@ -159,7 +210,7 @@ fun FamilyScreen(family: FamilyState, onBack: () -> Unit) {
                 Button(
                     onClick = {
                         confirm = null
-                        act(c.what, c.run)
+                        scope.launch { if (c.check == null || passed(c.check)) attempt(c.what, c.run) }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
                 ) { Text(c.action) }
