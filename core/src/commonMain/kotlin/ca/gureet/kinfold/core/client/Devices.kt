@@ -221,9 +221,10 @@ class DeviceLink private constructor(
      * Waits for the other phone's answer and checks it (§10.3): then this device is the account's,
      * logged in, with each circle's log verified, its own `ADD_DEVICE` found there, and the epoch
      * secrets that match the log. Null if no answer came: the person didn't confirm in time, or
-     * declined. [listener] hears the new client from its start.
+     * declined. [listener] hears the new client from its start, and [adopted] has it just before
+     * then, so that whatever the listener calls can find it.
      */
-    suspend fun finish(listener: ClientListener = ClientListener.NONE): Client? {
+    suspend fun finish(listener: ClientListener = ClientListener.NONE, adopted: suspend (Client) -> Unit = {}): Client? {
         val msg = waitSlot("response", link.expiresAt + DeviceLinks.GRACE_MS) ?: return null
         val obj = try {
             Linking.openResponse(p, link.secret, checkNotNull(link.accountId), checkNotNull(link.ikPub), msg, p.crypto.x25519(half.dekPrivate), Bytes.of(half.dskPub), kind)
@@ -241,6 +242,7 @@ class DeviceLink private constructor(
         }
         val client = Client.adopt(p, transport, storage, clock, link.serverUrl, link.serverKey, keys)
         client.listener = listener
+        adopted(client)
         client.start()
         client.takeLinkedCircles((obj["circles"] as? Json.Arr)?.items ?: emptyList())
         return client
@@ -415,7 +417,8 @@ class Recovered(val client: Client, val circles: List<Bytes>, val missed: List<B
  * logs in as itself, catches up, and asks each circle for the epoch secrets it lacks
  * (`refresh_req`, §8.5). Every member is told that a kit was used (§6.8). [Recovered.missed] are
  * circles the recovery device isn't in, which the kit can't open. [listener] hears the new client
- * from its start.
+ * from its start, and [adopted] has it just before then, so that whatever the listener calls can
+ * find it.
  */
 suspend fun Client.Companion.recover(
     p: Primitives,
@@ -425,6 +428,7 @@ suspend fun Client.Companion.recover(
     othersLost: Boolean,
     kind: DeviceKind = DeviceKind.PHONE,
     listener: ClientListener = ClientListener.NONE,
+    adopted: suspend (Client) -> Unit = {},
 ): Recovered {
     check(storage.read(Names.DEVICE) == null) { "this storage already holds a device" }
     if (!kind.isPhoneOrTablet) throw ClientException("only a phone or tablet recovers an account")
@@ -476,6 +480,7 @@ suspend fun Client.Companion.recover(
     }
     val client = adopt(p, transport, storage, clock, kit.serverUrl, kit.serverKey, keys)
     client.listener = listener
+    adopted(client)
     client.start()
     for (id in done) {
         client.addCircle(id)

@@ -117,25 +117,36 @@ class Home(val p: Primitives, val transport: Transport, val storage: Storage, pr
         return DeviceLink.start(p, transport, storage, code, platform.deviceName(), kind)
     }
 
+    /*
+     * A new client starts outside [lock], since starting catches up each circle's log, which
+     * tells the family, which asks [loadClient] for the client: under the lock, that waits for
+     * itself forever. The client is this phone's just before it starts, so that the family finds it.
+     */
+
     /** The phone as its person's, once the other phone confirmed: null if it didn't in time. */
-    suspend fun finishLink(link: DeviceLink): Client? = lock.withLock {
-        link.finish(listener)?.also { client = it }
-    }
+    suspend fun finishLink(link: DeviceLink): Client? = link.finish(listener) { adopt(it) }
 
     /** This phone as its person's, from a recovery kit (PROTOCOL.md §10.4); see [Client.Companion.recover]. */
-    suspend fun recover(code: String, othersLost: Boolean, kind: DeviceKind): Recovered = lock.withLock {
-        check(client == null && !platform.hasDevice()) { "this phone is set up already" }
-        Client.recover(p, transport, storage, code, othersLost, kind, listener).also { client = it.client }
+    suspend fun recover(code: String, othersLost: Boolean, kind: DeviceKind): Recovered {
+        lock.withLock { check(client == null && !platform.hasDevice()) { "this phone is set up already" } }
+        return Client.recover(p, transport, storage, code, othersLost, kind, listener) { adopt(it) }
     }
 
     /** Sets the phone up from an invite, registering with the token it carries (PROTOCOL.md §9.2), or loads the device set up before. */
-    suspend fun forInvite(invite: Invite): Client = lock.withLock {
-        val c = client ?: Client.load(p, transport, storage)?.also {
-            it.listener = listener
-            it.start()
-        } ?: Client.forInvite(p, transport, storage, invite)
-        c.listener = listener
+    suspend fun forInvite(invite: Invite): Client {
+        var loaded = false
+        val c = lock.withLock {
+            val c = client ?: Client.load(p, transport, storage)?.also { loaded = true } ?: Client.forInvite(p, transport, storage, invite)
+            c.listener = listener
+            client = c
+            c
+        }
+        if (loaded) c.start()
+        return c
+    }
+
+    private suspend fun adopt(c: Client) = lock.withLock {
+        check(client == null) { "this phone is set up already" }
         client = c
-        c
     }
 }
