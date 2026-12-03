@@ -62,7 +62,7 @@ object Safety {
     }
 
     /** This phone's own latest position, as the family's records hold it. */
-    private fun myLatest(): Seen? = Kinfold.family.ui.value.people.firstOrNull { it.isMe }?.seen
+    private fun myLatest(): Seen? = Kinfold.family.ui.value.myPosition
 
     /**
      * A text message to choose recipients for, with where the phone was last: for when the family's

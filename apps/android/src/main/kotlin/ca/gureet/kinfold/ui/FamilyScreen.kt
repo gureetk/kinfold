@@ -166,7 +166,7 @@ fun FamilyScreen(family: FamilyState, onBack: () -> Unit, onAddDevice: () -> Uni
                 ) { Kinfold.family.removeRecoveryKit() }
             } else {
                 Confirm(
-                    "Remove ${deviceName(d.kind).lowercase()}?",
+                    "Remove ${d.label ?: deviceName(d.kind).lowercase()}?",
                     "It stops seeing the family at once, and the family gets a new key it never gets. Do this for a phone you've lost or given away. " +
                         "To use it again later, reinstall Kinfold on it and add it from here.",
                     "Remove",
@@ -293,7 +293,7 @@ private fun PersonRow(p: Person, canManage: Boolean, busy: Boolean, onAdmin: (Bo
 @Composable
 private fun DeviceRow(d: MyDevice, canRemove: Boolean, busy: Boolean, onRemove: () -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(deviceName(d.kind) + if (d.thisPhone) " · this one" else "", Modifier.weight(1f))
+        Text((d.label ?: deviceName(d.kind)) + if (d.thisPhone) " · this one" else "", Modifier.weight(1f))
         if (canRemove) TextButton(enabled = !busy, onClick = onRemove) { Text("Remove", color = MaterialTheme.colorScheme.error) }
     }
 }

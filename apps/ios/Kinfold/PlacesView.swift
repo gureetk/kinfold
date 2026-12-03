@@ -70,7 +70,7 @@ struct PlacesView: View {
                             .accessibilityLabel("Alerts for \(place.name)")
                         }
                     }
-                    let seen = state.people.first(where: { $0.isMe })?.seen
+                    let seen = state.myPosition
                     Button("Add a place where you are") {
                         if let seen { editing = PlaceEdit(place: nil, latE7: seen.latE7, lonE7: seen.lonE7) }
                     }

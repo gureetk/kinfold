@@ -53,6 +53,7 @@ import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.app.Ask
 import ca.gureet.kinfold.core.app.FamilyState
 import ca.gureet.kinfold.core.app.Person
+import ca.gureet.kinfold.core.app.PersonDevice
 import ca.gureet.kinfold.core.app.Precision
 import ca.gureet.kinfold.core.app.ReachWarning
 import ca.gureet.kinfold.core.app.TeenTerms
@@ -274,7 +275,11 @@ private fun PersonCard(p: Person, precision: Precision, nowMs: Long, onLive: (By
                     val heard = p.heardAt
                     Text(if (heard != null) "No position yet · heard from ${ago(nowMs, heard)}" else "No position yet")
                 } else {
-                    Text(listOfNotNull(ago(nowMs, s.ts), "±${s.accM} m").joinToString(" · "))
+                    Text(listOfNotNull(ago(nowMs, s.ts), "±${s.accM} m", if (p.byDevice.size > 1) p.seenFrom?.let { "from ${it.label}" } else null).joinToString(" · "))
+                }
+                // Someone with several phones or tablets: each one, and what it last sent (plan §5).
+                if (p.byDevice.size > 1) {
+                    for (d in p.byDevice) Text(deviceLine(d, nowMs), style = MaterialTheme.typography.bodySmall)
                 }
                 p.battery?.let { pct ->
                     val low = lowBattery(p)
@@ -297,6 +302,22 @@ private fun PersonCard(p: Person, precision: Precision, nowMs: Long, onLive: (By
             if (!p.isMe && p.sharing != "paused" && p.sharing != "approx") TextButton(onClick = { onLive(p.accountId) }) { Text("Refresh") }
         }
     }
+}
+
+/** One of a person's devices: its name, when it last sent a position or was heard from, and its battery. */
+private fun deviceLine(d: PersonDevice, nowMs: Long): String {
+    val seen = d.seen
+    val heard = d.heardAt
+    return listOfNotNull(
+        d.label + if (d.thisPhone) " (this one)" else "",
+        when {
+            seen != null && (heard == null || heard <= seen.ts) -> "position ${ago(nowMs, seen.ts)}"
+            seen != null -> "position ${ago(nowMs, seen.ts)}, heard from ${ago(nowMs, heard!!)}"
+            heard != null -> "no position, heard from ${ago(nowMs, heard)}"
+            else -> "nothing yet"
+        },
+        d.battery?.let { "$it%" + if (d.charging == true) " charging" else "" },
+    ).joinToString(" · ")
 }
 
 /** Someone waiting to be let in: their name, and the safety code to compare with their screen. */
