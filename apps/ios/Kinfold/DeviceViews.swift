@@ -29,6 +29,13 @@ enum Presence {
     static let noLockText = "Set a passcode on this phone first, in Settings › Face ID & Passcode. Then try again."
 }
 
+/** Why a new identity key, wherever it is offered (PROTOCOL.md §4.1 and §10.4); [hasKit] if the account has a recovery kit. */
+func newKeyText(hasKit: Bool) -> String {
+    hasKit
+        ? "Your recovery kit, and any phone you lost, still know your account's key, and with it can add a device to your account. Replacing the key makes their copies useless. Your other phones and tablets get the new one. Your safety code changes and your family is told. Your kit stops working, so make a new one afterwards."
+        : "A phone you lost still knows your account's key, and with it can add a device to your account. Replacing the key makes its copy useless. Your other phones and tablets get the new one. Your safety code changes and your family is told."
+}
+
 /** How the app names a device of a kind, by its DeviceKind name, in a sentence. */
 func deviceWord(_ kind: String) -> String {
     switch kind {
@@ -174,9 +181,15 @@ struct RecoverView: View {
 
     var body: some View {
         Form {
-            if let note = model.recoverNote {
-                Text(note)
-                Button("Continue") { model.recoverNoteRead() }
+            if model.recoverNote != nil || model.offerNewKey {
+                if let note = model.recoverNote {
+                    Text(note)
+                }
+                if model.offerNewKey {
+                    NewKeyOffer { model.recoverNoteRead() }
+                } else {
+                    Button("Continue") { model.recoverNoteRead() }
+                }
             } else if kit == nil {
                 Section {
                     ScanOnly(prefix: "KFR0") { kit = $0 }
@@ -225,6 +238,60 @@ struct RecoverView: View {
         .navigationTitle("Recover your account")
         // Once it has started, recovering finishes: stopping half way would leave the account half changed.
         .navigationBarBackButtonHidden(model.recovering)
+    }
+}
+
+/**
+ * After a recovery, the offer §10.4 asks for: the kit and any lost phone still know the account's
+ * identity key, so the person can replace it here, after the passcode, Face ID or Touch ID, and then
+ * make a new kit.
+ */
+private struct NewKeyOffer: View {
+    @EnvironmentObject private var model: Model
+    let done: () -> Void
+    @State private var busy = false
+    @State private var failed: String?
+    @State private var replaced = false
+
+    var body: some View {
+        Section {
+            if replaced {
+                Text("Your account has a new key. Make a new recovery kit from Your family, in the menu, and destroy the old paper.")
+                Button("Continue", action: done)
+            } else {
+                Text(newKeyText(hasKit: true))
+                if let failed {
+                    Text(failed).foregroundStyle(.red)
+                }
+                if busy {
+                    ProgressView()
+                } else {
+                    Button("Replace the key") { replace() }
+                    Button("Not now", action: done)
+                }
+            }
+        } header: {
+            Text("Replace your account's key")
+        }
+    }
+
+    private func replace() {
+        Presence.check("Replace your account's key") { result in
+            switch result {
+            case .passed:
+                busy = true
+                failed = nil
+                model.app.rotateIdentity { error in
+                    DispatchQueue.main.async {
+                        busy = false
+                        failed = error
+                        if error == nil { replaced = true }
+                    }
+                }
+            case .cancelled: break
+            case .noLock: failed = Presence.noLockText
+            }
+        }
     }
 }
 

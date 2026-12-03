@@ -32,6 +32,8 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
     /** While a recovery kit is used (§10.4), and until the person has read [recoverNote]. */
     @Published private(set) var recovering = false
     @Published private(set) var recoverNote: String?
+    /** After a recovery that opened the family: the offer of a new identity key (§10.4). */
+    @Published private(set) var offerNewKey = false
     @Published private(set) var authorization: CLAuthorizationStatus = .notDetermined
     /** Whether the alerts list shows: the person tapped a notification of one. */
     @Published var showAlerts = false
@@ -180,20 +182,19 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
         flowError = nil
         recovering = true
         flow = "Recovering your account"
-        app.recover(code: kit, myName: myName, othersLost: othersLost, tablet: UIDevice.current.userInterfaceIdiom == .pad) { [weak self] error, note in
+        app.recover(code: kit, myName: myName, othersLost: othersLost, tablet: UIDevice.current.userInterfaceIdiom == .pad) { [weak self] error, note, newKey in
             self?.flow = nil
             self?.flowError = error
-            if let note {
-                self?.recoverNote = note
-            } else {
-                self?.recovering = false
-            }
+            self?.recoverNote = note
+            self?.offerNewKey = newKey.boolValue
+            if note == nil && !newKey.boolValue { self?.recovering = false }
         }
     }
 
     /** The person read what recovering said. */
     func recoverNoteRead() {
         recoverNote = nil
+        offerNewKey = false
         recovering = false
     }
 

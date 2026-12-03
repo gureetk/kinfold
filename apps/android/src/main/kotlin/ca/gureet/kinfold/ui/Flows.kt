@@ -31,8 +31,11 @@ object Flows {
         /** Waiting for the person's other phone to add this one, with the six digits both screens show. */
         data class Comparing(val digits: String) : Progress
 
-        /** Finished; [note] is something the person should read before going on. */
-        data class Done(val joined: Joined?, val note: String? = null) : Progress
+        /**
+         * Finished; [note] is something the person should read before going on, and [newKey] asks
+         * for the offer of a new identity key that follows a recovery (PROTOCOL.md §10.4).
+         */
+        data class Done(val joined: Joined?, val note: String? = null, val newKey: Boolean = false) : Progress
 
         data class Failed(val message: String) : Progress
     }
@@ -171,7 +174,7 @@ object Flows {
                     r.missed.isNotEmpty() -> "Your kit couldn't open every family you were in. For those, someone there can invite you again."
                     else -> null
                 }
-                progress.value = Progress.Done(null, note)
+                progress.value = Progress.Done(null, note, newKey = r.circles.isNotEmpty())
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

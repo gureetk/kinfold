@@ -18,6 +18,8 @@ Codes come only from the app's scanner or the keyboard, never from a link or ano
 
 **Recovery kit** (§10.4). Your family › **Make a recovery kit**, after the same check, makes a kit and shows it once as a QR code, to print through Android's print dialog; making another removes the old one, and removing it in the device list needs the check too. On a new phone, **Use a recovery kit** scans it, asks the person's name and whether their old phones and tablets are lost, and makes the phone theirs, taking the old ones out if so. Everyone in the family is told. Link codes and kits are read only by the camera, never typed or pasted (§10.1), and the screens that show them keep out of screenshots and the recent-apps list.
 
+**A new account key after a loss** (§4.1, `ROTATE_IDENTITY` in §6.4). A lost phone, and a recovery kit, still know the account's identity key, and with it can add a device to the account. Removing a phone or tablet in Your family offers to replace the key at once, and Your family › **Replace your account's key** does it at any time; after a recovery, the new phone offers it before going on. After the same check, the phone makes a new key, appends the link from the old key to every circle, gives the new key to the person's other phones and tablets (`ik`), tells the server (API.md §5) and removes the recovery kit, which holds the old key. The person's safety code changes and the family is told. A rotation cut off half way finishes on the next round, on this phone or another of the person's.
+
 **Sharing** is spike 2's design (`spikes/README.md`), now in the app:
 
 - a foreground service of type `location`, started by the person and again after a reboot or an update, with a notification saying the location is shared;
@@ -79,6 +81,7 @@ JSON lines, a file per UTC day, kept for 30 days, in the format of the harness's
 | `link` | A share link made (how long it lasts, how many are open), opened for the first time, ended here or found ended on the server. Never its address or ID |
 | `history` | The days of history chosen, and how many day files were deleted as their days passed. Never a position |
 | `add_device`, `recovery` | Adding a phone or tablet to the account, on both phones (the kind of device asking, never its name), and recovery kits made, removed and used (how many circles it opened) |
+| `identity` | The account's identity key replaced here, or caught up from another of the person's phones: how many circles took it, how many didn't yet, and whether the server still lacks it |
 | `keepalive`, `state`, `doze`, `saver`, `screen`, `export` | The phone's state: battery, Doze, power saving, the battery exemption, the standby bucket, background restrictions, the network, and how late the watchdog was |
 | `region`, `map` | The region's download (its size and how far it got) and the map: when it is ready to draw, its style loading, and how many features it drew from the world map and from the region at which zoom level |
 | `refused`, `failed`, `push_dropped`, `notice` | What went wrong. Error messages lose any URL, host name or IP address in them (`log/EventLog.kt`) |
