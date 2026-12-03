@@ -37,6 +37,7 @@ import ca.gureet.kinfold.core.app.Point
 import ca.gureet.kinfold.core.app.Segment
 import ca.gureet.kinfold.core.app.Stay
 import ca.gureet.kinfold.core.app.Timeline
+import ca.gureet.kinfold.core.app.Units
 import ca.gureet.kinfold.core.wire.Bytes
 import ca.gureet.kinfold.map.TrailMap
 import kotlinx.coroutines.launch
@@ -141,12 +142,8 @@ fun duration(ms: Long): String {
     }
 }
 
-/** "450 m", "3.2 km", "120 km". */
-fun distance(m: Long): String = when {
-    m < 1_000 -> "$m m"
-    m < 99_950 -> ((m + 50) / 100).let { "${it / 10}.${it % 10} km" }
-    else -> "${(m + 500) / 1_000} km"
-}
+/** "450 m", "3.2 km", "120 km", or in feet and miles, as the person chose (plan §11). */
+fun distance(m: Long, units: Units = Kinfold.family.ui.value.units): String = units.distance(m)
 
 /** How many days of history this phone keeps: the person's choice, unless a teen's guardians decide. */
 @Composable
@@ -170,6 +167,28 @@ fun HistoryChoice(family: FamilyState) {
             ) {
                 RadioButton(selected = family.historyDays == days, onClick = null)
                 Text(if (days == 1) "1 day" else "$days days", Modifier.padding(start = 12.dp))
+            }
+        }
+    }
+}
+
+/** Metric or imperial, for every distance and speed the app shows (plan §11). */
+@Composable
+fun UnitsChoice(family: FamilyState) {
+    val scope = rememberCoroutineScope()
+    Text("Units", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+    Column(Modifier.selectableGroup()) {
+        for ((units, name) in listOf(Units.METRIC to "Metric: metres and kilometres", Units.IMPERIAL to "Imperial: feet and miles")) {
+            Row(
+                Modifier.fillMaxWidth().selectable(
+                    selected = family.units == units,
+                    role = Role.RadioButton,
+                    onClick = { scope.launch { tryHard("changing the units") { Kinfold.family.setUnits(units) } } },
+                ).padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(selected = family.units == units, onClick = null)
+                Text(name, Modifier.padding(start = 12.dp))
             }
         }
     }

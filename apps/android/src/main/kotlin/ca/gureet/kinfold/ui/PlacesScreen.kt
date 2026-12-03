@@ -33,6 +33,7 @@ import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.app.FamilyState
 import ca.gureet.kinfold.core.app.Place
 import ca.gureet.kinfold.core.app.Places
+import ca.gureet.kinfold.core.app.Units
 import kotlinx.coroutines.launch
 
 /** The radii the place dialog steps through, in metres; the core takes any from 50 m to 5 km. */
@@ -213,4 +214,4 @@ fun PlaceDialog(place: Place?, latE7: Long, lonE7: Long, onDismiss: () -> Unit, 
 }
 
 /** A radius in metres, as the screens show it. */
-fun radiusText(m: Long): String = if (m >= 1_000) "${m / 1_000}.${m % 1_000 / 100} km" else "$m m"
+fun radiusText(m: Long, units: Units = Kinfold.family.ui.value.units): String = units.distance(m)

@@ -17,13 +17,13 @@ object TeenWords {
         else -> "Ask, or freely during the schedule"
     }
 
-    /** The rules as lines of a label and its value. */
-    fun lines(rules: Rules): List<Pair<String, String>> = buildList {
+    /** The rules as lines of a label and its value, a speed in [units]. */
+    fun lines(rules: Rules, units: Units = Units.METRIC): List<Pair<String, String>> = buildList {
         add("Pausing" to mode(rules.pauseMode))
         add("Approximate location" to mode(rules.approxMode))
         add("History kept" to if (rules.historyDays == 1) "1 day" else "${rules.historyDays} days")
         add("If the phone goes quiet" to if (rules.silenceAlertMin == 0) "No alert" else "Guardians are told after ${Family.minutes(rules.silenceAlertMin)}")
-        if (rules.speedAlertKmh > 0) add("Speed alert" to "Above ${rules.speedAlertKmh} km/h")
+        if (rules.speedAlertKmh > 0) add("Speed alert" to "Above ${units.speed(rules.speedAlertKmh)}")
         if (rules.phoneUseAlerts == 1) add("Phone use while driving" to "Guardians are told")
         for (w in rules.schedule) add(window(w) to (if (w.kind == TeenRules.PAUSE) "Pausing" else "Approximate location") + " allowed")
         if (rules.schedule.isNotEmpty()) add("Schedule times" to rules.tzText.ifEmpty { "No time zone" })

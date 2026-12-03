@@ -820,6 +820,14 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault, private va
         scope.launch { done(family.setHistoryDays(days.coerceIn(1, History.MAX_DAYS))) }
     }
 
+    /** How distances and speeds read ([Family.setUnits]): `imperial`, or metric for anything else. */
+    fun setUnits(wire: String, done: () -> Unit) {
+        scope.launch {
+            family.setUnits(Units.of(wire))
+            done()
+        }
+    }
+
     /** Makes notifications leave out names, places and notes, or put them back ([Family.setHideNames]). */
     fun setHideNames(on: Boolean, done: () -> Unit) {
         scope.launch {
@@ -899,7 +907,7 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault, private va
     /** A new teen's rules (§5.5). */
     val defaultRules: Rules get() = Rules.DEFAULT
 
-    fun ruleLines(rules: Rules): List<RuleLine> = TeenWords.lines(rules).map { RuleLine(it.first, it.second) }
+    fun ruleLines(rules: Rules): List<RuleLine> = TeenWords.lines(rules, family.ui.value.units).map { RuleLine(it.first, it.second) }
 
     /** [n] minutes in words: "45 minutes", "1 hour 30 minutes". */
     fun minutes(n: Int): String = Family.minutes(n)

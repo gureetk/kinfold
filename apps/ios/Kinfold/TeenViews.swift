@@ -216,7 +216,7 @@ struct AskPauseView: View {
                     .pickerStyle(.inline)
                     .labelsHidden()
                 } footer: {
-                    Text(kind == Teen.pause ? "Your family sees that you paused, not where you are." : "Your family sees the area you're in, about 2 km across.")
+                    Text(kind == Teen.pause ? "Your family sees that you paused, not where you are." : "Your family sees the area you're in, \((model.family?.units ?? Units.metric).cellAcross).")
                 }
                 Section {
                     Picker("Starting", selection: $startIn) {
