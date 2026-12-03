@@ -16,6 +16,7 @@ import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.core.log.Role
 import ca.gureet.kinfold.core.log.Rules
+import ca.gureet.kinfold.core.log.Window
 import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.payload.Approx
 import ca.gureet.kinfold.core.payload.PositionE7
@@ -238,6 +239,18 @@ class SafetyServerTest {
         assertTrue(a.family.setPrecision(Precision.EXACT))
 
         places(a, alex, m, maya)
+
+        // Maya's own schedule (plan §5): a window open now pauses her phone by itself, and a
+        // heartbeat tells Alex at once. Choosing to share overrides it until the window comes round.
+        fun mayaOn(h: Home): Person? = h.family.ui.value.people.firstOrNull { it.name == "Maya" }
+        assertTrue(m.family.setSchedule(listOf(Window(TeenRules.PAUSE, 127, 0, 1440)), "UTC"))
+        until { mayaOn(a)?.sharing == "paused" }
+        assertEquals(Precision.PAUSED, m.family.ui.value.precision)
+        assertTrue(m.family.ui.value.scheduledUntil != null)
+        assertTrue(m.family.setPrecision(Precision.EXACT))
+        until { mayaOn(a)?.sharing == "sharing" }
+        assertEquals(null, m.family.ui.value.scheduledUntil)
+        assertTrue(m.family.setSchedule(emptyList(), ""))
 
         val sam = Phone("Sam")
         val teenStream = teens(p, server, a, alex, m, maya, sam)

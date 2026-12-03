@@ -6,6 +6,7 @@ import ca.gureet.kinfold.core.log.MemberTerms
 import ca.gureet.kinfold.core.log.Pause
 import ca.gureet.kinfold.core.log.Role
 import ca.gureet.kinfold.core.log.Rules
+import ca.gureet.kinfold.core.log.Window
 import ca.gureet.kinfold.core.wire.Bytes
 
 /** How far the IANA zone [tz] is from UTC at [epochMs], in seconds; null if this device doesn't know the zone. */
@@ -64,10 +65,13 @@ object TeenRules {
      * When the window of [kind] open at [nowMs] closes, or null if none is open. A window closing
      * at midnight that another opens at the same moment counts as one.
      */
-    fun windowUntil(rules: Rules, kind: Int, nowMs: Long): Long? {
-        val windows = rules.schedule.filter { it.kind == kind }
+    fun windowUntil(rules: Rules, kind: Int, nowMs: Long): Long? = windowUntil(rules.schedule, rules.tzText, kind, nowMs)
+
+    /** The same for any [schedule] read in the zone [tz], such as an adult's own ([Schedules]). */
+    fun windowUntil(schedule: List<Window>, tz: String, kind: Int, nowMs: Long): Long? {
+        val windows = schedule.filter { it.kind == kind }
         if (windows.isEmpty()) return null
-        val (day, minute) = zoned(nowMs, rules.tzText) ?: return null
+        val (day, minute) = zoned(nowMs, tz) ?: return null
         fun openAt(d: Int, m: Int) = windows.firstOrNull { (it.days shr d) and 1 == 1 && m >= it.startMin && m < it.endMin }
         var w = openAt(day, minute) ?: return null
         // From the start of this minute: the windows count whole minutes.

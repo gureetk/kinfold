@@ -22,6 +22,7 @@ struct SettingsView: View {
                     .disabled(name.trimmed.isEmpty || name.trimmed == current.myName)
             }
             PrecisionSection(state: current)
+            ScheduleSection(state: current)
             HistorySection(state: current)
             Section("Units") {
                 Picker("Units", selection: Binding(

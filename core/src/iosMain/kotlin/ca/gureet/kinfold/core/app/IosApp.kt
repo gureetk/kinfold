@@ -828,6 +828,23 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault, private va
         }
     }
 
+    /**
+     * Sets this adult's own schedule ([Family.setSchedule]): its windows, read in [tz]. [done] gets
+     * whether it was taken; a teen's rules decide theirs.
+     */
+    fun setSchedule(windows: List<Window>, tz: String, done: (Boolean) -> Unit) {
+        scope.launch { done(attempt("changing the schedule") { family.setSchedule(windows, tz) }) }
+    }
+
+    /** The lines of a schedule, an overnight time as one ([Schedules.entries]). */
+    fun scheduleEntries(windows: List<Window>): List<Schedules.Entry> = Schedules.entries(windows)
+
+    /** [windows] without [entry]. */
+    fun scheduleWithout(windows: List<Window>, entry: Schedules.Entry): List<Window> = Schedules.without(windows, entry)
+
+    /** A time from [startMin] to [endMin] on [days], overnight if it ends at or before it starts ([Schedules.windows]). */
+    fun scheduleWindows(kind: Int, days: Int, startMin: Int, endMin: Int): List<Window> = Schedules.windows(kind, days, startMin, endMin)
+
     /** Makes notifications leave out names, places and notes, or put them back ([Family.setHideNames]). */
     fun setHideNames(on: Boolean, done: () -> Unit) {
         scope.launch {
