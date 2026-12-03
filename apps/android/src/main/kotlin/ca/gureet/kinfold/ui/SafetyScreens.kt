@@ -280,7 +280,7 @@ fun SosBanners(family: FamilyState, nowMs: Long, onMine: () -> Unit) {
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("${p.name ?: "Someone"} needs help", style = MaterialTheme.typography.titleMedium)
-                Text("SOS since ${Kinfold.timeOfDay(sos.startedAt)} · last position ${ago(nowMs, sos.ts)}, ±${sos.accM} m")
+                Text("SOS since ${Kinfold.timeOfDay(sos.startedAt)} · last position ${ago(nowMs, sos.ts)}, ${family.units.accuracy(sos.accM)}")
                 sos.note?.let { Text(it) }
             }
         }
@@ -365,7 +365,7 @@ fun PrecisionChoice(family: FamilyState) {
     }
     val options = listOf(
         Precision.EXACT to ("Exact" to "Your family sees where you are."),
-        Precision.APPROX to ("Approximate" to "Your family sees the area you're in, about 2 km across, at most every 15 minutes."),
+        Precision.APPROX to ("Approximate" to "Your family sees the area you're in, ${family.units.cellAcross}, at most every 15 minutes."),
         Precision.PAUSED to ("Paused" to "Your family sees that you paused, not where you are."),
     )
     Column(Modifier.selectableGroup()) {

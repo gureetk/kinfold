@@ -57,6 +57,7 @@ import ca.gureet.kinfold.core.app.PersonDevice
 import ca.gureet.kinfold.core.app.Precision
 import ca.gureet.kinfold.core.app.ReachWarning
 import ca.gureet.kinfold.core.app.TeenTerms
+import ca.gureet.kinfold.core.app.Units
 import ca.gureet.kinfold.core.wire.Bytes
 import ca.gureet.kinfold.map.FamilyMap
 import ca.gureet.kinfold.map.Maps
@@ -192,7 +193,7 @@ fun HomeScreen(
                         }
                     }
                 }
-                for (p in family.people) PersonCard(p, family.precision, now, onLive, onHistory, onTeenRules)
+                for (p in family.people) PersonCard(p, family.precision, family.units, now, onLive, onHistory, onTeenRules)
                 if (family.people.size <= 1 && me?.admin == true) {
                     Text("Nobody else is here yet. Tap Invite and have them scan the code with Kinfold.", style = MaterialTheme.typography.bodyMedium)
                 }
@@ -262,7 +263,7 @@ fun ticking(): androidx.compose.runtime.State<Long> {
 }
 
 @Composable
-private fun PersonCard(p: Person, precision: Precision, nowMs: Long, onLive: (Bytes) -> Unit, onHistory: (Bytes) -> Unit, onTeenRules: (Bytes) -> Unit) {
+private fun PersonCard(p: Person, precision: Precision, units: Units, nowMs: Long, onLive: (Bytes) -> Unit, onHistory: (Bytes) -> Unit, onTeenRules: (Bytes) -> Unit) {
     Card(Modifier.fillMaxWidth().clickable(onClickLabel = "Show the history") { onHistory(p.accountId) }) {
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(44.dp).background(MaterialTheme.colorScheme.primary, CircleShape), contentAlignment = Alignment.Center) {
@@ -275,7 +276,7 @@ private fun PersonCard(p: Person, precision: Precision, nowMs: Long, onLive: (By
                     val heard = p.heardAt
                     Text(if (heard != null) "No position yet · heard from ${ago(nowMs, heard)}" else "No position yet")
                 } else {
-                    Text(listOfNotNull(ago(nowMs, s.ts), "±${s.accM} m", if (p.byDevice.size > 1) p.seenFrom?.let { "from ${it.label}" } else null).joinToString(" · "))
+                    Text(listOfNotNull(ago(nowMs, s.ts), units.accuracy(s.accM), if (p.byDevice.size > 1) p.seenFrom?.let { "from ${it.label}" } else null).joinToString(" · "))
                 }
                 // Someone with several phones or tablets: each one, and what it last sent (plan §5).
                 if (p.byDevice.size > 1) {

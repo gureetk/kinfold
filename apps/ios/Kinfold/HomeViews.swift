@@ -245,7 +245,7 @@ struct PersonRow: View {
             }
             return "No position yet"
         }
-        var parts = [Self.ago(now, s.ts), "±\(s.accM) m"]
+        var parts = [Self.ago(now, s.ts), (model.family?.units ?? Units.metric).accuracy(m: s.accM)]
         if person.byDevice.count > 1, let from = person.seenFrom { parts.append("from " + from.label) }
         return parts.joined(separator: " · ")
     }

@@ -45,6 +45,7 @@ import ca.gureet.kinfold.core.app.Precision
 import ca.gureet.kinfold.core.app.TeenRules
 import ca.gureet.kinfold.core.app.TeenTerms
 import ca.gureet.kinfold.core.app.TeenWords
+import ca.gureet.kinfold.core.app.Units
 import ca.gureet.kinfold.core.log.MemberTerms
 import ca.gureet.kinfold.core.log.Rules
 import ca.gureet.kinfold.core.log.Window
@@ -88,11 +89,11 @@ fun TeenTermsBlock(invite: Invite, terms: MemberTerms) {
 fun teenTermsOk(terms: MemberTerms): Boolean = TeenRules.termsOk(terms, System.currentTimeMillis())
 
 @Composable
-private fun RulesCard(title: String, rules: Rules) {
+private fun RulesCard(title: String, rules: Rules, units: Units = Kinfold.family.ui.value.units) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(title, style = MaterialTheme.typography.titleSmall)
-            for ((label, value) in TeenWords.lines(rules)) {
+            for ((label, value) in TeenWords.lines(rules, units)) {
                 Row(Modifier.fillMaxWidth()) {
                     Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                     Text(value, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
@@ -221,7 +222,7 @@ fun AskPauseScreen(family: FamilyState, onBack: () -> Unit) {
                     Column(Modifier.padding(start = 12.dp)) {
                         Text(TeenWords.ask(k))
                         Text(
-                            if (k == TeenRules.PAUSE) "Your family sees that you paused, not where you are." else "Your family sees the area you're in, about 2 km across.",
+                            if (k == TeenRules.PAUSE) "Your family sees that you paused, not where you are." else "Your family sees the area you're in, ${family.units.cellAcross}.",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }

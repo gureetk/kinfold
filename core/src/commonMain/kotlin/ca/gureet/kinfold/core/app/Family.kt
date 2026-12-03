@@ -191,6 +191,8 @@ data class FamilyState(
     val myDevices: List<MyDevice> = emptyList(),
     /** Whether notifications leave out names, places and notes (plan §10, lock-screen privacy); the alerts list keeps them. */
     val hideNames: Boolean = false,
+    /** How distances and speeds read (plan §11). */
+    val units: Units = Units.METRIC,
     /**
      * This phone's own latest position, for what it sends or saves as where the person is: never
      * another of their devices', which may be somewhere else.
@@ -1469,6 +1471,16 @@ class Family(internal val host: FamilyHost) {
     /** Whether notifications leave out names, places and notes. */
     internal suspend fun hidesNames(): Boolean = lock.withLock { rec.hideNames }
 
+    /** How distances and speeds read on this phone's screens (plan §11). */
+    suspend fun setUnits(to: Units) {
+        lock.withLock {
+            rec.units = to
+            save()
+        }
+        log("settings", "units" to to.wire)
+        refresh()
+    }
+
     /**
      * Makes notifications leave out names, places and notes, or put them back (plan §10,
      * lock-screen privacy): a notification shows on the lock screen, a watch or a car's display.
@@ -1569,6 +1581,7 @@ class Family(internal val host: FamilyHost) {
                 mySosSent = rec.mySos?.delivered == true,
                 historyDays = rec.historyDays,
                 hideNames = rec.hideNames,
+                units = rec.units,
             )
             return
         }
@@ -1640,6 +1653,7 @@ class Family(internal val host: FamilyHost) {
             links = links,
             historyDays = myHistoryDays(st, me),
             hideNames = lock.withLock { rec.hideNames },
+            units = lock.withLock { rec.units },
             canChooseHistory = mine?.role != Role.TEEN,
             myPosition = lock.withLock {
                 // Records from before devices were kept apart don't say where the person's position came from.
@@ -1857,6 +1871,9 @@ internal class Records {
     /** Whether notifications leave out names, places and notes. */
     var hideNames = false
 
+    /** How distances and speeds read. */
+    var units = Units.METRIC
+
     /** The open share links whose first view has been alerted, by link ID. */
     val linksOpened = HashSet<String>()
 
@@ -1914,6 +1931,7 @@ internal class Records {
         o["links_opened"] = Json.Arr(linksOpened.sorted().map { Json.Str(it) })
         o["history_days"] = Json.Num(historyDays.toLong())
         o["hide_names"] = Json.Bool(hideNames)
+        o["units"] = Json.Str(units.wire)
         o["grant_min"] = Json.Obj(grantMin.mapValues { Json.Num(it.value.toLong()) })
         o["teens"] = teens.encode()
         changesCircle?.let { o["changes"] = Json.Arr(listOf(Json.Str(it), Json.Num(changesSeq))) }
@@ -1970,6 +1988,7 @@ internal class Records {
             }
             arr(o.fields["links_opened"])?.forEach { (it as? Json.Str)?.let { s -> r.linksOpened.add(s.value) } }
             r.hideNames = (o.fields["hide_names"] as? Json.Bool)?.value == true
+            r.units = Units.of(o.string("units"))
             r.historyDays = o.long("history_days")?.takeIf { it in 1..History.MAX_DAYS.toLong() }?.toInt() ?: History.DEFAULT_DAYS
             (o.fields["grant_min"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.grantMin[k] = it.toInt() } }
             r.teens = TeenRec.decode(o.fields["teens"])

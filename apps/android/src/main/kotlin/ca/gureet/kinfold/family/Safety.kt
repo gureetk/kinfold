@@ -74,7 +74,7 @@ object Safety {
         } else {
             val lat = String.format(Locale.ROOT, "%.5f", seen.latE7 / 1e7)
             val lon = String.format(Locale.ROOT, "%.5f", seen.lonE7 / 1e7)
-            "I need help. I'm near $lat, $lon (within ${seen.accM} m) as of ${Kinfold.timeOfDay(seen.ts)}: " +
+            "I need help. I'm near $lat, $lon (within ${Kinfold.family.ui.value.units.distance(seen.accM)}) as of ${Kinfold.timeOfDay(seen.ts)}: " +
                 "https://www.openstreetmap.org/?mlat=$lat&mlon=$lon#map=17/$lat/$lon"
         }
         return Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:")).putExtra("sms_body", body)

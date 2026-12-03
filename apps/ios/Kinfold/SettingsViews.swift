@@ -23,6 +23,17 @@ struct SettingsView: View {
             }
             PrecisionSection(state: current)
             HistorySection(state: current)
+            Section("Units") {
+                Picker("Units", selection: Binding(
+                    get: { current.units.wire },
+                    set: { model.app.setUnits(wire: $0) {} }
+                )) {
+                    Text("Metric: metres and kilometres").tag("metric")
+                    Text("Imperial: feet and miles").tag("imperial")
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            }
             Section {
                 Toggle("Share my location", isOn: Binding(
                     get: { model.sharing() },

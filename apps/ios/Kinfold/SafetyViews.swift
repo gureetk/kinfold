@@ -71,7 +71,7 @@ struct SosView: View {
                     Label("Call \(Safety.emergencyNumber())", systemImage: "phone.fill")
                 }
                 Button {
-                    open(Safety.textUrl(state?.myPosition))
+                    open(Safety.textUrl(state?.myPosition, units: state?.units ?? Units.metric))
                 } label: {
                     Label("Text Someone Where You Are", systemImage: "message.fill")
                 }
@@ -228,7 +228,7 @@ struct SosBanners: View {
             if let sos = p.sos {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("\(p.name ?? "Someone") needs help").font(.headline)
-                    Text("SOS since \(Shared.timeOfDay(sos.startedAt)) · last position \(Safety.ago(sos.ts)), ±\(sos.accM) m")
+                    Text("SOS since \(Shared.timeOfDay(sos.startedAt)) · last position \(Safety.ago(sos.ts)), \(state.units.accuracy(m: sos.accM))")
                         .font(.subheadline)
                     if let note = sos.note { Text(note).font(.subheadline) }
                 }
@@ -316,7 +316,7 @@ struct PrecisionSection: View {
         } header: {
             Text("How Precisely You Share")
         } footer: {
-            Text("Exact: your family sees where you are. Approximate: the area you're in, about 2 km across, at most every 15 minutes. Paused: that you paused, not where you are. An SOS always shares your exact location.")
+            Text("Exact: your family sees where you are. Approximate: the area you're in, \(state.units.cellAcross), at most every 15 minutes. Paused: that you paused, not where you are. An SOS always shares your exact location.")
         }
     }
 
@@ -348,12 +348,12 @@ enum Safety {
     static func dialUrl() -> URL? { URL(string: "tel:" + emergencyNumber()) }
 
     /** Messages with a text to choose recipients for, and where the phone was last. Nothing is sent until the person sends it. */
-    static func textUrl(_ seen: Seen?) -> URL? {
+    static func textUrl(_ seen: Seen?, units: Units) -> URL? {
         let body: String
         if let seen {
             let lat = String(format: "%.5f", locale: Locale(identifier: "en_US_POSIX"), Double(seen.latE7) / 1e7)
             let lon = String(format: "%.5f", locale: Locale(identifier: "en_US_POSIX"), Double(seen.lonE7) / 1e7)
-            body = "I need help. I'm near \(lat), \(lon) (within \(seen.accM) m) as of \(Shared.timeOfDay(seen.ts)): https://www.openstreetmap.org/?mlat=\(lat)&mlon=\(lon)#map=17/\(lat)/\(lon)"
+            body = "I need help. I'm near \(lat), \(lon) (within \(units.distance(m: seen.accM))) as of \(Shared.timeOfDay(seen.ts)): https://www.openstreetmap.org/?mlat=\(lat)&mlon=\(lon)#map=17/\(lat)/\(lon)"
         } else {
             body = "I need help. (Sent from Kinfold, which couldn't tell where I am.)"
         }
