@@ -36,6 +36,7 @@ object Notifications {
     const val OPEN = "open"
     const val OPEN_ALERTS = "alerts"
     const val OPEN_CHAT = "chat"
+    const val OPEN_DRIVES = "drives"
 
     fun channels(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java)
@@ -103,7 +104,7 @@ object Notifications {
             .setWhen(alert.at)
             .setShowWhen(true)
             .setAutoCancel(true)
-            .setContentIntent(openAlerts(context))
+            .setContentIntent(if (alert.kind in DRIVING) open(context, OPEN_DRIVES, 3) else openAlerts(context))
             .lockScreen(context, if (sos) SOS else UPDATES, alert.kind.plainTitle, alert.kind.plainText)
             .build()
         context.getSystemService(NotificationManager::class.java).notify(alert.tag, FAMILY_ID, n)
@@ -180,6 +181,9 @@ object Notifications {
         )
 
     private fun openAlerts(context: Context): PendingIntent = open(context, OPEN_ALERTS, 1)
+
+    /** Alerts about driving, which open the drives. */
+    private val DRIVING = setOf(AlertKind.SPEED, AlertKind.PHONE_USE, AlertKind.DRIVE_TOLD)
 
     private fun open(context: Context, what: String, code: Int): PendingIntent =
         PendingIntent.getActivity(

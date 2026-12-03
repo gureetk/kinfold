@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 package ca.gureet.kinfold.core.app
 
+import ca.gureet.kinfold.core.wire.Bytes
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -265,5 +266,28 @@ class TripsTest {
         val late = Trips()
         assertIs<TripNews.Ended>(late.restore(kept, r.t + 60 * 60_000).single())
         assertNull(late.save())
+    }
+
+    @Test
+    fun theWeekCountsOnlyDrivesDrivenInIt() {
+        val me = Bytes.of(ByteArray(16) { 1 })
+        val them = Bytes.of(ByteArray(16) { 2 })
+        val now = 1_800_000_000_000L
+        fun card(who: Bytes, daysAgo: Int, distM: Long, min: Long, passenger: Boolean = false): DriveCard {
+            val start = now - daysAgo * 86_400_000L
+            return DriveCard(who, "", who == me, start, start + min * 60_000, distM, 2_500, 0, 0, null, passenger, null, null, true)
+        }
+        val cards = listOf(
+            card(me, 1, 12_000, 20),
+            card(me, 3, 50_000, 80),
+            card(me, 2, 9_000, 15, passenger = true),
+            card(me, 8, 30_000, 30),
+            card(them, 1, 4_000, 10),
+        )
+        assertEquals("Last 7 days: 2 drives, 62.0 km, 1 h 40 min", DriveWords.week(cards, me, now, Units.METRIC))
+        assertEquals("Last 7 days: 1 drive, 4.0 km, 10 min", DriveWords.week(cards, them, now, Units.METRIC))
+        assertNull(DriveWords.week(cards.take(1), them, now, Units.METRIC))
+        assertEquals("no hard brakes · 1 rapid start · 45 s on the phone", cards[0].copy(accels = 1, phoneS = 45).events)
+        assertEquals("phone not used", cards[0].copy(phoneS = 0).events.substringAfterLast(" · "))
     }
 }

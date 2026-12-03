@@ -89,6 +89,19 @@ object DriveWords {
         1 -> "1 $one"
         else -> "$n $many"
     }
+
+    /**
+     * "Last 7 days: 5 drives, 62 km, 1 h 40 min", over [account]'s drives in [cards] that began in
+     * the 7 days before [nowMs], leaving out those they were a passenger on; null when there are none.
+     */
+    fun week(cards: List<DriveCard>, account: Bytes, nowMs: Long, units: Units): String? {
+        val driven = cards.filter { it.account == account && !it.passenger && nowMs - it.startMs in 0 until WEEK_MS }
+        if (driven.isEmpty()) return null
+        return "Last 7 days: " + count(driven.size, "drive", "drives") + ", " + units.distance(driven.sumOf { it.distM }) + ", " +
+            duration(driven.sumOf { it.endMs - it.startMs })
+    }
+
+    private const val WEEK_MS = 7 * 86_400_000L
 }
 
 /**
@@ -131,8 +144,11 @@ class Drives internal constructor(private val f: Family) {
         handle(c, news)
     }
 
-    /** The clock moved on: a drive whose fixes stopped ends. The family's maintenance calls it every minute or so. */
-    internal suspend fun tick() {
+    /**
+     * The clock moved on: a drive whose fixes stopped ends, and what didn't go is sent again. The
+     * apps call it about once a minute while [driving]; the family's maintenance calls it too.
+     */
+    suspend fun tick() {
         val c = f.client() ?: return
         val news = lock.withLock { restore() + trips.tick(f.host.now().toLong()) }
         handle(c, news)

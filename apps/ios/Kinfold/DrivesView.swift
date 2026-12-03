@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
+//
+// Drives (plan Phase 3): this person's own, found by the phone, and those the family shared with
+// them, each person's last week summed up. An adult chooses here whether their reports go to the
+// family, and with phone use or without; a teen reads who sees theirs. One of the person's own
+// drives can be marked as one they rode in, or deleted from the phone.
+
+import KinfoldCore
+import SwiftUI
+
+struct DrivesView: View {
+    @EnvironmentObject private var model: Model
+    @State private var open: DriveCard?
+    @State private var failed = false
+
+    var body: some View {
+        Form {
+            if let state = model.family {
+                let sharing = state.driveSharing
+                Section {
+                    if state.driving {
+                        Text("A drive is under way.").font(.headline)
+                    }
+                    if sharing.canChoose {
+                        Toggle(isOn: Binding(
+                            get: { sharing.share },
+                            set: { model.app.setDriveSharing(share: $0, phone: sharing.sharePhone) }
+                        )) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Share your drive reports with the family")
+                                Text("Only drives you share exactly from start to end are reported. Your server sees that a report was sent, not what it says.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Toggle(isOn: Binding(
+                            get: { sharing.sharePhone },
+                            set: { model.app.setDriveSharing(share: sharing.share, phone: $0) }
+                        )) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Include phone use")
+                                Text("How long your phone was unlocked while moving. iPhones say so only when they have a passcode.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .disabled(!sharing.share)
+                    } else if let note = sharing.teenNote {
+                        Text(note)
+                    }
+                } footer: {
+                    Text("Kinfold notices a drive from how fast your phone moves, and keeps it on this phone as long as your history. It counts the distance, the time, the top speed held for 30 seconds, hard braking and quick starts, and how long the phone was unlocked while moving.")
+                }
+                if state.drives.isEmpty {
+                    Section {
+                        Text("No drives yet.").foregroundStyle(.secondary)
+                    }
+                }
+                ForEach(Self.groups(state.drives), id: \.self) { cards in
+                    let first = cards[0]
+                    Section {
+                        ForEach(cards, id: \.self) { d in
+                            if d.mine {
+                                Button {
+                                    open = d
+                                } label: {
+                                    DriveRow(card: d, units: state.units)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            } else {
+                                DriveRow(card: d, units: state.units)
+                            }
+                        }
+                    } header: {
+                        Text(first.mine ? "Your drives" : "\(first.name)'s drives")
+                    } footer: {
+                        if let week = model.app.driveWeek(cards: cards, account: first.account) {
+                            Text(week)
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Drives")
+        .confirmationDialog(
+            open?.title ?? "",
+            isPresented: Binding(get: { open != nil }, set: { if !$0 { open = nil } }),
+            titleVisibility: .visible,
+            presenting: open
+        ) { d in
+            Button(d.passenger ? "I was driving" : "I was a passenger") {
+                model.app.setPassenger(startMs: d.startMs, passenger: !d.passenger) { ok in
+                    if !ok.boolValue { failed = true }
+                }
+            }
+            Button("Delete from this phone", role: .destructive) {
+                model.app.deleteDrive(startMs: d.startMs)
+            }
+        } message: { d in
+            Text(d.sent
+                ? "This drive's report went to the family. Marking it sends it again, saying so; deleting it here leaves theirs."
+                : "This drive stayed on this phone.")
+        }
+        .alert("Couldn't change the drive.", isPresented: $failed) {
+            Button("OK") {}
+        }
+    }
+
+    /** Each person's drives together: this person's own first, then the others' by name. */
+    private static func groups(_ drives: [DriveCard]) -> [[DriveCard]] {
+        var order: [Bytes] = []
+        var by: [Bytes: [DriveCard]] = [:]
+        for d in drives {
+            if by[d.account] == nil { order.append(d.account) }
+            by[d.account, default: []].append(d)
+        }
+        return order.compactMap { by[$0] }.sorted { a, b in
+            if a[0].mine != b[0].mine { return a[0].mine }
+            return a[0].name < b[0].name
+        }
+    }
+}
+
+private struct DriveRow: View {
+    let card: DriveCard
+    let units: Units
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(card.title).font(.subheadline.weight(.semibold))
+            Text(SettingsView.when(card.startMs) + (card.passenger ? " · as a passenger" : ""))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text(card.summary(units: units))
+            Text(card.events).font(.caption).foregroundStyle(.secondary)
+            if card.mine && card.sent {
+                Text("Shared with the family").font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
