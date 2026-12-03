@@ -43,9 +43,14 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         completionHandler([.banner, .list, .sound])
     }
 
-    /** Tapping a notification about the family opens the alerts list. */
+    /** Tapping a notification about the family opens the alerts list; one of a message, the chat. */
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
-        if response.notification.request.identifier != "join-request" { Model.shared.showAlerts = true }
+        let request = response.notification.request
+        if request.content.threadIdentifier.hasPrefix("chat:") {
+            Model.shared.showChat = true
+        } else if request.identifier != "join-request" {
+            Model.shared.showAlerts = true
+        }
         completionHandler()
     }
 

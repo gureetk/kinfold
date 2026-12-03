@@ -335,7 +335,7 @@ private fun AlertRow(a: Alert) {
 }
 
 /** "3:41 PM" today, "Mon 3:41 PM" or a date before. */
-private fun whenText(ms: Long): String {
+internal fun whenText(ms: Long): String {
     val zone = ZoneId.systemDefault()
     val day = Instant.ofEpochMilli(ms).atZone(zone).toLocalDate()
     val today = LocalDate.now(zone)

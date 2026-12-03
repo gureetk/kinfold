@@ -214,6 +214,9 @@ data class FamilyState(
     val canChoosePlaceArrivals: Boolean = true,
     /** Whether it does so while sharing approximately too (§8.3). */
     val placeArrivalsWhileApprox: Boolean = false,
+    /** The family's chat, oldest first, and how many messages from others are unread ([Chat]). */
+    val chat: List<ChatMessage> = emptyList(),
+    val chatUnread: Int = 0,
 )
 
 /**
@@ -258,6 +261,9 @@ class Family(internal val host: FamilyHost) {
 
     /** The family's places, and arrivals and departures. */
     val places = Places(this)
+
+    /** The family's chat (§8.2 `chat`). */
+    val chat = Chat(this)
 
     /** Tells the person of each change to the circle (§6.8). */
     private val changes = CircleAlerts(this)
@@ -692,6 +698,7 @@ class Family(internal val host: FamilyHost) {
         }
         val days = lock.withLock { rec.historyDays }
         history.prune { if (it == me) days else 0 }
+        chat.forget()
     }
 
     // ---- check-in, SOS and how precisely the phone shares ----
@@ -1155,6 +1162,7 @@ class Family(internal val host: FamilyHost) {
                 }
             }
             "evt" -> places.event(d)
+            "chat" -> chat.received(d)
             "sig" -> if (p.string("k") == "live_req") return live(d, sharing)
             "pause_req" -> teens.asked(d)
             "pause_deny" -> teens.declined(d)
@@ -1418,6 +1426,15 @@ class Family(internal val host: FamilyHost) {
         return a
     }
 
+    /**
+     * Notifies the person of [kind] without listing it, as a chat message: the chat lists those.
+     * While the person hides names in notifications, only what happened.
+     */
+    internal suspend fun notify(kind: AlertKind, account: Bytes?, title: String, text: String) {
+        val a = Alert(0, kind, account, host.now().toLong(), title, text)
+        onAlert?.invoke(if (hidesNames()) a.plain() else a)
+    }
+
     /** Keeps the newest [Alert.KEEP] alerts of the last 30 days. */
     private fun trimAlerts() {
         val now = host.now().toLong()
@@ -1676,6 +1693,8 @@ class Family(internal val host: FamilyHost) {
         val links = links(c).map { linkOf(it) }
         val placeList = if (id != null && st != null) places.list(c, id, st) else emptyList()
         val (arrivals, whileApprox) = places.sharing()
+        val (names, myName) = lock.withLock { rec.names.toMap() to rec.myName }
+        val (messages, unread) = chat.shown(me) { a -> if (a == me) myName ?: "You" else names[b64(a)] ?: "Someone" }
         state.value = state.value.copy(
             setUp = true,
             circleId = id,
@@ -1713,6 +1732,8 @@ class Family(internal val host: FamilyHost) {
             placeArrivals = arrivals || mine?.role == Role.TEEN,
             canChoosePlaceArrivals = mine?.role != Role.TEEN,
             placeArrivalsWhileApprox = whileApprox,
+            chat = messages,
+            chatUnread = unread,
         )
     }
 

@@ -845,6 +845,37 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault, private va
     /** A time from [startMin] to [endMin] on [days], overnight if it ends at or before it starts ([Schedules.windows]). */
     fun scheduleWindows(kind: Int, days: Int, startMin: Int, endMin: Int): List<Window> = Schedules.windows(kind, days, startMin, endMin)
 
+    // ---- chat ----
+
+    /** Sends [text] to the family's chat, as an answer to [replyTo] if given ([Chat.send]); [done] gets whether the server took it. */
+    fun sendChat(text: String, replyTo: Bytes?, done: (Boolean) -> Unit) {
+        scope.launch { done(family.chat.send(text, replyTo)) }
+    }
+
+    /** Sends again a message that didn't reach the server ([Chat.resend]). */
+    fun resendChat(id: Bytes, done: (Boolean) -> Unit) {
+        scope.launch { done(family.chat.resend(id)) }
+    }
+
+    /** Drops a message that didn't reach the server ([Chat.discard]). */
+    fun discardChat(id: Bytes) {
+        scope.launch { family.chat.discard(id) }
+    }
+
+    /** The chat is on the screen, or no longer ([Chat.setViewing]). */
+    fun chatViewing(on: Boolean) {
+        scope.launch { family.chat.setViewing(on) }
+    }
+
+    /** [text] as the chat would send it, or null if nothing is left ([Chat.cleanChat]). */
+    fun chatText(text: String): String? = Chat.cleanChat(text)
+
+    /** The start of a message on one line, for a reply's quote. */
+    fun chatPreview(text: String): String = Chat.preview(text)
+
+    /** The longest message, in characters. */
+    fun chatMaxChars(): Int = Chat.MAX_CHARS
+
     /** Makes notifications leave out names, places and notes, or put them back ([Family.setHideNames]). */
     fun setHideNames(on: Boolean, done: () -> Unit) {
         scope.launch {

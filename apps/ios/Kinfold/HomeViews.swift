@@ -86,6 +86,16 @@ struct HomeView: View {
                         Label("Invite", systemImage: "person.badge.plus")
                     }
                 }
+                if current.circleId != nil {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            model.showChat = true
+                        } label: {
+                            Image(systemName: current.chatUnread > 0 ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right")
+                        }
+                        .accessibilityLabel(current.chatUnread > 0 ? "Chat, \(current.chatUnread) unread" : "Chat")
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         model.showAlerts = true
@@ -119,6 +129,7 @@ struct HomeView: View {
             .navigationDestination(isPresented: $askingPause) { AskPauseView() }
             .navigationDestination(item: $rulesOf) { TeenRulesView(account: $0.accountId) }
             .navigationDestination(isPresented: $model.showAlerts) { AlertsView() }
+            .navigationDestination(isPresented: $model.showChat) { ChatView() }
             .sheet(isPresented: $inviting) {
                 InviteView()
             }
