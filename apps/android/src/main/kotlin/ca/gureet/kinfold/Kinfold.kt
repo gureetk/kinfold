@@ -9,9 +9,12 @@ import android.util.Log
 import ca.gureet.kinfold.core.app.Home
 import ca.gureet.kinfold.core.app.Platform
 import ca.gureet.kinfold.core.client.Client
+import ca.gureet.kinfold.core.client.DeviceLink
 import ca.gureet.kinfold.core.client.OkHttpTransport
+import ca.gureet.kinfold.core.client.Recovered
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.crypto.TinkCrypto
+import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.core.rendezvous.Invite
 import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
@@ -110,6 +113,22 @@ object Kinfold {
 
     /** Sets the phone up from an invite, registering with the token it carries (PROTOCOL.md §9.2). */
     suspend fun forInvite(invite: Invite): Client = home.forInvite(invite)
+
+    /**
+     * Starts adding this phone to its person's account from the code their other phone shows
+     * (PROTOCOL.md §10), read by this app's own scanner: the six digits to compare come with it.
+     */
+    suspend fun startLink(code: String): DeviceLink = home.startLink(code, deviceKind)
+
+    /** This phone as its person's, once their other phone confirmed; null if it didn't in time. */
+    suspend fun finishLink(link: DeviceLink): Client? = home.finishLink(link)
+
+    /** This phone as its person's, from a recovery kit read by this app's own scanner (PROTOCOL.md §10.4). */
+    suspend fun recover(code: String, othersLost: Boolean): Recovered = home.recover(code, othersLost, deviceKind)
+
+    /** What this device is to the family: a tablet if its screen is a tablet's (600 dp across or more). */
+    val deviceKind: DeviceKind
+        get() = if (context.resources.configuration.smallestScreenWidthDp >= 600) DeviceKind.TABLET else DeviceKind.PHONE
 
     /** The name this phone gives itself in a profile's device list: its make and model. */
     fun deviceName(): String = "${Build.MANUFACTURER} ${Build.MODEL}"

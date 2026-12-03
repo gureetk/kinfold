@@ -45,6 +45,22 @@ sealed interface Screen {
 
     data object Joining : Screen
 
+    /** Adding this phone to an account the person has on another phone (§10). */
+    data object LinkScan : Screen
+
+    data object Linking : Screen
+
+    /** Recovering an account with a recovery kit (§10.4); the kit stays in memory only. */
+    data object RecoverScan : Screen
+
+    class RecoverDetails(val kit: String) : Screen
+
+    /** On the person's phone: adding another phone or tablet to their account. */
+    data object AddDevice : Screen
+
+    /** A recovery kit just made, shown once to print. */
+    class RecoveryKit(val kit: String) : Screen
+
     data object Home : Screen
 
     data object ShowInvite : Screen
@@ -144,7 +160,12 @@ class MainActivity : ComponentActivity() {
         val screen = stack.lastOrNull() ?: Screen.Start
         BackHandler(enabled = stack.size > 1) { back() }
         when (screen) {
-            Screen.Start -> StartScreen(onSetUp = { go(Screen.SetUpScan) }, onJoin = { go(Screen.JoinScan) })
+            Screen.Start -> StartScreen(
+                onSetUp = { go(Screen.SetUpScan) },
+                onJoin = { go(Screen.JoinScan) },
+                onLink = { go(Screen.LinkScan) },
+                onRecover = { go(Screen.RecoverScan) },
+            )
             Screen.SetUpScan -> ScanScreen(
                 title = "Scan your server's setup code",
                 hint = "On the server, run kinfold setup. It prints a QR code, and the same code as text beginning with KFS0.",
@@ -171,6 +192,40 @@ class MainActivity : ComponentActivity() {
                 replace(Screen.Joining)
             })
             Screen.Joining -> JoiningScreen(flow, onCancel = { Flows.cancel(); back() }, onDone = { home(); go(Screen.Health) })
+            Screen.LinkScan -> ScanScreen(
+                title = "Scan the code on your other phone",
+                hint = "On the phone or tablet you already use, open Kinfold, then Your family, and choose Add a phone or tablet. Scan the code it shows.",
+                prefix = "KFL0",
+                resumed = resumed,
+                camera = ::cameraAllowed,
+                askCamera = { ask(Manifest.permission.CAMERA) },
+                onBack = ::back,
+                typing = false,
+                onCode = { code ->
+                    Flows.linkThisPhone(code)
+                    replace(Screen.Linking)
+                },
+            )
+            Screen.Linking -> LinkingScreen(flow, onCancel = { Flows.cancel(); back() }, onDone = { home(); go(Screen.Health) })
+            Screen.RecoverScan -> ScanScreen(
+                title = "Scan your recovery kit",
+                hint = "Scan the code on the recovery kit you printed.",
+                prefix = "KFR0",
+                resumed = resumed,
+                camera = ::cameraAllowed,
+                askCamera = { ask(Manifest.permission.CAMERA) },
+                onBack = ::back,
+                typing = false,
+                onCode = { replace(Screen.RecoverDetails(it)) },
+            )
+            is Screen.RecoverDetails -> RecoverScreen(
+                flow,
+                family.myName,
+                // Once it has started, recovering finishes: stopping half way would leave the account half changed.
+                onBack = { if (flow !is Flows.Progress.Working) { Flows.reset(); back() } },
+                onRecover = { name, lost -> Flows.recover(screen.kit, name, lost) },
+                onDone = { home(); go(Screen.Health) },
+            )
             Screen.Home -> HomeScreen(
                 family,
                 resumed,
@@ -210,7 +265,9 @@ class MainActivity : ComponentActivity() {
             is Screen.History -> HistoryScreen(family, screen.account, onBack = ::back)
             Screen.AskPause -> AskPauseScreen(family, onBack = ::back)
             is Screen.TeenRules -> TeenRulesScreen(family, screen.account, onBack = ::back)
-            Screen.Family -> FamilyScreen(family, onBack = ::back)
+            Screen.Family -> FamilyScreen(family, onBack = ::back, onAddDevice = { go(Screen.AddDevice) }, onKit = { go(Screen.RecoveryKit(it)) })
+            Screen.AddDevice -> AddDeviceScreen(onBack = ::back)
+            is Screen.RecoveryKit -> RecoveryKitScreen(screen.kit, onDone = ::back)
         }
     }
 

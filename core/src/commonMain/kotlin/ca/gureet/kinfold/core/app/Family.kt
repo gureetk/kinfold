@@ -7,6 +7,8 @@ import ca.gureet.kinfold.core.client.ClientException
 import ca.gureet.kinfold.core.client.Delivery
 import ca.gureet.kinfold.core.client.DeviceShare
 import ca.gureet.kinfold.core.client.JoinAsk
+import ca.gureet.kinfold.core.client.LinkAsk
+import ca.gureet.kinfold.core.client.LinkOffer
 import ca.gureet.kinfold.core.client.Payloads
 import ca.gureet.kinfold.core.client.PendingInvite
 import ca.gureet.kinfold.core.client.ShareInfo
@@ -14,6 +16,8 @@ import ca.gureet.kinfold.core.client.Shares
 import ca.gureet.kinfold.core.client.SilenceAlert
 import ca.gureet.kinfold.core.client.Wake
 import ca.gureet.kinfold.core.client.admit
+import ca.gureet.kinfold.core.client.awaitLinkAsk
+import ca.gureet.kinfold.core.client.confirmLink
 import ca.gureet.kinfold.core.client.createCircle
 import ca.gureet.kinfold.core.client.createShare
 import ca.gureet.kinfold.core.client.decline
@@ -24,12 +28,15 @@ import ca.gureet.kinfold.core.client.grantOf
 import ca.gureet.kinfold.core.client.invite
 import ca.gureet.kinfold.core.client.joinAsks
 import ca.gureet.kinfold.core.client.leave
+import ca.gureet.kinfold.core.client.makeRecoveryKit
+import ca.gureet.kinfold.core.client.offerLink
 import ca.gureet.kinfold.core.client.pendingInvites
 import ca.gureet.kinfold.core.client.postShare
 import ca.gureet.kinfold.core.client.registerWatch
 import ca.gureet.kinfold.core.client.rekey
 import ca.gureet.kinfold.core.client.removeDevice
 import ca.gureet.kinfold.core.client.removeMember
+import ca.gureet.kinfold.core.client.removeRecoveryDevice
 import ca.gureet.kinfold.core.client.setAdmin
 import ca.gureet.kinfold.core.client.shareInfo
 import ca.gureet.kinfold.core.client.shares
@@ -473,6 +480,54 @@ class Family(internal val host: FamilyHost) {
         c.removeDevice(id, deviceId)
         log("device", "state" to "removed", "device" to b64(deviceId))
         if (deviceId == c.keys.deviceId) forgetFamily(c)
+        refresh()
+    }
+
+    /**
+     * Starts adding another phone or tablet to this person's account (PROTOCOL.md §10, direction
+     * 1): the code to show, as a QR code on this screen only, until [LinkOffer.expiresAt].
+     */
+    suspend fun offerLink(): LinkOffer {
+        val c = client() ?: throw ClientException("this phone isn't set up")
+        return c.offerLink().also { log("add_device", "state" to "offered") }
+    }
+
+    /** The new device's request once it has scanned the code, or null if none came in time. */
+    suspend fun awaitLinkAsk(offer: LinkOffer): LinkAsk? {
+        val c = client() ?: throw ClientException("this phone isn't set up")
+        return c.awaitLinkAsk(offer).also { log("add_device", "state" to if (it == null) "no_request" else "requested", "kind" to it?.kind?.code) }
+    }
+
+    /**
+     * Adds the asking device to the account, once the person has seen that both screens show the
+     * same six digits and passed the phone's passcode or biometric check, since the identity key
+     * goes to it.
+     */
+    suspend fun confirmLink(ask: LinkAsk) {
+        val c = client() ?: throw ClientException("this phone isn't set up")
+        c.confirmLink(ask)
+        log("add_device", "state" to "confirmed", "kind" to ask.kind.code)
+        refresh()
+        maintain("device added")
+    }
+
+    /**
+     * Makes a recovery kit (PROTOCOL.md §10.4), once the person has passed the phone's passcode or
+     * biometric check, replacing any kit made before. Gives its code, to show once for printing.
+     */
+    suspend fun makeRecoveryKit(): String {
+        val c = client() ?: throw ClientException("this phone isn't set up")
+        val kit = c.makeRecoveryKit()
+        log("recovery", "state" to "made")
+        refresh()
+        return kit.code
+    }
+
+    /** Takes the account's recovery kit out, after the same check: the printed one stops working. */
+    suspend fun removeRecoveryKit() {
+        val c = client() ?: return
+        c.removeRecoveryDevice()
+        log("recovery", "state" to "removed")
         refresh()
     }
 
@@ -981,8 +1036,11 @@ class Family(internal val host: FamilyHost) {
             "sos" -> sos(d)
             "profile" -> {
                 val name = p.string("name")?.trim()?.take(MAX_NAME)?.takeIf { it.isNotEmpty() } ?: return null
+                val mine = client()?.keys?.accountId == from
                 lock.withLock {
                     rec.names[b64(from)] = name
+                    // A phone just added to its person's account (§10) learns their name from their other one.
+                    if (mine && rec.myName == null) rec.myName = name
                     save()
                 }
                 log("profile", "state" to "received", "from" to b64(d.sender.id))

@@ -73,6 +73,9 @@ class LinkAsk internal constructor(internal val offer: LinkOffer, internal val r
 
     /** The six digits both screens show. The person confirms that they match. */
     val code: String get() = request.code
+
+    /** By when, in trusted time, the person must confirm: later, [confirmLink] refuses. */
+    val expiresAt: ULong get() = offer.expiresAt - DeviceLinks.FINISH_MS
 }
 
 /**
@@ -133,7 +136,7 @@ private suspend fun Client.waitLinkSlot(offer: LinkOffer, slot: String): ByteArr
  */
 suspend fun Client.confirmLink(ask: LinkAsk) {
     val offer = ask.offer
-    if (clock.now() + DeviceLinks.FINISH_MS > offer.expiresAt) throw ClientException("the code ran out: start again")
+    if (clock.now() > ask.expiresAt) throw ClientException("the code ran out: start again")
     val req = ask.request
     val cert = DeviceCert.issue(p, keys.identity, keys.accountId, req.dskPub.toByteArray(), req.kind, clock.now())
     val newId = cert.deviceId(p)

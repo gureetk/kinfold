@@ -14,9 +14,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
 /**
- * The two ways into a family, which outlive the screen that starts them: setting up from the
- * server's setup code and founding the circle, and joining with an invite. Each runs in the app's
- * scope, so turning the phone or leaving the app doesn't stop it.
+ * The ways into a family, which outlive the screen that starts them: setting up from the server's
+ * setup code and founding the circle, joining with an invite, adding this phone to an account the
+ * person has on another phone, and recovering an account with a recovery kit. Each runs in the
+ * app's scope, so turning the phone or leaving the app doesn't stop it.
  */
 object Flows {
     sealed interface Progress {
@@ -27,7 +28,11 @@ object Flows {
         /** Waiting for the inviter to let this phone in, with the safety code both screens show. */
         data class Waiting(val inviter: String, val safetyCode: String) : Progress
 
-        data class Done(val joined: Joined?) : Progress
+        /** Waiting for the person's other phone to add this one, with the six digits both screens show. */
+        data class Comparing(val digits: String) : Progress
+
+        /** Finished; [note] is something the person should read before going on. */
+        data class Done(val joined: Joined?, val note: String? = null) : Progress
 
         data class Failed(val message: String) : Progress
     }
@@ -37,7 +42,8 @@ object Flows {
     private var job: Job? = null
 
     fun reset() {
-        if (progress.value !is Progress.Working && progress.value !is Progress.Waiting) progress.value = Progress.Idle
+        val now = progress.value
+        if (now !is Progress.Working && now !is Progress.Waiting && now !is Progress.Comparing) progress.value = Progress.Idle
     }
 
     /** From the server's setup code (PROTOCOL.md §13.1): the account, then the family's circle. */
@@ -113,6 +119,68 @@ object Flows {
         }
     }
 
+    /**
+     * Adds this phone to its person's account from the code their other phone shows (PROTOCOL.md
+     * §10, direction 1): posts the request, shows the six digits to compare, then waits for the
+     * other phone to confirm. The code comes from this app's scanner and nowhere else.
+     */
+    fun linkThisPhone(code: String) {
+        if (job?.isActive == true) return
+        progress.value = Progress.Working("Connecting to your server")
+        job = Kinfold.scope.launch {
+            try {
+                val link = Kinfold.startLink(code)
+                progress.value = Progress.Comparing(link.code)
+                val c = Kinfold.finishLink(link)
+                if (c == null) {
+                    Kinfold.log.write("add_device", "state" to "not_confirmed")
+                    progress.value = Progress.Failed("Your other phone didn't add this one. Show a new code there and try again.")
+                    return@launch
+                }
+                Kinfold.log.write("add_device", "state" to "added", "circles" to c.circles().size)
+                Kinfold.family.started(c)
+                Connection.kick()
+                progress.value = Progress.Done(null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Kinfold.log.write("add_device", "state" to "failed", "error" to Kinfold.describe(e))
+                progress.value = Progress.Failed(explain(e))
+            }
+        }
+    }
+
+    /**
+     * Makes this phone the person's from a recovery kit (PROTOCOL.md §10.4), taking out their
+     * other phones and tablets if [othersLost]. The kit comes from this app's scanner only, and
+     * this phone keeps nothing of it.
+     */
+    fun recover(code: String, myName: String, othersLost: Boolean) {
+        if (job?.isActive == true) return
+        progress.value = Progress.Working("Recovering your account")
+        job = Kinfold.scope.launch {
+            try {
+                val r = Kinfold.recover(code, othersLost)
+                Kinfold.log.write("recovery", "state" to "recovered", "circles" to r.circles.size, "missed" to r.missed.size, "others_lost" to othersLost)
+                val family = Kinfold.family
+                family.setMyName(myName)
+                family.started(r.client)
+                Connection.kick()
+                val note = when {
+                    r.circles.isEmpty() -> "Your kit couldn't open your family: a newer kit may have replaced it. This phone is set up, and someone in the family can invite you again."
+                    r.missed.isNotEmpty() -> "Your kit couldn't open every family you were in. For those, someone there can invite you again."
+                    else -> null
+                }
+                progress.value = Progress.Done(null, note)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Kinfold.log.write("recovery", "state" to "failed", "error" to Kinfold.describe(e))
+                progress.value = Progress.Failed(explain(e))
+            }
+        }
+    }
+
     fun cancel() {
         job?.cancel()
         progress.value = Progress.Idle
@@ -124,6 +192,13 @@ object Flows {
             m.contains("declined") -> "The inviter didn't let this phone in."
             m.contains("no answer") -> "Nobody let this phone in in time. Ask for a new invite."
             m.contains("another server") -> "That invite is for another server than the one this phone uses."
+            m.contains("ran out") -> "That code has run out. Show a new one on your other phone and scan it again."
+            m.contains("didn't answer") -> "Your other phone didn't answer in time. Keep Kinfold open there, show a new code and try again."
+            m.contains("isn't a recovery kit") -> "That isn't a Kinfold recovery kit."
+            m.contains("doesn't know this kit") -> "That kit no longer works: a newer kit replaced it, or it was removed."
+            m.contains("isn't a code for adding") || m.contains("not a phone") -> "That isn't a code for adding a phone. On your other phone, open Your family and choose Add a phone or tablet."
+            m.contains("identity key has been replaced") -> "Your account's key was replaced, which this version of Kinfold can't follow yet."
+            m.contains("set up already") -> "This phone is set up already."
             e is java.io.IOException || e::class.simpleName == "TransportException" -> "Couldn't reach the family's server. Check the connection and try again."
             else -> "That didn't work: " + Kinfold.describe(e)
         }
