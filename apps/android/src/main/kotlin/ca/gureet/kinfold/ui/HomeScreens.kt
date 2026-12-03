@@ -88,6 +88,7 @@ fun HomeScreen(
     onTeenRules: (Bytes) -> Unit,
     onFamily: () -> Unit,
     onPlaces: () -> Unit,
+    onChat: () -> Unit,
 ) {
     val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
@@ -105,6 +106,11 @@ fun HomeScreen(
                 title = { Text(family.circleName ?: "Kinfold") },
                 actions = {
                     if (family.circleId != null) {
+                        TextButton(onClick = onChat) {
+                            BadgedBox(badge = { if (family.chatUnread > 0) Badge { Text(if (family.chatUnread > 99) "99+" else "${family.chatUnread}") } }) {
+                                Text("Chat")
+                            }
+                        }
                         TextButton(onClick = onAlerts) {
                             BadgedBox(badge = { if (family.unseenAlerts > 0) Badge { Text(if (family.unseenAlerts > 99) "99+" else "${family.unseenAlerts}") } }) {
                                 Text("Alerts")

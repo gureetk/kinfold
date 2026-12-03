@@ -37,6 +37,8 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
     @Published private(set) var authorization: CLAuthorizationStatus = .notDetermined
     /** Whether the alerts list shows: the person tapped a notification of one. */
     @Published var showAlerts = false
+    /** Whether the chat shows: the person tapped a notification of a message. */
+    @Published var showChat = false
 
     let log = Shared.log
     let locator = Locator()

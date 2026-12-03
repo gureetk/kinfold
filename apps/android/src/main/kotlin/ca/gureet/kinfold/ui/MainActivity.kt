@@ -92,6 +92,9 @@ sealed interface Screen {
 
     /** The family's places, and what the family hears of this person's arrivals (§8.2). */
     data object Places : Screen
+
+    /** The family's chat. */
+    data object Chat : Screen
 }
 
 /**
@@ -130,10 +133,14 @@ class MainActivity : ComponentActivity() {
         TestDriver.run(this, intent)
     }
 
-    /** A notification of an alert opens the alerts list. */
+    /** A notification of an alert opens the alerts list; one of a message, the chat. */
     private fun opened(intent: Intent?) {
-        if (intent?.getStringExtra(Notifications.OPEN) != Notifications.OPEN_ALERTS) return
-        if (stack.lastOrNull() == Screen.Home) go(Screen.Alerts)
+        val to = when (intent?.getStringExtra(Notifications.OPEN)) {
+            Notifications.OPEN_ALERTS -> Screen.Alerts
+            Notifications.OPEN_CHAT -> Screen.Chat
+            else -> return
+        }
+        if (stack.lastOrNull() == Screen.Home) go(to)
     }
 
     override fun onStart() {
@@ -245,6 +252,7 @@ class MainActivity : ComponentActivity() {
                 onTeenRules = { go(Screen.TeenRules(it)) },
                 onFamily = { go(Screen.Family) },
                 onPlaces = { go(Screen.Places) },
+                onChat = { go(Screen.Chat) },
             )
             Screen.ShowInvite -> InviteScreen(family, onBack = ::back)
             Screen.Health -> HealthScreen(resumed, onBack = ::back, onFix = ::fix, onSharing = ::toggleSharing)
@@ -262,6 +270,7 @@ class MainActivity : ComponentActivity() {
             Screen.Alerts -> AlertsScreen(family, onBack = ::back)
             Screen.Links -> LinksScreen(family, onBack = ::back)
             Screen.Places -> PlacesScreen(family, onBack = ::back)
+            Screen.Chat -> ChatScreen(family, onBack = ::back)
             is Screen.History -> HistoryScreen(family, screen.account, onBack = ::back)
             Screen.AskPause -> AskPauseScreen(family, onBack = ::back)
             is Screen.TeenRules -> TeenRulesScreen(family, screen.account, onBack = ::back)

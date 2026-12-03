@@ -37,6 +37,13 @@ object Payloads {
             extra = note?.let { mapOf("note" to str(it)) } ?: emptyMap(),
         )
 
+    /** `chat` (§8.2): [text] to the whole circle, [id] its 8 random bytes, as an answer to [replyTo] if given. */
+    fun chat(id: Bytes, text: String, replyTo: Bytes? = null): Json.Obj =
+        obj(
+            "t" to str("chat"), "id" to str(Base64Url.encode(id.toByteArray())), "text" to str(text),
+            extra = replyTo?.let { mapOf("reply_to" to str(Base64Url.encode(it.toByteArray()))) } ?: emptyMap(),
+        )
+
     /** `pause_req` (§8.2, §8.4): a teen asks their guardians for a pause of [kind] (1 pause, 2 approximate) from [start] to [end]. [id] becomes the pause's ID. */
     fun pauseRequest(id: Bytes, kind: Int, start: ULong, end: ULong, note: String? = null): Json.Obj =
         obj(
