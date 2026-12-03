@@ -797,6 +797,14 @@ class IosApp(dir: String, sealer: IosSealer, private val ios: IosPlatform, priva
         scope.launch { done(family.setHistoryDays(days.coerceIn(1, History.MAX_DAYS))) }
     }
 
+    /** Makes notifications leave out names, places and notes, or put them back ([Family.setHideNames]). */
+    fun setHideNames(on: Boolean, done: () -> Unit) {
+        scope.launch {
+            family.setHideNames(on)
+            done()
+        }
+    }
+
     // ---- places ----
 
     /** Makes a place; [done] gets it, or null if its name or radius doesn't do or the server can't be reached. */

@@ -100,6 +100,7 @@ object Notifications {
             .setShowWhen(true)
             .setAutoCancel(true)
             .setContentIntent(openAlerts(context))
+            .lockScreen(context, if (sos) SOS else UPDATES, alert.kind.plainTitle, alert.kind.plainText)
             .build()
         context.getSystemService(NotificationManager::class.java).notify(alert.tag, FAMILY_ID, n)
     }
@@ -114,6 +115,7 @@ object Notifications {
             .setCategory(Notification.CATEGORY_STATUS)
             .setAutoCancel(true)
             .setContentIntent(openApp(context))
+            .lockScreen(context, ALERTS, AlertKind.SILENCE.plainTitle, AlertKind.SILENCE.plainText)
             .build()
         context.getSystemService(NotificationManager::class.java).notify(id, n)
     }
@@ -125,9 +127,24 @@ object Notifications {
             .setContentText("Open Kinfold to compare safety codes and let them in.")
             .setAutoCancel(true)
             .setContentIntent(openApp(context))
+            .lockScreen(context, JOINS, "Someone is asking to join", "Open Kinfold to see more.")
             .build()
         context.getSystemService(NotificationManager::class.java).notify(JOIN_ID, n)
     }
+
+    /**
+     * What a lock screen that hides sensitive content shows instead (Android's own setting): only
+     * what happened, with no name, place or note. The person's choice in Kinfold to hide them
+     * everywhere, on a watch or a car's display too, is the core's (`Family.setHideNames`).
+     */
+    private fun Notification.Builder.lockScreen(context: Context, channel: String, title: String, text: String): Notification.Builder =
+        setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(
+            Notification.Builder(context, channel)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle(title)
+                .setContentText(text)
+                .build(),
+        )
 
     fun clearJoinRequest(context: Context) {
         context.getSystemService(NotificationManager::class.java).cancel(JOIN_ID)
