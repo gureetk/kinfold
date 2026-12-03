@@ -5,6 +5,7 @@ import ca.gureet.kinfold.core.ProtocolException
 import ca.gureet.kinfold.core.Reason
 import ca.gureet.kinfold.core.identity.DeviceCert
 import ca.gureet.kinfold.core.identity.IdentityChain
+import ca.gureet.kinfold.core.identity.IdentityLink
 import ca.gureet.kinfold.core.identity.KeyBundle
 import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.wire.Base64Url
@@ -138,6 +139,11 @@ class ServerApi(private val transport: Transport, val url: String, private val c
     suspend fun addDevice(cert: DeviceCert, bundle: KeyBundle?) {
         val body = if (bundle == null) frames(cert.encode()) else frames(cert.encode(), bundle.encode())
         call("POST", "/v1/devices", body, OCTETS)
+    }
+
+    /** Tells the server the account's identity key has rotated, by [link] (API.md §5); 422 `bad_rotation` if its old key isn't the account's current one. */
+    suspend fun rotateIdentity(link: IdentityLink) {
+        call("POST", "/v1/accounts/me/identity", link.encode(), OCTETS)
     }
 
     /** The account's registered devices. */

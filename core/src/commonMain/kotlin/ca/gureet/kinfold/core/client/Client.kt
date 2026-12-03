@@ -11,7 +11,6 @@ import ca.gureet.kinfold.core.envelope.Envelopes
 import ca.gureet.kinfold.core.envelope.Receipt
 import ca.gureet.kinfold.core.envelope.ReplayRecord
 import ca.gureet.kinfold.core.identity.DeviceKind
-import ca.gureet.kinfold.core.identity.IdentityChain
 import ca.gureet.kinfold.core.log.Body
 import ca.gureet.kinfold.core.log.CircleState
 import ca.gureet.kinfold.core.log.Details
@@ -307,7 +306,7 @@ class Client private constructor(
     /** Registers this device's account with [token] (API.md §5). A device registered already counts as success. */
     suspend fun register(token: Bytes) {
         try {
-            api.register(keys.cert, IdentityChain(emptyList()), keys.bundle, token)
+            api.register(keys.cert, keys.chain, keys.bundle, token)
         } catch (e: ApiException) {
             // An earlier attempt may have registered the device and spent the token before its reply was lost.
             val registered = e.error == "already_registered" || (e.error == "bad_token" && attempt { login() }.isSuccess)
@@ -895,6 +894,7 @@ class Client private constructor(
                 if (t == "welcome" || t == "refresh") takeEpochSecrets(circleId, receipt.payload)
                 if (t == "refresh") lock.withLock { refreshHeardAt[circleId] = monotonicMillis() }
                 if (t == "refresh_req") answerRefreshSoon(circleId, receipt.payload)
+                if (t == "ik") takeIdentity(receipt.payload)
                 val h = receipt.envelope.header
                 if (stateDiffers(circleId, h.logHead, receipt.payload)) listener.stateDiffers(circleId, receipt.sender)
                 listener.delivered(Delivery(circleId, receipt.sender, h.kind, receipt.payload, h.sentAt, h.seq, receivedAt, clock.now()))
@@ -1071,6 +1071,12 @@ class Client private constructor(
 
     // ---- storage of pending invites, for Rendezvous.kt ----
 
+    /** Keeps [next] as this device's keys, stored first. Under [lock]. */
+    internal fun replaceKeys(next: DeviceKeys) {
+        storage.write(Names.DEVICE, next.encode())
+        keys = next
+    }
+
     internal fun storageRead(name: String): ByteArray? = storage.read(name)
 
     internal fun storageWrite(name: String, data: ByteArray) = storage.write(name, data)
@@ -1238,6 +1244,9 @@ internal object Names {
 
     /** The certificate of the account's recovery device, once this phone has made a kit (§10.4). */
     const val RECOVERY = "recovery"
+
+    /** How many links of this device's identity chain the server has taken, while it lacks some (§4.3, API.md §5). */
+    const val IDENTITY_SERVER = "identity-server"
 
     fun log(circleId: Bytes): String = "log-" + circleId.hex
 

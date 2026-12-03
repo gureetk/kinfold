@@ -25,6 +25,8 @@ import ca.gureet.kinfold.core.client.unframe
 import ca.gureet.kinfold.core.client.wallMillis
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.identity.DeviceKind
+import ca.gureet.kinfold.core.identity.IdentityChain
+import ca.gureet.kinfold.core.identity.IdentityLink
 import ca.gureet.kinfold.core.identity.KeyBundle
 import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.push.PushMessage
@@ -140,7 +142,37 @@ class ClientTest {
         assertContentEquals(k.identity.publicKey, back.identity.publicKey)
         assertContentEquals(k.encryption.publicKey, back.encryption.publicKey)
         assertFailsWith<ProtocolException> { DeviceKeys.decode(p, k.encode() + byteArrayOf(0)) }
-        assertFailsWith<ProtocolException> { DeviceKeys.decode(p, byteArrayOf(3) + k.encode().copyOfRange(1, k.encode().size)) }
+        assertFailsWith<ProtocolException> { DeviceKeys.decode(p, byteArrayOf(4) + k.encode().copyOfRange(1, k.encode().size)) }
+    }
+
+    @Test
+    fun aNewIdentityKeyKeepsTheAccountAndItsChain() = sync {
+        val now = 1_794_571_200_000UL
+        val k = DeviceKeys.create(p, DeviceKind.PHONE, now)
+        val seed = p.random(32)
+        val link = IdentityLink.create(p, k.accountId, k.identity, p.crypto.ed25519(seed))
+        val r = k.withIdentity(p, seed, IdentityChain(listOf(link)), now + 1000UL)
+        // §4.3: the same account, device and keys; a certificate under the new key, which the chain proves.
+        assertEquals(k.accountId, r.accountId)
+        assertEquals(k.deviceId, r.deviceId)
+        assertEquals(k.keyId, r.keyId)
+        assertEquals(Bytes.of(p.crypto.ed25519(seed).publicKey), r.cert.ikPub)
+        assertTrue(r.cert.isWellFormed(p))
+        assertTrue(r.chain.provesAccountOf(p, r.cert))
+        val back = DeviceKeys.decode(p, r.encode())
+        assertEquals(k.accountId, back.accountId)
+        assertContentEquals(r.chain.encode(), back.chain.encode())
+        assertContentEquals(r.identity.publicKey, back.identity.publicKey)
+        // A chain that doesn't extend the device's own, or doesn't end in the key, is refused.
+        assertFailsWith<ProtocolException> { r.withIdentity(p, seed, IdentityChain(listOf(link)), now) }
+        val other = p.random(32)
+        val stray = IdentityLink.create(p, k.accountId, p.crypto.ed25519(p.random(32)), p.crypto.ed25519(other))
+        assertFailsWith<ProtocolException> { r.withIdentity(p, other, IdentityChain(listOf(link, stray)), now) }
+        assertFailsWith<ProtocolException> { k.withIdentity(p, other, IdentityChain(listOf(link)), now) }
+        // Stored keys whose chain doesn't end in their key don't load.
+        val bad = r.encode()
+        bad[bad.size - 1] = (bad[bad.size - 1].toInt() xor 1).toByte()
+        assertFailsWith<ProtocolException> { DeviceKeys.decode(p, bad) }
     }
 
     @Test
@@ -164,10 +196,15 @@ class ClientTest {
         assertEquals(r.keyId, back.keyId)
         assertEquals(setOf(k.keyId, r.keyId), back.hpkeKeys.keys)
         assertEquals(r.retired.map { it.lastCurrentAt }, back.retired.map { it.lastCurrentAt })
-        // A device kept before keys were retired reads as one with none.
+        // A device kept before the chain was kept reads as one with none; one kept before keys were
+        // retired, as one with no retired keys either. The last bytes are the retired count and an
+        // empty chain's length.
         val first = k.encode()
-        assertEquals(0, first.last().toInt())
-        val old = DeviceKeys.decode(p, byteArrayOf(1) + first.copyOfRange(1, first.size - 1))
+        assertEquals(listOf(0, 0, 0), first.takeLast(3).map { it.toInt() })
+        val noChain = DeviceKeys.decode(p, byteArrayOf(2) + first.copyOfRange(1, first.size - 2))
+        assertEquals(k.keyId, noChain.keyId)
+        assertTrue(noChain.chain.links.isEmpty())
+        val old = DeviceKeys.decode(p, byteArrayOf(1) + first.copyOfRange(1, first.size - 3))
         assertEquals(k.keyId, old.keyId)
         assertEquals(emptyList(), old.retired)
         // 32 days after it was last current the old key goes, unless a log still holds it.

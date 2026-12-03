@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
+package ca.gureet.kinfold.core.client
+
+import ca.gureet.kinfold.core.identity.IdentityChain
+import ca.gureet.kinfold.core.identity.IdentityLink
+import ca.gureet.kinfold.core.log.Body
+import ca.gureet.kinfold.core.log.CircleState
+import ca.gureet.kinfold.core.log.EntryType
+import ca.gureet.kinfold.core.log.LogEntry
+import ca.gureet.kinfold.core.payload.Json
+import ca.gureet.kinfold.core.wire.Base64Url
+import ca.gureet.kinfold.core.wire.Bytes
+import ca.gureet.kinfold.core.wire.encode
+import ca.gureet.kinfold.core.wire.readAll
+import kotlinx.coroutines.sync.withLock
+
+/** What [Client.finishRotation] did. */
+class RotationProgress(
+    /** The circles whose log now shows this device's identity key, having lagged behind it. */
+    val caughtUp: List<Bytes>,
+    /** The circles that couldn't take it this time, tried again on the next round. */
+    val failed: List<Bytes>,
+    /** Whether the server still lacks a link, tried again on the next round. */
+    val serverBehind: Boolean,
+)
+
+/**
+ * Replaces the account's identity key (PROTOCOL.md §4.3, `ROTATE_IDENTITY` in §6.4), as after a
+ * phone or tablet is lost, once the person has passed the phone's passcode or biometric check: a
+ * new key, and the link signed by the old key and the new, kept with this device's keys before
+ * anything is sent. Then [finishRotation] appends the link to every circle the account is in and
+ * gives the new key and chain to the account's other phones and tablets (`ik`, §8.2); and the
+ * account's recovery kit is taken out, since it holds the old key and can no longer add a device.
+ * Only a phone or tablet rotates, and an account rotates at most eight times (§4.3).
+ */
+suspend fun Client.rotateIdentity(): RotationProgress {
+    rotateHere()
+    val progress = finishRotation()
+    attempt { removeRecoveryDevice() }.exceptionOrNull()?.let { listener.failed("removing the recovery kit after replacing the account's key", it) }
+    return progress
+}
+
+/**
+ * The first half of [rotateIdentity]: the new key and its link, kept with this device's keys, and
+ * a note that the server lacks the link. Nothing is sent: [finishRotation] does that, now or after
+ * a rotation that stopped here (§17, question 7).
+ */
+internal suspend fun Client.rotateHere() {
+    if (!keys.kind.isPhoneOrTablet) throw ClientException("only a phone or tablet replaces the account's key")
+    val now = clock.now()
+    lock.withLock {
+        val k = keys
+        if (k.chain.links.size >= IdentityChain.MAX_LINKS) throw ClientException("this account's key has been replaced eight times, the most there can be")
+        val seed = p.random(32)
+        val link = IdentityLink.create(p, k.accountId, k.identity, p.crypto.ed25519(seed))
+        if (storageRead(Names.IDENTITY_SERVER) == null) storageWrite(Names.IDENTITY_SERVER, encode { u8(k.chain.links.size) })
+        replaceKeys(k.withIdentity(p, seed, IdentityChain(k.chain.links + link), now))
+    }
+}
+
+/**
+ * Brings the server and every circle up to this device's identity key. The server gets the links
+ * it lacks, in order (API.md §5), so that it registers devices under the new key. In each circle
+ * whose log shows an earlier key of the account, the links of the chain from that key on are
+ * appended, in order, and then the account's other phones and tablets there get the new key and
+ * chain (`ik`, direct). This finishes a rotation that stopped half way, here or on another of the
+ * person's phones (§17, question 7), and costs nothing when everything is up to date. A circle
+ * whose log shows a key this device doesn't know is left alone: another phone rotated further,
+ * and its `ik` brings this one up to date.
+ */
+suspend fun Client.finishRotation(): RotationProgress {
+    val serverBehind = attempt { tellServer() }.onFailure { listener.failed("giving the server the account's new key", it) }.isFailure
+    val caughtUp = ArrayList<Bytes>()
+    val failed = ArrayList<Bytes>()
+    for (id in circles()) {
+        val behind = linksMissing(state(id) ?: continue, keys) ?: continue
+        if (behind.isEmpty()) continue
+        val ok = attempt {
+            for (link in behind) {
+                try {
+                    appendEntry(id) { st, _ ->
+                        // Another of the person's phones may have appended it meanwhile.
+                        if (st.members[keys.accountId]?.ikPub != link.oldIkPub) throw AlreadyDone()
+                        LogEntry.build(p, keys.signing, nextHeader(st, EntryType.ROTATE_IDENTITY), Body.RotateIdentity(link).encode())
+                    }
+                } catch (_: AlreadyDone) {
+                }
+            }
+        }
+        if (ok.isFailure) {
+            failed.add(id)
+            listener.failed("replacing the account's key in a circle", ok.exceptionOrNull()!!)
+            continue
+        }
+        caughtUp.add(id)
+        attempt { sendIdentity(id) }.exceptionOrNull()?.let { listener.failed("giving the account's new key to its other phones", it) }
+    }
+    return RotationProgress(caughtUp, failed, serverBehind)
+}
+
+/**
+ * Posts the links of the chain the server lacks, from the count [Names.IDENTITY_SERVER] keeps,
+ * which goes once the server has them all. A link refused as `bad_rotation` is one the server has
+ * already, from another of the person's phones: their old key isn't its current one any more.
+ */
+private suspend fun Client.tellServer() {
+    val from = lock.withLock { storageRead(Names.IDENTITY_SERVER) }?.let { attempt { readAll(it) { u8() } }.getOrNull() ?: 0 } ?: return
+    val links = keys.chain.links
+    for (link in links.drop(from)) {
+        try {
+            authed { api.rotateIdentity(link) }
+        } catch (e: ApiException) {
+            if (e.status != 422 || e.error != "bad_rotation") throw e
+        }
+    }
+    lock.withLock { if (keys.chain.links.size == links.size) storageDelete(Names.IDENTITY_SERVER) }
+}
+
+/**
+ * The links of [keys]' chain that a circle in state [st] lacks, oldest first: empty when its log
+ * shows the current key, null when it shows a key the chain doesn't hold or the account isn't in it.
+ */
+internal fun linksMissing(st: CircleState, keys: DeviceKeys): List<IdentityLink>? {
+    val shown = st.members[keys.accountId]?.ikPub ?: return null
+    if (shown == Bytes.of(keys.identity.publicKey)) return emptyList()
+    val links = keys.chain.links
+    val from = links.indexOfFirst { it.oldIkPub == shown }
+    return if (from < 0) null else links.subList(from, links.size)
+}
+
+/** Sends the identity key and chain, direct, to the account's other phones and tablets in [circleId] (§8.2 `ik`). */
+private suspend fun Client.sendIdentity(circleId: Bytes) {
+    val st = state(circleId) ?: return
+    val mine = st.receivingDevices().filter { it.accountId == keys.accountId && it.id != keys.deviceId && it.kind.isPhoneOrTablet }
+    if (mine.isEmpty()) return
+    val k = keys
+    send(circleId, Payloads.identity(k.identitySeed(), k.chain), to = mine.map { it.id }, ttlS = IDENTITY_TTL_S)
+}
+
+/**
+ * Takes the identity key and chain another phone of this account sent (`ik`): §7.6 has checked
+ * that it came from this account and that the key is the one the circle's log now shows. Kept
+ * only if the chain extends this device's own; a stored recovery certificate goes, since a kit
+ * under the old key adds nothing. Then the circles this device is in catch up to the new key.
+ */
+internal suspend fun Client.takeIdentity(payload: Json.Obj) {
+    if (!keys.kind.isPhoneOrTablet) return
+    val seed = payload.string("ik")?.let { Base64Url.decode(it) }?.takeIf { it.size == 32 } ?: return
+    val chain = payload.string("chain")?.let { Base64Url.decode(it) }?.let { attempt { IdentityChain.parse(it) }.getOrNull() } ?: return
+    val taken = lock.withLock {
+        val k = keys
+        if (Bytes.of(p.crypto.ed25519(seed).publicKey) == Bytes.of(k.identity.publicKey)) return@withLock false
+        val next = attempt { k.withIdentity(p, seed, chain, clock.now()) }.getOrNull() ?: return@withLock false
+        replaceKeys(next)
+        storageDelete(Names.RECOVERY)
+        true
+    }
+    if (taken) finishRotation()
+}
+
+/** Long enough for a phone that is off for a while: the most a server keeps an envelope (§7.2). */
+private const val IDENTITY_TTL_S = 2_592_000L

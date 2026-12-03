@@ -137,6 +137,8 @@ private suspend fun Client.waitLinkSlot(offer: LinkOffer, slot: String): ByteArr
 suspend fun Client.confirmLink(ask: LinkAsk) {
     val offer = ask.offer
     if (clock.now() > ask.expiresAt) throw ClientException("the code ran out: start again")
+    // A circle still on an earlier identity key would refuse a certificate under the current one.
+    finishRotation()
     val req = ask.request
     val cert = DeviceCert.issue(p, keys.identity, keys.accountId, req.dskPub.toByteArray(), req.kind, clock.now())
     val newId = cert.deviceId(p)
@@ -157,7 +159,7 @@ suspend fun Client.confirmLink(ask: LinkAsk) {
             linkedMapOf(
                 "cert" to Json.Str(Base64Url.encode(cert.encode())),
                 "ik" to Json.Str(Base64Url.encode(keys.identitySeed())),
-                "chain" to Json.Str(""),
+                "chain" to Json.Str(Base64Url.encode(keys.chain.encode())),
                 "confirm" to Json.Str(Base64Url.encode(Linking.linkConfirm(p, offer.link.secret))),
                 "circles" to Json.Arr(answers),
             ),
@@ -229,12 +231,11 @@ class DeviceLink private constructor(
             throw ClientException("the other phone's answer doesn't check out (${e.message})")
         }
         val ik = obj.string("ik")?.let { Base64Url.decode(it) } ?: throw ClientException("the other phone sent no identity key")
-        if ((obj.string("chain")?.let { Base64Url.decode(it) }?.size ?: 0) != 0) {
-            throw ClientException("this account's identity key has been replaced, which linking doesn't handle yet")
-        }
         val cert = DeviceCert.parse(Base64Url.decode(obj.string("cert") ?: "") ?: ByteArray(0))
         val keys = try {
-            DeviceKeys.whole(p, kind, ik, half, cert)
+            // openResponse has checked that the chain proves the account (§10.3).
+            val chain = IdentityChain.parse(obj.string("chain")?.let { Base64Url.decode(it) } ?: ByteArray(0))
+            DeviceKeys.whole(p, kind, ik, chain, half, cert)
         } catch (_: ProtocolException) {
             throw ClientException("the other phone's certificate doesn't fit this device's keys")
         }
@@ -349,6 +350,7 @@ private suspend fun Client.addsThisDevice(circleId: Bytes): Boolean {
  */
 suspend fun Client.makeRecoveryKit(): RecoveryKit {
     if (!keys.kind.isPhoneOrTablet) throw ClientException("only a phone or tablet makes a recovery kit")
+    finishRotation()
     removeRecoveryDevice()
     val seed = p.random(32)
     val now = clock.now()
@@ -356,7 +358,7 @@ suspend fun Client.makeRecoveryKit(): RecoveryKit {
     registerDevice(cert, null)
     lock.withLock { storageWrite(Names.RECOVERY, cert.encode()) }
     for (id in circles()) appendRecovery(id, cert)
-    return RecoveryKit(serverUrl, serverKey, keys.accountId, Bytes.of(keys.identitySeed()), IdentityChain(emptyList()), Bytes.of(seed), now)
+    return RecoveryKit(serverUrl, serverKey, keys.accountId, Bytes.of(keys.identitySeed()), keys.chain, Bytes.of(seed), now)
 }
 
 /**
@@ -433,13 +435,12 @@ suspend fun Client.Companion.recover(
     } catch (_: RendezvousException) {
         throw ClientException("that isn't a recovery kit")
     }
-    if (kit.chain.encode().isNotEmpty()) throw ClientException("this account's identity key has been replaced, which recovery doesn't handle yet")
     if (!kit.serverUrl.startsWith("https://") || kit.serverUrl.endsWith("/")) throw ClientException("a server's address is https, without a trailing slash")
     val clock = TrustedClock()
     val api = ServerApi(transport, kit.serverUrl, clock)
     ServerInfo.check(p, api.discovery().serverInfo, kit.serverUrl, kit.serverKey)
     val ikSeed = kit.ikSeed.toByteArray()
-    if (Ids.account(p, p.crypto.ed25519(ikSeed).publicKey) != kit.accountId) throw ClientException("the kit's identity key isn't its account's")
+    if (DeviceKeys.accountOf(p, p.crypto.ed25519(ikSeed).publicKey, kit.chain) != kit.accountId) throw ClientException("the kit's identity key isn't its account's")
     val recovery = p.crypto.ed25519(kit.recoveryDskSeed.toByteArray())
     val recoveryId = Ids.device(p, recovery.publicKey)
     // Logged in as the recovery device (§13.2): the session that lets it register this phone and append for it.
@@ -453,7 +454,11 @@ suspend fun Client.Companion.recover(
         if (e.status == 401 || e.status == 403 || e.status == 404) throw ClientException("the server doesn't know this kit: a newer one replaced it, or it was removed")
         throw e
     }
-    val keys = DeviceKeys.createFor(p, kind, ikSeed, clock.now())
+    val keys = try {
+        DeviceKeys.createFor(p, kind, ikSeed, kit.chain, clock.now())
+    } catch (_: ProtocolException) {
+        throw ClientException("the kit's identity key isn't its account's")
+    }
     val done = ArrayList<Bytes>()
     val missed = ArrayList<Bytes>()
     try {
