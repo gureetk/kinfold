@@ -12,6 +12,7 @@ import ca.gureet.kinfold.core.client.awaitLinkAsk
 import ca.gureet.kinfold.core.client.confirmLink
 import ca.gureet.kinfold.core.client.join
 import ca.gureet.kinfold.core.client.offerLink
+import ca.gureet.kinfold.core.client.regions
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.core.log.Role
@@ -35,6 +36,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlin.math.round
+import kotlin.math.roundToLong
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -240,6 +243,7 @@ class SafetyServerTest {
 
         places(a, alex, m, maya)
         chat(a, alex, m, maya)
+        search(a, alex)
 
         // Maya's own schedule (plan §5): a window open now pauses her phone by itself, and a
         // heartbeat tells Alex at once. Choosing to share overrides it until the window comes round.
@@ -612,6 +616,29 @@ class SafetyServerTest {
         a.family.chat.setViewing(false)
         assertEquals(listOf("Alex", "Maya", "Maya"), a.family.ui.value.chat.map { it.name })
         assertEquals(a.family.ui.value.chat.map { it.id }, m.family.ui.value.chat.map { it.id }, "one order on both phones")
+    }
+
+    private suspend fun search(a: Home, alex: Phone) {
+        // test-with-server.sh starts a stand-in for the search add-on where Python is installed.
+        if (!a.family.ui.value.canSearch) return
+        assertEquals(SearchOutcome.NOTHING, a.family.addresses.find(" \u0007 ", "en", null).outcome)
+        val region = a.family.client()!!.regions().regions.firstOrNull { it.id == "test" }
+        val found = a.family.addresses.find("Oak Avenue", "en", region?.id)
+        assertEquals(SearchOutcome.FOUND, found.outcome)
+        val oak = found.results.single()
+        assertEquals("12 Oak Avenue", oak.name)
+        if (region != null) {
+            // The centre of the region on the phone goes with the search, to a hundredth of a degree.
+            val lat = round((region.south + region.north) / 2 * 100) / 100
+            val lon = round((region.west + region.east) / 2 * 100) / 100
+            assertTrue(oak.address.startsWith("Near "), oak.address)
+            assertEquals(((lat + 0.001) * 1e7).roundToLong(), oak.latE7)
+            assertEquals(((lon + 0.001) * 1e7).roundToLong(), oak.lonE7)
+        }
+        assertEquals("Anywhere, Test, Canada", a.family.addresses.find("Oak Avenue", "en", null).results.single().address)
+        assertEquals(SearchOutcome.NOTHING, a.family.addresses.find("nowhere", "en", null).outcome)
+        assertTrue(alex.lines.none { "Oak" in it || "nowhere" in it }, "the log never holds the words")
+        assertTrue(alex.lines.any { "\"e\":\"search\"" in it && "\"outcome\":\"found\"" in it })
     }
 
     private suspend fun until(condition: () -> Boolean) {

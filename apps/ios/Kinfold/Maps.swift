@@ -57,6 +57,9 @@ final class Maps: NSObject, ObservableObject, URLSessionDataDelegate {
 
     var regionName: String? { defaults.string(forKey: "region_name") }
 
+    /** The ID of the region on the phone, whose centre an address search goes near. */
+    var regionId: String? { file == nil ? nil : defaults.string(forKey: "region_id") }
+
     func list() {
         guard let model else { return }
         state = .listing
