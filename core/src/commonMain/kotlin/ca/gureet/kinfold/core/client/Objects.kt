@@ -15,9 +15,11 @@ import ca.gureet.kinfold.core.wire.encode
 import ca.gureet.kinfold.core.wire.malformed
 import ca.gureet.kinfold.core.wire.readAll
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlin.random.Random
 
 /**
@@ -132,6 +134,12 @@ internal class ObjectsView {
 
     /** Revisions this device signed and sent, until the server answers: after a lost reply, the same bytes go again. */
     val outgoing = LinkedHashMap<Bytes, OutgoingObject>()
+
+    /**
+     * The bytes of [outgoing] revisions whose write is waiting for the server's answer now, which
+     * [flushOutgoing] leaves to that write. Kept in memory only: after a restart, none is waiting.
+     */
+    val sending = ArrayList<ByteArray>()
 
     /** Objects to put back, each with the device whose revision it replaces while that device is in the circle. */
     val rewrite = LinkedHashMap<Bytes, Bytes?>()
@@ -500,6 +508,7 @@ private suspend fun Client.write(
             val raw = sealOwn(circleId, objectId, rev, payload)
             val v = objectsView(circleId)
             v.outgoing[objectId] = OutgoingObject(raw, payload, rewrite)
+            v.sending.add(raw)
             saveState(circleId, v)
             raw
         }
@@ -507,13 +516,23 @@ private suspend fun Client.write(
             authed { api.putObject(circleId, objectId, raw, repair) }
             null
         } catch (e: ApiException) {
-            lock.withLock { dropOutgoing(circleId, objectId, raw) }
             e
+        } catch (e: Throwable) {
+            // No answer: the bytes stay in [ObjectsView.outgoing], for the next listing to send again.
+            withContext(NonCancellable) { lock.withLock { objectsView(circleId).sending.remove(raw) } }
+            throw e
         }
         if (answer == null) {
-            val (item, changed) = lock.withLock { ownAccepted(circleId, objectId, raw, payload) }
+            val (item, changed) = lock.withLock {
+                objectsView(circleId).sending.remove(raw)
+                ownAccepted(circleId, objectId, raw, payload)
+            }
             if (changed) listener.objectChanged(item)
             return item
+        }
+        lock.withLock {
+            objectsView(circleId).sending.remove(raw)
+            dropOutgoing(circleId, objectId, raw)
         }
         when {
             answer.status == 409 && answer.error == Reason.STALE_REV.code -> {
@@ -589,11 +608,16 @@ private fun Client.dropOutgoing(circleId: Bytes, objectId: Bytes, raw: ByteArray
  * Sends again each revision whose answer was lost: the server takes the same bytes as a success.
  * One it answers otherwise is built again: on top of the server's newer revision, unless that one
  * is a deletion and this one isn't; a revision that put an object back is queued again. Stops at
- * the first that gets no answer, or that the server can't take now.
+ * the first that gets no answer, or that the server can't take now. A revision whose write is
+ * still waiting for its answer is left to that write ([ObjectsView.sending]).
  */
 private suspend fun Client.flushOutgoing(circleId: Bytes) {
     val waiting = lock.withLock { objectsView(circleId).outgoing.toList() }
     for ((id, out) in waiting) {
+        // A write still waiting for its answer handles that answer itself. Sent from here too, a
+        // refusal would build this revision's whole payload again over a newer one from another
+        // device, and lose that device's change.
+        if (lock.withLock { objectsView(circleId).sending.any { it.contentEquals(out.raw) } }) continue
         try {
             authed { api.putObject(circleId, id, out.raw) }
             val (item, changed) = lock.withLock { ownAccepted(circleId, id, out.raw, out.payload) }
