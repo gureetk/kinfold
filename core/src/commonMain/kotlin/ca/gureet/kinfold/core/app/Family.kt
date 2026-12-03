@@ -217,6 +217,8 @@ data class FamilyState(
     /** The family's chat, oldest first, and how many messages from others are unread ([Chat]). */
     val chat: List<ChatMessage> = emptyList(),
     val chatUnread: Int = 0,
+    /** Whether the family's server offers address search (API.md §13). */
+    val canSearch: Boolean = false,
 )
 
 /**
@@ -264,6 +266,9 @@ class Family(internal val host: FamilyHost) {
 
     /** The family's chat (§8.2 `chat`). */
     val chat = Chat(this)
+
+    /** Address search, where the server offers it. */
+    val addresses = AddressSearch(this)
 
     /** Tells the person of each change to the circle (§6.8). */
     private val changes = CircleAlerts(this)
@@ -1734,6 +1739,7 @@ class Family(internal val host: FamilyHost) {
             placeArrivalsWhileApprox = whileApprox,
             chat = messages,
             chatUnread = unread,
+            canSearch = "search" in c.features,
         )
     }
 

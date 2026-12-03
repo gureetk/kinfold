@@ -26,6 +26,8 @@ struct PlaceEdit: Identifiable {
     let place: Place?
     let latE7: Int64
     let lonE7: Int64
+    /** The name a new place starts with: an address search's result's. */
+    var name: String = ""
 }
 
 /**
@@ -37,6 +39,9 @@ struct PlaceEdit: Identifiable {
 struct PlacesView: View {
     @EnvironmentObject private var model: Model
     @State private var editing: PlaceEdit?
+    @State private var searching = false
+    /** The address picked in the search, made into a place once the search sheet has gone. */
+    @State private var picked: PlaceEdit?
 
     var body: some View {
         Form {
@@ -73,6 +78,9 @@ struct PlacesView: View {
                         if let seen { editing = PlaceEdit(place: nil, latE7: seen.latE7, lonE7: seen.lonE7) }
                     }
                     .disabled(seen == nil)
+                    if state.canSearch {
+                        Button("Find an address") { searching = true }
+                    }
                 } footer: {
                     Text("Places are circles on the map, such as home or school. The family's phones say when someone arrives or leaves. Each phone works this out for itself, so your server never learns where your places are. You can also press and hold the map where a place is.")
                 }
@@ -111,6 +119,15 @@ struct PlacesView: View {
         }
         .navigationTitle("Places")
         .sheet(item: $editing) { PlaceSheet(edit: $0) }
+        .sheet(isPresented: $searching, onDismiss: {
+            if let picked { editing = picked }
+            picked = nil
+        }) {
+            AddressSearchSheet { found in
+                picked = PlaceEdit(place: nil, latE7: found.latE7, lonE7: found.lonE7, name: String(found.name.prefix(PlaceLimits.maxName)))
+                searching = false
+            }
+        }
     }
 }
 
@@ -130,7 +147,7 @@ struct PlaceSheet: View {
 
     init(edit: PlaceEdit) {
         self.edit = edit
-        _name = State(initialValue: edit.place?.name ?? "")
+        _name = State(initialValue: edit.place?.name ?? edit.name)
         _radius = State(initialValue: min(Double(edit.place?.radiusM ?? PlaceLimits.defaultRadius), PlaceLimits.maxRadius))
     }
 
@@ -214,6 +231,85 @@ struct PlaceSheet: View {
         model.app.deletePlace(place: place) { ok in
             busy = false
             if ok.boolValue { dismiss() } else { failed = true }
+        }
+    }
+}
+
+/**
+ * Finds an address with the server's search add-on (API.md §13) and hands back the one picked.
+ * The words go to the family's server, which the sheet says; the phone's position doesn't.
+ */
+struct AddressSearchSheet: View {
+    let onPick: (FoundAddress) -> Void
+    @EnvironmentObject private var model: Model
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @State private var busy = false
+    @State private var answer: SearchAnswer?
+    @FocusState private var focused: Bool
+
+    /** The most characters typed: the server takes 256 bytes, and the core cuts to fit. */
+    private static let maxText = 120
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Street address or place", text: $text)
+                        .focused($focused)
+                        .submitLabel(.search)
+                        .autocorrectionDisabled()
+                        .onSubmit(search)
+                        .onChange(of: text) { _, new in
+                            if new.count > Self.maxText { text = String(new.prefix(Self.maxText)) }
+                        }
+                } footer: {
+                    Text("Your family's server sees what you search for. It doesn't learn where you are.")
+                }
+                if busy {
+                    Section { ProgressView("Searching…") }
+                } else if let answer {
+                    if let message = answer.message {
+                        Section { Text(message).foregroundStyle(.secondary) }
+                    }
+                    if !answer.results.isEmpty {
+                        Section {
+                            ForEach(Array(answer.results.enumerated()), id: \.offset) { _, found in
+                                Button { onPick(found) } label: {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(found.name).foregroundStyle(.primary)
+                                        if !found.address.isEmpty {
+                                            Text(found.address).font(.caption).foregroundStyle(.secondary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Find an address")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Search", action: search)
+                        .disabled(busy || text.trimmed.isEmpty)
+                }
+            }
+            .onAppear { focused = true }
+        }
+    }
+
+    private func search() {
+        guard !busy, !text.trimmed.isEmpty else { return }
+        busy = true
+        let lang = Locale.current.language.languageCode?.identifier
+        model.app.searchAddress(text: text, lang: lang, regionId: model.maps.regionId) { found in
+            answer = found
+            busy = false
         }
     }
 }

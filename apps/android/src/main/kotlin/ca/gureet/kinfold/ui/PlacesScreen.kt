@@ -7,7 +7,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -28,13 +33,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.app.FamilyState
+import ca.gureet.kinfold.core.app.FoundAddress
 import ca.gureet.kinfold.core.app.Place
 import ca.gureet.kinfold.core.app.Places
+import ca.gureet.kinfold.core.app.SearchAnswer
 import ca.gureet.kinfold.core.app.Units
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 /** The radii the place dialog steps through, in metres; the core takes any from 50 m to 5 km. */
 private val RADII = longArrayOf(50, 75, 100, 150, 200, 250, 300, 400, 500, 750, 1_000)
@@ -50,7 +59,8 @@ fun PlacesScreen(family: FamilyState, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var editing by remember { mutableStateOf<Place?>(null) }
-    var adding by remember { mutableStateOf<Pair<Long, Long>?>(null) }
+    var adding by remember { mutableStateOf<NewPlace?>(null) }
+    var searching by remember { mutableStateOf(false) }
     Page("Places", onBack) {
         Text(
             "Places are circles on the map, such as home or school. The family's phones say when someone arrives or leaves. " +
@@ -82,8 +92,11 @@ fun PlacesScreen(family: FamilyState, onBack: () -> Unit) {
         Button(
             enabled = seen != null,
             modifier = Modifier.fillMaxWidth(),
-            onClick = { seen?.let { adding = it.latE7 to it.lonE7 } },
+            onClick = { seen?.let { adding = NewPlace(it.latE7, it.lonE7) } },
         ) { Text("Add a place where you are") }
+        if (family.canSearch) {
+            OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = { searching = true }) { Text("Find an address") }
+        }
         Text("Or press and hold the map where the place is.", style = MaterialTheme.typography.bodySmall)
         HorizontalDivider()
         Text("Your arrivals", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
@@ -117,8 +130,14 @@ fun PlacesScreen(family: FamilyState, onBack: () -> Unit) {
             )
         }
     }
-    adding?.let { (lat, lon) ->
-        PlaceDialog(null, lat, lon, onDismiss = { adding = null }, onDone = { ok ->
+    if (searching) {
+        AddressSearchDialog(onDismiss = { searching = false }, onPick = { found ->
+            searching = false
+            adding = NewPlace(found.latE7, found.lonE7, found.name.take(Places.MAX_NAME))
+        })
+    }
+    adding?.let { new ->
+        PlaceDialog(null, new.latE7, new.lonE7, startName = new.name, onDismiss = { adding = null }, onDone = { ok ->
             adding = null
             if (!ok) Toast.makeText(context, "Couldn't save the place. Check your connection and try again.", Toast.LENGTH_LONG).show()
         })
@@ -136,9 +155,9 @@ fun PlacesScreen(family: FamilyState, onBack: () -> Unit) {
  * place without the means to change it (§8.2).
  */
 @Composable
-fun PlaceDialog(place: Place?, latE7: Long, lonE7: Long, onDismiss: () -> Unit, onDone: (Boolean) -> Unit) {
+fun PlaceDialog(place: Place?, latE7: Long, lonE7: Long, startName: String = "", onDismiss: () -> Unit, onDone: (Boolean) -> Unit) {
     val scope = rememberCoroutineScope()
-    var name by remember { mutableStateOf(place?.name ?: "") }
+    var name by remember { mutableStateOf(place?.name ?: startName) }
     var radius by remember { mutableLongStateOf(place?.radiusM ?: Places.DEFAULT_RADIUS_M) }
     var busy by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
@@ -212,6 +231,69 @@ fun PlaceDialog(place: Place?, latE7: Long, lonE7: Long, onDismiss: () -> Unit, 
         },
     )
 }
+
+/** A place about to be made: where, and the name to start from. */
+private data class NewPlace(val latE7: Long, val lonE7: Long, val name: String = "")
+
+/**
+ * Finds an address with the server's search add-on (API.md §13) and hands back the one picked.
+ * The words go to the family's server, which the dialog says; the phone's position doesn't.
+ */
+@Composable
+fun AddressSearchDialog(onDismiss: () -> Unit, onPick: (FoundAddress) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var text by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var answer by remember { mutableStateOf<SearchAnswer?>(null) }
+    fun search() {
+        if (busy || text.isBlank()) return
+        busy = true
+        scope.launch {
+            answer = Kinfold.family.addresses.find(text, Locale.getDefault().language, Kinfold.regionId)
+            busy = false
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Find an address") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    text,
+                    { text = it.take(MAX_SEARCH) },
+                    label = { Text("Street address or place") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { search() }),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    "Your family's server sees what you search for. It doesn't learn where you are.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (busy) Text("Searching…")
+                answer?.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                    for (found in answer?.results ?: emptyList()) {
+                        Column(
+                            Modifier.fillMaxWidth().clickable { onPick(found) }.padding(vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(found.name, style = MaterialTheme.typography.titleSmall)
+                            if (found.address.isNotEmpty()) Text(found.address, style = MaterialTheme.typography.bodySmall)
+                        }
+                        HorizontalDivider()
+                    }
+                }
+            }
+        },
+        confirmButton = { Button(enabled = !busy && text.isNotBlank(), onClick = { search() }) { Text("Search") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/** The most characters typed into the search: the server takes 256 bytes, and the core cuts to fit. */
+private const val MAX_SEARCH = 120
 
 /** A radius in metres, as the screens show it. */
 fun radiusText(m: Long, units: Units = Kinfold.family.ui.value.units): String = units.distance(m)

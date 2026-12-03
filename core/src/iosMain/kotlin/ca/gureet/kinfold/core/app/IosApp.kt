@@ -884,6 +884,16 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault, private va
         }
     }
 
+    // ---- address search ----
+
+    /**
+     * Searches for an address ([AddressSearch.find]) in [lang], a two-letter code, near the centre
+     * of the region [regionId] on the phone; [done] gets the answer, which never fails outright.
+     */
+    fun searchAddress(text: String, lang: String?, regionId: String?, done: (SearchAnswer) -> Unit) {
+        scope.launch { done(family.addresses.find(text, lang, regionId)) }
+    }
+
     // ---- places ----
 
     /** Makes a place; [done] gets it, or null if its name or radius doesn't do or the server can't be reached. */

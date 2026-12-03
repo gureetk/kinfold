@@ -16,6 +16,8 @@
 # KINFOLD_TEST_CMD runs a command instead of Gradle, in KINFOLD_TEST_DIR, with the server's URL,
 # the setup code and the authority's certificate file in KINFOLD_SERVER, KINFOLD_SETUP and KINFOLD_CACERT.
 # KINFOLD_TEST_REGION, a PMTiles file, makes the server offer it as the map region "test" (API.md §13).
+# Where Python 3 is installed, fake-photon.py stands in for the search add-on (API.md §13), on the
+# next port up; without Python the server offers no search, and the tests of it are skipped.
 # Gradle also gets kinfold.restore, a script that stops the server, restores the backup file it is
 # given (`kinfold restore`, which starts repair mode) and starts the server again on the same port.
 set -eu
@@ -27,6 +29,9 @@ port=${KINFOLD_TEST_PORT:-8443}
 url="https://127.0.0.1:$port"
 work=$(mktemp -d)
 cleanup() {
+    if [ -f "$work/photon.pid" ]; then
+        kill "$(cat "$work/photon.pid")" 2> /dev/null || true
+    fi
     # The server may have been restarted from a backup since, by another process.
     if [ -f "$work/server.pid" ]; then
         running=$(cat "$work/server.pid")
@@ -55,6 +60,14 @@ printf '%s\n' basicConstraints=critical,CA:FALSE keyUsage=critical,digitalSignat
 openssl x509 -req -in "$work/request.pem" -CA "$work/ca.pem" -CAkey "$work/ca-key.pem" -CAcreateserial -days 1 -sha256 \
     -extfile "$work/server.ext" -out "$work/cert.pem" 2> /dev/null
 
+search=""
+if command -v python3 > /dev/null 2>&1; then
+    photon_port=$((port + 1))
+    python3 -I "$here/fake-photon.py" "$photon_port" > /dev/null 2>&1 < /dev/null &
+    echo $! > "$work/photon.pid"
+    search="--search http://127.0.0.1:$photon_port"
+fi
+
 # Starting the server and restarting it from a backup are one script, so that a test can do the second.
 cat > "$work/server.sh" << SCRIPT
 #!/bin/sh
@@ -67,7 +80,7 @@ if [ "\$1" = restore ]; then
     "$work/kinfold" restore "\$2" --data "$work/data" >> "$work/server.log" 2>&1
 fi
 "$work/kinfold" serve --url "$url" --listen "127.0.0.1:$port" --data "$work/data" \\
-    --tls-cert "$work/cert.pem" --tls-key "$work/key.pem" --no-clock-check >> "$work/server.log" 2>&1 < /dev/null &
+    --tls-cert "$work/cert.pem" --tls-key "$work/key.pem" --no-clock-check $search >> "$work/server.log" 2>&1 < /dev/null &
 echo \$! > "$work/server.pid"
 tries=0
 until curl -fsS --cacert "$work/ca.pem" "$url/healthz" > /dev/null 2>&1; do
