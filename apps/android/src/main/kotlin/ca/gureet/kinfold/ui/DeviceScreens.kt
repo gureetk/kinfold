@@ -44,6 +44,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.client.ClientException
+import ca.gureet.kinfold.core.client.IdentityLockedException
 import ca.gureet.kinfold.core.client.LinkAsk
 import ca.gureet.kinfold.core.client.LinkOffer
 import ca.gureet.kinfold.qr.Qr
@@ -143,23 +144,24 @@ private fun NewKeyOffer(onDone: () -> Unit) {
 
     fun replace() {
         scope.launch {
-            when (Guard.check(context, "Replace your account's key", "To be sure it's you")) {
-                Guard.Result.NO_LOCK -> {
-                    failed = Guard.NO_LOCK_TEXT
-                    return@launch
-                }
-                Guard.Result.CANCELLED -> return@launch
-                Guard.Result.PASSED -> {}
+            // The key's vault asks for the fingerprint, face or screen lock.
+            if (!Guard.hasLock(context)) {
+                failed = Guard.NO_LOCK_TEXT
+                return@launch
             }
             busy = true
             failed = null
             var error: String? = null
+            var cancelled = false
             // In the app's scope, so that it finishes even if the screen goes.
             Kinfold.scope.launch {
                 try {
                     Kinfold.family.rotateIdentity()
                 } catch (e: CancellationException) {
                     throw e
+                } catch (e: IdentityLockedException) {
+                    error = Guard.explain(e)
+                    cancelled = error == null
                 } catch (e: ClientException) {
                     error = "Couldn't replace the key: ${e.message}"
                 } catch (e: Exception) {
@@ -168,7 +170,7 @@ private fun NewKeyOffer(onDone: () -> Unit) {
                 }
             }.join()
             failed = error
-            replaced = error == null
+            replaced = error == null && !cancelled
             busy = false
         }
     }
@@ -297,22 +299,23 @@ fun AddDeviceScreen(onBack: () -> Unit) {
 
     fun confirm(ask: LinkAsk) {
         scope.launch {
-            when (Guard.check(context, "Add a ${ask.kind.word}", "It gets your account's key")) {
-                Guard.Result.NO_LOCK -> {
-                    step = Adding.Stopped(Guard.NO_LOCK_TEXT)
-                    return@launch
-                }
-                Guard.Result.CANCELLED -> return@launch
-                Guard.Result.PASSED -> {}
+            // The key's vault asks for the fingerprint, face or screen lock before the key goes to it.
+            if (!Guard.hasLock(context)) {
+                step = Adding.Stopped(Guard.NO_LOCK_TEXT)
+                return@launch
             }
             step = Adding.Confirming
             var error: String? = null
+            var cancelled = false
             // In the app's scope, so that leaving the screen doesn't stop it half way.
             Kinfold.scope.launch {
                 try {
                     Kinfold.family.confirmLink(ask)
                 } catch (e: CancellationException) {
                     throw e
+                } catch (e: IdentityLockedException) {
+                    error = Guard.explain(e)
+                    cancelled = error == null
                 } catch (e: ClientException) {
                     error = "Couldn't add it: ${e.message}."
                 } catch (e: Exception) {
@@ -320,7 +323,10 @@ fun AddDeviceScreen(onBack: () -> Unit) {
                     error = "Couldn't add it. Check that the phone is online, then start again."
                 }
             }.join()
-            step = error?.let { Adding.Stopped(it) } ?: Adding.Added
+            step = when {
+                cancelled -> Adding.Asked(ask)
+                else -> error?.let { Adding.Stopped(it) } ?: Adding.Added
+            }
         }
     }
 

@@ -1077,6 +1077,17 @@ class Client private constructor(
         keys = next
     }
 
+    /** What seals the identity key (§4.1). */
+    internal val vault: IdentityVault get() = storage.identityVault
+
+    /**
+     * The identity key's seed of a device made in this run to join a family, so that agreeing to
+     * join, a moment later, doesn't ask the person again: in memory only, and dropped once the
+     * join request is signed ([withIdentityKey]).
+     */
+    @Volatile
+    internal var freshIdentity: ByteArray? = null
+
     internal fun storageRead(name: String): ByteArray? = storage.read(name)
 
     internal fun storageWrite(name: String, data: ByteArray) = storage.write(name, data)
@@ -1182,7 +1193,7 @@ class Client private constructor(
          */
         suspend fun setUp(p: Primitives, transport: Transport, storage: Storage, setupCode: String, kind: DeviceKind = DeviceKind.PHONE): Client {
             val setup = Setup.fromCode(setupCode.trim())
-            return create(p, transport, storage, setup.serverUrl, setup.serverKey, setup.regToken, kind).also { it.start() }
+            return create(p, transport, storage, setup.serverUrl, setup.serverKey, setup.regToken, kind, p.random(32)).also { it.start() }
         }
 
         /**
@@ -1191,7 +1202,11 @@ class Client private constructor(
          */
         suspend fun forInvite(p: Primitives, transport: Transport, storage: Storage, invite: Invite, kind: DeviceKind = DeviceKind.PHONE): Client {
             if (invite.regToken.size == 0) throw ClientException("the invite carries no registration token: the server's operator issues one")
-            return create(p, transport, storage, invite.serverUrl, invite.serverKey, invite.regToken, kind).also { it.start() }
+            val ikSeed = p.random(32)
+            return create(p, transport, storage, invite.serverUrl, invite.serverKey, invite.regToken, kind, ikSeed).also {
+                it.freshIdentity = ikSeed
+                it.start()
+            }
         }
 
         /**
@@ -1209,13 +1224,13 @@ class Client private constructor(
             return Client(p, transport, storage, clock, url, key, keys)
         }
 
-        private suspend fun create(p: Primitives, transport: Transport, storage: Storage, url: String, key: Bytes, token: Bytes, kind: DeviceKind): Client {
+        private suspend fun create(p: Primitives, transport: Transport, storage: Storage, url: String, key: Bytes, token: Bytes, kind: DeviceKind, ikSeed: ByteArray): Client {
             check(storage.read(Names.DEVICE) == null) { "this storage already holds a device" }
             if (!url.startsWith("https://") || url.endsWith("/")) throw ClientException("a server's address is https, without a trailing slash")
             val clock = TrustedClock()
             // The server's identity first, and its time with it: the new bundle must be current by the server's clock.
             ServerInfo.check(p, ServerApi(transport, url, clock).discovery().serverInfo, url, key)
-            val keys = DeviceKeys.create(p, kind, clock.now())
+            val keys = DeviceKeys.create(p, kind, clock.now(), ikSeed, storage.identityVault)
             storage.write(Names.SERVER, encode {
                 vec16(url.encodeToByteArray())
                 bytes(key)
@@ -1247,6 +1262,9 @@ internal object Names {
 
     /** How many links of this device's identity chain the server has taken, while it lacks some (§4.3, API.md §5). */
     const val IDENTITY_SERVER = "identity-server"
+
+    /** Present while the account's other phones are owed this device's identity key: a rotation reached a circle while the key was sealed (§4.1). */
+    const val IDENTITY_OWED = "identity-owed"
 
     fun log(circleId: Bytes): String = "log-" + circleId.hex
 
