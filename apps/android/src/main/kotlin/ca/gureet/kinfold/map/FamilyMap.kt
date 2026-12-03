@@ -17,6 +17,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,6 +30,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.app.Person
+import ca.gureet.kinfold.core.app.Place
 import ca.gureet.kinfold.ui.ago
 import ca.gureet.kinfold.ui.initials
 import org.json.JSONArray
@@ -43,18 +45,31 @@ import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.expressions.Expression.get
 import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.FillLayer
+import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.PropertyFactory
 import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonSource
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.roundToLong
+import kotlin.math.sin
 
 /**
  * The family on the map: each person's latest position, as a dot with their initials and a label
- * with their name and its age. The map is drawn from files on the phone only (`apps/maps`): the
- * world map inside the app, and the region downloaded from the server. It asks no server for
- * tiles, so nothing learns what anyone looks at.
+ * with their name and its age, over the family's [places] as tangerine circles. A long press
+ * hands [onLongPress] the point, for a new place. The map is drawn from files on the phone only
+ * (`apps/maps`): the world map inside the app, and the region downloaded from the server. It asks
+ * no server for tiles, so nothing learns what anyone looks at.
  */
 @Composable
-fun FamilyMap(people: List<Person>, nowMs: Long, modifier: Modifier = Modifier) {
+fun FamilyMap(
+    people: List<Person>,
+    nowMs: Long,
+    modifier: Modifier = Modifier,
+    places: List<Place> = emptyList(),
+    onLongPress: ((latE7: Long, lonE7: Long) -> Unit)? = null,
+) {
     val context = LocalContext.current
     val regionVersion by Maps.changed.collectAsState()
     val view = rememberMapView()
@@ -62,12 +77,18 @@ fun FamilyMap(people: List<Person>, nowMs: Long, modifier: Modifier = Modifier) 
     var style by remember { mutableStateOf<Style?>(null) }
     var fitted by remember { mutableStateOf(false) }
     val render = remember { RenderLog() }
+    val longPress by rememberUpdatedState(onLongPress)
     LaunchedEffect(view) {
         view.getMapAsync {
             // MapLibre hands over the map once it has a surface to draw on, which needs the screen.
             Kinfold.log.write("map", "state" to "ready")
             setUp(it)
             render.watch(view, it)
+            it.addOnMapLongClickListener { at ->
+                val f = longPress ?: return@addOnMapLongClickListener false
+                f((at.latitude * 1e7).roundToLong(), (at.longitude * 1e7).roundToLong())
+                true
+            }
             map = it
         }
     }
@@ -83,6 +104,11 @@ fun FamilyMap(people: List<Person>, nowMs: Long, modifier: Modifier = Modifier) 
             Kinfold.log.write("map", "state" to "style_loaded", "region" to (region != null), "took_ms" to SystemClock.elapsedRealtime() - started)
             render.styled(region != null, started)
         }
+    }
+    LaunchedEffect(style, places) {
+        val s = style ?: return@LaunchedEffect
+        s.getSourceAs<GeoJsonSource>(PLACES)?.setGeoJson(placeAreas(places))
+        s.getSourceAs<GeoJsonSource>(PLACE_NAMES)?.setGeoJson(placeNames(places))
     }
     LaunchedEffect(style, people, nowMs / 30_000) {
         val s = style ?: return@LaunchedEffect
@@ -174,7 +200,22 @@ internal fun styleJson(context: Context, region: java.io.File?): String {
 }
 
 private fun addFamily(s: Style) {
-    s.addSource(GeoJsonSource(FAMILY, """{"type":"FeatureCollection","features":[]}"""))
+    // The places first, so that people are drawn over them.
+    s.addSource(GeoJsonSource(PLACES, EMPTY))
+    s.addSource(GeoJsonSource(PLACE_NAMES, EMPTY))
+    s.addLayer(FillLayer("place_area", PLACES).withProperties(PropertyFactory.fillColor(PLACE_COLOUR), PropertyFactory.fillOpacity(0.15f)))
+    s.addLayer(LineLayer("place_edge", PLACES).withProperties(PropertyFactory.lineColor(PLACE_COLOUR), PropertyFactory.lineWidth(2f)))
+    s.addLayer(
+        SymbolLayer("place_name", PLACE_NAMES).withProperties(
+            PropertyFactory.textField(get("name")),
+            PropertyFactory.textFont(arrayOf("Noto Sans Medium")),
+            PropertyFactory.textSize(12f),
+            PropertyFactory.textColor("#9A4A10"),
+            PropertyFactory.textHaloColor("#FFFFFF"),
+            PropertyFactory.textHaloWidth(2f),
+        ),
+    )
+    s.addSource(GeoJsonSource(FAMILY, EMPTY))
     s.addLayer(
         CircleLayer("family_dot", FAMILY).withProperties(
             PropertyFactory.circleRadius(15f),
@@ -224,6 +265,43 @@ private fun geoJson(people: List<Person>, nowMs: Long): String {
                         .put("label", (if (p.isMe) "You" else p.name ?: "Someone") + " · " + ago(nowMs, s.ts))
                         .put("color", if (stale) "#9E978C" else if (p.isMe) "#1E2130" else "#E8701F"),
                 ),
+        )
+    }
+    return JSONObject().put("type", "FeatureCollection").put("features", features).toString()
+}
+
+/** Each place as a circle of its radius, for the map only: places never go to the log. */
+private fun placeAreas(places: List<Place>): String {
+    val features = JSONArray()
+    for (p in places) {
+        val lat = p.latE7 / 1e7
+        val lon = p.lonE7 / 1e7
+        val ring = JSONArray()
+        for (i in 0..CIRCLE_POINTS) {
+            val a = 2 * PI * i / CIRCLE_POINTS
+            val dLat = p.radiusM * cos(a) / METRES_PER_DEGREE
+            val dLon = p.radiusM * sin(a) / (METRES_PER_DEGREE * cos(lat * PI / 180).coerceAtLeast(0.01))
+            ring.put(JSONArray().put(lon + dLon).put(lat + dLat))
+        }
+        features.put(
+            JSONObject()
+                .put("type", "Feature")
+                .put("geometry", JSONObject().put("type", "Polygon").put("coordinates", JSONArray().put(ring)))
+                .put("properties", JSONObject()),
+        )
+    }
+    return JSONObject().put("type", "FeatureCollection").put("features", features).toString()
+}
+
+/** Each place's name at its centre. */
+private fun placeNames(places: List<Place>): String {
+    val features = JSONArray()
+    for (p in places) {
+        features.put(
+            JSONObject()
+                .put("type", "Feature")
+                .put("geometry", JSONObject().put("type", "Point").put("coordinates", JSONArray().put(p.lonE7 / 1e7).put(p.latE7 / 1e7)))
+                .put("properties", JSONObject().put("name", p.name)),
         )
     }
     return JSONObject().put("type", "FeatureCollection").put("features", features).toString()
@@ -306,6 +384,14 @@ private class RenderLog {
 }
 
 private const val FAMILY = "family"
+private const val PLACES = "places"
+private const val PLACE_NAMES = "place_names"
+private const val EMPTY = """{"type":"FeatureCollection","features":[]}"""
+
+/** The brand's tangerine, for places (plan §11). */
+private const val PLACE_COLOUR = "#E8701F"
+private const val CIRCLE_POINTS = 64
+private const val METRES_PER_DEGREE = 111_320.0
 
 /** A position older than this is drawn grey. */
 private const val STALE_MS = 60 * 60_000L

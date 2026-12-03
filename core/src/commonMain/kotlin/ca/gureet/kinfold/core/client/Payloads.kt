@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 package ca.gureet.kinfold.core.client
 
+import ca.gureet.kinfold.core.crypto.Primitives
+import ca.gureet.kinfold.core.envelope.SenderRules
 import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.push.WatchGrant
 import ca.gureet.kinfold.core.wire.Base64Url
@@ -47,6 +49,26 @@ object Payloads {
             "t" to str("pause_deny"), "id" to str(Base64Url.encode(id.toByteArray())), "teen" to str(Base64Url.encode(teen.toByteArray())),
             extra = note?.let { mapOf("note" to str(it)) } ?: emptyMap(),
         )
+
+    /**
+     * `place` (§8.2): a circle of [radiusM] metres around a point, called [name]. [creator], the
+     * account that made it, and [n], 8 random bytes, give it its ID for good; a change keeps both.
+     * A place is a stored object: write it with [writeObject].
+     */
+    suspend fun place(p: Primitives, creator: Bytes, n: Bytes, name: String, latE7: Long, lonE7: Long, radiusM: Long): Json.Obj =
+        obj(
+            *placeIdentity(p, creator, n), "name" to str(name), "lat" to Json.Num(latE7), "lon" to Json.Num(lonE7), "r" to Json.Num(radiusM),
+        )
+
+    /** A place's deletion (§8.2), which the server keeps, so that no older revision brings the place back. */
+    suspend fun placeDeletion(p: Primitives, creator: Bytes, n: Bytes): Json.Obj = obj(*placeIdentity(p, creator, n), "del" to Json.Bool(true))
+
+    private suspend fun placeIdentity(p: Primitives, creator: Bytes, n: Bytes): Array<Pair<String, Json>> = arrayOf(
+        "t" to str("place"),
+        "id" to str(Base64Url.encode(SenderRules.placeId(p, creator, n).toByteArray())),
+        "creator" to str(Base64Url.encode(creator.toByteArray())),
+        "n" to str(Base64Url.encode(n.toByteArray())),
+    )
 
     /** `watch_grant`, carrying a grant from the sending device (§14.1). */
     fun watchGrant(grant: WatchGrant): Json.Obj = obj("t" to str("watch_grant"), "grant" to str(Base64Url.encode(grant.encode())))

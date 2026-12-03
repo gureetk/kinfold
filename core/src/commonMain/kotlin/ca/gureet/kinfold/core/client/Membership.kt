@@ -105,6 +105,7 @@ private fun Client.isAdmin(state: CircleState): Boolean = state.members[keys.acc
  */
 suspend fun Client.removeMember(circleId: Bytes, account: Bytes) {
     if (account == keys.accountId) return leave(circleId)
+    beforeRemoving(circleId)
     try {
         appendEntry(circleId) { st, _ ->
             if (account !in st.members) throw AlreadyDone()
@@ -113,7 +114,17 @@ suspend fun Client.removeMember(circleId: Bytes, account: Bytes) {
             LogEntry.build(p, keys.signing, header, Body.RemoveMember(account, commit, wraps).encode())
         }
     } catch (_: AlreadyDone) {
+        return
     }
+    putBack(circleId)
+}
+
+/**
+ * The device that removes another holds the latest revision of every object first, so that it can
+ * put back at once what the removed device wrote, once the removal is in the log (§8.7, Rewriting).
+ */
+private suspend fun Client.beforeRemoving(circleId: Bytes) {
+    attempt { syncObjects(circleId) }.exceptionOrNull()?.let { listener.failed("listing a circle's objects", it) }
 }
 
 /**
@@ -139,6 +150,7 @@ suspend fun Client.leave(circleId: Bytes) {
  */
 suspend fun Client.removeDevice(circleId: Bytes, deviceId: Bytes) {
     val self = deviceId == keys.deviceId
+    if (!self) beforeRemoving(circleId)
     try {
         appendEntry(circleId, syncAfter = !self) { st, _ ->
             val target = st.device(deviceId) ?: throw AlreadyDone()
@@ -150,7 +162,7 @@ suspend fun Client.removeDevice(circleId: Bytes, deviceId: Bytes) {
     } catch (_: AlreadyDone) {
         return
     }
-    if (self) dropCircle(circleId)
+    if (self) dropCircle(circleId) else putBack(circleId)
 }
 
 /**

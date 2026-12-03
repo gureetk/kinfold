@@ -85,10 +85,12 @@ fun HomeScreen(
     onAskPause: () -> Unit,
     onTeenRules: (Bytes) -> Unit,
     onFamily: () -> Unit,
+    onPlaces: () -> Unit,
 ) {
     val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
     var checkIn by remember { mutableStateOf(false) }
+    var newPlace by remember { mutableStateOf<Pair<Long, Long>?>(null) }
     val me = family.people.firstOrNull { it.isMe }
     val healthy = remember(resumed, family) { Health.allGood(context) }
     val now by ticking()
@@ -111,6 +113,7 @@ fun HomeScreen(
                     Box {
                         TextButton(onClick = { menu = true }) { Text("More") }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            if (family.circleId != null) DropdownMenuItem(text = { Text("Places") }, onClick = { menu = false; onPlaces() })
                             if (family.circleId != null) DropdownMenuItem(text = { Text("Share by link") }, onClick = { menu = false; onLinks() })
                             if (family.circleId != null) DropdownMenuItem(text = { Text("Your family") }, onClick = { menu = false; onFamily() })
                             DropdownMenuItem(text = { Text("Sharing health") }, onClick = { menu = false; onHealth() })
@@ -130,7 +133,7 @@ fun HomeScreen(
                 return@Column
             }
             Box(Modifier.fillMaxWidth().weight(1f)) {
-                FamilyMap(family.people, now, Modifier.fillMaxSize())
+                FamilyMap(family.people, now, Modifier.fillMaxSize(), family.places, onLongPress = { lat, lon -> newPlace = lat to lon })
                 // Plan §17: an extended Check in button in the brand's tangerine, and SOS in the error colour.
                 Row(Modifier.align(Alignment.BottomEnd).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     ExtendedFloatingActionButton(onClick = { checkIn = true }, containerColor = Brand.burnt, contentColor = Color.White) {
@@ -197,6 +200,12 @@ fun HomeScreen(
     }
     AsksDialog(family.asks)
     if (checkIn) CheckInDialog(onDismiss = { checkIn = false })
+    newPlace?.let { (lat, lon) ->
+        PlaceDialog(null, lat, lon, onDismiss = { newPlace = null }, onDone = { ok ->
+            newPlace = null
+            if (!ok) android.widget.Toast.makeText(context, "Couldn't save the place. Check your connection and try again.", android.widget.Toast.LENGTH_LONG).show()
+        })
+    }
 }
 
 /** The phone can't reach its server (the core's [ca.gureet.kinfold.core.app.Reach]): what it means, and a tap to see more. */

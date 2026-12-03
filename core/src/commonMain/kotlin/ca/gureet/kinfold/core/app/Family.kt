@@ -148,6 +148,13 @@ data class FamilyState(
     val myDevices: List<MyDevice> = emptyList(),
     /** Whether this person may leave now: not while they are the only admin and others stay (§6.4 `last_admin`). */
     val canLeave: Boolean = true,
+    /** The family's places, by name (§8.2 `place`). */
+    val places: List<Place> = emptyList(),
+    /** Whether this phone tells the family when its person arrives at a place or leaves, and whether the person may choose: a teen's always does. */
+    val placeArrivals: Boolean = true,
+    val canChoosePlaceArrivals: Boolean = true,
+    /** Whether it does so while sharing approximately too (§8.3). */
+    val placeArrivalsWhileApprox: Boolean = false,
 )
 
 /**
@@ -189,6 +196,9 @@ class Family(internal val host: FamilyHost) {
 
     /** Teens and guardians: asking to pause, answering, the rules. */
     val teens = Teens(this)
+
+    /** The family's places, and arrivals and departures. */
+    val places = Places(this)
 
     /** Tells the person of each change to the circle (§6.8). */
     private val changes = CircleAlerts(this)
@@ -992,6 +1002,7 @@ class Family(internal val host: FamilyHost) {
                     refresh()
                 }
             }
+            "evt" -> places.event(d)
             "sig" -> if (p.string("k") == "live_req") return live(d, sharing)
             "pause_req" -> teens.asked(d)
             "pause_deny" -> teens.declined(d)
@@ -1336,6 +1347,7 @@ class Family(internal val host: FamilyHost) {
             saveSoon()
         }
         history.add(c.keys.accountId.hex, listOf(Point(fix.ts, fix.latE7, fix.lonE7, fix.accM, false)))
+        places.fix(fix)
         refresh()
     }
 
@@ -1391,6 +1403,8 @@ class Family(internal val host: FamilyHost) {
         }
         val watchers = lock.withLock { rec.grants.keys.mapNotNull { k -> Base64Url.decode(k)?.let { Bytes.of(it) } } }
         val links = links(c).map { linkOf(it) }
+        val placeList = if (id != null && st != null) places.list(c, id, st) else emptyList()
+        val (arrivals, whileApprox) = places.sharing()
         state.value = state.value.copy(
             setUp = true,
             circleId = id,
@@ -1413,6 +1427,10 @@ class Family(internal val host: FamilyHost) {
             myDevices = mine?.devices?.values?.map { MyDevice(it.id, it.kind, it.id == c.keys.deviceId) }
                 ?.sortedBy { !it.thisPhone } ?: emptyList(),
             canLeave = st == null || mine?.admin != true || st.members.size == 1 || st.members.values.count { it.admin } > 1,
+            places = placeList,
+            placeArrivals = arrivals || mine?.role == Role.TEEN,
+            canChoosePlaceArrivals = mine?.role != Role.TEEN,
+            placeArrivalsWhileApprox = whileApprox,
         )
     }
 

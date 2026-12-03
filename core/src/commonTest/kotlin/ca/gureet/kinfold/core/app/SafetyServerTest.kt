@@ -233,6 +233,8 @@ class SafetyServerTest {
         assertEquals(410, assertFailsWith<ApiException> { ac.api.latestShare(link.linkId, 0UL, 0) }.status)
         assertTrue(a.family.setPrecision(Precision.EXACT))
 
+        places(a, alex, m, maya)
+
         val sam = Phone("Sam")
         val teenStream = teens(p, server, a, alex, m, maya, sam)
         val jo = Phone("Jo")
@@ -419,6 +421,51 @@ class SafetyServerTest {
     }
 
     private fun alexOn(m: Home): Person = m.family.ui.value.people.first { it.name == "Alex" }
+
+    /**
+     * Places (§8.2, §8.7). Alex makes one where Alex is, and Maya's phone gets it. Alex's phone
+     * counts itself inside at its first look, without a word; leaving and coming back reach Maya
+     * as alerts with the place's name. Maya makes the place larger, and Alex's phone takes the new
+     * size without a word. Maya keeps the place quiet, and hears nothing more of it. Alex deletes
+     * it, and it is gone from both phones.
+     */
+    private suspend fun places(a: Home, alex: Phone, m: Home, maya: Phone) {
+        fun here(lat: Long) = Seen(a.now().toLong(), lat, -1_231_207_000, 12, null, null, null)
+        fun placeAlerts() = maya.notified.filter { it.kind == AlertKind.PLACE }
+
+        val home = a.family.places.add("Home", 492_827_000, -1_231_207_000, 150) ?: error("no place")
+        assertEquals(home.id, a.family.ui.value.places.single().id)
+        until { m.family.ui.value.places.any { it.id == home.id } }
+        val atMaya = m.family.ui.value.places.single()
+        assertEquals("Home", atMaya.name)
+        assertEquals(150L, atMaya.radiusM)
+        assertTrue(atMaya.canChange && atMaya.alerts)
+        assertEquals(null, atMaya.here, "Maya's phone hasn't looked")
+
+        a.family.mine(here(492_827_000))
+        assertEquals(true, a.family.ui.value.places.single().here)
+        a.family.mine(here(492_900_000))
+        assertEquals(false, a.family.ui.value.places.single().here)
+        until { placeAlerts().size == 1 }
+        assertEquals("Alex left Home", placeAlerts().last().title)
+        a.family.mine(here(492_827_100))
+        until { placeAlerts().size == 2 }
+        assertEquals("Alex arrived at Home", placeAlerts().last().title)
+
+        val larger = m.family.places.change(atMaya, "Home", 492_827_000, -1_231_207_000, 300) ?: error("not changed")
+        assertEquals(300L, larger.radiusM)
+        until { a.family.ui.value.places.singleOrNull()?.radiusM == 300L }
+        a.family.mine(here(492_827_000))
+        m.family.places.setAlerts(larger, false)
+        assertTrue(!m.family.ui.value.places.single().alerts)
+        a.family.mine(here(492_900_000))
+        until { maya.lines.any { "\"heard\"" in it && "\"quiet\":true" in it } }
+        assertEquals(2, placeAlerts().size)
+
+        assertTrue(a.family.places.delete(a.family.ui.value.places.single()))
+        assertTrue(a.family.ui.value.places.isEmpty())
+        until { m.family.ui.value.places.isEmpty() }
+    }
 
     private suspend fun until(condition: () -> Boolean) {
         while (!condition()) delay(100)
