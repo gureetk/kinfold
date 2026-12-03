@@ -373,7 +373,8 @@ struct FamilyView: View {
         }
         .alert("Replace your account's key?", isPresented: $offerNewKey) {
             Button("Replace the key") {
-                passed("Replace your account's key") { go { model.app.rotateIdentity(done: $0) } }
+                // The key's vault asks for the passcode, Face ID or Touch ID itself.
+                if hasLock() { go { model.app.rotateIdentity(done: $0) } }
             }
             Button("Not now", role: .cancel) {}
         } message: {
@@ -392,16 +393,24 @@ struct FamilyView: View {
         }
     }
 
+    /** Whether the phone has a passcode, which a step with the account's key needs; says so if not. */
+    private func hasLock() -> Bool {
+        if Presence.hasLock() { return true }
+        failed = Presence.noLockText
+        return false
+    }
+
     private func makeKit() {
-        passed("Make a recovery kit") {
-            busy = true
-            failed = nil
-            model.app.makeRecoveryKit { code, error in
-                DispatchQueue.main.async {
-                    busy = false
-                    failed = error
-                    kit = code
-                }
+        // The key's vault asks for the passcode, Face ID or Touch ID itself.
+        guard hasLock() else { return }
+        busy = true
+        failed = nil
+        model.app.makeRecoveryKit { code, error in
+            DispatchQueue.main.async {
+                busy = false
+                // Empty: the check was cancelled, and nothing happened.
+                failed = error?.isEmpty == true ? nil : error
+                kit = code
             }
         }
     }
@@ -413,7 +422,8 @@ struct FamilyView: View {
         call { error in
             DispatchQueue.main.async {
                 busy = false
-                failed = error
+                // Empty: the check for the account's key was cancelled, and nothing happened.
+                failed = error?.isEmpty == true ? nil : error
                 if error == nil { then?() }
             }
         }

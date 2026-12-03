@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 package ca.gureet.kinfold.core.app
 
+import ca.gureet.kinfold.core.client.IdentityLockedException
+import ca.gureet.kinfold.core.client.IdentityUse
+import ca.gureet.kinfold.core.client.IdentityVault
 import ca.gureet.kinfold.core.client.Storage
 import ca.gureet.kinfold.core.crypto.toByteArray
 import ca.gureet.kinfold.core.crypto.toNSData
@@ -25,6 +28,54 @@ import platform.posix.O_RDWR
 import platform.posix.close
 import platform.posix.flock
 import platform.posix.open
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+/**
+ * The identity key's vault on iOS (PROTOCOL.md §4.1), which the app gives: a key in the Secure
+ * Enclave that asks for Face ID, Touch ID or the passcode on every use.
+ */
+interface IosIdentityVault {
+    /** [seed] sealed, asking nobody; null where the phone has no passcode or no Secure Enclave. */
+    fun seal(seed: NSData): NSData?
+
+    /**
+     * Opens [sealed] once the person passes the phone's check, which gives [reason]. [done] gets
+     * the seed, or null and why not: `cancelled`, `no_lock`, `lost` or `not_now`.
+     */
+    fun open(sealed: NSData, reason: String, done: (NSData?, String?) -> Unit)
+}
+
+/** [IosIdentityVault] as the core takes it. */
+private class IosVault(private val vault: IosIdentityVault) : IdentityVault {
+    override fun seal(seed: ByteArray): ByteArray? = vault.seal(seed.toNSData())?.toByteArray()
+
+    override suspend fun open(sealed: ByteArray, use: IdentityUse): ByteArray = suspendCancellableCoroutine { cont ->
+        vault.open(sealed.toNSData(), reason(use)) { seed, why ->
+            if (!cont.isActive) {
+                // Answered once already, or no longer wanted.
+            } else if (seed != null) {
+                cont.resume(seed.toByteArray())
+            } else {
+                val w = when (why) {
+                    "no_lock" -> IdentityLockedException.Why.NO_LOCK
+                    "lost" -> IdentityLockedException.Why.LOST
+                    "not_now" -> IdentityLockedException.Why.NOT_NOW
+                    else -> IdentityLockedException.Why.CANCELLED
+                }
+                cont.resumeWithException(IdentityLockedException(w))
+            }
+        }
+    }
+
+    private fun reason(use: IdentityUse): String = when (use) {
+        IdentityUse.ADD_DEVICE -> "Add a device to your account"
+        IdentityUse.RECOVERY_KIT -> "Make a recovery kit"
+        IdentityUse.NEW_KEY -> "Replace your account's key"
+        IdentityUse.JOIN -> "Join the family"
+    }
+}
 
 /** Seals and opens what [FileStorage] keeps secret. The iOS app gives it: AES-GCM under a key in the Keychain. */
 interface IosSealer {
@@ -49,8 +100,14 @@ interface IosSealer {
  * The app's extensions open the same directory, in the app group's container, from processes of
  * their own; [next] is what keeps them from taking the same envelope sequence number.
  */
-class FileStorage(private val dir: String, private val sealer: IosSealer) : Storage {
+class FileStorage(private val dir: String, private val sealer: IosSealer, vault: IosIdentityVault? = null) : Storage {
     private val fm = NSFileManager.defaultManager
+
+    /**
+     * The app's vault. The extensions have none: they never use the identity key, and a key that
+     * one takes from another phone stays as it is until the app seals it.
+     */
+    override val identityVault: IdentityVault = vault?.let { IosVault(it) } ?: IdentityVault.NONE
 
     init {
         fm.createDirectoryAtPath(dir, withIntermediateDirectories = true, attributes = PROTECTED, error = null)

@@ -28,6 +28,12 @@ interface Storage {
     fun delete(name: String)
 
     /**
+     * What seals the identity key that the device's keys (`device`) hold (PROTOCOL.md §4.1).
+     * It belongs with the storage because it decides how one of the stored keys is kept.
+     */
+    val identityVault: IdentityVault get() = IdentityVault.NONE
+
+    /**
      * The counter [name] holds, or [first] if it holds none, after storing that value plus one.
      * Where other processes share the files, as an iPhone's app extensions share the app's, the
      * read and the write happen as one, so that no two processes get the same value. Storage used

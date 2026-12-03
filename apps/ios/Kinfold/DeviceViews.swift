@@ -27,6 +27,14 @@ enum Presence {
     }
 
     static let noLockText = "Set a passcode on this phone first, in Settings › Face ID & Passcode. Then try again."
+
+    /**
+     * Whether the phone has a passcode. A step that uses the account's key needs one: the key's
+     * vault asks for it then, with its own prompt (PROTOCOL.md §4.1).
+     */
+    static func hasLock() -> Bool {
+        LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: nil)
+    }
 }
 
 /** Why a new identity key, wherever it is offered (PROTOCOL.md §4.1 and §10.4); [hasKit] if the account has a recovery kit. */
@@ -276,20 +284,19 @@ private struct NewKeyOffer: View {
     }
 
     private func replace() {
-        Presence.check("Replace your account's key") { result in
-            switch result {
-            case .passed:
-                busy = true
-                failed = nil
-                model.app.rotateIdentity { error in
-                    DispatchQueue.main.async {
-                        busy = false
-                        failed = error
-                        if error == nil { replaced = true }
-                    }
-                }
-            case .cancelled: break
-            case .noLock: failed = Presence.noLockText
+        // The key's vault asks for the passcode, Face ID or Touch ID.
+        guard Presence.hasLock() else {
+            failed = Presence.noLockText
+            return
+        }
+        busy = true
+        failed = nil
+        model.app.rotateIdentity { error in
+            DispatchQueue.main.async {
+                busy = false
+                // Empty: the check was cancelled, and nothing happened.
+                failed = error?.isEmpty == true ? nil : error
+                if error == nil { replaced = true }
             }
         }
     }
@@ -298,7 +305,7 @@ private struct NewKeyOffer: View {
 /**
  * On the person's phone, adding another phone or tablet to their account: a QR code on this screen
  * only, for under two minutes; then what is asking, the six digits to compare, and the passcode,
- * Face ID or Touch ID before the identity key goes to it.
+ * Face ID or Touch ID that the identity key's vault asks for before the key goes to it.
  */
 struct AddDeviceView: View {
     @EnvironmentObject private var model: Model
@@ -384,18 +391,18 @@ struct AddDeviceView: View {
     }
 
     private func confirm(_ ask: DeviceAsk) {
-        Presence.check("Add a \(deviceWord(ask.kind)) to your account") { result in
-            switch result {
-            case .noLock:
-                step = .stopped(Presence.noLockText)
-            case .cancelled:
-                break
-            case .passed:
-                step = .confirming
-                model.app.confirmLink { error in
-                    DispatchQueue.main.async {
-                        if let error { step = .stopped(error) } else { step = .added }
-                    }
+        // The key's vault asks for the passcode, Face ID or Touch ID before the key goes to it.
+        guard Presence.hasLock() else {
+            step = .stopped(Presence.noLockText)
+            return
+        }
+        step = .confirming
+        model.app.confirmLink { error in
+            DispatchQueue.main.async {
+                switch error {
+                case nil: step = .added
+                case "": step = .asked(ask) // the check was cancelled: the request stands
+                case let error?: step = .stopped(error)
                 }
             }
         }
