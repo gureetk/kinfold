@@ -39,6 +39,7 @@ import ca.gureet.kinfold.core.client.removeDevice
 import ca.gureet.kinfold.core.client.removeMember
 import ca.gureet.kinfold.core.client.removeRecoveryDevice
 import ca.gureet.kinfold.core.client.rotateIdentity
+import ca.gureet.kinfold.core.client.sealIdentity
 import ca.gureet.kinfold.core.client.setAdmin
 import ca.gureet.kinfold.core.client.shareInfo
 import ca.gureet.kinfold.core.client.shares
@@ -312,6 +313,10 @@ class Family(internal val host: FamilyHost) {
                 log("key", "state" to "renewed", "why" to why, "rotated" to r.rotated, "published" to r.published, "dropped" to r.dropped, "kept" to c.keys.retired.size)
             }
         }
+        // An identity key kept as it is, on a phone that now has a lock, or since an update (§4.1).
+        attempt("sealing the account's key") {
+            if (c.sealIdentity()) log("identity", "state" to "sealed", "why" to why)
+        }
         // A replaced identity key that some circle didn't take yet (§6.4).
         attempt("replacing the account's key") {
             val r = c.finishRotation()
@@ -427,7 +432,7 @@ class Family(internal val host: FamilyHost) {
                 log("failed", "what" to "fetching join requests", "error" to describe(e))
                 continue
             }
-            for (a in found) asks.add(Ask(pending, a, SafetyCode.code(c.p, c.keys.identity.publicKey, a.ikPub.toByteArray())))
+            for (a in found) asks.add(Ask(pending, a, SafetyCode.code(c.p, c.keys.identityPub, a.ikPub.toByteArray())))
         }
         state.value = state.value.copy(asks = asks)
         if (asks.isNotEmpty()) log("join_request", "waiting" to asks.size)

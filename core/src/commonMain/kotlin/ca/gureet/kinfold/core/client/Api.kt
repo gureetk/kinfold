@@ -44,7 +44,7 @@ class ApiException(
 }
 
 /** Something the client can't accept: an answer that doesn't parse, a log that doesn't verify. */
-class ClientException(message: String, cause: Throwable? = null) : Exception(message, cause)
+open class ClientException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 /** The discovery document (API.md §4). Nothing in it counts until [serverInfo] has been checked. */
 class Discovery(
