@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 //
 // The ways in: setting up from the server's setup code, and joining with an invite (PROTOCOL.md §9).
+// Adding this phone to an account, and recovering one, are in DeviceViews.
 
 import KinfoldCore
 import SwiftUI
@@ -31,6 +32,24 @@ struct StartView: View {
                     }
                     .buttonStyle(.bordered)
                     Text("Set up only on the first phone in the family, with the code your server's `kinfold setup` shows. Everyone else joins with an invite from a phone already in.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Divider()
+                    Text("Already in a family?").font(.headline)
+                    NavigationLink {
+                        LinkThisPhoneView()
+                    } label: {
+                        Label("Add this \(thisDeviceWord) to my account", systemImage: "iphone.and.arrow.forward")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    Text("You use Kinfold on another phone or tablet: it shows a code to scan.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    NavigationLink("Use a recovery kit") {
+                        RecoverView()
+                    }
+                    Text("Your phone is lost, and you printed a recovery kit.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

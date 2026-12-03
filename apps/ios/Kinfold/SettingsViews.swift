@@ -185,6 +185,8 @@ private struct FamilyConfirm {
     let title: String
     let text: String
     let action: String
+    /** The reason the passcode check gives, for a step that needs one. */
+    var check: String? = nil
     let run: (@escaping (String?) -> Void) -> Void
 }
 
@@ -199,6 +201,7 @@ struct FamilyView: View {
     @State private var confirm: FamilyConfirm?
     @State private var busy = false
     @State private var failed: String?
+    @State private var kit: String?
 
     var body: some View {
         let state = model.family
@@ -206,6 +209,7 @@ struct FamilyView: View {
         let admin = people.first { $0.isMe }?.admin == true
         let devices = state?.myDevices ?? []
         let spare = devices.contains { !$0.thisPhone && ($0.kind.isPhoneOrTablet || $0.kind.name == "RECOVERY") }
+        let hasKit = devices.contains { $0.kind.name == "RECOVERY" }
         Form {
             if let failed {
                 Section { Text(failed).foregroundStyle(.red) }
@@ -213,7 +217,7 @@ struct FamilyView: View {
             // §6.4: a family whose only admin has one phone and no recovery kit can be locked out for good.
             if admin && people.count > 1 && people.filter({ $0.admin }).count == 1 && !spare {
                 Section {
-                    Text("You're the family's only admin, on this one phone. If you lose it, nobody can remove it, invite anyone or make another admin. Make another adult an admin.")
+                    Text("You're the family's only admin, on this one phone. If you lose it, nobody can remove it, invite anyone or make another admin. Make another adult an admin, add a second phone or tablet, or make a recovery kit.")
                         .foregroundStyle(.red)
                 }
             }
@@ -257,22 +261,44 @@ struct FamilyView: View {
                         Spacer()
                         if !d.thisPhone {
                             Button("Remove", role: .destructive) {
-                                confirm = FamilyConfirm(
-                                    title: "Remove \(Self.deviceName(d.kind.name).lowercased())?",
-                                    text: "It stops seeing the family at once, and the family gets a new key it never gets. Do this for a phone you've lost or given away. To use it again, join with a new invite.",
-                                    action: "Remove",
-                                    run: { model.app.removeDevice(deviceId: d.id, done: $0) }
-                                )
+                                if d.kind.name == "RECOVERY" {
+                                    confirm = FamilyConfirm(
+                                        title: "Remove your recovery kit?",
+                                        text: "The kit you printed stops working. You can make a new one at any time.",
+                                        action: "Remove",
+                                        check: "Remove your recovery kit",
+                                        run: { model.app.removeRecoveryKit(done: $0) }
+                                    )
+                                } else {
+                                    confirm = FamilyConfirm(
+                                        title: "Remove \(Self.deviceName(d.kind.name).lowercased())?",
+                                        text: "It stops seeing the family at once, and the family gets a new key it never gets. Do this for a phone you've lost or given away. To use it again later, reinstall Kinfold on it and add it from here.",
+                                        action: "Remove",
+                                        run: { model.app.removeDevice(deviceId: d.id, done: $0) }
+                                    )
+                                }
                             }
                             .buttonStyle(.borderless)
                             .disabled(busy)
                         }
                     }
                 }
+                NavigationLink("Add a phone or tablet") { AddDeviceView() }
+                    .disabled(busy)
             } header: {
                 Text("Your devices")
             } footer: {
                 Text("Lost a phone? Remove it here from another of your devices, so it can no longer see the family.")
+            }
+            Section {
+                Button(hasKit ? "Make a new recovery kit" : "Make a recovery kit") { makeKit() }
+                    .disabled(busy)
+            } header: {
+                Text("Recovery kit")
+            } footer: {
+                Text(hasKit
+                    ? "You have a recovery kit. If you've lost the paper, make a new one: the old one then stops working."
+                    : "A printed kit gets you back into your account on a new phone if you lose all of yours. Anyone who has it can add a phone to your account, and the family would be told.")
             }
             Section("Leaving") {
                 if state?.teen != nil {
@@ -297,15 +323,51 @@ struct FamilyView: View {
         .onChange(of: model.family?.circleId == nil) { _, gone in
             if gone { dismiss() }
         }
+        .sheet(isPresented: Binding(get: { kit != nil }, set: { if !$0 { kit = nil } })) {
+            if let kit {
+                RecoveryKitView(kit: kit) { self.kit = nil }
+            }
+        }
         .alert(
             confirm?.title ?? "",
             isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }),
             presenting: confirm
         ) { c in
-            Button(c.action, role: .destructive) { go(c.run) }
+            Button(c.action, role: .destructive) {
+                if let check = c.check {
+                    passed(check) { go(c.run) }
+                } else {
+                    go(c.run)
+                }
+            }
             Button("Cancel", role: .cancel) {}
         } message: { c in
             Text(c.text)
+        }
+    }
+
+    /** The phone's passcode, Face ID or Touch ID, for a step that touches the account's keys (§10.4); then [then]. */
+    private func passed(_ reason: String, then: @escaping () -> Void) {
+        Presence.check(reason) { result in
+            switch result {
+            case .passed: then()
+            case .cancelled: break
+            case .noLock: failed = Presence.noLockText
+            }
+        }
+    }
+
+    private func makeKit() {
+        passed("Make a recovery kit") {
+            busy = true
+            failed = nil
+            model.app.makeRecoveryKit { code, error in
+                DispatchQueue.main.async {
+                    busy = false
+                    failed = error
+                    kit = code
+                }
+            }
         }
     }
 

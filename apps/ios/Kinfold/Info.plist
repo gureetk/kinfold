@@ -23,7 +23,9 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>Kinfold reads the QR codes of your server's setup code and of invites. Nothing the camera sees leaves your phone.</string>
+	<string>Kinfold reads the QR codes of your server's setup code, of invites, of your other phone when adding this one, and of recovery kits. Nothing the camera sees leaves your phone.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Kinfold checks that it's you before it adds a device to your account or makes a recovery kit.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Kinfold shares your location with your family, encrypted so that only they can read it.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>

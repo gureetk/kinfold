@@ -68,9 +68,9 @@ struct RootView: View {
 
     var body: some View {
         Group {
-            if let state = model.family, state.setUp, state.circleId != nil, !model.joining {
+            if let state = model.family, state.setUp, state.circleId != nil, !model.gettingIn {
                 HomeView(state: state)
-            } else if let state = model.family, state.setUp, !model.joining, model.flow == nil {
+            } else if let state = model.family, state.setUp, !model.gettingIn, model.flow == nil {
                 CreateCircleView()
             } else {
                 StartView()
