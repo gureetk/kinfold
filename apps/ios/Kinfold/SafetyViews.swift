@@ -310,6 +310,9 @@ struct PrecisionSection: View {
                 }
                 .pickerStyle(.inline)
                 .labelsHidden()
+                if let until = state.scheduledUntil {
+                    Text("Your schedule decides this until \(Teen.dayAndTime(until.int64Value)).").font(.footnote)
+                }
             } else {
                 Text("Your guardians choose how precisely you share.")
             }

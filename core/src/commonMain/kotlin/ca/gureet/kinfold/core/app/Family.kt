@@ -51,6 +51,7 @@ import ca.gureet.kinfold.core.log.Device
 import ca.gureet.kinfold.core.log.LogEntry
 import ca.gureet.kinfold.core.log.Member
 import ca.gureet.kinfold.core.log.Role
+import ca.gureet.kinfold.core.log.Window
 import ca.gureet.kinfold.core.payload.Approx
 import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.payload.PositionE7
@@ -193,6 +194,11 @@ data class FamilyState(
     val hideNames: Boolean = false,
     /** How distances and speeds read (plan §11). */
     val units: Units = Units.METRIC,
+    /** An adult's own schedule ([Schedules]): its windows and the zone they're read in. */
+    val schedule: List<Window> = emptyList(),
+    val scheduleTz: String = "",
+    /** When the window of the schedule that decides how this phone shares now ends; null while none does. */
+    val scheduledUntil: Long? = null,
     /**
      * This phone's own latest position, for what it sends or saves as where the person is: never
      * another of their devices', which may be somewhere else.
@@ -798,9 +804,13 @@ class Family(internal val host: FamilyHost) {
             if (!teens.choose(mine, to)) return false
         } else {
             lock.withLock {
-                if (rec.precision == to) return true
+                // Unchanged, unless a schedule's window decides otherwise now: choosing overrides it.
+                val now = host.now().toLong()
+                val scheduled = Schedules.effective(rec.schedule, rec.scheduleTz, rec.precision, rec.choiceAt, now).precision
+                if (rec.precision == to && scheduled == to) return true
+                if (rec.precision != to) rec.approx.reset()
                 rec.precision = to
-                rec.approx.reset()
+                rec.choiceAt = now
                 save()
             }
         }
@@ -1471,6 +1481,30 @@ class Family(internal val host: FamilyHost) {
     /** Whether notifications leave out names, places and notes. */
     internal suspend fun hidesNames(): Boolean = lock.withLock { rec.hideNames }
 
+    /** How an adult's phone shares at [nowMs], by their choice and their schedule. Under [lock]. */
+    internal fun adultSharing(nowMs: Long): TeenRules.Effective = Schedules.effective(rec.schedule, rec.scheduleTz, rec.precision, rec.choiceAt, nowMs)
+
+    /**
+     * Sets this adult's own schedule ([Schedules]): [windows] read in the zone [tz]. A window
+     * open now applies at once, and a heartbeat tells the family how the phone shares. False if
+     * the schedule doesn't hold together, or this phone's person is a teen, whose rules decide.
+     */
+    suspend fun setSchedule(windows: List<Window>, tz: String): Boolean {
+        if (!Schedules.isValid(windows, tz)) return false
+        val c = client()
+        val st = c?.circles()?.firstOrNull()?.let { c.state(it) }
+        if (c != null && st?.members?.get(c.keys.accountId)?.role == Role.TEEN) return false
+        lock.withLock {
+            rec.schedule = windows.toList()
+            rec.scheduleTz = if (windows.isEmpty()) "" else tz
+            save()
+        }
+        log("schedule", "windows" to windows.size)
+        teens.tellChange("schedule")
+        refresh()
+        return true
+    }
+
     /** How distances and speeds read on this phone's screens (plan §11). */
     suspend fun setUnits(to: Units) {
         lock.withLock {
@@ -1576,12 +1610,15 @@ class Family(internal val host: FamilyHost) {
                 myName = rec.myName,
                 alerts = alerts,
                 unseenAlerts = unseen,
-                precision = rec.precision,
+                precision = lock.withLock { adultSharing(host.now().toLong()).precision },
                 mySos = rec.mySos?.startedAt,
                 mySosSent = rec.mySos?.delivered == true,
                 historyDays = rec.historyDays,
                 hideNames = rec.hideNames,
                 units = rec.units,
+                schedule = rec.schedule,
+                scheduleTz = rec.scheduleTz,
+                scheduledUntil = lock.withLock { adultSharing(host.now().toLong()).until },
             )
             return
         }
@@ -1592,7 +1629,7 @@ class Family(internal val host: FamilyHost) {
         val mine = st?.members?.get(me)
         // A teen's phone shares as their rules allow, which can change with the clock alone.
         val precision = lock.withLock {
-            if (mine?.role == Role.TEEN) TeenRules.effective(mine, rec.precision, rec.teens.choiceAt, nowMs).precision else rec.precision
+            if (mine?.role == Role.TEEN) TeenRules.effective(mine, rec.precision, rec.teens.choiceAt, nowMs).precision else adultSharing(nowMs).precision
         }
         val (teen, pauseAsks) = lock.withLock {
             (if (st != null && mine != null) teens.view(st, mine, nowMs) else null) to teens.waiting(me)
@@ -1654,6 +1691,9 @@ class Family(internal val host: FamilyHost) {
             historyDays = myHistoryDays(st, me),
             hideNames = lock.withLock { rec.hideNames },
             units = lock.withLock { rec.units },
+            schedule = lock.withLock { rec.schedule },
+            scheduleTz = lock.withLock { rec.scheduleTz },
+            scheduledUntil = if (mine?.role == Role.TEEN) null else lock.withLock { adultSharing(nowMs).until },
             canChooseHistory = mine?.role != Role.TEEN,
             myPosition = lock.withLock {
                 // Records from before devices were kept apart don't say where the person's position came from.
@@ -1874,6 +1914,11 @@ internal class Records {
     /** How distances and speeds read. */
     var units = Units.METRIC
 
+    /** An adult's own schedule, the zone it is read in, and when the person last chose how to share ([Schedules.effective]). */
+    var schedule: List<Window> = emptyList()
+    var scheduleTz = ""
+    var choiceAt = 0L
+
     /** The open share links whose first view has been alerted, by link ID. */
     val linksOpened = HashSet<String>()
 
@@ -1932,6 +1977,9 @@ internal class Records {
         o["history_days"] = Json.Num(historyDays.toLong())
         o["hide_names"] = Json.Bool(hideNames)
         o["units"] = Json.Str(units.wire)
+        o["schedule"] = Json.Arr(schedule.map { w -> Json.Arr(listOf(w.kind, w.days, w.startMin, w.endMin).map { Json.Num(it.toLong()) }) })
+        o["schedule_tz"] = Json.Str(scheduleTz)
+        o["choice_at"] = Json.Num(choiceAt)
         o["grant_min"] = Json.Obj(grantMin.mapValues { Json.Num(it.value.toLong()) })
         o["teens"] = teens.encode()
         changesCircle?.let { o["changes"] = Json.Arr(listOf(Json.Str(it), Json.Num(changesSeq))) }
@@ -1989,6 +2037,13 @@ internal class Records {
             arr(o.fields["links_opened"])?.forEach { (it as? Json.Str)?.let { s -> r.linksOpened.add(s.value) } }
             r.hideNames = (o.fields["hide_names"] as? Json.Bool)?.value == true
             r.units = Units.of(o.string("units"))
+            r.schedule = arr(o.fields["schedule"])?.mapNotNull { j ->
+                val n = arr(j)?.map { num(it)?.toInt() } ?: return@mapNotNull null
+                if (n.size != 4 || n.any { it == null }) return@mapNotNull null
+                Window(n[0]!!, n[1]!!, n[2]!!, n[3]!!).takeIf { it.isValid }
+            }?.take(Schedules.MAX_WINDOWS) ?: emptyList()
+            r.scheduleTz = o.string("schedule_tz") ?: ""
+            r.choiceAt = o.long("choice_at") ?: 0
             r.historyDays = o.long("history_days")?.takeIf { it in 1..History.MAX_DAYS.toLong() }?.toInt() ?: History.DEFAULT_DAYS
             (o.fields["grant_min"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.grantMin[k] = it.toInt() } }
             r.teens = TeenRec.decode(o.fields["teens"])

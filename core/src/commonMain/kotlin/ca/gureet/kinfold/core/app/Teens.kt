@@ -107,7 +107,7 @@ internal class SharingNow(val precision: Precision, val flags: List<String>, val
  * teen's phone is honest about how it shares and isn't quiet.
  */
 class Teens internal constructor(private val f: Family) {
-    /** How a teen's phone shared at the last look, for [Family.precision]; null on an adult's. */
+    /** How this phone shared at the last look, for [Family.precision]: a teen's by their rules, an adult's by their choice and schedule. */
     @Volatile
     internal var shares: TeenRules.Effective? = null
 
@@ -136,17 +136,32 @@ class Teens internal constructor(private val f: Family) {
     // ---- how a teen's phone shares ----
 
     /**
-     * How this phone shares now (§8.4). An adult's as they chose; a teen's by [TeenRules.effective].
-     * Once nothing allows what a teen chose, the choice goes back to exact.
+     * How this phone shares now (§8.4). An adult's as they chose, or as their own schedule says
+     * ([Schedules]); a teen's by [TeenRules.effective]. Once nothing allows what a teen chose, the
+     * choice goes back to exact.
      */
     internal suspend fun sharingNow(): SharingNow {
         val h = here()
         val mine = h?.mine
         if (h == null || mine == null || mine.role != Role.TEEN) {
-            shares = null
-            return SharingNow(f.rec.precision, emptyList(), null)
+            val e = f.lock.withLock {
+                val e = f.adultSharing(now())
+                startAfresh(e.precision)
+                e
+            }
+            shares = e
+            return SharingNow(e.precision, emptyList(), null)
         }
         return judge(h, mine)
+    }
+
+    /** Approximate sharing starts afresh when it starts by itself, as when the person turns it on (§8.3). Under the lock. */
+    private fun startAfresh(precision: Precision) {
+        val t = f.rec.teens
+        if (t.shared == precision.wire) return
+        if (precision == Precision.APPROX) f.rec.approx.reset()
+        t.shared = precision.wire
+        f.save()
     }
 
     private suspend fun judge(h: Here, mine: Member): SharingNow {
@@ -158,12 +173,7 @@ class Teens internal constructor(private val f: Family) {
                 f.rec.precision = Precision.EXACT
                 f.save()
             }
-            if (t.shared != e.precision.wire) {
-                // Approximate sharing starts afresh, as when an adult turns it on (§8.3).
-                if (e.precision == Precision.APPROX) f.rec.approx.reset()
-                t.shared = e.precision.wire
-                f.save()
-            }
+            startAfresh(e.precision)
             e
         }
         shares = e
@@ -197,11 +207,14 @@ class Teens internal constructor(private val f: Family) {
     }
 
     /**
-     * On a teen's phone: when a pause starts or ends by the clock, a heartbeat tells the circle
-     * at once, rather than at the phone's next one (§8.4).
+     * When how the phone shares changes by the clock, a teen's pause or window or an adult's
+     * schedule, a heartbeat tells the circle at once, rather than at the phone's next one (§8.4).
      */
-    private suspend fun tellChange(h: Here, mine: Member) {
-        val now = judge(h, mine)
+    internal suspend fun tellChange(why: String) {
+        // During an SOS the phone shares exactly, whatever the clock says (§8.2 `sos`).
+        if (f.sosOn()) return
+        val h = here() ?: return
+        val now = sharingNow()
         if (f.lock.withLock { f.rec.teens.told } == now.said) return
         val extra = LinkedHashMap<String, Json>()
         now.addTo(extra)
@@ -210,7 +223,7 @@ class Teens internal constructor(private val f: Family) {
         }
         if (sent) {
             told(now)
-            f.log("precision", "to" to now.precision.wire, "why" to "rules")
+            f.log("precision", "to" to now.precision.wire, "why" to why)
         }
     }
 
@@ -462,7 +475,7 @@ class Teens internal constructor(private val f: Family) {
     internal suspend fun maintain() {
         val h = here() ?: return
         val mine = h.mine ?: return
-        if (mine.role == Role.TEEN) tellChange(h, mine)
+        tellChange(if (mine.role == Role.TEEN) "rules" else "schedule")
         checkQuiet(h)
     }
 

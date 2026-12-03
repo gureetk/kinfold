@@ -394,6 +394,7 @@ fun PrecisionChoice(family: FamilyState) {
             }
         }
     }
+    family.scheduledUntil?.let { Text("Your schedule decides this until ${dayAndTime(it)}.", style = MaterialTheme.typography.bodySmall) }
     Text("An SOS always shares your exact location, whatever you choose here.", style = MaterialTheme.typography.bodySmall)
 }
 

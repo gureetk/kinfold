@@ -110,6 +110,7 @@ fun SettingsScreen(family: FamilyState, onBack: () -> Unit, onLiveAsks: () -> Un
         ) { Text("Save the name") }
         HorizontalDivider()
         PrecisionChoice(family)
+        ScheduleChoice(family)
         HorizontalDivider()
         HistoryChoice(family)
         HorizontalDivider()

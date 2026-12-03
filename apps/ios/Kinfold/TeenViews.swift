@@ -7,6 +7,58 @@
 import KinfoldCore
 import SwiftUI
 
+/**
+ * An adult's own schedule (plan §5): times when this phone pauses or shares approximately by
+ * itself, such as every night, read in the zone they were set in. Each change saves at once.
+ */
+struct ScheduleSection: View {
+    let state: FamilyState
+    @EnvironmentObject private var model: Model
+    @State private var adding = false
+    @State private var failed = false
+
+    var body: some View {
+        if state.canChoosePrecision {
+            let here = TimeZone.current.identifier
+            let tz = state.scheduleTz.isEmpty ? here : state.scheduleTz
+            Section {
+                ForEach(Array(model.app.scheduleEntries(windows: state.schedule).enumerated()), id: \.offset) { _, e in
+                    HStack {
+                        Text(e.text)
+                        Spacer()
+                        Button("Remove", role: .destructive) { save(model.app.scheduleWithout(windows: state.schedule, entry: e), tz) }
+                            .buttonStyle(.borderless)
+                    }
+                }
+                if adding {
+                    WindowEditor(overnight: true) { ws in
+                        adding = false
+                        if let ws { save(state.schedule + ws, tz) }
+                    }
+                } else if state.schedule.count <= 30 {
+                    Button("Add a time") { adding = true }
+                }
+                if !state.schedule.isEmpty && state.scheduleTz != here {
+                    HStack {
+                        Text("Times in " + state.scheduleTz)
+                        Spacer()
+                        Button("Use \(here)") { save(state.schedule, here) }.buttonStyle(.borderless)
+                    }
+                }
+                if failed { Text("That didn't save. Try again.").foregroundStyle(.red) }
+            } header: {
+                Text("Your Schedule")
+            } footer: {
+                Text("Times when this phone pauses, or shares approximately, by itself: every night, say. Your family sees only how you share. Choosing above while a time is on overrides it until it next comes round.")
+            }
+        }
+    }
+
+    private func save(_ windows: [KinfoldCore.Window], _ tz: String) {
+        model.app.setSchedule(windows: windows, tz: tz) { ok in failed = !ok.boolValue }
+    }
+}
+
 /** What the screens need for teens besides the core: the kinds of pause, and times in words. */
 enum Teen {
     /** A pause of sharing, and approximate location: the core's TeenRules.PAUSE and APPROX (§5.5). */
@@ -382,10 +434,10 @@ struct RulesEditor: View {
                 }
             }
             if adding {
-                WindowEditor { w in
+                WindowEditor { ws in
                     adding = false
-                    if let w {
-                        windows.append(w)
+                    if let ws {
+                        windows.append(contentsOf: ws)
                         if tz.isEmpty { tz = TimeZone.current.identifier }
                     }
                 }
@@ -429,9 +481,14 @@ struct RulesEditor: View {
     }
 }
 
-/** A new schedule window: its kind, its days and its times, on the half hour. Nil if cancelled. */
+/**
+ * A new schedule window: its kind, its days and its times, on the half hour. With `overnight`, an
+ * end at or before the start runs into the next day, as two windows. Nil if cancelled.
+ */
 struct WindowEditor: View {
-    let onDone: (KinfoldCore.Window?) -> Void
+    var overnight = false
+    let onDone: ([KinfoldCore.Window]?) -> Void
+    @EnvironmentObject private var model: Model
     @State private var kind = Teen.pause
     @State private var days: Int32 = 31
     @State private var start: Int32 = 15 * 60
@@ -470,16 +527,19 @@ struct WindowEditor: View {
         }
         Picker("To", selection: $end) {
             ForEach(Self.halves.dropFirst(), id: \.self) { m in
-                Text(TeenWords.shared.clock(min: m)).tag(m)
+                Text(TeenWords.shared.clock(min: m) + (overnight && m <= start ? " next day" : "")).tag(m)
             }
         }
-        let w = KinfoldCore.Window(kind: kind, days: days, startMin: start, endMin: end)
-        if !w.isValid {
-            Text("Choose at least one day, and an end after the start.").font(.footnote)
+        let ws = overnight
+            ? model.app.scheduleWindows(kind: kind, days: days, startMin: start, endMin: end)
+            : [KinfoldCore.Window(kind: kind, days: days, startMin: start, endMin: end)]
+        let valid = end != start && ws.allSatisfy { $0.isValid }
+        if !valid {
+            Text(overnight ? "Choose at least one day, and an end other than the start." : "Choose at least one day, and an end after the start.").font(.footnote)
         }
         HStack {
-            Button("Add") { onDone(w) }
-                .disabled(!w.isValid)
+            Button("Add") { onDone(ws) }
+                .disabled(!valid)
                 .buttonStyle(.borderless)
             Spacer()
             Button("Cancel") { onDone(nil) }
