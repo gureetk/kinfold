@@ -219,6 +219,12 @@ data class FamilyState(
     val chatUnread: Int = 0,
     /** Whether the family's server offers address search (API.md §13). */
     val canSearch: Boolean = false,
+    /** This phone's drives and those shared with it, newest first. */
+    val drives: List<DriveCard> = emptyList(),
+    /** How this phone shares its drives. */
+    val driveSharing: DriveSharing = DriveSharing(),
+    /** A drive is under way on this phone: the apps listen to the motion sensor and the screen while it is. */
+    val driving: Boolean = false,
 )
 
 /**
@@ -269,6 +275,9 @@ class Family(internal val host: FamilyHost) {
 
     /** Address search, where the server offers it. */
     val addresses = AddressSearch(this)
+
+    /** This phone's drives, and those the family shares with it. */
+    val drives = Drives(this)
 
     /** Tells the person of each change to the circle (§6.8). */
     private val changes = CircleAlerts(this)
@@ -366,7 +375,14 @@ class Family(internal val host: FamilyHost) {
                         "devices" to Json.Obj(mapOf(b64(c.keys.deviceId) to Json.Str(host.deviceName()))),
                     ),
                 )
-                c.send(id, p)
+                try {
+                    c.send(id, p)
+                } catch (e: ApiException) {
+                    // Refused for rate: tried again as soon as the server allows, so that someone
+                    // new doesn't wait for the next keepalive to see this person's name.
+                    if (e.status == 429) maintainAgain(e.retryAfterS)
+                    throw e
+                }
                 lock.withLock {
                     rec.profileAt = nowMs
                     rec.profileFor = devices.toSet()
@@ -377,6 +393,7 @@ class Family(internal val host: FamilyHost) {
         }
         teens.keepWatches(c, id, st, host.watchConsent == true)
         teens.maintain()
+        drives.tick()
         refresh()
     }
 
@@ -632,6 +649,19 @@ class Family(internal val host: FamilyHost) {
     @Volatile
     private var rekeying: Job? = null
 
+    @Volatile
+    private var maintainingAgain: Job? = null
+
+    /** Runs [maintain] once more after the server's wait, which is held to [RETRY_MAX_S]. */
+    private fun maintainAgain(afterS: Long?) {
+        if (maintainingAgain?.isActive == true) return
+        val waitMs = (afterS ?: RETRY_MAX_S).coerceIn(1L, RETRY_MAX_S) * 1000
+        maintainingAgain = background.launch {
+            delay(waitMs)
+            maintain("retry")
+        }
+    }
+
     /** The longest an admin's phone waits before it hands out a new key, so that two admins' phones seldom both try (§6.4). */
     internal var rekeyWithinMs = REKEY_WITHIN_MS
 
@@ -704,6 +734,7 @@ class Family(internal val host: FamilyHost) {
         val days = lock.withLock { rec.historyDays }
         history.prune { if (it == me) days else 0 }
         chat.forget()
+        drives.forget()
     }
 
     // ---- check-in, SOS and how precisely the phone shares ----
@@ -1166,7 +1197,10 @@ class Family(internal val host: FamilyHost) {
                     refresh()
                 }
             }
-            "evt" -> places.event(d)
+            "evt" -> {
+                places.event(d)
+                drives.event(d)
+            }
             "chat" -> chat.received(d)
             "sig" -> if (p.string("k") == "live_req") return live(d, sharing)
             "pause_req" -> teens.asked(d)
@@ -1440,6 +1474,29 @@ class Family(internal val host: FamilyHost) {
         onAlert?.invoke(if (hidesNames()) a.plain() else a)
     }
 
+    /** The units the person chose, read without waiting for the lock. */
+    internal fun unitsNow(): Units = rec.units
+
+    /**
+     * A teen's driving alerts go once they are older than the teen's `history_days` (§5.5): on a
+     * guardian's phone those about the teen, on the teen's own phone what it told.
+     */
+    private suspend fun trimDrivingAlerts(st: CircleState, me: Bytes) {
+        val now = host.now().toLong()
+        val myDays = st.members[me]?.takeIf { it.role == Role.TEEN }?.rules?.historyDays
+        lock.withLock {
+            val gone = rec.alerts.removeAll { a ->
+                val days = when (a.kind) {
+                    AlertKind.SPEED, AlertKind.PHONE_USE -> a.account?.let { st.members[it] }?.rules?.historyDays
+                    AlertKind.DRIVE_TOLD -> myDays
+                    else -> null
+                } ?: return@removeAll false
+                now - a.at > days * 86_400_000L
+            }
+            if (gone) save()
+        }
+    }
+
     /** Keeps the newest [Alert.KEEP] alerts of the last 30 days. */
     private fun trimAlerts() {
         val now = host.now().toLong()
@@ -1700,6 +1757,8 @@ class Family(internal val host: FamilyHost) {
         val (arrivals, whileApprox) = places.sharing()
         val (names, myName) = lock.withLock { rec.names.toMap() to rec.myName }
         val (messages, unread) = chat.shown(me) { a -> if (a == me) myName ?: "You" else names[b64(a)] ?: "Someone" }
+        val (driveCards, driveSharing) = drives.shown(c, st, placeList) { a -> if (a == me) myName ?: "You" else names[b64(a)] ?: "Someone" }
+        if (st != null) trimDrivingAlerts(st, me)
         state.value = state.value.copy(
             setUp = true,
             circleId = id,
@@ -1740,6 +1799,9 @@ class Family(internal val host: FamilyHost) {
             chat = messages,
             chatUnread = unread,
             canSearch = "search" in c.features,
+            drives = driveCards,
+            driveSharing = driveSharing,
+            driving = drives.driving,
         )
     }
 
@@ -1802,6 +1864,9 @@ class Family(internal val host: FamilyHost) {
         const val FILE = "app-family"
         const val REKEY_WITHIN_MS = 60_000L
         const val PROFILE_EVERY_MS = 6 * 86_400_000L
+
+        /** The longest wait before a profile the server refused for rate is tried again. */
+        const val RETRY_MAX_S = 300L
         const val WATCH_AFTER_MIN = 60
         const val GRANT_VALID_MS = 7 * 86_400_000L
         const val GRANT_RENEW_MS = 5 * 86_400_000L

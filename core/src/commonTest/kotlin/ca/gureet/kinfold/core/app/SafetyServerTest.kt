@@ -289,6 +289,7 @@ class SafetyServerTest {
         assertTrue(t.client === tc)
         t.family.started(tc)
         val tabStream = launch { tc.runStream(pingIntervalMs = 2_000) }
+
         until { t.family.ui.value.myName == "Maya" && t.family.ui.value.people.any { it.name == "Sam" } }
 
         val kit = m.family.makeRecoveryKit()
@@ -439,6 +440,8 @@ class SafetyServerTest {
         s.family.mine(Seen(s.now().toLong(), 492_870_000, -1_231_207_000, 10, null, null, null))
         assertEquals(492_870_000L, s.family.ui.value.myPosition?.latE7)
 
+        driving(a, alex, m, maya, s, sam)
+
         // Alex ends Sam's teen settings: Sam chooses freely now.
         assertTrue(a.family.teens.end(samOn(a)!!.accountId))
         until { s.family.ui.value.canChoosePrecision && s.family.ui.value.teen == null }
@@ -455,6 +458,82 @@ class SafetyServerTest {
         assertTrue(s.family.setPrecision(Precision.PAUSED))
         assertTrue(s.family.setPrecision(Precision.EXACT))
         return stream
+    }
+
+    /**
+     * Drives (§8.2 *Driving*): Sam's phone, a teen's, reports a drive and tells of speeding and
+     * phone use as the rules Alex sets ask; Alex, Sam's guardian, gets the alerts and the report,
+     * and Maya's phone drops them unread. Sam is shown each one. Then Maya, an adult, drives: no
+     * report until Maya chooses to share, and then without phone use.
+     */
+    private suspend fun driving(a: Home, alex: Phone, m: Home, maya: Phone, s: Home, sam: Phone) {
+        val samAcc = samOn(a)!!.accountId
+        assertTrue(a.family.teens.setRules(samAcc, Rules(1, 1, 100, 1, 7, 60, ByteArray(0), emptyList())))
+        until { s.family.ui.value.teen?.info?.rules?.speedAlertKmh == 100 && samOn(m)?.teen?.rules?.speedAlertKmh == 100 }
+        assertEquals(false, s.family.ui.value.driveSharing.canChoose)
+        assertTrue(s.family.ui.value.driveSharing.teenNote!!.contains("over 100 km/h"))
+
+        // About 25 minutes ago: parked, 5 minutes at 54 km/h with 30 seconds on the phone, 3 at
+        // 115 km/h, 2 at 54 km/h, then parked again.
+        var t = s.now().toLong() - 25 * 60_000L
+        var lat = 492_800_000L
+        suspend fun go(h: Home, cms: Long, fast: Boolean = cms >= Motion.DRIVING_CMS) {
+            t += 10_000
+            lat += cms / 10 * 899 / 10
+            h.family.drives.fix(t, lat, -1_231_207_000, 8, cms, fast)
+        }
+        suspend fun drive(h: Home, cms: Long, minutes: Int) = repeat(minutes * 6) { go(h, cms) }
+        go(s, 0, fast = false)
+        drive(s, 1500, 4)
+        assertTrue(s.family.ui.value.driving)
+        s.family.drives.screen(true, t + 1_000)
+        drive(s, 1500, 1)
+        s.family.drives.screen(false, t - 29_000)
+        drive(s, 3200, 3)
+        drive(s, 1500, 2)
+        drive(s, 0, 6)
+        assertFalse(s.family.ui.value.driving)
+
+        until { alex.notified.count { it.kind == AlertKind.SPEED || it.kind == AlertKind.PHONE_USE } == 2 }
+        assertEquals("Sam's phone moved at 115 km/h", alex.notified.single { it.kind == AlertKind.SPEED }.title)
+        assertEquals("Sam's phone was unlocked while moving", alex.notified.single { it.kind == AlertKind.PHONE_USE }.title)
+        assertTrue(alex.notified.single { it.kind == AlertKind.PHONE_USE }.text.startsWith("For 30 s,"))
+        until { a.family.ui.value.drives.any { !it.mine } }
+        val report = a.family.ui.value.drives.single { !it.mine }
+        assertEquals("Sam", report.name)
+        assertEquals(3200, report.topCms)
+        assertEquals(30, report.phoneS)
+        assertTrue(report.distM in 11_800..12_300, "${report.distM} m")
+        assertEquals(listOf("Your drives go to your guardians", "Your guardians were told you used your phone while moving", "Your guardians were told: 115 km/h", "Your drive report went to your guardians"),
+            sam.notified.filter { it.kind == AlertKind.DRIVE_TOLD }.map { it.title })
+        val mine = s.family.ui.value.drives.single()
+        assertTrue(mine.mine && mine.sent)
+        // Maya isn't Sam's guardian: Maya's phone drops all three unread.
+        until { maya.lines.count { "\"e\":\"drive\"" in it && "\"discarded\"" in it } == 3 }
+        assertTrue(maya.notified.none { it.kind == AlertKind.SPEED || it.kind == AlertKind.PHONE_USE })
+        assertTrue(m.family.ui.value.drives.isEmpty())
+
+        // Sam marks it as a drive taken as a passenger: Alex's copy says so.
+        assertTrue(s.family.drives.setPassenger(mine.startMs, true))
+        until { a.family.ui.value.drives.single { !it.mine }.passenger }
+
+        // Maya drives without sharing: nothing goes. Then Maya shares, without phone use.
+        t = m.now().toLong() - 40 * 60_000L
+        go(m, 0, fast = false)
+        drive(m, 1500, 4)
+        drive(m, 0, 6)
+        assertEquals(1, m.family.ui.value.drives.count { it.mine })
+        assertTrue(maya.lines.any { "\"state\":\"ended\"" in it && "\"reported\":false" in it })
+        m.family.drives.setSharing(share = true, phone = false)
+        assertTrue(m.family.ui.value.driveSharing.share)
+        go(m, 0, fast = false)
+        drive(m, 1500, 4)
+        drive(m, 0, 6)
+        until { a.family.ui.value.drives.any { it.name == "Maya" } }
+        val shared = a.family.ui.value.drives.single { it.name == "Maya" }
+        assertEquals(null, shared.phoneS)
+        assertEquals(3600, shared.distM)
+        assertEquals(2, m.family.ui.value.drives.count { it.mine })
     }
 
     private fun samOn(h: Home): Person? = h.family.ui.value.people.firstOrNull { it.name == "Sam" }
