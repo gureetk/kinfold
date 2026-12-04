@@ -13,7 +13,8 @@
 # north; it downloads the map region the server offers (KINFOLD_TEST_REGION, which test-with-server.sh
 # hands the server) and draws the map from it; it answers the harness's live-view requests; it checks
 # in, keeps an SOS on for a while as it walks, then ends it, and shares approximately, then exactly
-# again; it makes a share link that a viewer opens, then ends it; and it answers a live-view
+# again; it reads its walk back from its history and draws the home-screen widget as a launcher
+# would; it makes a share link that a viewer opens, then ends it; and it answers a live-view
 # request in deep Doze. The harness's log must show all of it, and
 # the phone's own log must hold no coordinate. Last, the joiner deletes its account, which erases
 # the app's data.
@@ -164,6 +165,10 @@ await journal '"e":"hb".*"flags":\["sharing"\]' 60 $((exact + 1))
 # History: the phone kept its own walk, and its history screen draws it.
 adb shell am start -n "$pkg/.ui.MainActivity" --ez history true
 await applog '"e":"history".*"points":[1-9][0-9]*' 60
+
+# The home-screen widget, inflated as a launcher would: both people, and Check in.
+adb shell am start -n "$pkg/.ui.MainActivity" --ez widget true
+await applog '"e":"widget","rows":[2-4],"check_in":true' 60
 
 # A share link (spec §12): the server gets an update for it, a load of its page shows up on the
 # phone as a view, and once the phone ends it the viewer's call answers 410. Only the test build

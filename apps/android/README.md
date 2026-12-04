@@ -67,6 +67,8 @@ Codes come only from the app's scanner or the keyboard, never from a link or ano
 
 **Sharing health** (plan §17) lists every permission and setting sharing depends on, green or red, with a tap to fix each red one: location on, precise location, location all the time, notifications, no battery optimization for the app, background activity allowed (with a note on Samsung's sleeping apps), sharing on, the connection, battery saver, and whether an SOS can sound in Do Not Disturb.
 
+**Home-screen widget** (plan Phase 5, `widget/`). Up to four people at a glance, an SOS first and the person themselves last: their initials, where they are in the family's own words (at one of its places, not at one, approximate, paused, no position yet) and the time of their latest position, with how many more there are, and **Check in**, which opens the check-in dialog over whatever screen the app shows. The app redraws it whenever what it shows changes; the launcher wakes it only when it is placed or the phone starts, and then it reads the family from the phone's own files without going to the server. Times are times of day, not "5 minutes ago", so a widget nobody redraws is still right. A home screen is seen by whoever holds the phone: while names are hidden in notifications (Settings), the widget shows no one, only "Open Kinfold to see your family", or that there is an SOS. Its colours follow the phone's dark mode.
+
 ## What the phone keeps
 
 In the app's private files, which no backup or transfer to a new phone takes (`res/xml/no_backup.xml`):

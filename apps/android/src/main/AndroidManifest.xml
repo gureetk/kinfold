@@ -63,6 +63,18 @@
             </intent-filter>
         </receiver>
 
+        <receiver
+            android:name=".widget.FamilyWidget"
+            android:exported="false"
+            android:label="Family">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_family_info" />
+        </receiver>
+
         <provider
             android:name=".log.LogProvider"
             android:authorities="ca.gureet.kinfold.logs"

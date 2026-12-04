@@ -29,6 +29,8 @@
      *   end every open link;
      * - `-KinfoldTestHistory YES`: once the test writes Documents/run-history, read the phone's own
      *   history of the last hour and log how many points and segments it holds;
+     * - `-KinfoldTestWidget YES`: once the test writes Documents/run-widget, read the widget's file
+     *   as the widget does and log how many people it shows and whether it offers Check in;
      * - `-KinfoldTestDelete YES`: once the test writes Documents/run-delete, make the export Settings
      *   saves and log its size, then delete the account as Settings does, which erases what the app
      *   keeps; the log after it is a new one.
@@ -80,6 +82,7 @@
                 waitFor("run-endlinks") { endLinks(model) }
             }
             if d.bool(forKey: "KinfoldTestHistory") { waitFor("run-history") { history(model) } }
+            if d.bool(forKey: "KinfoldTestWidget") { waitFor("run-widget") { widget(model) } }
             if d.bool(forKey: "KinfoldTestDelete") { waitFor("run-delete") { delete(model) } }
         }
 
@@ -140,6 +143,12 @@
                 let segments = Timeline.shared.of(points: points)
                 model.app.log(event: "test", keys: ["state", "points", "segments"], values: ["history", KotlinInt(value: Int32(points.count)), KotlinInt(value: Int32(segments.count))])
             }
+        }
+
+        /** The widget's file, read back as the widget reads it: counts only. */
+        private static func widget(_ model: Model) {
+            guard let shown = WidgetFile.read() else { return failed(model, "no widget file") }
+            model.app.log(event: "test", keys: ["state", "rows", "in_family"], values: ["widget", KotlinInt(value: Int32(shown.lines.count)), KotlinBoolean(value: shown.inFamily)])
         }
 
         private static func endLinks(_ model: Model) {

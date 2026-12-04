@@ -44,6 +44,10 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
     @Published var showDrives = false
     /** Whether the safe walk shows: the person tapped a notification about a walk. */
     @Published var showWalk = false
+    /** Whether the check-in sheet should show: the person tapped Check in on the widget. */
+    @Published var showCheckIn = false
+    /** What the widget was last given (WidgetFile), so that it is written only when that changes. */
+    private var widgetShown: WidgetSnapshot?
     /** The deadlines last given to iOS as notifications, by ID and time. */
     private var deadlineKeys: [String]?
 
@@ -107,6 +111,7 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
             app.connect()
             app.pollAsks()
         case .background:
+            showCheckIn = false
             // Sharing keeps the app running in the background; without it, iOS suspends the app
             // soon, and the stream would only die there.
             if !sharingOn && !app.sosOn { app.disconnect() }
@@ -465,6 +470,8 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
         showChat = false
         showDrives = false
         showWalk = false
+        showCheckIn = false
+        widgetShown = nil
         let sealer = KeychainSealer()
         app = IosApp(dir: Shared.storageDirectory.path, sealer: sealer, vault: EnclaveVault(), ios: self, hooks: self)
         driving.start(app)
@@ -522,6 +529,8 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
 
     func familyChanged(state: FamilyState) {
         family = state
+        let widget = Self.widget(state)
+        if widget != widgetShown, WidgetFile.write(widget) { widgetShown = widget }
         driving.driving(state.driving, app)
         let keys = state.deadlines.map { "\($0.id)-\($0.atMs)" }
         if keys != deadlineKeys {
@@ -535,6 +544,20 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
             pushesAsked = true
             registerForPushes()
         }
+    }
+
+    /** The widget's content, as the core words it for both apps. */
+    private static func widget(_ state: FamilyState) -> WidgetSnapshot {
+        let view = KinfoldCore.Widget.shared.of(st: state, max: 4)
+        let lines = view.lines.map {
+            WidgetSnapshot.Line(id: $0.account.hex, name: $0.name, initials: $0.initials, place: $0.where, at: $0.at?.int64Value, sos: $0.sos, isMe: $0.isMe)
+        }
+        return WidgetSnapshot(lines: lines, note: view.note, more: Int(view.more), inFamily: view.inFamily)
+    }
+
+    /** A tap on the widget: Check in shows the check-in sheet once the family's screen is up; anything else just opens the app. */
+    func opened(_ url: URL) {
+        showCheckIn = url == WidgetFile.checkInURL
     }
 
     // ---- pushes ----

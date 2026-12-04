@@ -14,8 +14,8 @@
 # north; it downloads the map region the server offers (KINFOLD_TEST_REGION, which test-with-server.sh
 # hands the server) and draws the map from it; it answers the harness's live-view requests, in front
 # and then in the background; it checks in, keeps an SOS on for a while as it walks, then ends it,
-# and shares approximately, then exactly again; it reads its walk back from its history; and it
-# makes a share link that the test opens as a viewer would, then ends it. The harness's log must show all of it, and the phone's own log must
+# and shares approximately, then exactly again; it reads its walk back from its history and the
+# home-screen widget's file back as the widget reads it; and it makes a share link that the test opens as a viewer would, then ends it. The harness's log must show all of it, and the phone's own log must
 # hold no coordinate and no link. Last, the joiner deletes its account, which erases what the app kept.
 #
 # Run it through core/test-with-server.sh, which builds and starts the server, from apps/ios/:
@@ -106,7 +106,7 @@ run_harness() {
 }
 
 launch() {
-    xcrun simctl launch "$sim" "$bundle" -KinfoldTestName Test-iPhone -KinfoldTestWatch YES -KinfoldTestShare YES -KinfoldTestRegion YES -KinfoldTestExtension YES -KinfoldTestSafety YES -KinfoldTestLink YES -KinfoldTestHistory YES "$@"
+    xcrun simctl launch "$sim" "$bundle" -KinfoldTestName Test-iPhone -KinfoldTestWatch YES -KinfoldTestShare YES -KinfoldTestRegion YES -KinfoldTestExtension YES -KinfoldTestSafety YES -KinfoldTestLink YES -KinfoldTestHistory YES -KinfoldTestWidget YES "$@"
 }
 
 # The app carries both extensions, for the extension points iOS starts them for.
@@ -199,6 +199,10 @@ await journal '"e":"hb".*"flags":\["sharing"\]' 60 $((exact + 1))
 # History: the phone kept its own walk.
 touch "$container/Documents/run-history"
 await applog '"e":"test".*"state":"history".*"points":[1-9]' 60
+
+# The widget's file, sealed by the app and read back as the widget reads it: both members, and Check in.
+touch "$container/Documents/run-widget"
+await applog '"e":"test".*"state":"widget","rows":[2-4],"in_family":true' 60
 
 # A share link (spec §12): the server gets an update for it, a load of its page shows up on the
 # phone as a view, and once the phone ends it the viewer's call answers 410. Only the test build

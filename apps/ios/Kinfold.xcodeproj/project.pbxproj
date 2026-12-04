@@ -48,6 +48,10 @@
 		4B1F0E00000000000000011D /* Sealer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B1F0E000000000000000003 /* Sealer.swift */; };
 		4B1F0E00000000000000011E /* EventLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B1F0E000000000000000004 /* EventLog.swift */; };
 		4B1F0E00000000000000011F /* KinfoldCore.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 4B1F0E00000000000000000F /* KinfoldCore.xcframework */; };
+		4B1F0E000000000000000175 /* FamilyWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B1F0E000000000000000170 /* FamilyWidget.swift */; };
+		4B1F0E000000000000000176 /* WidgetFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B1F0E000000000000000173 /* WidgetFile.swift */; };
+		4B1F0E000000000000000177 /* WidgetFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B1F0E000000000000000173 /* WidgetFile.swift */; };
+		4B1F0E000000000000000178 /* KinfoldWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 4B1F0E000000000000000174 /* KinfoldWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -64,6 +68,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = 4B1F0E000000000000000141;
 			remoteInfo = KinfoldLocation;
+		};
+		4B1F0E00000000000000017D /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 4B1F0E000000000000000061 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 4B1F0E00000000000000017C;
+			remoteInfo = KinfoldWidget;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -88,6 +99,7 @@
 			files = (
 				4B1F0E000000000000000113 /* KinfoldNotifications.appex in Embed Foundation Extensions */,
 				4B1F0E000000000000000114 /* KinfoldLocation.appex in Embed Foundation Extensions */,
+				4B1F0E000000000000000178 /* KinfoldWidget.appex in Embed Foundation Extensions */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -132,6 +144,11 @@
 		4B1F0E00000000000000010A /* LocationPush.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = LocationPush.entitlements; sourceTree = "<group>"; };
 		4B1F0E00000000000000010B /* KinfoldNotifications.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = KinfoldNotifications.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		4B1F0E00000000000000010C /* KinfoldLocation.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = KinfoldLocation.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		4B1F0E000000000000000170 /* FamilyWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FamilyWidget.swift; sourceTree = "<group>"; };
+		4B1F0E000000000000000171 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		4B1F0E000000000000000172 /* Widget.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Widget.entitlements; sourceTree = "<group>"; };
+		4B1F0E000000000000000173 /* WidgetFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetFile.swift; sourceTree = "<group>"; };
+		4B1F0E000000000000000174 /* KinfoldWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = KinfoldWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -157,6 +174,13 @@
 			buildActionMask = 2147483647;
 			files = (
 				4B1F0E00000000000000011F /* KinfoldCore.xcframework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		4B1F0E00000000000000017A /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -198,6 +222,7 @@
 				4B1F0E000000000000000101 /* Shared.swift */,
 				4B1F0E000000000000000003 /* Sealer.swift */,
 				4B1F0E000000000000000004 /* EventLog.swift */,
+				4B1F0E000000000000000173 /* WidgetFile.swift */,
 				4B1F0E000000000000000102 /* Localizable.strings */,
 			);
 			path = Shared;
@@ -221,6 +246,16 @@
 				4B1F0E00000000000000010A /* LocationPush.entitlements */,
 			);
 			path = LocationPush;
+			sourceTree = "<group>";
+		};
+		4B1F0E00000000000000017F /* Widget */ = {
+			isa = PBXGroup;
+			children = (
+				4B1F0E000000000000000170 /* FamilyWidget.swift */,
+				4B1F0E000000000000000171 /* Info.plist */,
+				4B1F0E000000000000000172 /* Widget.entitlements */,
+			);
+			path = Widget;
 			sourceTree = "<group>";
 		};
 		4B1F0E000000000000000041 /* Config */ = {
@@ -253,6 +288,7 @@
 				4B1F0E000000000000000011 /* Kinfold.app */,
 				4B1F0E00000000000000010B /* KinfoldNotifications.appex */,
 				4B1F0E00000000000000010C /* KinfoldLocation.appex */,
+				4B1F0E000000000000000174 /* KinfoldWidget.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -264,6 +300,7 @@
 				4B1F0E000000000000000160 /* Shared */,
 				4B1F0E000000000000000161 /* Notifications */,
 				4B1F0E000000000000000162 /* LocationPush */,
+				4B1F0E00000000000000017F /* Widget */,
 				4B1F0E000000000000000041 /* Config */,
 				4B1F0E000000000000000045 /* Maps */,
 				4B1F0E000000000000000042 /* Frameworks */,
@@ -289,6 +326,7 @@
 			dependencies = (
 				4B1F0E000000000000000144 /* PBXTargetDependency */,
 				4B1F0E000000000000000145 /* PBXTargetDependency */,
+				4B1F0E00000000000000017E /* PBXTargetDependency */,
 			);
 			name = Kinfold;
 			packageProductDependencies = (
@@ -331,6 +369,22 @@
 			productReference = 4B1F0E00000000000000010C /* KinfoldLocation.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		4B1F0E00000000000000017C /* KinfoldWidget */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 4B1F0E000000000000000180 /* Build configuration list for PBXNativeTarget "KinfoldWidget" */;
+			buildPhases = (
+				4B1F0E000000000000000179 /* Sources */,
+				4B1F0E00000000000000017A /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = KinfoldWidget;
+			productName = KinfoldWidget;
+			productReference = 4B1F0E000000000000000174 /* KinfoldWidget.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -360,6 +414,7 @@
 				4B1F0E000000000000000060 /* Kinfold */,
 				4B1F0E000000000000000140 /* KinfoldNotifications */,
 				4B1F0E000000000000000141 /* KinfoldLocation */,
+				4B1F0E00000000000000017C /* KinfoldWidget */,
 			);
 		};
 /* End PBXProject section */
@@ -412,6 +467,7 @@
 				4B1F0E000000000000000085 /* DeviceViews.swift in Sources */,
 				4B1F0E00000000000000002C /* TestDriver.swift in Sources */,
 				4B1F0E000000000000000111 /* Shared.swift in Sources */,
+				4B1F0E000000000000000177 /* WidgetFile.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -437,6 +493,15 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		4B1F0E000000000000000179 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				4B1F0E000000000000000175 /* FamilyWidget.swift in Sources */,
+				4B1F0E000000000000000176 /* WidgetFile.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -449,6 +514,11 @@
 			isa = PBXTargetDependency;
 			target = 4B1F0E000000000000000141 /* KinfoldLocation */;
 			targetProxy = 4B1F0E000000000000000143 /* PBXContainerItemProxy */;
+		};
+		4B1F0E00000000000000017E /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 4B1F0E00000000000000017C /* KinfoldWidget */;
+			targetProxy = 4B1F0E00000000000000017D /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -581,6 +651,38 @@
 			};
 			name = Release;
 		};
+		4B1F0E000000000000000181 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Widget/Widget.entitlements;
+				INFOPLIST_FILE = Widget/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = ca.gureet.kinfold.widget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		4B1F0E000000000000000182 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Widget/Widget.entitlements;
+				INFOPLIST_FILE = Widget/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = ca.gureet.kinfold.widget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -616,6 +718,15 @@
 			buildConfigurations = (
 				4B1F0E000000000000000154 /* Debug */,
 				4B1F0E000000000000000155 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		4B1F0E000000000000000180 /* Build configuration list for PBXNativeTarget "KinfoldWidget" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				4B1F0E000000000000000181 /* Debug */,
+				4B1F0E000000000000000182 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

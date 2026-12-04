@@ -26,6 +26,7 @@ import ca.gureet.kinfold.share.Probes
 import ca.gureet.kinfold.store.AppStorage
 import ca.gureet.kinfold.store.KeystoreIdentityVault
 import ca.gureet.kinfold.store.KeystoreSealer
+import ca.gureet.kinfold.widget.FamilyWidget
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -110,6 +111,7 @@ object Kinfold {
         log.write("process", "state" to "start", "sdk" to Build.VERSION.SDK_INT, "set_up" to storage.hasDevice())
         Probes.logExits(app)
         Deadlines.watch(app)
+        FamilyWidget.watch(app)
     }
 
     /** Trusted time once there is a client (PROTOCOL.md §8.4), the phone's clock before. */

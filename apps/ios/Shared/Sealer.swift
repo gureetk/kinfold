@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 //
 // What seals the core's secret files: the device's keys, the epoch secrets and the app's records;
-// and, for the app, the vault that seals the identity key inside them. The app and both extensions
-// compile it.
+// and, for the app, the vault that seals the identity key inside them. The app and both push
+// extensions compile it; the widget's extension reads one file with the same key (WidgetFile.swift).
 
 import CryptoKit
 import Foundation
