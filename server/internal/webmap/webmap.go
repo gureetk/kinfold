@@ -440,10 +440,12 @@ func (m *Map) stream(w http.ResponseWriter, r *http.Request) {
 	// The page sends nothing more: a message from it closes both (1008), as does its leaving.
 	pageGone := page.CloseRead(ctx)
 	var once sync.Once
+	// The page's close comes before cancel: cancelling ends CloseRead's reader, which drops the
+	// connection, and a page that gets no close frame can't tell a replaced session from a lost one.
 	end := func(code websocket.StatusCode, reason string) {
 		once.Do(func() {
-			cancel()
 			page.Close(code, reason)
+			cancel()
 			server.Close(websocket.StatusNormalClosure, "")
 		})
 	}

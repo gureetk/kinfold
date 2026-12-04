@@ -32,6 +32,9 @@ services:
     volumes:
       - data:/var/lib/kinfold
       - backups:/var/backups/kinfold
+      # Map regions to hand the server (kinfold region add, kinfold coarse set), read only: put a
+      # .pmtiles file in maps/ beside this file, add it, then delete it here.
+      - ./maps:/maps:ro
     networks:
       kinfold:
         ipv4_address: 172.30.53.10
