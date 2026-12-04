@@ -63,6 +63,9 @@ type Config struct {
 	// machine, the plain HTTP address it listens on behind its TLS proxy (http://127.0.0.1:8080).
 	// The page checks the server's key and URL itself, whichever way its calls travel.
 	Server *url.URL
+	// PlainHTTP allows an http:// Server that isn't on loopback, such as another container on a
+	// network of this machine's own. The calls carry sessions, so only where nothing else listens.
+	PlainHTTP bool
 	// Transport reaches the server; nil for one that requires TLS 1.3 and the system's roots.
 	Transport http.RoundTripper
 	// Hosts are the values of Host the page answers to, each as host:port.
@@ -88,8 +91,8 @@ type Map struct {
 // New checks cfg and makes the web map.
 func New(cfg Config) (*Map, error) {
 	if cfg.Server == nil || cfg.Server.Host == "" || cfg.Server.User != nil || cfg.Server.RawQuery != "" || cfg.Server.Fragment != "" ||
-		!(cfg.Server.Scheme == "https" || (cfg.Server.Scheme == "http" && loopback(cfg.Server.Hostname()))) {
-		return nil, errors.New("the server is https://HOST[:PORT][/PATH], as its setup codes give it, or http:// on a loopback address")
+		!(cfg.Server.Scheme == "https" || (cfg.Server.Scheme == "http" && (cfg.PlainHTTP || loopback(cfg.Server.Hostname())))) {
+		return nil, errors.New("the server is https://HOST[:PORT][/PATH], as its setup codes give it, or http:// on a loopback address (anywhere with --plain-http)")
 	}
 	if cfg.Log == nil {
 		cfg.Log = slog.New(slog.DiscardHandler)

@@ -1,0 +1,4 @@
+# What the image doesn't need: the install files (deploy/compose's .env above all) and editors' leftovers.
+deploy/
+**/*.swp
+**/.DS_Store

@@ -133,6 +133,11 @@ func TestNew(t *testing.T) {
 			t.Errorf("%s is taken", bad)
 		}
 	}
+	// Plain HTTP elsewhere only when asked for, as for a container beside it.
+	beside, _ := url.Parse("http://kinfold:8080")
+	if _, err := New(Config{Server: beside, PlainHTTP: true}); err != nil {
+		t.Errorf("http://kinfold:8080 with PlainHTTP: %v", err)
+	}
 	// Plain HTTP only to this machine, where the server listens behind its TLS proxy.
 	for _, good := range []string{"https://kinfold.example", "https://kinfold.example:8443/k", "http://127.0.0.1:8080", "http://[::1]:8080", "http://localhost:8080"} {
 		u, _ := url.Parse(good)
