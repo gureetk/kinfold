@@ -407,7 +407,10 @@ class SafetyServerTest {
         // An ask for approximate location tonight, declined with a note.
         assertTrue(s.family.teens.askToPause(TeenRules.APPROX, now + 7_200_000L, now + 10_800_000L, null))
         until { a.family.ui.value.pauseAsks.isNotEmpty() }
-        assertTrue(a.family.teens.decline(a.family.ui.value.pauseAsks.single(), "Not tonight"))
+        // Alex's phone may have used up its minute of envelopes (20) on the steps before, asks
+        // to check in among them: then it declines in the next minute.
+        val tonight = a.family.ui.value.pauseAsks.single()
+        assertTrue(a.family.teens.decline(tonight, "Not tonight") || run { delay(61_000); a.family.teens.decline(tonight, "Not tonight") })
         until { s.family.ui.value.teen?.asks?.firstOrNull()?.answer == PauseAnswer.DECLINED }
         val no = sam.notified.last()
         assertEquals("Alex didn't allow your approximate location", no.title)
