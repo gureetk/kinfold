@@ -107,15 +107,22 @@ object Envelopes {
      * The server's own record of posted envelopes, which makes posting idempotent, is the server's.
      */
     suspend fun serverRefusal(p: Primitives, raw: ByteArray, state: CircleState, now: ULong): Reason? {
-        val env = try {
-            common(p, raw, state, now, null).first
+        val (env, sender) = try {
+            common(p, raw, state, now, null)
         } catch (e: ProtocolException) {
             return e.reason
         }
         val h = env.header
         val receiving = state.receivingDevices().map { it.id }.toSet()
         val named = env.wraps.map { it.recipient }
-        if (named.any { it !in receiving }) return Reason.BAD_WRAPS
+        if (named.any { state.device(it)?.kind?.isPresence == true }) {
+            // A presence device gets one thing: a direct envelope, to it alone, from a phone or
+            // tablet, with a lifetime that says nothing about what it carries.
+            if (h.kind != EnvelopeHeader.DIRECT || named.size != 1 || !sender.kind.isPhoneOrTablet) return Reason.BAD_WRAPS
+            if (h.ttlS != PRESENCE_TTL_S) return Reason.BAD_TTL
+        } else if (named.any { it !in receiving }) {
+            return Reason.BAD_WRAPS
+        }
         if (h.ttlS !in EnvelopeHeader.TTL_RANGE) return Reason.BAD_TTL
         if (h.kind == EnvelopeHeader.CIRCLE) {
             if (state.hashes.indexOf(h.logHead) < state.receivingChangedSeq) return Reason.STALE_HEAD
@@ -123,6 +130,9 @@ object Envelopes {
         }
         return null
     }
+
+    /** The one lifetime an envelope to a presence device may have, in seconds (§7.5). */
+    const val PRESENCE_TTL_S: Long = 86_400
 
     /**
      * The recipients of a circle envelope from [sender] (§7.2): every receiving device in [state]

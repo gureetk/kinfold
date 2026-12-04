@@ -180,8 +180,8 @@ class DeviceKeys private constructor(
 
         private const val MARK_EVERY_MS: ULong = 3_600_000UL
 
-        /** The optional features this core's devices have (§16.7): it follows safe walks, and shows requests to check in. */
-        const val FEATURES = KeyBundle.FEATURE_WALK or KeyBundle.FEATURE_CHECKIN_ASK
+        /** The optional features this core's devices have (§16.7): it follows safe walks, shows requests to check in, and knows presence devices. */
+        const val FEATURES = KeyBundle.FEATURE_WALK or KeyBundle.FEATURE_CHECKIN_ASK or KeyBundle.FEATURE_PRESENCE
 
         /** How long a new bundle is good for: the most §4.4 allows, starting an hour back to allow for clocks. */
         private const val BUNDLE_LIFE_MS: ULong = KeyBundle.MAX_LIFE_MS

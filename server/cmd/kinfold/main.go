@@ -16,7 +16,7 @@
 //	kinfold setup [--expires 24h]                 print a setup code for the first phone
 //	kinfold token create [--expires 168h]         a registration token
 //	kinfold token list | token revoke ID
-//	kinfold settings [--member-tokens on|off] [--web-devices on|off] [--web-tile-ranges on|off]
+//	kinfold settings [--member-tokens on|off] [--web-devices on|off] [--presence-devices on|off] [--web-tile-ranges on|off]
 //	kinfold limits | limits set NAME N | limits reset NAME    the rate limits of API.md §3
 //	kinfold operator add|remove ACCOUNT_ID
 //	kinfold repair start [--hours 72] | repair end
@@ -541,7 +541,8 @@ func adminCommand(cmd string, args []string) error {
 	expires := fs.Duration("expires", 0, "how long the token or setup code works")
 	hours := fs.Uint64("hours", admin.MaxRepairHours, "how long repair mode lasts, at most 72 hours")
 	memberTokens := fs.String("member-tokens", "", "on or off: admins may mint registration tokens with invites")
-	webDevices := fs.String("web-devices", "", "on or off: web and Home Assistant devices may be registered")
+	webDevices := fs.String("web-devices", "", "on or off: web devices may be registered")
+	presenceDevices := fs.String("presence-devices", "", "on or off: Home Assistant installs, which see only who is home, may be registered")
 	webRanges := fs.String("web-tile-ranges", "", "on or off: web devices may read map regions in parts, which shows the server what they look at")
 	name := fs.String("name", "", "the region's name, as apps show it; its ID if left out")
 	consoleURL := fs.String("console", "http://127.0.0.1:8090", "the web console's address, as the browser reaches it")
@@ -630,20 +631,24 @@ func adminCommand(cmd string, args []string) error {
 		if err != nil {
 			return err
 		}
+		pd, err := onOff(*presenceDevices)
+		if err != nil {
+			return err
+		}
 		wr, err := onOff(*webRanges)
 		if err != nil {
 			return err
 		}
 		method, in := "GET", any(nil)
-		if mt != nil || wd != nil || wr != nil {
-			method, in = "PATCH", map[string]any{"member_tokens": mt, "web_devices": wd, "web_tile_ranges": wr}
+		if mt != nil || wd != nil || pd != nil || wr != nil {
+			method, in = "PATCH", map[string]any{"member_tokens": mt, "web_devices": wd, "presence_devices": pd, "web_tile_ranges": wr}
 		}
 		out, _, err := call(method, "/settings", in)
 		if err != nil {
 			return err
 		}
-		fmt.Printf("member tokens %v, web devices %v, web tile ranges %v, repair until %v\n", out["member_tokens"], out["web_devices"],
-			out["web_tile_ranges"], when(out["repair_until"]))
+		fmt.Printf("member tokens %v, web devices %v, Home Assistant %v, web tile ranges %v, repair until %v\n", out["member_tokens"],
+			out["web_devices"], out["presence_devices"], out["web_tile_ranges"], when(out["repair_until"]))
 	case cmd == "limits" && (len(sub) == 0 || len(sub) == 3 && sub[0] == "set" || len(sub) == 2 && sub[0] == "reset"):
 		method, in := "GET", map[string]int(nil)
 		if len(sub) > 0 {

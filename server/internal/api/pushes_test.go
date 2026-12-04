@@ -178,14 +178,14 @@ func TestPushRelay(t *testing.T) {
 	maya, alex := byLabel(l.devs, "maya/phone"), byLabel(l.devs, "alex/phone")
 	l.registerRelay(maya, "maya-notify", "maya-locate")
 
-	f3 := envelopeNamed(t, "f3") // jordan/ha, a circle envelope to maya and others
-	expect(t, l.postWake(f3, "notify"), http.StatusCreated, "")
+	chat := envelopeNamed(t, "f17") // alex/phone, a circle envelope to maya and others
+	expect(t, l.postWake(chat, "notify"), http.StatusCreated, "")
 	c := relay.next(t, "maya-notify")
 	if c.Delivery != "alert" || c.SentAt != l.clk.Now() {
 		t.Fatalf("notify: %+v", c)
 	}
 	ptype, body := opened(t, l.srv.ServerKey(), maya, c)
-	if ptype != push.Records || !bytes.Equal(body, push.RecordsBody([][]byte{push.Record(l.clk.Now(), f3)})) {
+	if ptype != push.Records || !bytes.Equal(body, push.RecordsBody([][]byte{push.Record(l.clk.Now(), chat)})) {
 		t.Fatalf("a records push with the record: type %d", ptype)
 	}
 
@@ -305,13 +305,13 @@ func TestPushRegistration(t *testing.T) {
 func TestPushWakeLimit(t *testing.T) {
 	l := newLive(t, api.Limits{ChallengesPerDevice: 1 << 20, ChallengesPerAddress: 1 << 20, EnvelopesPerMinute: 1 << 20,
 		EnvelopesPerHour: 1 << 20, WakeNotify: -1}, api.StreamTimes{})
-	f3 := envelopeNamed(t, "f3")
-	expect(t, l.postWake(f3, "notify"), http.StatusTooManyRequests, "rate_limited")
+	chat := envelopeNamed(t, "f17")
+	expect(t, l.postWake(chat, "notify"), http.StatusTooManyRequests, "rate_limited")
 	rec := l.do(call{method: "GET", path: "/v1/inbox", token: l.login(byLabel(l.devs, "maya/phone"))})
 	if rec.Body.Len() != 0 {
 		t.Error("the refused upload was stored")
 	}
-	expect(t, l.postWake(f3, ""), http.StatusCreated, "")
+	expect(t, l.postWake(chat, ""), http.StatusCreated, "")
 }
 
 // Location pushes come out of a budget per recipient device (wake_locate_device), whoever asks:

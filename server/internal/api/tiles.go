@@ -23,7 +23,7 @@ const minRate = 32 << 10
 
 // listTiles is GET /v1/tiles.
 func (s *Server) listTiles(q *request) error {
-	if err := s.cfg.Store.View(func(tx store.Tx) error { return s.session(q, tx, anyDevice) }); err != nil {
+	if err := s.cfg.Store.View(func(tx store.Tx) error { return s.session(q, tx, receivingOrKit) }); err != nil {
 		return err
 	}
 	regions := []map[string]any{}
@@ -51,7 +51,7 @@ func (s *Server) tileFile(q *request) error {
 	} else {
 		var st store.Settings
 		err := s.cfg.Store.View(func(tx store.Tx) error {
-			if err := s.session(q, tx, anyDevice); err != nil {
+			if err := s.session(q, tx, receivingOrKit); err != nil {
 				return err
 			}
 			var err error

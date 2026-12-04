@@ -56,6 +56,9 @@ The server is never given: positions, names, avatars, places, chat, check-ins, S
 - Upload rhythm shows whether a phone is still, walking or driving. IP addresses show roughly where a phone is and whether it is on its home network.
 - A direct envelope that asks for a wake-up with `notify` is either a `welcome`, right after someone joins or adds a device, or a request to check in (§8.2). So the server sees who asks whom to check in, and roughly when the person asked answers, since a check-in is an alert too.
 - Device features (§16.7) show which phones can follow a safe walk, and which can be asked to check in.
+- An envelope to a Home Assistant install is a `presence` (§8.2), and which phones send them shows who lets the install see them. A phone sends one at once only with an arrival at or departure from the install's place, and otherwise once every 15 minutes beside an upload it makes anyway. So a `presence` right after an alert, off that rhythm, tells the server that someone came to or left that place, usually the family's home. The install connects from the home's own network, so the server also learns that address.
+
+A Home Assistant install learns the public log, as the server has it, and `presence` from those who allow it (§15).
 
 Hiding these is out of scope for v0. Documentation for users SHOULD say so plainly and SHOULD NOT claim that the server learns nothing.
 
@@ -65,7 +68,9 @@ The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are to be interpreted a
 
 - **Account:** a person, identified by an identity key.
 - **Device:** a phone, tablet, web browser, Home Assistant install or recovery key acting for an account, with its own keys (§16.3).
-- **Receiving device:** a device of kind 1–4. A recovery device (kind 5) has no encryption key and never receives anything.
+- **Receiving device:** a device of kind 1–3 (phone, tablet, web). It receives circle envelopes and the circle's epoch secrets.
+- **Presence device:** a device of kind 6 (a Home Assistant install). It has an encryption key, but receives only `presence` envelopes (§8.2) and never an epoch secret.
+- A recovery device (kind 5) has no encryption key and never receives anything.
 - **Circle:** a group of accounts sharing with each other, defined by its member log.
 - **Client:** software on a device. **Server:** the family's Kinfold server.
 - `‖` is byte concatenation. `x[a:b]` is bytes a (inclusive) to b (exclusive) of x.
@@ -217,7 +222,7 @@ Secrets, nonces and HPKE ephemeral keys MUST come from the platform's cryptograp
 | --- | --- | --- | --- |
 | Identity key (IK) | Ed25519 | The person's phones and tablets, and their recovery kit if they made one | Vouches for the account's devices; its public half is the basis of safety codes |
 | Device signing key (DSK) | Ed25519 | One device; never leaves it | Signs log entries, envelopes, key bundles, watch grants and logins |
-| Device encryption key (DEK) | X25519 | One receiving device; rotated | Receives HPKE wraps |
+| Device encryption key (DEK) | X25519 | One receiving or presence device; rotated | Receives HPKE wraps |
 | Recovery signing key | Ed25519 | Only the printed recovery kit | The DSK of a recovery device (§10.4) |
 | Server key | Ed25519 | The server | Signs the server's identity document, login challenges, pushes and move notices |
 
@@ -250,7 +255,7 @@ struct DeviceCert {                 // 156 bytes
   u16   suite = 0x0001;
   bytes account_id[16];
   bytes dsk_pub[32];
-  u8    device_kind;                // 1 phone, 2 tablet, 3 web, 4 home-assistant, 5 recovery
+  u8    device_kind;                // 1 phone, 2 tablet, 3 web, 5 recovery, 6 home-assistant; 4 is retired (§16.3)
   u64   issued_at;
   bytes ik_pub[32];
   bytes sig[64];                    // Sign(IK, "device-cert", the first 60 bytes)
@@ -304,9 +309,9 @@ A bundle is **current at** a time `t` when `not_before ≤ t + 600,000` and `t <
 
 ### 4.5 Rotation and deletion
 
-- A receiving device SHOULD publish a new bundle (an `UPDATE_KEY` entry, §5.3, in every circle it belongs to) every 7 days, with `not_after = not_before + 14 days`.
+- A receiving or presence device SHOULD publish a new bundle (an `UPDATE_KEY` entry, §5.3, in every circle it belongs to) every 7 days, with `not_after = not_before + 14 days`.
 - Senders always use the **current** bundle in the log, even if `not_after` has passed; a stale key only means the device has been offline. Clients MAY show "hasn't been online since …".
-- A device MUST keep an old DEK private key until every envelope that could be wrapped to it has expired: at least 30 days (the longest envelope time-to-live) after the bundle that replaced it appeared. It SHOULD delete the key then. This bounds what a stolen phone can decrypt.
+- A device MUST keep an old DEK private key until every envelope that could be wrapped to it has expired: at least 30 days (the longest envelope time-to-live) after the bundle that replaced it appeared. It SHOULD delete the key then. This bounds what a stolen phone can decrypt. Every envelope to a presence device lives exactly a day (§7.5), so one MAY delete an old key 2 days after the bundle that replaced it appeared.
 - Recovery devices have no bundle and no DEK.
 
 ### 4.6 Wraps
@@ -328,9 +333,9 @@ To open its wrap, a device finds the entry with its own device ID (none: `not_a_
 
 ### 4.7 Versions and features
 
-Every receiving device advertises, in its current bundle, the highest protocol version its software supports and the optional features it has (§16.7). v0 defines version 0 and two features, `walk` and `checkin_ask`. Three rules make later upgrades safe:
+Every receiving device advertises, in its current bundle, the highest protocol version its software supports and the optional features it has (§16.7). v0 defines version 0 and three features, `walk`, `checkin_ask` and `presence`. Three rules make later upgrades safe:
 
-- An author MUST NOT write a log entry type, policy subtype, cipher suite or required payload field that some receiving device in the circle doesn't advertise. Until every device has updated, the circle keeps working the old way.
+- An author MUST NOT write a log entry type, policy subtype, circle option bit, device kind, cipher suite or required payload field that some receiving device in the circle doesn't advertise. Until every device has updated, the circle keeps working the old way. Option bit 2 and device kind 6 come with the `presence` feature: an admin MUST NOT set bit 2 until every receiving device's current bundle has it, and while bit 2 is set no one may write an `ADD_MEMBER` or `ADD_DEVICE` for a receiving device whose bundle lacks it. Only receiving devices count for this rule: a presence device that meets something it doesn't know stops and asks to be updated, and the family carries on without it.
 - A client that meets `bad_version` or `unknown_entry_type` in a log (§6.3) MUST tell the person that this circle needs a newer version of the app, and MUST NOT present it as tampering.
 - A later version will add a log entry that raises a circle's version once every device advertises it.
 
@@ -387,7 +392,7 @@ circle_id  = H("circle-id", entire GENESIS entry)[0:16]
 A body MUST be exactly as listed, with no bytes left over; a `chain` MUST be a multiple of 192 bytes and at most 1,536. Failures are `malformed`. In a removal that doesn't start an epoch (§6.4), `epoch_commit` is 32 zero bytes and `wraps` is empty.
 
 - **ADD_MEMBER** adds one account with its first device. `invite_id`, `terms_commit` and `consent_sig` come from the join request (§9): `consent_sig = Sign(new member's IK, "join-consent", circle_id ‖ invite_id ‖ cert ‖ bundle ‖ terms_commit)`. It proves the person asked to join *this* circle with *these* keys on *these* terms, and it can be used once.
-- **ADD_DEVICE** adds a receiving device to the author's own account. **ADD_RECOVERY** adds a recovery device, which has no key bundle (§10.4).
+- **ADD_DEVICE** adds a receiving or presence device to the author's own account. **ADD_RECOVERY** adds a recovery device, which has no key bundle (§10.4).
 - **POLICY** changes encrypted state only: rules, guardians, pauses, the circle's name (§5.5).
 - **SET_ADMIN** grants or removes the admin flag. **SET_OPTIONS** replaces the circle's public options (§16.7).
 - **ROTATE_IDENTITY** replaces the author's identity key (§4.3).
@@ -464,7 +469,7 @@ Schedule windows are read in the time zone that `tz` names, by trusted time (§8
 epoch_commit = H("epoch-commit", u32(epoch) ‖ epoch_secret)
 ```
 
-`GENESIS` commits to epoch 0. A `REKEY`, and a removal by an admin who stays in the circle (§6.4), start epoch `n + 1` (where `n` is the entry's `epoch` field), commit to its secret, and carry one wrap of the new secret for **every receiving device active after the entry**, using that device's current key:
+`GENESIS` commits to epoch 0. A `REKEY`, and a removal by an admin who stays in the circle (§6.4), start epoch `n + 1` (where `n` is the entry's `epoch` field), commit to its secret, and carry one wrap of the new secret for **every receiving device active after the entry**, using that device's current key (a presence device never gets one):
 
 ```text
 info = H("epoch-wrap", circle_id ‖ u64(seq) ‖ prev_hash ‖ u32(n + 1) ‖ recipient_device_id ‖ key_id)
@@ -481,10 +486,10 @@ where `circle_id`, `seq` and `prev_hash` are this entry's. A recipient MUST chec
 A circle's state after an entry is:
 
 - `circle_id`, `seq`, `head` (hash of the last entry), the set of all entry hashes, `epoch`, the commitment for each epoch, `rekey_pending`, the circle's `options` (§16.7) and the set of invite IDs already used. *(Public.)*
-- **Members**, by account ID, each with: current identity public key; `admin` flag; devices (device ID, DSK public key, kind and, for receiving devices, the current key bundle). *(Public.)*
+- **Members**, by account ID, each with: current identity public key; `admin` flag; devices (device ID, DSK public key, kind and, for receiving and presence devices, the current key bundle). *(Public.)*
 - Per member, private: `role` (adult or teen), `teen_until`, `guardians`, `rules` (teens only), and stored `pauses` (`pause_id` → kind, start, end; at most 16, whether or not in force). The circle's `name`. A list of **flags**: `(seq, reason)` for every rejected entry and every entry accepted with unreadable details. `private_unknown_from`: the `seq` from which this client couldn't run the private rules (§6.5), normally none.
 
-An **active device** is a device of a current member. A **receiving device** is an active device of kind 1–4. A **current admin** is a member whose admin flag is set.
+An **active device** is a device of a current member. A **receiving device** is an active device of kind 1–3, and a **presence device** one of kind 6. A **current admin** is a member whose admin flag is set.
 
 ### 6.2 Outcomes
 
@@ -536,13 +541,13 @@ In `GENESIS` the author's kind is the founder certificate's, so only a phone or 
 
 **REMOVE_MEMBER** — `account_id` is a current member (`not_member`); the author is an admin, or is that account (`not_admin`); if the target is an admin and the only one, it is also the only member (`last_admin`). If the author is an admin and not the target, the wraps (below) cover every receiving device of the remaining members (`bad_wraps`), the epoch advances and any pending rekey is cleared; otherwise `epoch_commit` is all zero and there are no wraps (`bad_wraps`), and the circle is marked rekey pending. *Effect:* the member and their devices are removed.
 
-**ADD_DEVICE** — `cert` is well-formed (`bad_cert`); `cert.account_id` is the author's account and `cert.ik_pub` is that member's current identity key (`wrong_account`); `cert.device_kind` is 1–4, and the circle's options allow it if it is 3 or 4 (`kind_not_allowed`); the account has fewer than 8 devices (`too_many_devices`); `bundle` is valid for `cert`'s device and account and current at `created_at` (`bad_bundle`); the device is not already active (`device_active`). *Effect:* the device is added to the author's account.
+**ADD_DEVICE** — `cert` is well-formed (`bad_cert`); `cert.account_id` is the author's account and `cert.ik_pub` is that member's current identity key (`wrong_account`); `cert.device_kind` is 1, 2, 3 or 6, and the circle's options allow it if it is 3 or 6 (`kind_not_allowed`); the account has fewer than 8 devices (`too_many_devices`); `bundle` is valid for `cert`'s device and account and current at `created_at` (`bad_bundle`); the device is not already active (`device_active`). *Effect:* the device is added to the author's account.
 
 **ADD_RECOVERY** — `cert` is well-formed (`bad_cert`); `cert.account_id` is the author's account and `cert.ik_pub` is that member's current identity key (`wrong_account`); `cert.device_kind` is 5 (`kind_not_allowed`); the account has no recovery device and fewer than 8 devices (`too_many_devices`); the device is not already active (`device_active`). *Effect:* the recovery device is added to the author's account, with no key bundle.
 
 **REMOVE_DEVICE** — `device_id` is an active device (`unknown_device`); it belongs to the author's account, or the author is an admin (`not_admin`); it is not its account's only device — remove the member instead (`last_device`). Then one of three cases:
 
-- The device is a recovery device: `epoch_commit` is all zero and there are no wraps (`bad_wraps`). Nothing else changes, because a recovery device never held an epoch secret.
+- The device is a recovery device or a presence device: `epoch_commit` is all zero and there are no wraps (`bad_wraps`). Nothing else changes, because neither ever held an epoch secret.
 - The author is an admin writing from a device other than the one being removed: the wraps cover every other receiving device (`bad_wraps`), the epoch advances and any pending rekey is cleared.
 - Otherwise: `epoch_commit` is all zero and there are no wraps (`bad_wraps`), and the circle is marked rekey pending.
 
@@ -688,8 +693,8 @@ struct Envelope {
 
 ### 7.2 Recipients
 
-- **kind 1 (circle):** every receiving device at `log_head` except the sender device itself — including the sender's other devices.
-- **kind 2 (direct):** any non-empty set of receiving devices, for example one member's devices or a newly joined device.
+- **kind 1 (circle):** every receiving device at `log_head` except the sender device itself — including the sender's other devices. Never a presence device.
+- **kind 2 (direct):** any non-empty set of receiving devices, for example one member's devices or a newly joined device; or, for a `presence` from a phone or tablet, one presence device alone (§8.2).
 
 A sender MUST be a receiving device, and MUST use only devices from a log it has verified and each device's current key. Receivers SHOULD warn when a circle envelope omits devices it should include, but MUST NOT reject it for that reason, since the receiver's head may differ from the sender's. The server does enforce it (§7.5).
 
@@ -722,11 +727,11 @@ Before `Unpad`, the length of `x` MUST be a bucket size for envelopes, stored ob
 
 The sender builds the header, wraps, ciphertext and signature in that order and posts the envelope. Before storing it, the server runs §7.6 steps 1–10 with its own clock (it holds the whole log, so nothing needs fetching), and then checks that:
 
-- every wrap names a receiving device (→ `bad_wraps`);
+- every wrap names a receiving device (→ `bad_wraps`), with one exception: an envelope may name a presence device if it is direct, names that device alone and comes from a phone or tablet (→ `bad_wraps`), and its `ttl_s` is exactly 86,400 (→ `bad_ttl`), so that its lifetime says nothing about what it carries;
 - `ttl_s` is in range (→ `bad_ttl`);
 - for a circle envelope, `log_head` is at or after the last entry that changed the circle's set of receiving devices (→ `stale_head`), and the wraps name exactly the receiving devices except the sender (→ `bad_wraps`).
 
-The last check means a phone can't quietly leave someone out of its updates, and it lets silence watches count circle envelopes only (§14.1). A sender that gets `stale_head` or `bad_wraps` fetches the log and builds the envelope again.
+The last check means a phone can't quietly leave someone out of its updates, and it lets silence watches count circle envelopes only (§14.1). An envelope to a presence device never asks for a wake-up, and the server counts those envelopes apart from the others (API.md). A sender that gets `stale_head` or `bad_wraps` fetches the log and builds the envelope again.
 
 Posting is idempotent: the same bytes again succeed, and different bytes for a recorded `(sender_device_id, seq)` are a `replay`. A sender MUST store a `seq` as used before it posts with it. The server keeps the envelope until `ttl_s` has passed and delivers it, with the time it received it, to the devices named in the wraps (API.md). It never needs to understand the payload.
 
@@ -754,11 +759,13 @@ Only after all of these succeed does the receiver record `(sender_device_id, seq
 
 A device whose private state is frozen (§6.5) can't run the parts of step 15 that need roles. It holds such payloads until it has caught up.
 
+A presence device runs every step, with a log it follows in public mode. At step 15 it takes only what §8.2 lets it take; anything else is `not_allowed`, and it neither stores, records nor acts on it.
+
 An envelope that passes step 6 really came from the sender's device. If it then fails with `bad_wrap`, or at any of steps 12 to 15, the sender is faulty or is sending noise on purpose, which the server can't tell from real updates (§14.1). A receiver SHOULD count such failures per sender and tell the person when a device keeps producing them.
 
 ### 7.7 Detecting a forked log
 
-A malicious server could show different members different logs — for example, hide a removal from some phones so they keep encrypting to the removed person. `log_head` exposes this: if an envelope carries a valid signature from a device the receiver knows (steps 5 and 6) and, after fetching everything the server offers, its `log_head` is still unknown, then the sender and receiver have seen different histories. The receiver MUST then stop sending to the circle and tell the person that the server may be tampering with the circle, naming the device whose history differs, with an option to compare safety codes and log heads in person.
+A malicious server could show different members different logs — for example, hide a removal from some phones so they keep encrypting to the removed person. `log_head` exposes this: if an envelope carries a valid signature from a device the receiver knows (steps 5 and 6) and, after fetching everything the server offers, its `log_head` is still unknown, then the sender and receiver have seen different histories. The receiver MUST then stop sending to the circle and tell the person that the server may be tampering with the circle, naming the device whose history differs, with an option to compare safety codes and log heads in person. A presence device, which sends nothing, shows every person as unknown instead and tells its owner.
 
 ---
 
@@ -790,7 +797,7 @@ A malicious server could show different members different logs — for example, 
 | `checkin` | circle | phone, tablet | `ts`, `lat`, `lon`, `acc`; optional `place`, `note` |
 | `sos` | circle | phone, tablet | `ts`, `state` (`"start"`, `"update"`, `"cancel"`), `lat`, `lon`, `acc`; optional `note`, `cause` (`"crash"`, on `start` and `update`, when the phone's crash detection started it). Always exact, even while paused |
 | `place` | object | phone, tablet | `id` (its identity field, §8.7), `creator` (account ID), `n` (8 random bytes), `name`, `lat`, `lon`, `r` (radius, m). A deletion carries `id`, `creator`, `n` and `del: true`. `id` MUST equal `H("place-id", creator ‖ n)[0:8]` |
-| `profile` | circle | phone, tablet | `name`; optional `color` (`"#rrggbb"`), `avatar` (WebP), `devices` (object: device ID in base64url → device name) |
+| `profile` | circle | phone, tablet | `name`; optional `color` (`"#rrggbb"`), `avatar` (WebP), `devices` (object: device ID in base64url → device name), `homes` (object: the device ID of one of the account's Home Assistant installs, in base64url → the `id` of the place it sits at; see *Home Assistant*, below) |
 | `chat` | circle | phone, tablet | `id` (8 random bytes), `text`; optional `reply_to` |
 | `walk` | circle | phone, tablet | A safe walk: `id` (8 random bytes), `ts`, `state` (`"start"`, `"end"`); with `start`, `until` (when the walker expects to arrive); optional `place` (the destination place's `id`), `note` (see *Safe walks*, below) |
 | `pause_req` | circle | a teen's phone or tablet | `id` (8 random bytes; becomes `pause_id`), `kind` (1 pause, 2 approximate), `start`, `end`; optional `note` |
@@ -800,8 +807,9 @@ A malicious server could show different members different logs — for example, 
 | `refresh_req` | circle | any receiving device | `epochs` (array of the epoch numbers the sender lacks) |
 | `refresh` | circle | phone, tablet | Same fields as `welcome`, in answer to a `refresh_req` |
 | `ik` | direct | phone, tablet | To the account's own other phones and tablets after a rotation (§6.4): `ik` (the new identity key seed) and `chain` (the identity chain, §4.3), both base64url |
+| `presence` | direct, to a presence device | phone, tablet | Whether the sender's person is at the install's place: `state` (`"home"`, `"away"`, `"unknown"`); with `home` and `away`, `ts`; optional `name` (see *Home Assistant*, below) |
 
-**Who may send what.** The Kind and Sent by columns are rules, checked in §7.6 step 15: a payload in the wrong kind of envelope, or from a device that may not send it, is `not_allowed`. A type whose Kind is *object* is a stored object (§8.7) and never travels in an envelope: there it is `not_allowed` from any device. For a stored object, step 10 of §8.7 applies the rules below, with the object's author as the sender. Phones and tablets may send every type, within the rules below. A web device may send only `sig` and `refresh_req`; a Home Assistant device only `refresh_req`. A type this document doesn't define is therefore `not_allowed` from a web or Home Assistant device; from a phone or tablet it passes this step in either kind of envelope, and the app ignores it (§8.1). Where a rule below needs a field, a payload in which that field is missing, is not a string, or doesn't decode to the right number of bytes is `not_allowed`.
+**Who may send what.** The Kind and Sent by columns are rules, checked in §7.6 step 15: a payload in the wrong kind of envelope, or from a device that may not send it, is `not_allowed`. A type whose Kind is *object* is a stored object (§8.7) and never travels in an envelope: there it is `not_allowed` from any device. For a stored object, step 10 of §8.7 applies the rules below, with the object's author as the sender. Phones and tablets may send every type, within the rules below. A web device may send only `sig` and `refresh_req`. A Home Assistant install sends nothing: it isn't a receiving device, so step 5 refuses it. A type this document doesn't define is therefore `not_allowed` from a web device; from a phone or tablet it passes this step in either kind of envelope, and the app ignores it (§8.1). On a receiving device, `presence` counts as such a type. A presence device applies only the rule for `presence`, below, and every other payload is `not_allowed` there. Where a rule below needs a field, a payload in which that field is missing, is not a string, or doesn't decode to the right number of bytes is `not_allowed`.
 
 - `pause_req` counts only from a device of a teen, about that teen. `pause_deny` counts only from a guardian of the teen it names. Both go to the whole circle, so that who a teen's guardians are doesn't show in who receives them.
 - `welcome` counts only from a device of the account that authored the entry adding the receiver. A `refresh` needs no such rule: it goes to the whole circle, and every secret in it is tested against the log before use (§8.5).
@@ -810,10 +818,18 @@ A malicious server could show different members different logs — for example, 
 - `place` counts only if its `id` is the hash of its `creator` and `n`. An adult may create, change or delete any place. A teen may create places, and may change or delete only places whose `creator` is their own account.
 - `sig` with `live_req` asks the receiver for frequent updates for a few minutes. The receiver MUST NOT share more precisely than its current setting allows, MUST limit how often each requester can ask, and MUST record each request where its owner can see who asked and when.
 - `sig` with `checkin_req` asks the receiver's person to check in. Only a phone or tablet asks, and only someone else. It goes to those of the person's phones and tablets whose bundle has the `checkin_ask` feature (§16.7), and to no other device, with `notify` (§14.3) and a `ttl_s` of at most 900. An account asks one person at most once every 10 minutes and at most six times in 24 hours. A receiver:
-  - ignores a `checkin_req` from a web or Home Assistant device, from its own account, sent more than 15 minutes before its trusted time, from an account its person has muted, or beyond the limits above from the same account. These are app-level rules, not `not_allowed`, as for driving alerts below;
+  - ignores a `checkin_req` from a web device, from its own account, sent more than 15 minutes before its trusted time, from an account its person has muted, or beyond the limits above from the same account. These are app-level rules, not `not_allowed`, as for driving alerts below;
   - MUST NOT send anything because of one. Only the person answers, with an ordinary `checkin` they make themselves. The request opens the screen where they check in, which says what a check-in sends, exactly where they are whatever the phone shares (§8.3, §8.4). Nothing may send a check-in from the notification alone, or while the phone is locked;
   - MUST say who asked, and MUST record each request it shows where its owner can see who asked and when;
   - MUST let its person mute requests from any member for 24 hours, a guardian's included. Muting is the receiver's alone: no one is told, and it changes nothing else anyone sees.
+
+**Home Assistant.** A Home Assistant install is a presence device (§16.3). From the family's phones it learns only whether each person who allows it is at one place, the one its owner chose for it.
+
+- **Its place.** The owner's `profile` names it in `homes`: the install's device ID → the place's `id`, both base64url, the `id` 8 bytes. A receiver takes an entry only if it names a presence device of the sender's own account, and merges `homes` as it merges `devices`: for each install, the entry from the `profile` with the latest `sent_at` wins. An entry ends when its install leaves the log. The owner's other phones and tablets adopt the entry and send it in their own `profile`s.
+- **Each person decides.** A phone sends nothing to an install until its person allows it, and only the device the person shares their location from sends. A teen decides for themselves. The phone asks once it holds both the `homes` entry and the place, and the prompt names the install's owner and the place and says that the install will see whether the person is there, and their name. The answer covers that install and that place as they stand: the install's device ID and the place's `id`, `lat`, `lon` and `r`. If the owner names another place, or the place is moved, resized or deleted, the consent lapses and the phone asks again; renaming the place changes nothing. A phone SHOULD ask about one install at most once a day. Settings MUST list every install the person lets see them, each with a way to stop.
+- **The payload.** `state` is the phone's own fence state for the place, the one its `arrive` and `leave` alerts follow: `home` inside, `away` outside. It is `unknown` while that state is undecided, when the phone has no fix it can use, while paused (§8.4), while sharing approximately without place alerts (§8.3), and with location off; an SOS doesn't change it. With `home` or `away`, `ts` is when that state began or, if later, when the person allowed this install; `unknown` has no `ts`, and a receiver ignores one. `name` is the person's display name, which they may leave out. When the consent lapses for any reason, Stop included, the phone sends one `unknown` at the next moment below, and then nothing more.
+- **When it goes.** A phone sends `presence` to an install at two moments, whatever the state and whether or not it changed: with an `arrive` or `leave` for that install's place, and with the first circle envelope it uploads once 900,000 ms (15 minutes) have passed on its monotonic clock since its last `presence` to that install. It uploads the `presence` right after the envelope it goes with; if that upload fails, the `presence` is dropped and never retried on its own. Each `presence` is its own envelope, naming one install, with a `ttl_s` of 86,400 and no wake-up (§7.5, §14.3). A phone SHOULD stop sending to an install whose current bundle ran out more than 30 days ago, and offer its owner to remove it.
+- **What the install checks and keeps.** Step 15 on a presence device passes only a `presence` in a direct envelope from a phone or tablet, whose `state` is one of the three, whose `ts`, with `home` or `away`, is a whole number from 0 up, and whose `name`, if present, is a string. For each account, the install keeps the state from the accepted `presence` with the latest `sent_at`, shows it as unknown once 24 hours have passed since that `sent_at`, and forgets a person who leaves the circle.
 
 **Driving.** Drives are detected and measured on the driver's phone; the server learns nothing new from them.
 
@@ -881,11 +897,11 @@ Adults pause on their own: their phones simply send `hb` flagged `paused`.
 
 ### 8.5 Welcome and refresh
 
-After appending `ADD_MEMBER` or `ADD_DEVICE`, the author SHOULD send `welcome` to the new devices. The receiver MUST check each secret against the log's `epoch_commit` values before using it, discarding any that doesn't match (§6.5), and MUST check that the head is in the log.
+After appending `ADD_MEMBER` or `ADD_DEVICE`, the author SHOULD send `welcome` to the new receiving devices. A presence device gets none. The receiver MUST check each secret against the log's `epoch_commit` values before using it, discarding any that doesn't match (§6.5), and MUST check that the head is in the log.
 
 **Epochs past 255.** An array holds at most 256 items (§8.1), so a `welcome` or `refresh` carries a run of consecutive epochs: item *i* of `epochs` is the secret of epoch `first + i`. A sender with more secrets than one array holds sends several payloads, each with its own `first`; it sends the run that ends at the current epoch first, because a new device needs that one at once. A device that lacks more than 256 epochs names at most 256 in each `refresh_req` and asks again once those arrive. The receiver treats each item on its own: one that isn't a base64url string of 32 bytes, whose epoch has no `epoch_commit` in the log, or that doesn't match it, is dropped, and the others still count. A `first` that is present but isn't a whole number from 0 up, `epochs` that isn't an array, or a missing `head` gives no secrets at all. A `head` the device hasn't verified yet means fetching and verifying the log up to it before taking anything.
 
-A device that lacks an epoch secret — because a wrap didn't open, a welcome never arrived, or it was added with a recovery kit — sends `refresh_req` naming the epochs it lacks. Any phone or tablet that holds them answers with a `refresh` after a random delay of up to 5 seconds, unless another device's answer has reached it first. A `refresh` is a circle envelope so that the other devices see the answer and stay quiet; every active device is entitled to every epoch secret, so nothing is disclosed. A receiver takes from it only the secrets it lacks, each checked against the log as for a `welcome`.
+A device that lacks an epoch secret — because a wrap didn't open, a welcome never arrived, or it was added with a recovery kit — sends `refresh_req` naming the epochs it lacks. Any phone or tablet that holds them answers with a `refresh` after a random delay of up to 5 seconds, unless another device's answer has reached it first. A `refresh` is a circle envelope so that the other devices see the answer and stay quiet; every receiving device is entitled to every epoch secret, so nothing is disclosed. A receiver takes from it only the secrets it lacks, each checked against the log as for a `welcome`.
 
 ### 8.6 Persistent data
 
@@ -1062,11 +1078,13 @@ code         = "KFL0" ‖ b64u(Link)          // a QR code on the device's own s
 | New device kinds | phone, tablet | web, home-assistant |
 | Identity key sent | Yes, after the passcode or biometric check | Never |
 | Code lifetime | At most 120 seconds | At most 300 seconds |
-| Also needs | — | The circle's options allow that kind (§16.7) and the server allows web devices (API.md) |
+| Also needs | — | The circle's options allow that kind (§16.7) and the server allows it: web devices or presence devices (API.md) |
 
 The existing device is always a phone or tablet, and it MUST refuse a request whose device kind doesn't fit the direction.
 
-**No links.** Apps MUST accept a link code only from their own scanner, pointed at a screen. They MUST NOT accept one from a URL, a notification, a file, the clipboard or another app, and MUST NOT register a URL handler that starts linking. The attacks seen on other apps' linked devices all worked by getting a person to open or scan a link that someone else had made; in direction 2 the attacker's page would even show the right confirmation code. Before posting an offer, the scanning phone MUST say in plain words what kind of device is asking and that it will see the circle's locations.
+**No links.** Apps MUST accept a link code only from their own scanner, pointed at a screen. They MUST NOT accept one from a URL, a notification, a file, the clipboard or another app, and MUST NOT register a URL handler that starts linking. The attacks seen on other apps' linked devices all worked by getting a person to open or scan a link that someone else had made; in direction 2 the attacker's page would even show the right confirmation code. Before posting an offer, the scanning phone MUST say in plain words what kind of device is asking and what it will see.
+
+In direction 2 the person chooses, before scanning, whether they are adding a browser or Home Assistant, and the phone refuses a request of the other kind. Beside the six digits it names the kind and what it will see: for a browser, everything the circle shares; for Home Assistant, whether each person who allows it is at the place its owner chooses (§8.2).
 
 ### 10.2 The exchange
 
@@ -1114,10 +1132,12 @@ plaintext = JSON {
   "chain":   b64u(identity chain),    // direction 1 only; empty if the identity never rotated
   "confirm": b64u(link_confirm),
   "circles": [ { "id": b64u(circle_id), "epochs": [ b64u(secret_0), b64u(secret_1), … ] }, … ]
-}                                   // epochs: every epoch from 0 to the circle's current one, in order
+}                                   // epochs: every epoch from 0 to the circle's current one, in order; none for a presence device
 ```
 
-The new device checks that `sender_cert` is well-formed, is a phone's or tablet's, and carries the expected account ID and identity key (from the code in direction 1, from the offer in direction 2); the signature; `confirm` (proving the sender saw the code); that `cert` is well-formed and is for its own DSK, kind and account under that identity key; and — if `ik` is present — that it derives that identity key and that `chain` proves the account (§4.3). It then fetches each circle's log, finds its `ADD_DEVICE` entry and checks each epoch secret against the log, discarding any that doesn't match (§6.5). Messages are told apart by the mailbox slot they are posted to, which is why the response carries no `msg_type`.
+A presence device gets each circle's ID and no epoch secret, and no `welcome` follows (§8.5): it follows the log in public mode.
+
+The new device checks that `sender_cert` is well-formed, is a phone's or tablet's, and carries the expected account ID and identity key (from the code in direction 1, from the offer in direction 2); the signature; `confirm` (proving the sender saw the code); that `cert` is well-formed and is for its own DSK, kind and account under that identity key; and — if `ik` is present — that it derives that identity key and that `chain` proves the account (§4.3). It then fetches each circle's log, finds its `ADD_DEVICE` entry and checks each epoch secret against the log, discarding any that doesn't match (§6.5). A presence device discards any epoch secret it is sent. Messages are told apart by the mailbox slot they are posted to, which is why the response carries no `msg_type`.
 
 ### 10.4 Recovery kit
 
@@ -1323,7 +1343,7 @@ A phone with a live connection to its server gets every envelope at once. A slee
 
 | Value | Meaning | Used for |
 | --- | --- | --- |
-| *(none)* | Deliver when the recipient next connects | Positions, heartbeats, profiles, and `evt` with `drive_start` or `drive_end` |
+| *(none)* | Deliver when the recipient next connects | Positions, heartbeats, profiles, `presence`, and `evt` with `drive_start` or `drive_end` |
 | `notify` | Wake offline recipients with a visible notification | Every alert alike: `sos`, every other `evt`, `checkin`, `chat`, `walk`, `pause_req`, `pause_deny`, `welcome`, `sig` with `checkin_req` |
 | `locate` | Wake offline recipients' location extension | `sig` with `live_req` |
 
@@ -1352,6 +1372,7 @@ The relay opens the capability, checks `relay_sig` against the server key inside
 - **Forward secrecy** comes from per-wrap ephemeral keys and DEK rotation (§4.5): a stolen phone exposes at most the envelopes still wrapped to keys it holds — about 30 days plus a rotation period. There is no post-compromise security for the log beyond the next epoch; MLS (RFC 9420) would provide it and is a candidate for a later version.
 - **Linking and joining.** Link codes are never links (§10.1), the confirmation code can't be steered (§10.2), the identity key moves only in direction 1 behind the passcode, and consent to join covers the terms and can't be reused (§9). A person can still be talked into scanning a code on someone else's screen. The plain-words prompt and the alert every member gets are the defence, and a circle that never turns on web devices isn't exposed at all.
 - **Identity keys.** A phone that held the IK still knows it after being removed. Rotation (§6.4) retires the old key in every circle that sees the entry; elsewhere the old key can still be shown, which is why clients remember retired keys (§6.8).
+- **Home Assistant installs** hold no epoch secret, and get only `presence` from the people who allow them (§8.2). They still read the log in public mode, as the server does: every member's account ID, device kinds and admin flag, when people and devices join and leave, and who writes `POLICY` entries, from which they can guess who guards whom. That holds for people who never allowed them too. Whoever takes an install, or its backups, learns whether those who allowed it are home, and when they arrive and leave, until anyone in the family removes it. Removing it needs no new epoch, since it never held a secret.
 - **Recovery kits** hold an identity key in the clear on paper. Whoever finds one can add a device to that account, with an alert to every member, until the kit is replaced. It is optional for that reason.
 - **Teen rules** are enforced by the teen's own phone and checked by everyone else's. The code is open, so a teen can build an app that ignores the rules; moving to it means new keys, which every guardian sees as a new device. After that the protocol guarantees notice, not obedience: a silence watch per phone, envelopes that must reach every device, guardians' own timers, and their checks on `paused` heartbeats (§8.4, §14.1). Nothing detects a phone left at home.
 - **Clocks.** `created_at` comes from the author's clock. An honest server holds it to ±10 minutes; a malicious one can accept any date, and so can let a teen's `END_TEEN` through early. Clients SHOULD alert guardians when a teen-authored `END_TEEN` is dated ahead of their own clock. Teen phones judge pauses by trusted time (§8.4), not the wall clock.
@@ -1399,8 +1420,11 @@ The relay opens the capability, checks `relay_sig` against the server key inside
 | 1 | phone | Yes | Yes | Every entry type |
 | 2 | tablet | Yes | Yes | Every entry type |
 | 3 | web | No | Yes | Its own key updates and its own removal |
-| 4 | home-assistant | No | Yes | Its own key updates and its own removal |
+| 4 | *retired* | — | — | Nothing: outside the registry |
 | 5 | recovery | Only on the printed kit | No | Adding and removing its own account's devices |
+| 6 | home-assistant | No | Only `presence`, and never an epoch wrap | Its own key updates and its own removal |
+
+Kind 4 was a Home Assistant device that would have received everything a phone does. It is retired, so a certificate of that kind isn't well-formed, and a phone or server that doesn't know kind 6 can't link an install.
 
 ### 16.4 Labels
 
@@ -1448,7 +1472,7 @@ All prefixed with `kinfold/v0/`.
 | Log, accepted but flagged | `bad_details` |
 | Log, deferred | no reason code; the result is `deferred` |
 | Envelopes | `malformed`, `bad_version`, `bad_kind`, `wrong_circle`, `sender_not_active`, `bad_signature`, `unknown_log_head`, `expired`, `bad_time`, `replay`, `bad_wraps`, `not_a_recipient`, `unknown_key`, `bad_wrap`, `bad_ciphertext`, `bad_padding`, `bad_payload`, `not_allowed` |
-| Envelopes, server only | `bad_ttl`, `stale_head`, and `bad_wraps` for wraps that name a device that isn't a receiving device or, in a circle envelope, don't name them all |
+| Envelopes, server only | `bad_ttl`, also for an envelope to a presence device whose lifetime isn't 86,400 seconds; `stale_head`; and `bad_wraps` for wraps that name a device that isn't a receiving device, that name a presence device anywhere but alone in a direct envelope from a phone or tablet, or that in a circle envelope don't name every receiving device |
 | Stored objects | `malformed`, `bad_version`, `wrong_circle`, `sender_not_active`, `bad_signature`, `unknown_log_head`, `stale_rev`, `bad_epoch`, `bad_ciphertext`, `bad_padding`, `bad_payload`, `wrong_object`, `not_allowed` |
 | Stored objects, server only | `rekey_pending`; `bad_epoch` for an epoch that isn't the current one; `stale_rev` for a revision that isn't the next one the server expects |
 
@@ -1483,7 +1507,8 @@ Every implementation applies the same limits, so that none accepts what another 
 | Bit | Value | Allows |
 | --- | --- | --- |
 | 0 | 0x00000001 | Web devices to be added (`ADD_DEVICE` with kind 3) |
-| 1 | 0x00000002 | Home Assistant devices to be added (`ADD_DEVICE` with kind 4) |
+| 1 | 0x00000002 | Nothing: retired with device kind 4 |
+| 2 | 0x00000004 | Home Assistant installs to be added (`ADD_DEVICE` with kind 6), once every receiving device has the `presence` feature (§4.7) |
 
 **Device features** (`KeyBundle.features`). A bit that is set says the device does something; every other bit is reserved, and a receiver ignores bits it doesn't know. `proto_max` is 0.
 
@@ -1491,6 +1516,7 @@ Every implementation applies the same limits, so that none accepts what another 
 | --- | --- | --- |
 | 0 | 0x00000001 | `walk`: follows safe walks, and alerts when one runs late (§8.2) |
 | 1 | 0x00000002 | `checkin_ask`: shows requests to check in, and answers one only with a check-in its person makes (§8.2) |
+| 2 | 0x00000004 | `presence`: knows presence devices, so it accepts option bit 2 and device kind 6 in a log (§4.7) |
 
 ---
 
@@ -1503,18 +1529,19 @@ The vectors hold:
 - primitives and the RFC 9180 case; Ed25519 edge cases (small-order and non-canonical keys and `R` values, `S ≥ L`, mixed-order keys), each with the verdict §3.3 requires; the invalid X25519 keys of §3.5;
 - identities for five people, two of whom have rotated an identity key, with their chains;
 - a main log of 21 entries that uses every entry type but `REMOVE_MEMBER`, with the full state and the state hash after each;
-- 206 log cases, each a short continuation of the main log or a log of its own: every fatal reason code except the clock-dependent `bad_time`, every rejection, flagged and deferred entries, every entry type from a web, a Home Assistant and a recovery author, the limits (an oversized entry, a 33rd member, a 9th device, a 17th pause, a 9th chain link), both sides of the limits on rules, pauses, guardians, member terms and names, wrap coverage, epoch secrets that are missing or don't match their commitment, details padding, identity chains, recovery devices, pending rekeys, guardian repair, and times at the top of the u64 range;
-- envelopes: a valid example of every payload type that travels in one, the edges of the time limits (the top of the u64 range among them) and of the payload limits (all but the avatar's, which each checker tests by hand to keep the file small), each failure of §7.6, the sender rules of §8.2, a replay, and the server's own checks (`bad_ttl`, `stale_head`, wraps that name the wrong devices, the same bytes posted twice);
+- 214 log cases, each a short continuation of the main log or a log of its own: every fatal reason code except the clock-dependent `bad_time`, every rejection, flagged and deferred entries, every entry type from a web, a Home Assistant and a recovery author, the retired device kind and option bit, a Home Assistant install's removal and epoch wraps that wrongly include one, the limits (an oversized entry, a 33rd member, a 9th device, a 17th pause, a 9th chain link), both sides of the limits on rules, pauses, guardians, member terms and names, wrap coverage, epoch secrets that are missing or don't match their commitment, details padding, identity chains, recovery devices, pending rekeys, guardian repair, and times at the top of the u64 range;
+- envelopes: a valid example of every payload type that travels in one, the edges of the time limits (the top of the u64 range among them) and of the payload limits (all but the avatar's, which each checker tests by hand to keep the file small), each failure of §7.6, the sender rules of §8.2, `presence` to a Home Assistant install and what the install refuses, a replay, and the server's own checks (`bad_ttl`, `stale_head`, wraps that name the wrong devices, an envelope to a presence device in the wrong shape, the same bytes posted twice);
 - stored objects: places written by an adult, by a teen and by an adult changing a teen's place, a deletion, and a place written before a rekey; each failure of §8.7 in an object built to fail there and nowhere earlier; revisions one device takes in turn; and the server's own rules: exactly one more, the same bytes twice, the repair path, and a pending rekey;
 - the secrets a device keeps from a `welcome` or `refresh`: runs that start after epoch 0, items that are dropped while the rest count, `first` values that give nothing, and a head the device hasn't verified;
 - padding, approximate positions and safety codes;
-- an invite with its join request and both join results; linking in both directions and after a rotation, with requests the existing device must refuse; recovery kits; a setup code; server moves; a share link; the server's identity document, its key's fingerprint and a login;
+- an invite with its join request and both join results; linking in both directions, for a Home Assistant install and after a rotation, with requests the existing device must refuse, one of the retired kind among them; recovery kits; a setup code; server moves; a share link; the server's identity document, its key's fingerprint and a login;
 - watch grants, valid and not; a push of each type and pushes a device drops; a relay signature.
 
 | Implementation | MUST pass |
 | --- | --- |
-| Client (phone, web, Home Assistant) | Everything. Byte-exact HPKE "seal" rebuilds are optional (§3.5); a platform whose signatures don't repeat checks that the ones it makes verify, where the vectors compare bytes (§3.3) |
+| Client (phone, tablet, web) | Everything. Byte-exact HPKE "seal" rebuilds are optional (§3.5); a platform whose signatures don't repeat checks that the ones it makes verify, where the vectors compare bytes (§3.3) |
 | Server | Primitives, the Ed25519 and X25519 edge cases, identities, every log entry and case in public mode (`public_result`, `public_reason`, and the state without its private fields), the server's envelope checks (`server_error`, §7.5) and stored object checks (`server_error`, `server_sequences` and `server_rejects`, §8.7), watch grants, building pushes and relay signatures, the server's identity document, moves and login |
+| Home Assistant | Primitives, the Ed25519 and X25519 edge cases, identities, every log entry and case in public mode, linking in direction 2, and receiving: every envelope in `valid` and `invalid` it is the receiver of, with the result given there |
 
 Implementations SHOULD also be compared by differential fuzzing: random and mutated logs fed to each, with outcomes and state hashes (§6.9) compared. Fixed vectors show that implementations agree on the cases someone thought of; fuzzing finds the others.
 
@@ -1536,6 +1563,7 @@ Implementations SHOULD also be compared by differential fuzzing: random and muta
 - **Link codes are never links, and the confirmation code is committed before it is revealed** (§10). The first rule answers the phishing that hit other apps' linked devices. The second makes six digits enough.
 - **Circle envelopes must name every receiving device, and the server checks it** (§7.5). A phone can't leave one person out, and a silence watch can count circle envelopes only.
 - **One wake-up value for every alert** (§14.3). The server learns that something needs attention, never what.
+- **Home Assistant sees home or away, and only from those who allow it** (§8.2). An install is a presence device: no epoch secret, no circle envelope, and nothing it can send. Kind 4, which would have received everything, is retired rather than changed, so a phone that predates the change can't link an install the old way. A `presence` goes at once only with an arrival or departure at the install's place, which is what home automations wait for, and otherwise rides with uploads a phone makes anyway; the server learns those arrivals and departures, and nothing more about places.
 - **Recovery is a device, not a backup** (§10.4). The kit holds keys that can add a phone; it holds no locations and no circle secrets, and using it is announced to everyone.
 - **Safety codes are 60 digits** (30 per person, about 100 bits each), or a QR scan comparing both full keys (§11). Each person's half has to resist a search on its own, because that is what an impostor would have to match.
 
@@ -1549,9 +1577,8 @@ Implementations SHOULD also be compared by differential fuzzing: random and muta
 6. **Rate of `UPDATE_KEY` entries.** One per device per week per circle adds about 50 entries per device per year; a per-account key directory outside the log is an alternative.
 7. **Rotations that stop halfway.** A phone that rotates its identity key and is lost before every circle has the entry leaves circles on different keys. Any other phone of the account can finish, since it holds the chain; a kit made before the rotation can't.
 8. **A lost server key.** §13.3 covers a planned move. After a lost or stolen key every device is set up again; an offline root key for the server would avoid that.
-9. **Presence-only devices.** A Home Assistant install needs "home or away", not coordinates, but every receiving device gets every circle envelope (§7.5). A device kind that is left out of circle envelopes and sent place events directly would fix that.
-10. **Federation** between servers.
-11. **MLS.** Revisit when a mature, audited implementation is available on all four platforms.
+9. **Federation** between servers.
+10. **MLS.** Revisit when a mature, audited implementation is available on all four platforms.
 
 ## Appendix C. Implementation notes
 
@@ -1606,4 +1633,5 @@ Draft 0.3 applies the design review of November 2026. Nothing from draft 0.2 can
 | Server | Setup codes; a fingerprint for the server key; single-use login challenges; `ServerMove` | 13 |
 | Watches | Per device, with a signed grant from the watched device; only circle envelopes count; listable; grants carry their time of issue, so an ended watch stays ended | 14.1 |
 | Push | One sealed, signed, fixed-size format; wake-up values; relay capability bound to the server's key | 14.2–14.4 |
+| Home Assistant | Kind 4 and option bit 1 retired; kind 6, a presence device that gets only `presence` and never an epoch secret; option bit 2 and the `presence` feature; `homes` in `profile` | 1.2, 1.3, 4.7, 6.4, 7.2, 7.5, 8.2, 10.1, 10.3, 16 |
 | Registries | Device kind 5; new labels and reason codes; limits; options and features | 16 |

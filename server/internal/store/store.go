@@ -27,11 +27,14 @@ type Store interface {
 // Settings are what the operator switches on and off (API.md §16).
 type Settings struct {
 	MemberTokens bool   // admins may mint registration tokens with invites (§9)
-	WebDevices   bool   // web and Home Assistant devices may be registered (§5)
+	WebDevices   bool   // web devices may be registered (§5)
 	RepairUntil  uint64 // repair mode lasts until this time (ms); 0 when off (§6)
 	LastBackupAt uint64 // when the last backup was written (ms); 0 if never (§16)
 	// WebTileRanges lets web devices read map regions in parts (§13).
 	WebTileRanges bool
+	// PresenceDevices lets Home Assistant installs be registered: presence devices, which see
+	// only whether each person who allows it is home (§5).
+	PresenceDevices bool
 	// Limits are the rate limits the operator has set, as JSON; the rest keep their
 	// defaults (§3). Empty means none.
 	Limits string

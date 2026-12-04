@@ -465,10 +465,13 @@ export async function hpkeOpen(enc, recipient, info, ct) {
 // §4 Accounts and devices
 // ---------------------------------------------------------------------------
 
-export const KIND = Object.freeze({ PHONE: 1, TABLET: 2, WEB: 3, HOME_ASSISTANT: 4, RECOVERY: 5 });
+// Kind 4, a Home Assistant device that received everything, is retired and outside the registry (§16.3).
+export const KIND = Object.freeze({ PHONE: 1, TABLET: 2, WEB: 3, RECOVERY: 5, HOME_ASSISTANT: 6 });
 export const DEVICE_KINDS = new Set(Object.values(KIND));
-/** A receiving device (§1.3) has an encryption key; a recovery device has none. */
-export const isReceivingKind = k => k >= KIND.PHONE && k <= KIND.HOME_ASSISTANT;
+/** A receiving device (§1.3) gets the circle's epoch secrets: a phone, a tablet or a web device. */
+export const isReceivingKind = k => k >= KIND.PHONE && k <= KIND.WEB;
+/** A presence device (§1.3) has an encryption key but gets only `presence`, never an epoch secret. */
+export const isPresenceKind = k => k === KIND.HOME_ASSISTANT;
 export const isPhoneOrTablet = k => k === KIND.PHONE || k === KIND.TABLET;
 /** §4.2: of the account's first identity key; it never changes afterwards. */
 export const accountIdOf = async firstIkPub => (await H('account-id', firstIkPub)).slice(0, 16);
@@ -644,7 +647,8 @@ export const MAX_MEMBERS = 32;
 export const MAX_DEVICES = 8;
 export const MAX_GUARDIANS = 8;
 export const MAX_PAUSES = 16;
-export const OPTION = Object.freeze({ WEB: 1, HOME_ASSISTANT: 2 });
+// Bit 1, which allowed the retired kind 4, is no longer defined (§16.7).
+export const OPTION = Object.freeze({ WEB: 1, HOME_ASSISTANT: 4 });
 const OPTIONS_DEFINED = OPTION.WEB | OPTION.HOME_ASSISTANT;
 
 export function parseEntryFraming(raw) {
@@ -917,7 +921,7 @@ export function activeDevices(state) {
   for (const m of state.members.values()) for (const d of m.devices.values()) out.push({ account_id: m.account_id, ...d });
   return out.sort((a, b) => compareBytes(a.device_id, b.device_id));
 }
-/** The devices that receive envelopes and epoch wraps: kinds 1 to 4 (§6.1). */
+/** The devices that receive circle envelopes and epoch wraps: kinds 1 to 3 (§6.1). */
 export const receivingDevices = state => activeDevices(state).filter(d => isReceivingKind(d.kind));
 const receivingSetOf = state => receivingDevices(state).map(d => toHex(d.device_id)).join(',');
 
@@ -1224,7 +1228,7 @@ export async function processEntry(state, raw, opts = {}) {
       const { cert, bundle } = b;
       const why = await ownCert(cert);
       if (why) return fatal(why);
-      const allowed = isReceivingKind(cert.device_kind)
+      const allowed = (isReceivingKind(cert.device_kind) || isPresenceKind(cert.device_kind))
         && !(cert.device_kind === KIND.WEB && !(state.options & OPTION.WEB))
         && !(cert.device_kind === KIND.HOME_ASSISTANT && !(state.options & OPTION.HOME_ASSISTANT));
       if (!allowed) return fatal('kind_not_allowed');
@@ -1253,7 +1257,7 @@ export async function processEntry(state, raw, opts = {}) {
       if (!f) return fatal('unknown_device');
       if (!(bytesEqual(f.member.account_id, authorMember.account_id) || authorMember.admin)) return fatal('not_admin');
       if (f.member.devices.size === 1) return fatal('last_device');
-      if (f.device.kind === KIND.RECOVERY) {
+      if (f.device.kind === KIND.RECOVERY || isPresenceKind(f.device.kind)) {
         // It never held an epoch secret, so nothing else changes.
         if (!noEpoch()) return fatal('bad_wraps');
       } else if (authorMember.admin && !bytesEqual(b.device_id, author.device.device_id)) {
@@ -1519,7 +1523,21 @@ const CIRCLE_TYPES = new Set(['loc', 'hb', 'evt', 'checkin', 'sos', 'profile', '
 const DIRECT_TYPES = new Set(['sig', 'welcome', 'ik']);
 // Stored objects only (§8.7): type -> its identity field and that field's size in bytes.
 export const OBJECT_TYPES = new Map([['place', { name: 'id', size: 8 }]]);
-const KIND_MAY_SEND = new Map([[KIND.WEB, new Set(['sig', 'refresh_req'])], [KIND.HOME_ASSISTANT, new Set(['refresh_req'])]]);
+// A Home Assistant install sends nothing: it isn't a sender at step 5.
+const KIND_MAY_SEND = new Map([[KIND.WEB, new Set(['sig', 'refresh_req'])]]);
+export const PRESENCE_TTL_S = 86400;   // every envelope to a presence device lives exactly a day (§7.5)
+const PRESENCE_STATES = new Set(['home', 'away', 'unknown']);
+
+/**
+ * Step 15 on a presence device (§8.2): only `presence`, direct, from a phone or tablet, with a
+ * `state` it knows; with `home` or `away` a whole-number `ts`; a `name`, if any, a string.
+ */
+function presenceOk(payload, kind, sender) {
+  if (payload.t !== 'presence' || kind !== 2 || !isPhoneOrTablet(sender.device.kind)) return false;
+  if (!PRESENCE_STATES.has(payload.state)) return false;
+  if (payload.state !== 'unknown' && !(Number.isSafeInteger(payload.ts) && payload.ts >= 0)) return false;
+  return !('name' in payload) || typeof payload.name === 'string';
+}
 
 export const placeId = async (creator, n) => (await H('place-id', creator, n)).slice(0, 8);
 
@@ -1570,6 +1588,10 @@ const ROLE_RULES = new Set(['pause_req', 'pause_deny']);
  */
 export async function senderMaySend(payload, kind, sender, state, me) {
   const t = payload.t;
+  const self = findDevice(state, me);
+  if (self && isPresenceKind(self.device.kind)) return presenceOk(payload, kind, sender);
+  // On a receiving device `presence` is a type this document doesn't define here: it passes from a
+  // phone or tablet, in either kind of envelope, and the app ignores it (§8.2).
   const allowed = KIND_MAY_SEND.get(sender.device.kind);
   if (allowed && !allowed.has(t)) return false;
   if ((CIRCLE_TYPES.has(t) && kind !== 1) || (DIRECT_TYPES.has(t) && kind !== 2) || OBJECT_TYPES.has(t)) return false;
@@ -1679,8 +1701,15 @@ export async function serverCheckEnvelope(ctx, raw) {
   if (pre.error) return { ok: false, error: pre.error };
   const { v, replayKey } = pre;
   const receiving = new Set(receivingDevices(ctx.state).map(d => toHex(d.device_id)));
+  const presence = new Set(activeDevices(ctx.state).filter(d => isPresenceKind(d.kind)).map(d => toHex(d.device_id)));
   const named = v.wraps.map(w => toHex(w.recipient_device_id));
-  if (!named.every(id => receiving.has(id))) return { ok: false, error: 'bad_wraps' };
+  if (named.some(id => presence.has(id))) {
+    // A presence device gets one thing: a direct envelope, to it alone, from a phone or tablet, with
+    // a fixed lifetime that says nothing about what it carries (§7.5).
+    const sender = findDevice(ctx.state, v.sender_device_id);
+    if (v.kind !== 2 || named.length !== 1 || !isPhoneOrTablet(sender.device.kind)) return { ok: false, error: 'bad_wraps' };
+    if (v.ttl_s !== PRESENCE_TTL_S) return { ok: false, error: 'bad_ttl' };
+  } else if (!named.every(id => receiving.has(id))) return { ok: false, error: 'bad_wraps' };
   if (v.ttl_s < TTL_MIN_S || v.ttl_s > TTL_MAX_S) return { ok: false, error: 'bad_ttl' };
   if (v.kind === 1) {
     if (ctx.state.hashes.get(toHex(v.log_head)) < ctx.state.receivingChangedSeq) return { ok: false, error: 'stale_head' };
@@ -2033,7 +2062,7 @@ export async function checkLinkRequest({ secret, direction, accountId, commitMes
   let request;
   try { request = parseLinkRequestBody(body); } catch (x) { if (x instanceof ParseError) return fail('malformed'); throw x; }
   const fits = direction === 1 ? isPhoneOrTablet(request.device_kind)
-    : request.device_kind === KIND.WEB || request.device_kind === KIND.HOME_ASSISTANT;
+    : request.device_kind === KIND.WEB || isPresenceKind(request.device_kind);
   if (!fits) return fail('device kind does not fit the direction');
   const bundle = parseKeyBundle(request.bundle);
   if (!await keyBundleValidFor(bundle, request.dsk_pub, accountId) || !keyBundleCurrent(bundle, now)) return fail('bad bundle');

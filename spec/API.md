@@ -42,7 +42,9 @@ Section numbers written "spec §…" point into PROTOCOL.md. Where the two docum
 | — | No session |
 | any | Any logged-in device |
 | P | A phone or tablet |
-| R | A receiving device: phone, tablet, web or Home Assistant |
+| R | A receiving device: phone, tablet or web |
+| R+H | A receiving device, or a Home Assistant install (a presence device, spec §1.3) |
+| R+K | A receiving device, or the account's recovery device |
 | P+K | A phone or tablet, or the account's recovery device |
 
 - **Circle access.** A call that names a circle succeeds only for an active device of that circle at the server's current head (with one exception in §6). Everyone else gets 404, the same answer as for a circle that doesn't exist.
@@ -115,6 +117,7 @@ Default rate limits. The operator can change them (`kinfold limits`, §16); clie
 | Log appends | 30 an hour per device, 500 a day per circle | `appends_per_device`, `appends_per_circle` |
 | Object writes | 600 an hour per device, 10,000 a day per circle, the repair path included. A phone that puts back a removed device's objects (spec §8.7) writes one for each of them at once | `objects_per_device`, `objects_per_circle` |
 | Envelopes | 20 a minute and 600 an hour per device | `envelopes_per_minute`, `envelopes_per_hour` |
+| Envelopes to presence devices | 60 an hour per sending device, counted apart from the envelope limit above, so that a phone telling Home Assistant is never slowed in an SOS | `presence_per_hour` |
 | Stream connections | 10 a minute per device; the next is closed with 4429 | `streams_per_minute` |
 | `Kinfold-Wake: notify` | 60 an hour per device | `wake_notify` |
 | `Kinfold-Wake: locate` | 6 an hour per sender and recipient | `wake_locate` |
@@ -141,7 +144,7 @@ Default rate limits. The operator can change them (`kinfold limits`, §16); clie
 {
   "server_info": "<ServerInfo, base64url>",
   "api": {"min": 1, "max": 1},
-  "features": ["tiles", "search", "web_devices", "webpush", "relay", "member_tokens", "stream_post"],
+  "features": ["tiles", "search", "web_devices", "presence_devices", "webpush", "relay", "member_tokens", "stream_post"],
   "relay": "https://push.example.org",
   "vapid_key": "<P-256 public key, base64url>",
   "apns": {"bundle_id": "org.example.kinfold", "environments": ["sandbox"]},
@@ -151,7 +154,7 @@ Default rate limits. The operator can change them (`kinfold limits`, §16); clie
 ```
 
 - `server_info` is the only signed part. A client checks it against the server key it trusts before believing anything else (spec §13.1).
-- `features` lists what the operator has switched on. `tiles` means the server offers at least one map region and `search` that the search add-on is installed (§13); `web_devices` means direction-2 linking is available (§10); `member_tokens` means admins can mint registration tokens with invites (§9); `stream_post` means devices may upload envelopes over the stream (§7); `web_tile_ranges` means web devices may read map regions in parts (§13); `apns` means the server holds its own Apple keys (§12).
+- `features` lists what the operator has switched on. `tiles` means the server offers at least one map region and `search` that the search add-on is installed (§13); `web_devices` means web devices can be linked, in direction 2 (§10), and `presence_devices` that Home Assistant installs can; `member_tokens` means admins can mint registration tokens with invites (§9); `stream_post` means devices may upload envelopes over the stream (§7); `web_tile_ranges` means web devices may read map regions in parts (§13); `apns` means the server holds its own Apple keys (§12).
 - `relay` is the iOS relay this server sends through. An app whose built-in relay differs warns the person that pushes won't arrive.
 - `apns` is present with the `apns` feature: the bundle ID of the iOS app the server's Apple keys reach, and the environments it holds keys for. An app whose own bundle ID and environment are listed registers `apns`; an App Store app otherwise registers `relay`.
 - `vapid_key` is present with `webpush`. The app hands it to its UnifiedPush distributor. It lasts as long as the server's data; an app that sees a different one subscribes again with it and sends the new registration (§12).
@@ -166,7 +169,7 @@ Default rate limits. The operator can change them (`kinfold limits`, §16); clie
 | `POST /v1/accounts` | — | Frames: `DeviceCert`, identity chain (may be empty), `KeyBundle`, registration token | `201 {"account_id", "device_id"}` |
 | `DELETE /v1/accounts/me` | P | — | 204. 409 `still_member` while the account is in any circle |
 | `POST /v1/accounts/me/identity` | P | `IdentityLink` | 204. The account's identity key becomes the link's new key |
-| `GET /v1/devices` | any | — | The account's registered devices: `[{"device_id", "kind", "created_at", "last_seen_at"}]` |
+| `GET /v1/devices` | R+K | — | The account's registered devices: `[{"device_id", "kind", "created_at", "last_seen_at"}]` |
 | `POST /v1/devices` | P+K | Frames: `DeviceCert`, `KeyBundle` (left out for a recovery device) | `201 {"device_id"}` |
 | `DELETE /v1/devices/{device_id}` | P+K, or the device itself | — | 204. Its sessions, push registration and watches end |
 | `GET /v1/circles` | any | — | `[{"circle_id", "seq", "head"}]` for every circle the account is in |
@@ -176,7 +179,7 @@ Default rate limits. The operator can change them (`kinfold limits`, §16); clie
 
 **Registering.** The server checks the certificate, the chain and the bundle as spec §6.4 does for `ADD_MEMBER` (kind 1 or 2 only), with the bundle current at the server's clock, and spends the token. A refusal is 422 with `malformed`, `bad_cert`, `kind_not_allowed` or `bad_bundle`; a token that is unknown, spent or expired is 403 `bad_token`; an account or device the server already has is 409 `already_registered`. Tokens are single-use and come from a setup code (spec §13.1), the operator's command line, or an invite (§9). They are bytes: base64url inside JSON, a raw frame here.
 
-**Devices.** Registration with the server is what lets a device log in; being in a circle's log is what lets it take part there. A phone that links a device, or makes a recovery kit, registers the new device here and then appends `ADD_DEVICE` or `ADD_RECOVERY` to each circle. The certificate MUST carry the account's current identity key (422 `wrong_account` otherwise), and the bundle MUST be current at the server's clock (422 `bad_bundle`). Web and Home Assistant devices can be registered only while the operator allows them (403 otherwise). An account has at most 8 registered devices, one of them a recovery device (422 `too_many_devices`).
+**Devices.** Registration with the server is what lets a device log in; being in a circle's log is what lets it take part there. A phone that links a device, or makes a recovery kit, registers the new device here and then appends `ADD_DEVICE` or `ADD_RECOVERY` to each circle. The certificate MUST carry the account's current identity key (422 `wrong_account` otherwise), and the bundle MUST be current at the server's clock (422 `bad_bundle`). Web devices can be registered only while the operator allows them (`web_devices`), and Home Assistant installs, kind 6, only while the operator allows those (`presence_devices`); 403 otherwise. Kind 4 is retired (spec §16.3), so a certificate of that kind is 422 `bad_cert`. An account has at most 8 registered devices, one of them a recovery device (422 `too_many_devices`).
 
 **Rotating the identity key.** The link's old key MUST be the account's current one and its new key a different, valid key, with both signatures verifying for the account (spec §4.3); otherwise, or once the account's chain holds 8 links, the answer is 422 `bad_rotation`. The account keeps its devices.
 
@@ -225,10 +228,12 @@ Phones notice on their own: an envelope whose `log_head` the server doesn't know
 | Method and path | Who | Body | Result |
 | --- | --- | --- | --- |
 | `POST /v1/circles/{id}/envelopes` | R | One envelope. Optional header `Kinfold-Wake` | `201 {"received_at"}` |
-| `GET /v1/inbox?since={cursor}&limit={n}` | R | — | Frames, one delivery record each |
-| `GET /v1/stream?since={cursor}` | R | WebSocket | Live delivery |
+| `GET /v1/inbox?since={cursor}&limit={n}` | R+H | — | Frames, one delivery record each |
+| `GET /v1/stream?since={cursor}` | R+H | WebSocket | Live delivery |
 
-**Uploading.** The sender MUST be the session's device (403 otherwise). The server makes the checks of spec §7.5 and answers 422 with the reason, plus the circle's `seq` and `head`. On `stale_head` or `bad_wraps` the sender fetches the log and builds the envelope again with a new `seq`. The same bytes again answer 201 with the `received_at` of the first upload; different bytes under a stored `(sender, seq)` are 422 `replay`. A `Kinfold-Wake` other than `notify` or `locate`, or `locate` on a circle envelope, is 400.
+**Uploading.** The sender MUST be the session's device (403 otherwise). The server makes the checks of spec §7.5 and answers 422 with the reason, plus the circle's `seq` and `head`. On `stale_head` or `bad_wraps` the sender fetches the log and builds the envelope again with a new `seq`. The same bytes again answer 201 with the `received_at` of the first upload; different bytes under a stored `(sender, seq)` are 422 `replay`. A `Kinfold-Wake` other than `notify` or `locate`, `locate` on a circle envelope, or any `Kinfold-Wake` on an envelope to a presence device, is 400.
+
+**Home Assistant installs** receive and never send. One may read the logs of its circles, append its own key updates and removal (spec §6.3), and use the inbox and the stream, where a `post` is answered 403. Every call that sends an envelope, reads or writes stored objects, registers for push or lists the account's devices is 403 for it. It is never named in an `objects` event.
 
 **`Kinfold-Wake`** asks the server to wake recipients that have no open stream (spec §14.3):
 
@@ -240,7 +245,7 @@ Phones notice on their own: an envelope whose `log_head` the server doesn't know
 
 A recipient with an open stream gets the record at once whatever the header says.
 
-**Delivery records.** A record is `u64 received_at ‖ envelope`: the server's clock when it stored the envelope, then the envelope unchanged. The inbox is per device and covers all its circles. The response headers are `Kinfold-Cursor`, an opaque token to pass as `since` next time (sent even when no record is, so a device keeps its place), and `Kinfold-More: 1` when more records wait. Records come only from circles in which the device is still an active receiving device. Fetching deletes nothing; a record stays until its envelope's `ttl_s` runs out, counted from `received_at`. Leave `since` out to get everything still stored.
+**Delivery records.** A record is `u64 received_at ‖ envelope`: the server's clock when it stored the envelope, then the envelope unchanged. The inbox is per device and covers all its circles. The response headers are `Kinfold-Cursor`, an opaque token to pass as `since` next time (sent even when no record is, so a device keeps its place), and `Kinfold-More: 1` when more records wait. Records come only from circles in which the device is still an active receiving or presence device. Fetching deletes nothing; a record stays until its envelope's `ttl_s` runs out, counted from `received_at`. Leave `since` out to get everything still stored.
 
 **The stream** is a WebSocket. Phones send `Authorization` and `Kinfold-Api` with the upgrade request; browsers reach it through `kinfold-web`, which a browser can't give headers on a WebSocket: the page opens the stream at `kinfold-web`'s own `/api/v1/stream`, sends the session as its first message, the text `{"token": "…"}`, within 10 seconds, and `kinfold-web` opens the stream to the server with it. A call without a session, from a device that doesn't receive, or with a bad cursor is refused with the usual errors before the upgrade, and a request that isn't a WebSocket upgrade is 400. Every message is binary: one type byte, then the body.
 
@@ -348,7 +353,7 @@ The slots are `offer`, `commit`, `nonce`, `request` and `response` (spec §10.2)
 | `request` | The new device | — | P |
 | `response` | The existing phone | P | — |
 
-- **Creating a mailbox.** In direction 1 the existing phone creates it; it lives at most 120 seconds. In direction 2 the new device creates it without a session; it lives at most 300 seconds, exists only on servers with `web_devices` (403 otherwise), and is rate-limited per address and for the whole server. An `expires_at` that isn't in the future or is too far away is 400. A `link_id` in use is 409 `slot_taken`; the same mailbox posted again is 201.
+- **Creating a mailbox.** In direction 1 the existing phone creates it; it lives at most 120 seconds. In direction 2 the new device creates it without a session; it lives at most 300 seconds, exists only on servers with `web_devices` or `presence_devices` (403 otherwise), and is rate-limited per address and for the whole server. An `expires_at` that isn't in the future or is too far away is 400. A `link_id` in use is 409 `slot_taken`; the same mailbox posted again is 201.
 - **One account.** A mailbox belongs to the account that created it (direction 1) or that wrote its `offer` (direction 2). Every later call that needs a session must come from that account.
 - **Once, and in order.** Each slot is written once: the same bytes again succeed, different bytes are 409 `slot_taken`. `commit` can't be written before `offer` in direction 2, `nonce` before `commit`, `request` before `nonce`, or `response` before `request` (409 `out_of_order`). The order is part of what makes the confirmation code trustworthy (spec §10.2). Direction 1 has no `offer` slot (404).
 - **What the server checks.** Of a `LinkMessage`: version 0, the path's `link_id`, the slot's `msg_type`, a nonce and a ciphertext, and nothing after. Of the `LinkResponse`: version 0, the `link_id`, the session's own device certificate, `enc`, a ciphertext and a signature under that device's key. Anything else is 422 `malformed`.
@@ -400,7 +405,7 @@ A device with an open stream needs no push. Android phones keep a stream by defa
 - **`relay`** is the App Store build's route. The capabilities come from the relay (§14), as base64url. `locate` is present when the app has Apple's location-push entitlement and the person has allowed location all the time. A server with no relay configured refuses it (403).
 - **`webpush`** is UnifiedPush. The server sends the sealed push as a Web Push message (RFC 8030) of one record, encrypted to `p256dh` and `auth` (RFC 8291) and signed with its VAPID key (RFC 8292). The VAPID token's audience is the endpoint's origin, it expires within 12 hours, and its subject is the server's URL, so the push host learns that URL. RFC 8292 makes the subject optional, but Mozilla's push service, which the Sunup distributor uses, refuses a token without one. A server without a VAPID key refuses it (403).
 - **`apns`** is for families who build the iOS app themselves: the server holds its own Apple keys and sends to Apple directly. `notify` and `locate` are Apple's tokens, as base64url, at most 256 bytes each; `locate` is present as for `relay`. `environment` is `sandbox` for an app built and run from Xcode and `production` for TestFlight and App Store builds, since Apple's tokens belong to one or the other. A server with no Apple key refuses the registration (403), and so does one without a key for its environment.
-- **Who.** Any receiving device (403 for a recovery device). A registration that breaks a rule here, or the rules for push addresses below, is 400.
+- **Who.** Any receiving device (403 for a recovery device or a Home Assistant install, which keeps its stream open). A registration that breaks a rule here, or the rules for push addresses below, is 400.
 
 **What is sent.** Always the sealed, signed, fixed-size push of spec §14.2, and nothing else, sealed to the newest current key bundle the server knows for the device: the one it registered with, or a later one in a circle's log. A device with a stream open gets no push, and neither does one registered for a route the operator has since switched off; the discovery document (§4) shows which routes are on. For an envelope uploaded with `Kinfold-Wake`, the server sends a `records` push when the delivery record fits in one, otherwise a `wake` push, and the device fetches its inbox. An upload whose wake-up is past its limit (§3) is refused whole, with 429, and nothing is stored. Every Web Push request uses the same `TTL` (3,600) and `Urgency` (`high`), so a distributor can't tell an alert from a wake-up.
 
@@ -444,8 +449,8 @@ The relay and Apple see the delivery type. Neither sees what kind of alert it is
 
 | Method and path | Who | Result |
 | --- | --- | --- |
-| `GET /v1/tiles` | any | The regions this server offers |
-| `GET /tiles/{region}.pmtiles` | any | A whole region, for download |
+| `GET /v1/tiles` | R+K | The regions this server offers |
+| `GET /tiles/{region}.pmtiles` | R+K | A whole region, for download |
 | `GET /tiles/coarse.pmtiles` | — | A low-zoom archive for the share viewer |
 | `POST /v1/search` | P, or a web device | Address search, when the add-on is installed |
 
@@ -497,7 +502,7 @@ The server holds, for each circle, the log and the public state of spec §6.1: m
 It enforces:
 
 - every log rule a server can check: spec §6.3 steps 1 to 9, with `created_at` within 10 minutes of its clock;
-- the envelope checks of spec §7.5, including that a circle envelope names every receiving device;
+- the envelope checks of spec §7.5, including that a circle envelope names every receiving device, and the one shape an envelope to a presence device may take;
 - the stored object checks of spec §8.7, and each account's share of a circle's objects (§17);
 - watch grants (spec §14.1) and login (spec §13.2);
 - who may call what: the **Who** columns here, which repeat for the API what spec §6.3 says about device kinds for the log;
@@ -529,7 +534,7 @@ Administration is a separate API on a Unix socket that file permissions protect.
 | Registration | Create, list and revoke registration tokens; switch `member_tokens` on or off |
 | Accounts and devices | List by ID, kind and last-seen day; attach a nickname that only the operator sees; remove a device or an account; mark an account as an operator |
 | Circles | List by ID with member and device counts and log length; nothing else is known |
-| Settings | Web devices on or off; search on or off; push hosts; rate limits; the relay address |
+| Settings | Web devices on or off; Home Assistant installs on or off; search on or off; push hosts; rate limits; the relay address |
 | Backup and restore | Back up; restore, which starts the server in repair mode; end repair mode; show each circle's head while phones repair it |
 | Maps and search | Add, update and remove regions; build the coarse archive; manage the search index |
 | Server key | Show the fingerprint; announce a move (spec §13.3); replace the key |
@@ -545,7 +550,7 @@ The web console adds its own protections, since a console on `localhost` is a kn
 | --- | --- | --- |
 | `POST /setup` | `kinfold setup [--expires 24h]` | A registration token and the setup code carrying it, with the server's URL, its key and the key's fingerprint (spec §13.1) |
 | `POST /tokens`, `GET /tokens`, `DELETE /tokens/{id}` | `kinfold token create\|list\|revoke` | Registration tokens; only their hashes are kept, and `id` is the first 8 bytes of the hash in hex |
-| `GET /settings`, `PATCH /settings` | `kinfold settings [--member-tokens on\|off] [--web-devices on\|off] [--web-tile-ranges on\|off]` | `member_tokens`, `web_devices` and `web_tile_ranges` |
+| `GET /settings`, `PATCH /settings` | `kinfold settings [--member-tokens on\|off] [--web-devices on\|off] [--presence-devices on\|off] [--web-tile-ranges on\|off]` | `member_tokens`, `web_devices`, `presence_devices` and `web_tile_ranges` |
 | `GET /limits`, `PATCH /limits` | `kinfold limits`, `kinfold limits set NAME N\|reset NAME` | The rate limits of §3 by name (`envelopes_per_minute`, `search_per_minute` and so on): those in force and those the operator set. `PATCH` takes `{"name": n}`, 1 to 1,000,000, or 0 for the default; a change holds at once and after a restart |
 | `POST /repair`, `DELETE /repair` | `kinfold repair start [--hours 72]\|end` | Repair mode (§6), at most 72 hours |
 | `PUT /operators/{account_id}`, `DELETE …` | `kinfold operator add\|remove ACCOUNT_ID` | Who may read `/v1/server/status` |

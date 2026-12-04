@@ -130,7 +130,7 @@ class Person:
                     chain=self.chain.hex(), devices={n: d.json() for n, d in self.dev.items()})
 
 
-J = Person("jordan", [("phone", 1), ("tablet", 2), ("web", 3), ("ha", 4), ("recovery", 5)])
+J = Person("jordan", [("phone", 1), ("tablet", 2), ("web", 3), ("ha", 6), ("recovery", 5)])
 A = Person("alex", [("phone", 1), ("tablet", 2)])
 M = Person("maya", [("phone", 1)])
 S = Person("sam", [("phone", 1)])
@@ -606,6 +606,13 @@ def c_genesis_unknown_kind(b):
              "certificate check (step 9)", jp, raw, "fatal", "kind_not_allowed")
 
 
+def c_genesis_retired_kind(b):
+    cert = idn.make_cert(J.ik, jp.dsk_pub, idn.RETIRED_HOME_ASSISTANT, T0 - DAY)
+    raw, _ = genesis_entry(b, jp, cert, jp.bundles[0], jp.dsk)
+    b.commit("GENESIS whose founder certificate says kind 4, which is retired: like any kind outside the registry, "
+             "it may write nothing", jp, raw, "fatal", "kind_not_allowed")
+
+
 def c_device_active_member(b):
     cert = idn.make_cert(S.ik, ap.dsk_pub, 1, T0)
     bundle = fresh_bundle(b, ap, "sam/alex-device/dek", acc=S.acc)
@@ -851,8 +858,21 @@ def c_add_member_web(b):
 
 
 def c_bad_options(b):
-    simple(b, lg.SET_OPTIONS, jp, u32(4), "SET_OPTIONS with a bit this version doesn't define", "fatal",
+    simple(b, lg.SET_OPTIONS, jp, u32(8), "SET_OPTIONS with a bit this version doesn't define", "fatal",
            "bad_options")
+
+
+def c_retired_option(b):
+    simple(b, lg.SET_OPTIONS, jp, u32(lg.OPT_WEB | lg.OPT_RETIRED_HOME_ASSISTANT),
+           "SET_OPTIONS with bit 1, which allowed the retired kind 4", "fatal", "bad_options")
+
+
+def c_add_retired_kind(b):
+    simple(b, lg.SET_OPTIONS, jp, u32(lg.OPT_WEB | lg.OPT_HOME_ASSISTANT), "Jordan allows web and Home Assistant devices")
+    dev = Device(J, "ha-retired", idn.RETIRED_HOME_ASSISTANT)
+    add_device(b, jp, None, "a device of the retired kind 4, which would have received everything: its certificate "
+               "names a kind outside the registry", "fatal", "bad_cert", cert=dev.cert,
+               bundle=fresh_bundle(b, dev, "ha-retired/dek"))
 
 
 def c_options_not_admin(b):
@@ -1059,6 +1079,7 @@ EMPTY_CASES = [
     ("fatal_genesis_by_home_assistant", "a Home Assistant device can't found a circle", c_genesis_kind(jh)),
     ("fatal_genesis_by_recovery", "a recovery device can't found a circle", c_genesis_kind(jr)),
     ("fatal_genesis_unknown_kind", "a device kind outside the registry may write nothing", c_genesis_unknown_kind),
+    ("fatal_genesis_retired_kind", "kind 4 is retired", c_genesis_retired_kind),
     ("accepted_genesis_name_too_long", "GENESIS with a 129-byte name", c_genesis_long_name),
     ("deferred_genesis_wrong_secret", "an epoch-0 secret that doesn't match the commitment counts as missing",
      c_genesis_wrong_secret),
@@ -1110,9 +1131,11 @@ CASES = [
     ("fatal_too_many_devices", "an account holds at most 8 devices", c_too_many_devices),
     ("fatal_web_device_not_allowed", "web devices need the circle's option", c_web_without_option),
     ("fatal_home_assistant_not_allowed", "each kind has its own option bit", c_ha_not_allowed),
-    ("fatal_add_device_recovery_kind", "ADD_DEVICE takes kinds 1 to 4", c_add_device_recovery_kind),
+    ("fatal_add_device_retired_kind", "kind 4 is retired", c_add_retired_kind),
+    ("fatal_add_device_recovery_kind", "ADD_DEVICE takes kinds 1, 2, 3 and 6", c_add_device_recovery_kind),
     ("fatal_add_member_web_device", "a member's first device is a phone or tablet", c_add_member_web),
     ("fatal_bad_options", "undefined option bit", c_bad_options),
+    ("fatal_retired_option", "option bit 1 is retired", c_retired_option),
     ("fatal_set_options_not_admin", "only admins change options", c_options_not_admin),
     ("fatal_rotation_wrong_old_key", "the link's old key isn't the author's current identity key",
      c_rotation("a rotation from a key that isn't Alex's current identity key",
@@ -1354,7 +1377,7 @@ def c_recovery(b):
     add_device(b, jr, j2, "Jordan lost his phone. A new phone, holding the recovery kit, signs as the recovery "
                           "device and adds itself")
     epoch_entry(b, lg.REMOVE_DEVICE, jr, "Still signing as the recovery device, it removes the lost phone. Jordan "
-                "is an admin, so this starts epoch 3", jp.id, [j2, jw, jh, ap, at, mp])
+                "is an admin, so this starts epoch 3", jp.id, [j2, jw, ap, at, mp])
     assert b.state.epoch == 3 and not b.state.rekey_pending
 
 
@@ -1380,7 +1403,34 @@ def c_remove_recovery(b):
 
 def c_remove_recovery_with_wraps(b):
     epoch_entry(b, lg.REMOVE_DEVICE, jp, "removing a recovery device with a new epoch attached", jr.id,
-                [jp, jw, jh, ap, at, mp], "fatal", "bad_wraps")
+                [jp, jw, ap, at, mp], "fatal", "bad_wraps")
+
+
+def c_remove_presence(b):
+    pending_removal(b, lg.REMOVE_DEVICE, jp, "Jordan removes the Home Assistant install. It never held an epoch "
+                    "secret, so the epoch stays and no rekey is pending", jh.id)
+    assert b.state.epoch == 2 and not b.state.rekey_pending
+
+
+def c_presence_removes_itself(b):
+    pending_removal(b, lg.REMOVE_DEVICE, jh, "The Home Assistant install removes itself: no rekey is pending, so "
+                    "nothing waits for an admin", jh.id)
+    assert b.state.epoch == 2 and not b.state.rekey_pending
+
+
+def c_remove_presence_with_wraps(b):
+    epoch_entry(b, lg.REMOVE_DEVICE, jp, "removing the Home Assistant install with a new epoch attached", jh.id,
+                [jp, jw, ap, at, mp], "fatal", "bad_wraps")
+
+
+def c_rekey_wraps_presence(b):
+    epoch_entry(b, lg.REKEY, jp, "a rekey that also wraps the new secret to the Home Assistant install, which "
+                "never receives one", None, [jp, jw, jh, ap, at, mp], "fatal", "bad_wraps")
+
+
+def c_removal_wraps_presence(b):
+    epoch_entry(b, lg.REMOVE_DEVICE, jp, "Jordan removes Alex's tablet and wraps the new secret to the Home "
+                "Assistant install too", at.id, [jp, jw, jh, ap, mp], "fatal", "bad_wraps")
 
 
 def c_old_identity_cert(b):
@@ -1448,7 +1498,7 @@ def kind_case(dev, t):
         elif t == lg.POLICY:
             policy(b, dev, desc, lg.enc_policy(lg.SET_CIRCLE_NAME, name="From the web"), *no)
         elif t == lg.REKEY:
-            epoch_entry(b, t, dev, desc, None, [jp, jw, jh, ap, at, mp], *no)
+            epoch_entry(b, t, dev, desc, None, [jp, jw, ap, at, mp], *no)
         elif t == lg.SET_ADMIN:
             set_admin(b, dev, A.acc, 1, desc, *no)
         elif t == lg.ADD_RECOVERY:
@@ -1476,6 +1526,14 @@ FINAL_CASES = [
     ("fatal_add_recovery_wrong_kind", "ADD_RECOVERY takes kind 5 only", c_recovery_wrong_kind),
     ("accepted_remove_recovery_device", "removing a recovery device never changes the epoch", c_remove_recovery),
     ("fatal_remove_recovery_with_wraps", "removing a recovery device carries no secret", c_remove_recovery_with_wraps),
+    ("accepted_remove_home_assistant", "removing a presence device never changes the epoch", c_remove_presence),
+    ("accepted_home_assistant_removes_itself", "a presence device's self-removal leaves no rekey pending",
+     c_presence_removes_itself),
+    ("fatal_remove_home_assistant_with_wraps", "removing a presence device carries no secret",
+     c_remove_presence_with_wraps),
+    ("fatal_rekey_wraps_home_assistant", "epoch secrets go to receiving devices only", c_rekey_wraps_presence),
+    ("fatal_removal_wraps_home_assistant", "a removal's new epoch goes to receiving devices only",
+     c_removal_wraps_presence),
     ("fatal_add_device_retired_identity", "after a rotation only the new identity key certifies devices",
      c_old_identity_cert),
     ("accepted_add_member_with_chain", "a member whose identity key has rotated", c_chain),
@@ -1546,6 +1604,10 @@ PAUSE_REQ = {"t": "pause_req", "id": b64u(rnd("pause/2", 8)), "kind": 1, "start"
              "end": T0 + 2 * DAY + 3 * HOUR, "note": "Study group at the library"}
 LIVE_REQ = {"t": "sig", "k": "live_req", "until": T0 + 2 * DAY + 5 * MIN}
 CHECKIN_REQ = {"t": "sig", "k": "checkin_req"}
+# What a Home Assistant install receives (8.2): whether someone is at the place its owner's profile names.
+PRESENCE_HOME = {"t": "presence", "state": "home", "ts": T0 + 2 * DAY - 25 * MIN, "name": "Jordan"}
+PRESENCE_AWAY = {"t": "presence", "state": "away", "ts": T0 + 2 * DAY - 3 * 3600_000, "name": "Maya"}
+PRESENCE_UNKNOWN = {"t": "presence", "state": "unknown"}
 GRANT_ISSUED = T0 + 2 * DAY      # when Maya's phone signed GRANT: as it sent it
 GRANT = ps.make_watch_grant(mp.dsk, CID, mp.id, J.acc, 60, GRANT_ISSUED, RECEIVER_NOW + 7 * DAY)
 PLACE_N = rnd("place/1/n", 8)
@@ -1565,7 +1627,7 @@ SOS_CRASH = {"t": "sos", "ts": T0 + 2 * DAY - 4000, "state": "update", "lat": 43
 WALK = {"t": "walk", "id": b64u(rnd("walk/1", 8)), "ts": T0 + 2 * DAY - 60000, "state": "start",
         "until": T0 + 2 * DAY + 20 * MIN, "place": PLACE["id"], "note": "Walking home from the library"}
 EPOCHS = [b64u(B.secrets[e]) for e in sorted(B.secrets)]
-ALL_F = [jp, jw, jh, ap, at, mp]                 # the receiving devices after the whole main log
+ALL_F = [jp, jw, ap, at, mp]                     # the receiving devices after the whole main log
 
 
 def others(sender):
@@ -1601,8 +1663,8 @@ VALID = [
      others(jp), LOC, None, FINAL, None),
     ("f2", "Jordan's browser asks Maya's phone for a live location: a web device may send `sig`", jw, ev.DIRECT, [mp],
      LIVE_REQ, None, FINAL, None),
-    ("f3", "The Home Assistant device asks for epoch secrets it lacks: the one thing it may send", jh, ev.CIRCLE,
-     others(jh), {"t": "refresh_req", "epochs": [1, 2]}, None, FINAL, None),
+    ("f3", "Jordan's browser asks for epoch secrets it lacks", jw, ev.CIRCLE, others(jw),
+     {"t": "refresh_req", "epochs": [1, 2]}, None, FINAL, None),
     ("f4", "Jordan's phone answers with a refresh, to the whole circle", jp, ev.CIRCLE, others(jp),
      {"t": "refresh", "epochs": EPOCHS, "head": b64u(HEADF)}, None, FINAL, None),
     ("f5", "Alex's phone welcomes the tablet it added in entry 20", ap, ev.DIRECT, [at],
@@ -1625,7 +1687,8 @@ VALID = [
     ("f15", "Maya starts an SOS", mp, ev.CIRCLE, others(mp), SOS, None, FINAL, None),
     ("f16", "Jordan's profile, with names for his devices", jp, ev.CIRCLE, others(jp),
      {"t": "profile", "name": "Jordan", "color": "#2f6f4f",
-      "devices": {b64u(jp.id): "Jordan's phone", b64u(jw.id): "Jordan's browser", b64u(jh.id): "Home Assistant"}},
+      "devices": {b64u(jp.id): "Jordan's phone", b64u(jw.id): "Jordan's browser", b64u(jh.id): "Home Assistant"},
+      "homes": {b64u(jh.id): PLACE["id"]}},
      None, FINAL, None),
     ("f17", "a chat message; text is UTF-8, written as it is rather than in \\u escapes", ap, ev.CIRCLE, others(ap),
      CHAT, None, FINAL, None),
@@ -1637,9 +1700,17 @@ VALID = [
     ("f21", "Maya starts a safe walk home", mp, ev.CIRCLE, others(mp), WALK, None, FINAL, None),
     ("f22", "Jordan asks Maya to check in: direct to her phone, which has the checkin_ask feature, and kept by the "
             "server for 15 minutes at most", jp, ev.DIRECT, [mp], CHECKIN_REQ, None, FINAL, None),
+    ("f23", "Jordan's phone tells his Home Assistant install he's home: direct, to it alone, kept exactly a day", jp,
+     ev.DIRECT, [jh], PRESENCE_HOME, None, FINAL, None),
+    ("f24", "Maya's phone tells Jordan's install she's away; she allowed it to see her", mp, ev.DIRECT, [jh],
+     PRESENCE_AWAY, None, FINAL, None),
+    ("f25", "Alex's tablet, which he shares from, says it doesn't know: `unknown` carries no time", at, ev.DIRECT,
+     [jh], PRESENCE_UNKNOWN, None, FINAL, None),
+    ("f26", "`presence` that reaches phones is a type they don't use: it passes, and the app ignores it", jp,
+     ev.CIRCLE, others(jp), PRESENCE_HOME, None, FINAL, None),
 ]
 # Envelopes kept for less than the usual week (section 8.2: a request to check in).
-TTL = {"f22": 900}
+TTL = {"f22": 900, "f23": 86_400, "f24": 86_400, "f25": 86_400}
 for tag, desc, sender, kind, recips, payload, sent, at_seq, head in VALID:
     st = LOGS[at_seq][0]
     raw, meta = env(tag, sender, kind, recips, payload, sent_at=sent or T0 + 2 * DAY, ttl=TTL.get(tag, 7 * 86400),
@@ -1745,8 +1816,6 @@ for tag, desc, text in [
 # who may send what (8.2), checked last
 DENY = [
     ("web_sends_location", "a web device sends a location", jw, ev.CIRCLE, others(jw), LOC, ap),
-    ("home_assistant_sends_signal", "a Home Assistant device asks for a live location", jh, ev.DIRECT, [mp], LIVE_REQ,
-     mp),
     ("location_in_direct_envelope", "a location addressed to one device: `loc` is a circle payload", jp, ev.DIRECT,
      [mp], LOC, mp),
     ("signal_in_circle_envelope", "a live request sent to everyone: `sig` is a direct payload", jp, ev.CIRCLE,
@@ -1777,6 +1846,33 @@ for name, desc, sender, kind, recips, payload, receiver in DENY:
         "not_allowed", at_seq=FINAL)
 bad("sender_is_recovery_device", "signed by Jordan's recovery device, which never sends",
     env("rs", jr, 1, ALL_F, LOC, at_seq=FINAL)[0], ap, "sender_not_active", at_seq=FINAL)
+bad("sender_is_home_assistant", "a Home Assistant install asks for a live location: it isn't a receiving device, so "
+    "it sends nothing", env("hs", jh, ev.DIRECT, [mp], LIVE_REQ, at_seq=FINAL)[0], mp, "sender_not_active",
+    at_seq=FINAL)
+bad("home_assistant_asks_for_secrets", "a Home Assistant install asks for epoch secrets, which it never holds",
+    env("hr", jh, ev.CIRCLE, ALL_F, {"t": "refresh_req", "epochs": [1, 2]}, at_seq=FINAL)[0], ap,
+    "sender_not_active", at_seq=FINAL)
+# What a Home Assistant install takes (8.2): `presence`, direct, from a phone or tablet. Nothing else.
+DAY_S = 86_400
+bad("presence_device_refuses_welcome", "a welcome sent to the install, which takes nothing but `presence`",
+    env("hw", jp, ev.DIRECT, [jh], {"t": "welcome", "epochs": EPOCHS, "head": b64u(HEADF)}, ttl=DAY_S,
+        at_seq=FINAL)[0], jh, "not_allowed", at_seq=FINAL, server_reason=None)
+bad("presence_device_refuses_unknown_type", "a type the install doesn't know", env("hu", jp, ev.DIRECT, [jh],
+    {"t": "future_thing"}, ttl=DAY_S, at_seq=FINAL)[0], jh, "not_allowed", at_seq=FINAL, server_reason=None)
+bad("presence_from_web", "Jordan's browser sends the install a `presence`: only a phone or tablet may, and the server "
+    "refuses it too", env("hb", jw, ev.DIRECT, [jh], PRESENCE_HOME, ttl=DAY_S, at_seq=FINAL)[0], jh, "not_allowed",
+    at_seq=FINAL, server_reason="bad_wraps")
+bad("presence_bad_state", "a `state` the install doesn't know", env("hx", jp, ev.DIRECT, [jh],
+    {"t": "presence", "state": "asleep"}, ttl=DAY_S, at_seq=FINAL)[0], jh, "not_allowed", at_seq=FINAL,
+    server_reason=None)
+bad("presence_home_without_time", "`home` with no `ts`", env("ht", jp, ev.DIRECT, [jh],
+    {"t": "presence", "state": "home"}, ttl=DAY_S, at_seq=FINAL)[0], jh, "not_allowed", at_seq=FINAL,
+    server_reason=None)
+bad("presence_name_not_text", "a `name` that isn't a string", env("hn", jp, ev.DIRECT, [jh],
+    {"t": "presence", "state": "away", "ts": T0, "name": 7}, ttl=DAY_S, at_seq=FINAL)[0], jh, "not_allowed",
+    at_seq=FINAL, server_reason=None)
+bad("presence_from_web_to_phone", "Jordan's browser sends Maya's phone a `presence`: a type a web device may not "
+    "send", env("hp", jw, ev.DIRECT, [mp], PRESENCE_HOME, at_seq=FINAL)[0], mp, "not_allowed", at_seq=FINAL)
 
 seen = set()
 first = open_env(E1, S13, ap, seen=seen)
@@ -1826,7 +1922,15 @@ server_only("recovery_recipient", "a direct envelope also wrapped to the recover
 server_only("stale_head", "a circle envelope built on entry 13, before devices were added",
             env("sh", jp, 1, both, LOC, head=HEAD13, at_seq=FINAL)[0], "stale_head", ap, FINAL)
 server_only("circle_leaves_one_out", "a circle envelope that leaves out Maya's phone",
-            env("lo", jp, 1, [jw, jh, ap, at], LOC, at_seq=FINAL)[0], "bad_wraps", ap, FINAL)
+            env("lo", jp, 1, [jw, ap, at], LOC, at_seq=FINAL)[0], "bad_wraps", ap, FINAL)
+server_only("circle_to_presence_device", "a circle envelope also wrapped to the Home Assistant install, which "
+            "never receives one", env("hc", jp, 1, others(jp) + [jh], LOC, at_seq=FINAL)[0], "bad_wraps", ap, FINAL)
+server_only("presence_device_not_alone", "a `presence` wrapped to the install and to Maya's phone: an envelope to an "
+            "install names it alone", env("ha", jp, 2, [jh, mp], PRESENCE_HOME, ttl=86_400, at_seq=FINAL)[0],
+            "bad_wraps", jh, FINAL)
+server_only("presence_device_ttl", "a `presence` kept for an hour: every envelope to an install is kept exactly a "
+            "day, so its lifetime says nothing", env("hl", jp, 2, [jh], PRESENCE_HOME, ttl=3600, at_seq=FINAL)[0],
+            "bad_ttl", jh, FINAL)
 
 # ======================= stored objects ======================================================
 HEAD9 = bytes.fromhex(B.records[9]["hash"])      # epoch 1, before the rekey of entry 10
@@ -2150,6 +2254,10 @@ link_w, parts_w = link_vector("web", rv.LINK_FROM_NEW, jp, jw, "Jordan's browser
                               T0 + DAY + 90 * MIN + 300_000, T0 + DAY + 90 * MIN, False)
 link_a, _ = link_vector("alex-tablet", rv.LINK_FROM_EXISTING, ap, at, "Alex's tablet", EPOCHS,
                         T0 + DAY + 140 * MIN + 120_000, T0 + DAY + 140 * MIN, True)
+# A Home Assistant install, like a browser, shows the code; it gets the circle's ID and no epoch secret (10.3).
+link_h, parts_h = link_vector("home-assistant", rv.LINK_FROM_NEW, jp, jh, "Home Assistant", [],
+                              T0 + DAY + 90 * MIN + 300_000, T0 + DAY + 90 * MIN, False)
+assert json.loads(link_h["response_payload"])["circles"] == [{"id": b64u(CID), "epochs": []}]
 assert json.loads(link_a["response_payload"])["chain"] == b64u(A.chain) != ""
 link_refused = []
 for name, desc, direction, args, why in [
@@ -2173,7 +2281,24 @@ for name, desc, direction, args, why in [
     link_refused.append(dict(name=name, description=desc, secret=secret.hex(), direction=direction,
                              account_id=J.acc.hex(), now=T0 + 50 * MIN, commit_message=args[0].hex(),
                              r_old=args[1].hex(), request=args[2].hex()))
-link_vec = dict(from_existing=link_t, from_new=link_w, from_existing_rotated=link_a, refused=link_refused)
+# A device of the retired kind 4 asking through a code it showed itself, as an install of an old app would.
+retired = Device(J, "ha-retired-link", idn.RETIRED_HOME_ASSISTANT)
+secret, now = parts_h[0], T0 + DAY + 90 * MIN
+body = rv.link_request_body(retired.dsk_pub, retired.kind, retired.bundles[0], "Home Assistant")
+r_new = rnd("link/refused/retired/r-new")
+args = (rv.link_seal(secret, rv.MSG_COMMIT, rv.link_commit(secret, r_new, body), rnd("link/refused/4", 12)),
+        parts_h[2], rv.link_seal(secret, rv.MSG_REQUEST, r_new + body, rnd("link/refused/5", 12)))
+try:
+    rv.open_link_request(secret, rv.LINK_FROM_NEW, J.acc, args[0], args[1], args[2], now)
+    raise AssertionError("retired kind linked")
+except rv.RendezvousError as e:
+    assert e.reason == "kind_not_allowed", e.reason
+link_refused.append(dict(name="retired_kind", description="a device of the retired kind 4, which would receive "
+                         "everything, asking through a code it showed", secret=secret.hex(),
+                         direction=rv.LINK_FROM_NEW, account_id=J.acc.hex(), now=now, commit_message=args[0].hex(),
+                         r_old=args[1].hex(), request=args[2].hex()))
+link_vec = dict(from_existing=link_t, from_new=link_w, from_new_home_assistant=link_h, from_existing_rotated=link_a,
+                refused=link_refused)
 
 # recovery kits, setup codes, server moves
 kit_j = rv.make_recovery_kit(SERVER_URL, SERVER_KEY, J.acc, J.ik, J.chain, jr.dsk, T0 + DAY + 100 * MIN)

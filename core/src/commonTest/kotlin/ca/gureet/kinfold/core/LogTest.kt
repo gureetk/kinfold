@@ -43,7 +43,7 @@ class LogTest {
     @Test
     fun cases() = sync {
         val cases = v.list("cases")
-        assertEquals(206, cases.size)
+        assertEquals(214, cases.size)
         var checked = 0
         for (c in cases) {
             val keys = secrets.toMutableMap()
@@ -60,7 +60,7 @@ class LogTest {
                 checked++
             }
         }
-        assertEquals(327, checked)
+        assertEquals(336, checked)
     }
 
     @Test

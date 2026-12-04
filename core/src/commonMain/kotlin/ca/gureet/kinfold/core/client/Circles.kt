@@ -4,6 +4,7 @@ package ca.gureet.kinfold.core.client
 import ca.gureet.kinfold.core.Protocol
 import ca.gureet.kinfold.core.ProtocolException
 import ca.gureet.kinfold.core.Reason
+import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.core.log.Body
 import ca.gureet.kinfold.core.log.Details
 import ca.gureet.kinfold.core.log.EntryHeader
@@ -193,6 +194,9 @@ suspend fun Client.admit(pending: PendingInvite, ask: JoinAsk, asAdmin: Boolean 
     val req = ask.contents
     val entry = appendEntry(invite.circleId) { state, secrets ->
         val secret = secrets[state.epoch] ?: throw ClientException("this device lacks the circle's current epoch secret")
+        if (!presenceGateAllows(state, req.cert.kind ?: DeviceKind.PHONE, req.bundle)) {
+            throw ClientException("their phone needs a newer version of the app to join this family, since it lets Home Assistant in")
+        }
         val header = EntryHeader(
             Protocol.VERSION, Protocol.SUITE, EntryType.ADD_MEMBER.code, invite.circleId, (state.seq + 1).toULong(), state.head,
             clock.now(), keys.deviceId, state.epoch,

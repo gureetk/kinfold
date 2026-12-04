@@ -190,7 +190,11 @@ class RendezvousTest {
 
     @Test
     fun refusedLinkRequests() = sync {
-        val expected = mapOf("request_not_committed" to Failure.BAD_COMMIT, "kind_does_not_fit_direction" to Failure.KIND_NOT_ALLOWED)
+        val expected = mapOf(
+            "request_not_committed" to Failure.BAD_COMMIT,
+            "kind_does_not_fit_direction" to Failure.KIND_NOT_ALLOWED,
+            "retired_kind" to Failure.KIND_NOT_ALLOWED,
+        )
         val cases = Vectors.group("device_link").list("refused")
         assertEquals(expected.keys, cases.map { it.str("name") }.toSet())
         for (t in cases) {

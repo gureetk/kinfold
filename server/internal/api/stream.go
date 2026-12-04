@@ -310,7 +310,7 @@ func (s *Server) openStream(q *request) error {
 	if !upgrading(q.r) {
 		return badRequest("the stream is a WebSocket")
 	}
-	if err := s.cfg.Store.View(func(tx store.Tx) error { return s.session(q, tx, receiving) }); err != nil {
+	if err := s.cfg.Store.View(func(tx store.Tx) error { return s.session(q, tx, receivingOrHA) }); err != nil {
 		return err
 	}
 	st := newStream(q.dev, q.sess)

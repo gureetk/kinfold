@@ -659,10 +659,11 @@ func (c *Console) removeCoarse(r *http.Request, _ *session) (result, error) {
 // ---- settings, limits and repair mode ----
 
 type settings struct {
-	MemberTokens  bool   `json:"member_tokens"`
-	WebDevices    bool   `json:"web_devices"`
-	WebTileRanges bool   `json:"web_tile_ranges"`
-	RepairUntil   uint64 `json:"repair_until"`
+	MemberTokens    bool   `json:"member_tokens"`
+	WebDevices      bool   `json:"web_devices"`
+	PresenceDevices bool   `json:"presence_devices"`
+	WebTileRanges   bool   `json:"web_tile_ranges"`
+	RepairUntil     uint64 `json:"repair_until"`
 }
 
 type limit struct {
@@ -704,7 +705,7 @@ func sortLimits(l []limit) {
 
 func (c *Console) changeSettings(r *http.Request, _ *session) (result, error) {
 	in := map[string]bool{}
-	for _, name := range []string{"member_tokens", "web_devices", "web_tile_ranges"} {
+	for _, name := range []string{"member_tokens", "web_devices", "presence_devices", "web_tile_ranges"} {
 		switch r.PostFormValue(name) {
 		case "on":
 			in[name] = true

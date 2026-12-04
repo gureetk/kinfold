@@ -14,17 +14,23 @@ import ca.gureet.kinfold.core.wire.encode
 import ca.gureet.kinfold.core.wire.malformed
 import ca.gureet.kinfold.core.wire.readAll
 
-/** Device kinds (PROTOCOL.md §16.3). */
+/**
+ * Device kinds (PROTOCOL.md §16.3). Kind 4, a Home Assistant device that would have received
+ * everything, is retired and outside the registry, so a certificate of that kind isn't well-formed.
+ */
 enum class DeviceKind(val code: Int) {
     PHONE(1),
     TABLET(2),
     WEB(3),
-    HOME_ASSISTANT(4),
     RECOVERY(5),
+    HOME_ASSISTANT(6),
     ;
 
-    /** Kinds 1–4 receive envelopes and epoch wraps; a recovery device receives nothing. */
-    val receives: Boolean get() = this != RECOVERY
+    /** Kinds 1–3 receive circle envelopes and epoch wraps (§1.3). */
+    val receives: Boolean get() = this == PHONE || this == TABLET || this == WEB
+
+    /** A Home Assistant install is a presence device: it has a key bundle, but receives only `presence` (§1.3). */
+    val isPresence: Boolean get() = this == HOME_ASSISTANT
 
     /** Phones and tablets hold the identity key and may author every entry type (§6.3). */
     val isPhoneOrTablet: Boolean get() = this == PHONE || this == TABLET
@@ -271,6 +277,9 @@ class KeyBundle(
 
         /** The `checkin_ask` device feature (§16.7): the device shows requests to check in, and answers one only with a check-in its person makes. */
         const val FEATURE_CHECKIN_ASK = 0x00000002L
+
+        /** The `presence` device feature (§16.7): the device knows presence devices, so option bit 2 and kind 6 in a log don't stop it (§4.7). */
+        const val FEATURE_PRESENCE = 0x00000004L
 
         /** 35 days, the longest a bundle may last. */
         const val MAX_LIFE_MS: ULong = 3_024_000_000UL

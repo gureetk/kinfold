@@ -117,7 +117,11 @@ internal class CircleAlerts(private val f: Family) {
                 }
                 alert(AlertKind.DEVICE, ch.account, "${upper(a(ch.kind))} was added to your account", text)
             } else {
-                val text = if (ch.byRecovery) "With their recovery kit, as when a phone is lost. If that surprises you, check with them." else "It can see where everyone in the family is."
+                val text = when {
+                    ch.byRecovery -> "With their recovery kit, as when a phone is lost. If that surprises you, check with them."
+                    ch.kind.isPresence -> "It sees only whether people who allow it are home, and nothing until you do."
+                    else -> "It can see where everyone in the family is."
+                }
                 alert(AlertKind.DEVICE, ch.account, "${name(ch.account)} added ${a(ch.kind)}", text)
             }
             is CircleChange.DeviceRemoved -> {
@@ -128,6 +132,7 @@ internal class CircleAlerts(private val f: Family) {
                     else -> "${name(ch.account)} removed ${a(ch.kind)}"
                 }
                 val text = when {
+                    ch.kind.isPresence -> "It no longer sees who is home."
                     ch.kind != DeviceKind.RECOVERY -> "It no longer gets the family's locations."
                     ch.account == me -> "It can no longer add a device to your account."
                     else -> "It can no longer add a device to their account."

@@ -28,11 +28,16 @@ object SenderRules {
     /** Types that are stored objects (§8.7) and never travel in an envelope. */
     val OBJECT_TYPES: Set<String> = setOf("place")
 
-    /** The only types a web or Home Assistant device may send. Phones and tablets may send every type. */
+    /**
+     * The only types a web device may send. Phones and tablets may send every type, and a Home
+     * Assistant install nothing: it isn't a receiving device, so step 5 refuses it.
+     */
     private val LIMITED_KINDS: Map<DeviceKind, Set<String>> = mapOf(
         DeviceKind.WEB to setOf("sig", "refresh_req"),
-        DeviceKind.HOME_ASSISTANT to setOf("refresh_req"),
     )
+
+    /** The states a `presence` may carry (§8.2). */
+    val PRESENCE_STATES: Set<String> = setOf("home", "away", "unknown")
 
     /** Types whose rule depends on roles or guardians, which a frozen device doesn't know (§6.5). */
     private val NEED_ROLES: Set<String> = setOf("pause_req", "pause_deny")
@@ -45,6 +50,11 @@ object SenderRules {
      */
     suspend fun verdict(p: Primitives, payload: Json.Obj, kind: Int, sender: Device, state: CircleState, me: Bytes): Verdict {
         val t = payload.string("t") ?: return Verdict.NOT_ALLOWED
+        // A presence device takes `presence` alone; on a receiving device it is a type this
+        // version doesn't define, which the app ignores (§8.2).
+        if (state.device(me)?.kind?.isPresence == true) {
+            return if (presenceOk(payload, kind, sender)) Verdict.ALLOWED else Verdict.NOT_ALLOWED
+        }
         LIMITED_KINDS[sender.kind]?.let { if (t !in it) return Verdict.NOT_ALLOWED }
         if ((t in CIRCLE_TYPES && kind != EnvelopeHeader.CIRCLE) || (t in DIRECT_TYPES && kind != EnvelopeHeader.DIRECT)) {
             return Verdict.NOT_ALLOWED
@@ -74,6 +84,17 @@ object SenderRules {
             else -> true
         }
         return if (ok) Verdict.ALLOWED else Verdict.NOT_ALLOWED
+    }
+
+    /**
+     * Step 15 on a presence device: a `presence`, direct, from a phone or tablet, with a `state` it
+     * knows; with `home` or `away`, a whole-number `ts` from 0 up; a `name`, if any, a string.
+     */
+    private fun presenceOk(payload: Json.Obj, kind: Int, sender: Device): Boolean {
+        if (payload.string("t") != "presence" || kind != EnvelopeHeader.DIRECT || !sender.kind.isPhoneOrTablet) return false
+        val state = payload.string("state")?.takeIf { it in PRESENCE_STATES } ?: return false
+        if (state != "unknown" && (payload.long("ts") ?: -1L) < 0L) return false
+        return payload["name"].let { it == null || it is Json.Str }
     }
 
     /** A place's ID: H("place-id", creator ‖ n)[0:8] (§8.2). */

@@ -9,9 +9,12 @@ from .crypto import (SUITE, VERSION, H, ed25519_key_invalid, ed25519_public, hpk
                      verify, x25519_key_invalid)
 from .encoding import DecodeError, Reader, b64u, u8, u16, u32, u64, unb64u, utf8, vec16
 
-DEVICE_KINDS = {1: "phone", 2: "tablet", 3: "web", 4: "home-assistant", 5: "recovery"}
-PHONE, TABLET, WEB, HOME_ASSISTANT, RECOVERY = 1, 2, 3, 4, 5
-RECEIVING_KINDS = (PHONE, TABLET, WEB, HOME_ASSISTANT)
+# Kind 4, a Home Assistant device that received everything, is retired and outside the registry:
+# a certificate of that kind isn't well-formed (16.3).
+DEVICE_KINDS = {1: "phone", 2: "tablet", 3: "web", 5: "recovery", 6: "home-assistant"}
+PHONE, TABLET, WEB, RETIRED_HOME_ASSISTANT, RECOVERY, HOME_ASSISTANT = 1, 2, 3, 4, 5, 6
+RECEIVING_KINDS = (PHONE, TABLET, WEB)
+PRESENCE_KINDS = (HOME_ASSISTANT,)          # devices that receive only `presence` (16.3)
 CERT_TBS_LEN, CERT_LEN = 60, 156
 BUNDLE_TBS_LEN, BUNDLE_LEN = 88, 152
 LINK_LEN, MAX_CHAIN_LINKS = 192, 8

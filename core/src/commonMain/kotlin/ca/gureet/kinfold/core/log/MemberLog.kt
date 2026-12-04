@@ -34,10 +34,12 @@ enum class Result {
     DEFERRED,
 }
 
-/** Circle options (§16.7). */
+/** Circle options (§16.7). Bit 1, which allowed the retired kind 4, is no longer defined. */
 object Options {
     const val WEB: Long = 0x1
-    const val HOME_ASSISTANT: Long = 0x2
+
+    /** Home Assistant installs; set only once every receiving device has the `presence` feature (§4.7). */
+    const val HOME_ASSISTANT: Long = 0x4
     const val DEFINED: Long = WEB or HOME_ASSISTANT
 }
 
@@ -327,7 +329,7 @@ object MemberLog {
             if (!(target.accountId == authorAccount || authorMember.admin)) fatal(Reason.NOT_ADMIN)
             val owner = s.members.getValue(target.accountId)
             if (owner.devices.size == 1) fatal(Reason.LAST_DEVICE)
-            if (target.kind == DeviceKind.RECOVERY) {
+            if (target.kind == DeviceKind.RECOVERY || target.kind.isPresence) {
                 noEpoch(b.epochCommit, b.wraps) // it never held an epoch secret, so nothing else changes
                 owner.devices.remove(target.id)
                 return

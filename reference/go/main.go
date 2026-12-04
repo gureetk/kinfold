@@ -254,12 +254,20 @@ func (r *reader) ok() bool      { return !r.bad && r.p == len(r.b) }
 
 // ---- certificates, identity chains and bundles (§4) ----
 
+// Device kinds (§16.3). Kind 4 is retired and outside the registry.
 const (
-	kindPhone, kindTablet, kindWeb, kindHomeAssistant, kindRecovery = 1, 2, 3, 4, 5
+	kindPhone, kindTablet, kindWeb, kindRecovery, kindHomeAssistant = 1, 2, 3, 5, 6
 	linkLen, maxLinks                                               = 192, 8
 )
 
-func receiving(kind int) bool { return kind >= kindPhone && kind <= kindHomeAssistant }
+// receiving: kinds 1 to 3 receive circle envelopes and epoch secrets (§1.3).
+func receiving(kind int) bool { return kind >= kindPhone && kind <= kindWeb }
+
+// presence: a Home Assistant install receives only `presence`, alone in a direct envelope (§1.3, §7.5).
+func presence(kind int) bool { return kind == kindHomeAssistant }
+
+// inRegistry: the kinds §16.3 lists.
+func inRegistry(kind int) bool { return receiving(kind) || kind == kindRecovery || presence(kind) }
 
 type cert struct {
 	raw, acc, dsk, ik, sig []byte
@@ -281,7 +289,7 @@ func (c cert) deviceID() []byte { return H("device-id", c.dsk)[:16] }
 
 // certWellFormed is §4.3. It says nothing about whether the account belongs to the key: see chainProves.
 func certWellFormed(c cert) bool {
-	return c.raw != nil && c.ver == 0 && c.suite == 1 && c.kind >= kindPhone && c.kind <= kindRecovery &&
+	return c.raw != nil && c.ver == 0 && c.suite == 1 && inRegistry(c.kind) &&
 		!edPointRejected(c.ik) && !edPointRejected(c.dsk) && verify(c.ik, "device-cert", c.raw[:60], c.sig)
 }
 
@@ -452,9 +460,10 @@ func (s *state) admins() int {
 // ---- log entries in public mode (§5, §6.3 steps 1-9, §6.4) ----
 
 const (
-	maxEntry, detailsLen   = 65536, 540
-	maxMembers, maxDevices = 32, 8
-	optionsDefined         = 3 // bit 0: web devices; bit 1: Home Assistant devices
+	maxEntry, detailsLen     = 65536, 540
+	maxMembers, maxDevices   = 32, 8
+	optWeb, optHomeAssistant = 1, 4 // §16.7: bit 0 allows kind 3, bit 2 kind 6; bit 1 is retired
+	optionsDefined           = optWeb | optHomeAssistant
 )
 
 type body struct {
@@ -737,7 +746,8 @@ func apply(s0 *state, raw []byte) (*state, string) {
 			return nil, why
 		}
 		switch {
-		case !receiving(b.c.kind) || (b.c.kind == kindWeb && s.options&1 == 0) || (b.c.kind == kindHomeAssistant && s.options&2 == 0):
+		case !(receiving(b.c.kind) || presence(b.c.kind)) || (b.c.kind == kindWeb && s.options&optWeb == 0) ||
+			(presence(b.c.kind) && s.options&optHomeAssistant == 0):
 			return nil, "kind_not_allowed"
 		case len(am.devs) >= maxDevices:
 			return nil, "too_many_devices"
@@ -757,7 +767,7 @@ func apply(s0 *state, raw []byte) (*state, string) {
 		case len(s.members[string(td.acc)].devs) == 1:
 			return nil, "last_device"
 		}
-		if td.kind == kindRecovery { // it never held an epoch secret, so nothing else changes
+		if td.kind == kindRecovery || presence(td.kind) { // it never held an epoch secret, so nothing else changes
 			if !noEpoch(b) {
 				return nil, "bad_wraps"
 			}
@@ -941,9 +951,21 @@ func envelopeCheck(s *state, raw []byte, seen map[string][32]byte, now uint64) s
 		named[string(wraps[i:i+16])] = true
 	}
 	// what only a server checks (§7.5)
+	toPresence := false
 	for id := range named {
-		if rd := s.device([]byte(id)); rd == nil || !receiving(rd.kind) {
+		rd := s.device([]byte(id))
+		if rd != nil && presence(rd.kind) {
+			toPresence = true
+		} else if rd == nil || !receiving(rd.kind) {
 			return "bad_wraps"
+		}
+	}
+	if toPresence { // direct, naming that device alone, from a phone or tablet, and living exactly a day
+		if kind != 2 || len(named) != 1 || (d.kind != kindPhone && d.kind != kindTablet) {
+			return "bad_wraps"
+		}
+		if ttl != 86_400 {
+			return "bad_ttl"
 		}
 	}
 	if ttl < 60 || ttl > 2_592_000 {

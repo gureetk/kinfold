@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 
 from .crypto import SUITE, VERSION, H, aead_open, aead_seal, ed25519_key_invalid, kdf, sign, verify
 from .encoding import DecodeError, Reader, pad_to, u8, u16, u32, u64, unpad, vec16, vec32
-from .identity import (DAY_MS, HOME_ASSISTANT, LINK_LEN, PHONE, RECEIVING_KINDS, RECOVERY, TABLET, WEB, Bundle,
+from .identity import (DAY_MS, HOME_ASSISTANT, LINK_LEN, PHONE, PRESENCE_KINDS, RECEIVING_KINDS, RECOVERY, TABLET, WEB, Bundle,
                        bundle_current, bundle_ok, cert_wellformed, chain_proves, link_ok, parse_chain, parse_wraps,
                        read_bundle, read_cert, split_link, strictly_ascending)
 
@@ -28,7 +28,8 @@ HEADER_LEN = 88
 MAX_ENTRY = 65_536                     # section 16.6
 DETAILS_PLAIN, DETAILS_LEN = 512, 540  # every details field: 12-byte nonce, 512 padded bytes, 16-byte tag
 MAX_MEMBERS, MAX_DEVICES, MAX_GUARDIANS, MAX_PAUSES = 32, 8, 8, 16
-OPT_WEB, OPT_HOME_ASSISTANT = 1, 2     # circle options (section 16.7)
+# Circle options (section 16.7). Bit 1, which allowed the retired kind 4, is no longer defined.
+OPT_WEB, OPT_RETIRED_HOME_ASSISTANT, OPT_HOME_ASSISTANT = 1, 2, 4
 OPTIONS_DEFINED = OPT_WEB | OPT_HOME_ASSISTANT
 ZERO16, ZERO32 = bytes(16), bytes(32)
 DEFAULT_RULES = dict(pause_mode=1, approx_mode=1, speed_alert_kmh=0, phone_use_alerts=0,
@@ -324,6 +325,10 @@ class State:
     def receiving_devices(self) -> list:
         return [d for d in self.active_devices() if d.kind in RECEIVING_KINDS]
 
+    def presence_devices(self) -> list:
+        """Home Assistant installs: they receive `presence` only, never an epoch secret (16.3)."""
+        return [d for d in self.active_devices() if d.kind in PRESENCE_KINDS]
+
     def admins(self) -> list:
         return sorted(a for a, m in self.members.items() if m.admin)
 
@@ -583,7 +588,7 @@ def _own_cert(s, c, author_acc):
 def _add_device(s, e, b, author_acc, secrets):
     c, bu = b["cert"], b["bundle"]
     _own_cert(s, c, author_acc)
-    if (c.kind not in RECEIVING_KINDS or (c.kind == WEB and not s.options & OPT_WEB)
+    if (c.kind not in RECEIVING_KINDS + PRESENCE_KINDS or (c.kind == WEB and not s.options & OPT_WEB)
             or (c.kind == HOME_ASSISTANT and not s.options & OPT_HOME_ASSISTANT)):
         raise Fatal("kind_not_allowed")
     if len(s.members[author_acc].devices) >= MAX_DEVICES:
@@ -616,7 +621,7 @@ def _remove_device(s, e, b, author_acc, secrets):
         raise Fatal("not_admin")
     if len(s.members[target.account_id].devices) == 1:
         raise Fatal("last_device")
-    if target.kind == RECOVERY:
+    if target.kind == RECOVERY or target.kind in PRESENCE_KINDS:
         _no_epoch(b)                              # it never held an epoch secret, so nothing else changes
         del s.members[target.account_id].devices[target.device_id]
         return
