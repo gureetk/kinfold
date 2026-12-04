@@ -141,8 +141,17 @@ struct HomeView: View {
             .sheet(isPresented: $checkingIn) {
                 CheckInView()
             }
+            // Check in on the widget.
+            .onAppear { checkInFromWidget() }
+            .onChange(of: model.showCheckIn) { checkInFromWidget() }
             .sheet(item: $placing) { PlaceSheet(edit: $0) }
         }
+    }
+
+    private func checkInFromWidget() {
+        guard model.showCheckIn else { return }
+        model.showCheckIn = false
+        checkingIn = true
     }
 
     @ViewBuilder private var cards: some View {

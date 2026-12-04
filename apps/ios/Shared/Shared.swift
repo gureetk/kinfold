@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 //
-// What the app and its two extensions share: the app group's container, which holds the device's
+// What the app and its two push extensions share: the app group's container, which holds the device's
 // files and the log; the person's choices; and the phone as the core sees it. The app and both
 // extensions compile this file.
 

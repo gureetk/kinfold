@@ -13,7 +13,8 @@
 # north; it downloads the map region the server offers (KINFOLD_TEST_REGION, which test-with-server.sh
 # hands the server) and draws the map from it; it answers the harness's live-view requests; it checks
 # in, keeps an SOS on for a while as it walks, then ends it, and shares approximately, then exactly
-# again; it makes a share link that a viewer opens, then ends it; and it answers a live-view
+# again; it reads its walk back from its history and draws the home-screen widget as a launcher
+# would; it makes a share link that a viewer opens, then ends it; and it answers a live-view
 # request in deep Doze. The harness's log must show all of it, and
 # the phone's own log must hold no coordinate. Last, the joiner deletes its account, which erases
 # the app's data.
