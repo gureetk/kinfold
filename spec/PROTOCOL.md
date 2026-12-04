@@ -52,8 +52,9 @@ The server is never given: positions, names, avatars, places, chat, check-ins, S
 **What it can still infer.** Padding hides sizes and types, not relationships or rhythm:
 
 - Silence watches point from guardians to teens' phones, and only guardians and admins author `POLICY` entries, so a server can usually work out who is a teen and who guards them.
-- An upload that asks for a wake-up is an alert of some kind (§14.3), though the server can't tell an SOS from an arrival.
+- An upload that asks for a wake-up is an alert of some kind (§14.3), though the server can't tell an SOS from an arrival. In context it can guess more: a wake-up in the middle of a drive from a phone it takes for a teen's is probably a speed or phone-use alert, and a wake-up followed by uploads every few seconds is probably an SOS, or a safe walk running late.
 - Upload rhythm shows whether a phone is still, walking or driving. IP addresses show roughly where a phone is and whether it is on its home network.
+- Device features (§16.7) show which phones can follow a safe walk.
 
 Hiding these is out of scope for v0. Documentation for users SHOULD say so plainly and SHOULD NOT claim that the server learns nothing.
 
@@ -326,7 +327,7 @@ To open its wrap, a device finds the entry with its own device ID (none: `not_a_
 
 ### 4.7 Versions and features
 
-Every receiving device advertises, in its current bundle, the highest protocol version its software supports and the optional features it has (§16.7). v0 defines version 0 and no features. Three rules make later upgrades safe:
+Every receiving device advertises, in its current bundle, the highest protocol version its software supports and the optional features it has (§16.7). v0 defines version 0 and one feature, `walk`. Three rules make later upgrades safe:
 
 - An author MUST NOT write a log entry type, policy subtype, cipher suite or required payload field that some receiving device in the circle doesn't advertise. Until every device has updated, the circle keeps working the old way.
 - A client that meets `bad_version` or `unknown_entry_type` in a log (§6.3) MUST tell the person that this circle needs a newer version of the app, and MUST NOT present it as tampering.
@@ -452,7 +453,7 @@ struct Policy {
 
 `Rules` is **valid** when every field is within the ranges in the comments, `tz` uses only the characters `A–Z a–z 0–9 / _ - +`, and `tz` is not empty when `schedule` is not. Defaults for a new teen: pause_mode 1, approx_mode 1, speed off, phone-use alerts off, 7 days of history, silence alert after 60 minutes, empty `tz`, no schedule. An adult's `MemberTerms` SHOULD carry these defaults.
 
-`history_days` is how long a teen's positions are kept. Histories live on devices only; the server keeps none, and an envelope goes when its time to live ends. A device that keeps a history of positions MUST delete a teen's positions once they are more than `history_days` old by its trusted time, and a teen's own devices keep nobody's positions longer than that. An adult chooses how long their own devices keep histories, from 1 to 30 days.
+`history_days` is how long a teen's positions are kept, and with them the teen's drive reports and speed and phone-use alerts (§8.2). Histories live on devices only; the server keeps none, and an envelope goes when its time to live ends. A device that keeps a history of positions MUST delete a teen's positions, drive reports and driving alerts once they are more than `history_days` old by its trusted time, and a teen's own devices keep nobody's positions longer than that. An adult chooses how long their own devices keep histories, from 1 to 30 days.
 
 Schedule windows are read in the time zone that `tz` names, by trusted time (§8.4), never by the phone's own clock or zone setting. A device that doesn't know the zone treats every window as closed and says so in its heartbeat. A window crossing midnight is written as two windows. In `GRANT_PAUSE`, kind 1 pauses sharing (heartbeats only) and kind 2 allows approximate location; `pause_id` is the teen's request ID (§8.4).
 
@@ -765,7 +766,7 @@ A malicious server could show different members different logs — for example, 
 ### 8.1 Rules
 
 - A payload is a JSON object (RFC 8259) in UTF-8 with a string field `"t"` naming its type. Senders SHOULD write compact JSON.
-- Receivers MUST ignore fields they don't know, and MUST ignore payloads whose type they don't know.
+- Receivers MUST ignore fields they don't know, and MUST ignore payloads whose type they don't know. Where this document lists a field's values, receivers MUST also ignore a payload whose value they don't know (an `evt` whose `k` is new to them, a `walk` whose `state` is), except that an `sos` with a `cause` they don't know is an ordinary SOS.
 - Positions are integers in units of 10⁻⁷ degree (`lat`, `lon`). Distances are metres, speeds centimetres per second, times milliseconds since the epoch. Binary values are base64url (§2).
 - A routine location update SHOULD fit the 256-byte bucket.
 - **Limits.** A payload outside these limits is `bad_payload`:
@@ -783,13 +784,14 @@ A malicious server could show different members different logs — for example, 
 | --- | --- | --- | --- |
 | `loc` | circle | phone, tablet | `ts`, `lat`, `lon`, `acc`, `prec` (`"exact"` or `"approx"`); optional `alt`, `spd`, `hdg` (degrees), `bat` (0–100), `chg` (bool), `act` (`"still"`, `"walk"`, `"run"`, `"cycle"`, `"drive"`), `mock` (bool), `prev` (up to 8 earlier fixes, oldest first, each `[ts, lat, lon, acc]`) |
 | `hb` | circle | phone, tablet | Heartbeat with no position: `ts`, `flags` (array, §8.4); optional `bat`, `chg`, `pause_id`, `tz` (the phone's UTC offset in minutes), `sh` (state hash, §6.9) |
-| `evt` | circle | phone, tablet | Something to alert on: `ts`, `k` (`"arrive"`, `"leave"`, `"drive_start"`, `"drive_end"`, `"loc_off"`, `"perm_low"`, `"precise_off"`, `"bg_off"`, `"mock"`, `"saver_on"`, `"saver_off"`, `"clock"`, `"tz"`, `"stopped"`, `"resume"`); optional `place` (with `arrive` and `leave`: the place's `id`, which each receiver looks up among the places it holds), `detail` |
+| `evt` | circle | phone, tablet | Something to alert on: `ts`, `k` (`"arrive"`, `"leave"`, `"drive_start"`, `"drive_end"`, `"speed"`, `"phone_use"`, `"loc_off"`, `"perm_low"`, `"precise_off"`, `"bg_off"`, `"mock"`, `"saver_on"`, `"saver_off"`, `"clock"`, `"tz"`, `"stopped"`, `"resume"`); optional `place` (with `arrive` and `leave`: the place's `id`, which each receiver looks up among the places it holds), `detail`; with `drive_end`, optionally a drive report: `start`, `dist`, `top`, `brakes`, `accels`, `phone`; with `speed`: `spd`, `limit`; with `phone_use`: `dur`; with any of the last three, optional `as` (`"passenger"`) (see *Driving*, below) |
 | `sig` | direct | phone, tablet, web | Short control signal: `k` (`"live_req"`, `"live_end"`); optional `until` |
 | `checkin` | circle | phone, tablet | `ts`, `lat`, `lon`, `acc`; optional `place`, `note` |
-| `sos` | circle | phone, tablet | `ts`, `state` (`"start"`, `"update"`, `"cancel"`), `lat`, `lon`, `acc`; optional `note`. Always exact, even while paused |
+| `sos` | circle | phone, tablet | `ts`, `state` (`"start"`, `"update"`, `"cancel"`), `lat`, `lon`, `acc`; optional `note`, `cause` (`"crash"`, on `start` and `update`, when the phone's crash detection started it). Always exact, even while paused |
 | `place` | object | phone, tablet | `id` (its identity field, §8.7), `creator` (account ID), `n` (8 random bytes), `name`, `lat`, `lon`, `r` (radius, m). A deletion carries `id`, `creator`, `n` and `del: true`. `id` MUST equal `H("place-id", creator ‖ n)[0:8]` |
 | `profile` | circle | phone, tablet | `name`; optional `color` (`"#rrggbb"`), `avatar` (WebP), `devices` (object: device ID in base64url → device name) |
 | `chat` | circle | phone, tablet | `id` (8 random bytes), `text`; optional `reply_to` |
+| `walk` | circle | phone, tablet | A safe walk: `id` (8 random bytes), `ts`, `state` (`"start"`, `"end"`); with `start`, `until` (when the walker expects to arrive); optional `place` (the destination place's `id`), `note` (see *Safe walks*, below) |
 | `pause_req` | circle | a teen's phone or tablet | `id` (8 random bytes; becomes `pause_id`), `kind` (1 pause, 2 approximate), `start`, `end`; optional `note` |
 | `pause_deny` | circle | a guardian's phone or tablet | `id`, `teen` (account ID); optional `note` |
 | `watch_grant` | circle | the watched phone or tablet | `grant` (a WatchGrant, §14.1) |
@@ -807,6 +809,23 @@ A malicious server could show different members different logs — for example, 
 - `place` counts only if its `id` is the hash of its `creator` and `n`. An adult may create, change or delete any place. A teen may create places, and may change or delete only places whose `creator` is their own account.
 - `sig` with `live_req` asks the receiver for frequent updates for a few minutes. The receiver MUST NOT share more precisely than its current setting allows, MUST limit how often each requester can ask, and MUST record each request where its owner can see who asked and when.
 
+**Driving.** Drives are detected and measured on the driver's phone; the server learns nothing new from them.
+
+- **Drive reports.** A `drive_end` MAY carry a report of the drive: `start` (when it began), `dist` (metres driven), `top` (the highest speed held for 30 seconds, in fixes accurate to 50 m or better), `brakes` and `accels` (how many times the phone saw hard braking and rapid acceleration) and `phone` (seconds the phone was unlocked while moving faster than 15 km/h). A teen's phone sends a report for every drive. An adult's sends one only if the person chooses to share their drives, and without `phone` unless they choose that too. A phone sends a report only if it shared exactly for the whole drive: none for a drive that overlapped a pause or approximate sharing (§8.3, §8.4). A later `drive_end` from the same account with the same `start` replaces the earlier report, as when the driver marks the drive afterwards.
+- **Teen alerts.** Only a teen's phone sends `speed` and `phone_use`, and only while the teen's current Rules turn that alert on (§5.5). `speed` goes when the speed held for 30 seconds (as for `top`) exceeds `speed_alert_kmh`, with `spd`, the highest such speed, and `limit`, the rule's value. `phone_use` goes when the phone stays unlocked for 10 seconds or more while moving faster than 15 km/h, with `dur`, how long it stayed unlocked. A phone sends at most one of each every 10 minutes, and none while paused or sharing approximately.
+- **Passengers.** The person may mark a drive as one they were a passenger on. A report or alert about such a drive carries `as: "passenger"`; a teen's alerts and reports are still sent. Receivers word reports and alerts as what the phone did ("Maya's phone moved at 124 km/h"), since a phone on a bus or a train looks the same.
+- **Who sees a teen's driving.** Like `pause_req`, every `evt` goes to the whole circle, so that who receives it doesn't show who guards whom. A receiver that is neither the teen nor one of the teen's guardians MUST discard a teen's drive reports, `speed` and `phone_use` without storing or showing them. A receiver ignores `speed` and `phone_use` unless the sender is a teen whose current Rules turn that alert on. These are app-level rules, not `not_allowed`, so that phones that know a different version of the rules still agree on step 15.
+- **The teen is told.** A teen's phone MUST show each report and alert it sends, when it sends it, saying that the teen's guardians see it and that other members' phones receive it and discard it. Before the first report or alert a teen's phone sends, it MUST tell the teen that drive reports always go to their guardians, and which alerts their Rules turn on.
+- **Ranges.** A receiver ignores a report or alert outside these, rather than refusing the envelope: `start` before `ts` and at most 24 hours before it; `dist` at most 5,000,000; `top` and `spd` at most 10,000; `brakes` and `accels` at most 65,535; `phone` at most the drive's length in seconds; `limit` from 1 to 300; `dur` at most 86,400.
+
+**Safe walks.** A person walking or travelling somewhere tells the family with a `walk`: `start` says by when they expect to be there, and `end` that they arrived or stopped. A later `start` with the same `id` replaces `until`, as when the walker needs longer. `until` is after `ts` and at most 12 hours after it; a receiver ignores a `start` outside that.
+
+- During a walk the walker's phone shares exactly, at the rate of a phone on the move. If it is paused or sharing approximately, it asks the person first, and shares exactly for the length of the walk only. Once `until` has passed without an `end`, the walker's phone asks the person whether they are there, and shares at the live rate until the walk ends.
+- A receiver that follows walks raises a "not back yet" alert when `until` passes without an `end` for that `id`, after fetching its inbox in case the `end` is waiting there. A walk with no `end` is over 12 hours after its `until`.
+- Phones that follow walks say so with the `walk` device feature (§16.7). The walker's phone SHOULD show which members have no device with that feature, since their phones won't alert if the walker is late.
+
+**Crash detection** is the person's own choice, off by default, and works only during a drive. When the phone's detector starts an SOS, its `start` and `update` messages carry `cause: "crash"`, and receivers word it as a possible crash. It is otherwise an SOS like any other.
+
 ### 8.3 Approximate positions
 
 A device sharing approximately MUST snap the position to the centre of a fixed grid cell, never add random noise (averaging many noisy positions recovers the real one). With `c = 200000` (0.02°):
@@ -823,7 +842,8 @@ A grid alone leaks: the reported cell changes at the moment a phone crosses a gr
 - MUST NOT send `alt`, `spd`, `hdg`, `act` or `prev`;
 - MUST NOT send a `loc` more often than once every 15 minutes;
 - MUST NOT report a new cell until it has been inside that cell for 5 minutes without a break;
-- MUST NOT send `arrive`, `leave`, `drive_start` or `drive_end` events, unless the person has chosen to keep place alerts while approximate.
+- MUST NOT send `arrive` or `leave` events, unless the person has chosen to keep place alerts while approximate;
+- MUST NOT send `drive_start`, `drive_end`, `speed` or `phone_use` events at all, nor a report of a drive any part of which was shared approximately.
 
 ### 8.4 Pausing, trusted time and heartbeats
 
@@ -1297,11 +1317,11 @@ A phone with a live connection to its server gets every envelope at once. A slee
 
 | Value | Meaning | Used for |
 | --- | --- | --- |
-| *(none)* | Deliver when the recipient next connects | Positions, heartbeats, profiles |
-| `notify` | Wake offline recipients with a visible notification | Every alert alike: `sos`, `evt`, `checkin`, `chat`, `pause_req`, `pause_deny`, `welcome` |
+| *(none)* | Deliver when the recipient next connects | Positions, heartbeats, profiles, and `evt` with `drive_start` or `drive_end` |
+| `notify` | Wake offline recipients with a visible notification | Every alert alike: `sos`, every other `evt`, `checkin`, `chat`, `walk`, `pause_req`, `pause_deny`, `welcome` |
 | `locate` | Wake offline recipients' location extension | `sig` with `live_req` |
 
-Senders MUST use `notify` for every alert type without distinction and MUST NOT signal urgency to the server in any other way, so that the server can't tell an SOS from an arrival. The receiving phone decides how loudly to alert after it has decrypted the envelope. The server does learn which uploads are alerts, and who asks for whose live location (§1.2).
+Senders MUST use `notify` for every alert type without distinction and MUST NOT signal urgency to the server in any other way, so that the server can't tell an SOS from an arrival. `drive_start` and `drive_end` are reports rather than alerts, and go without a wake-up, so that the server isn't handed the moment each drive starts and ends; `speed` and `phone_use` are alerts like any other `evt`. The receiving phone decides how loudly to alert after it has decrypted the envelope. The server does learn which uploads are alerts, and who asks for whose live location (§1.2).
 
 ### 14.4 The iOS relay
 
@@ -1459,7 +1479,11 @@ Every implementation applies the same limits, so that none accepts what another 
 | 0 | 0x00000001 | Web devices to be added (`ADD_DEVICE` with kind 3) |
 | 1 | 0x00000002 | Home Assistant devices to be added (`ADD_DEVICE` with kind 4) |
 
-**Device features** (`KeyBundle.features`). v0 defines none; every bit is reserved, and a receiver ignores bits it doesn't know. `proto_max` is 0.
+**Device features** (`KeyBundle.features`). A bit that is set says the device does something; every other bit is reserved, and a receiver ignores bits it doesn't know. `proto_max` is 0.
+
+| Bit | Value | The device |
+| --- | --- | --- |
+| 0 | 0x00000001 | `walk`: follows safe walks, and alerts when one runs late (§8.2) |
 
 ---
 
@@ -1564,6 +1588,7 @@ Draft 0.3 applies the design review of November 2026. Nothing from draft 0.2 can
 | Padding | `PadTo` for fixed sizes | 7.4 |
 | Payloads | Size and depth limits; image and text rules; sender rules are normative; heartbeat flags; new events; places name their creator and are stored objects; `watch_grant`, `refresh_req`, `ik`; pause requests and refreshes go to the whole circle; `welcome` and `refresh` name their first epoch, so a circle past epoch 255 can still hand over every secret | 8.1, 8.2, 8.5 |
 | Approximate mode | No speed, heading, altitude, activity or trail; rate limit and dwell time; place alerts off unless chosen | 8.3 |
+| Driving and walks | Drive reports on `drive_end`; teen `speed` and `phone_use` alerts, seen only by the teen and their guardians; safe walks (`walk`) and the `walk` device feature; `sos` names a crash; unknown values ignored; no drive events while approximate; drive events go without a wake-up | 8.1–8.3, 14.3, 16.7 |
 | Time | Trusted time; guardians check pauses and silence themselves | 8.4 |
 | Stored data | Profiles re-sent; stored objects: format, checks, rewriting after a removal or a refused revision, repair after a restore; places move to them | 8.6, 8.7 |
 | Invites | QR codes and one project link origin; no custom URL schemes; invite carries the terms | 9.1 |
