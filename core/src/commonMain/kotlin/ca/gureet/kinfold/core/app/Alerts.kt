@@ -16,6 +16,9 @@ enum class AlertKind(val wire: String, val notifies: Boolean, val urgent: Boolea
     /** Someone checked in (`checkin`). */
     CHECK_IN("checkin", notifies = true, urgent = false),
 
+    /** Someone asked this phone's person to check in (§8.2 `sig` with `checkin_req`). */
+    CHECK_IN_ASK("checkin_ask", notifies = true, urgent = false),
+
     /** Someone's phone is low on battery and not charging. */
     BATTERY("battery", notifies = true, urgent = false),
 
@@ -123,6 +126,7 @@ enum class AlertKind(val wire: String, val notifies: Boolean, val urgent: Boolea
             SOS -> "SOS from your family"
             SOS_ENDED -> "An SOS ended"
             CHECK_IN -> "A check-in from your family"
+            CHECK_IN_ASK -> "Someone in your family asks you to check in"
             BATTERY -> "A phone in your family is low on battery"
             SILENCE -> "A phone in your family has gone quiet"
             PAUSED -> "Someone changed how they share"

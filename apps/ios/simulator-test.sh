@@ -162,6 +162,10 @@ await journal '"e":"profile"' 120
 await journal '"e":"watch"' 120
 await journal '"e":"loc".*"moved_m"' 180
 await journal '"e":"loc".*"answer_ms"' 240
+# The harness also asks the phone to check in, once (PROTOCOL.md §8.2 `checkin_req`): the phone
+# shows the ask and sends nothing because of it.
+await journal '"e":"checkin_req"' 120
+await applog '"e":"checkin_ask".*"state":"shown"' 120
 
 # In the background: another app in front. Sharing keeps Kinfold running there, so the next
 # live-view request must still reach the phone on its stream, and be answered.

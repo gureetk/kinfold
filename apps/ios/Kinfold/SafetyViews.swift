@@ -549,3 +549,62 @@ enum Safety {
         FamilyMap.Coordinator.ago(Date().timeIntervalSince1970 * 1000 - Double(ms)) + " ago"
     }
 }
+
+/**
+ * On someone's page: asking them to check in (PROTOCOL.md §8.2 `checkin_req`), and muting their
+ * asks of you for a day. Their phone shows the ask, and only they answer it, by checking in.
+ */
+struct AskToCheckInSection: View {
+    let person: Person
+    @EnvironmentObject private var model: Model
+    @State private var busy = false
+    @State private var said: String?
+
+    var body: some View {
+        let ask = person.checkIn
+        let name = person.name ?? "them"
+        if ask.canAsk || ask.mutedUntil != nil || ask.askedMeAt != nil {
+            Section {
+                if ask.canAsk {
+                    Button("Ask \(name) to check in") {
+                        busy = true
+                        said = nil
+                        model.app.askToCheckIn(account: person.accountId) { outcome in
+                            busy = false
+                            if outcome == AskOutcome.sent {
+                                said = "Asked. Their phone shows it; they check in if they want to."
+                            } else if outcome == AskOutcome.cant {
+                                said = "Their phone can't show an ask yet."
+                            } else if outcome == AskOutcome.notSent {
+                                said = "Couldn't reach your server. Try again in a moment."
+                            }
+                        }
+                    }
+                    .disabled(busy || ask.nextAt != nil)
+                }
+                if ask.mutedUntil != nil {
+                    Button("Hear \(name)'s asks again") { model.app.muteAsks(account: person.accountId, on: false) }
+                } else if ask.askedMeAt != nil {
+                    Button("Mute \(name)'s asks for a day") { model.app.muteAsks(account: person.accountId, on: true) }
+                }
+            } footer: {
+                Text(footer(ask, name))
+            }
+        }
+    }
+
+    private func footer(_ ask: CheckInAsk, _ name: String) -> String {
+        var lines: [String] = []
+        if let said {
+            lines.append(said)
+        } else if let next = ask.nextAt?.int64Value, let asked = ask.askedAt?.int64Value {
+            lines.append("You asked at \(Shared.timeOfDay(asked)). You can ask again at \(Shared.timeOfDay(next)).")
+        }
+        if let muted = ask.mutedUntil?.int64Value {
+            lines.append("You muted \(name)'s asks to check in until \(Shared.timeOfDay(muted)).")
+        } else if let at = ask.askedMeAt?.int64Value {
+            lines.append("\(name) asked you to check in at \(Shared.timeOfDay(at)).")
+        }
+        return lines.joined(separator: " ")
+    }
+}

@@ -797,6 +797,27 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault, private va
         scope.launch { family.askForLive(account) }
     }
 
+    /** Asks [account] to check in (PROTOCOL.md §8.2 `checkin_req`); [done] gets what came of it. */
+    fun askToCheckIn(account: Bytes, done: (AskOutcome) -> Unit) {
+        scope.launch {
+            done(
+                try {
+                    family.checkInAsks.ask(account)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    log("failed", "what" to "asking someone to check in", "error" to describe(e))
+                    AskOutcome.NOT_SENT
+                },
+            )
+        }
+    }
+
+    /** Mutes [account]'s asks to check in for a day, or, with [on] false, hears them again. */
+    fun muteAsks(account: Bytes, on: Boolean) {
+        scope.launch { family.checkInAsks.mute(account, on) }
+    }
+
     fun setWatchConsent(on: Boolean) {
         scope.launch { family.setWatchConsent(on) }
     }

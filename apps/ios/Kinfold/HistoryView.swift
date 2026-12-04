@@ -32,6 +32,9 @@ struct HistoryView: View {
                     Text("Apple Maps gets this position, and nothing else from Kinfold.")
                 }
             }
+            if let p = current, !p.isMe {
+                AskToCheckInSection(person: p)
+            }
             Section {
                 Picker("Day", selection: $back) {
                     ForEach(0 ..< max(days, 1), id: \.self) { i in

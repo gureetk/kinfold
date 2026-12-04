@@ -120,6 +120,8 @@ data class Person(
      * position has a dot of its own, so a phone left somewhere stays on the map, going stale.
      */
     val pins: List<Pin> = emptyList(),
+    /** Asking them to check in, and their asks of this phone's person (§8.2 `checkin_req`). */
+    val checkIn: CheckInAsk = CheckInAsk(),
 )
 
 /** One of a person's phones or tablets, with what this phone last heard from it. */
@@ -305,6 +307,7 @@ class Family(internal val host: FamilyHost) {
 
     /** "Not there by" checks this phone keeps on others. */
     val arrivalChecks = ArrivalChecks(this)
+    val checkInAsks = CheckInAsks(this)
 
     /** The person's emergency contacts outside the family, for the SOS screen. */
     val contacts = EmergencyContacts(this)
@@ -844,6 +847,7 @@ class Family(internal val host: FamilyHost) {
         drives.forget()
         walks.forget()
         arrivalChecks.forget()
+        checkInAsks.forget()
     }
 
     // ---- check-in, SOS and how precisely the phone shares ----
@@ -1313,7 +1317,10 @@ class Family(internal val host: FamilyHost) {
             }
             "chat" -> chat.received(d)
             "walk" -> walks.event(d)
-            "sig" -> if (p.string("k") == "live_req") return live(d, sharing)
+            "sig" -> when (p.string("k")) {
+                "live_req" -> return live(d, sharing)
+                "checkin_req" -> checkInAsks.received(d)
+            }
             "pause_req" -> teens.asked(d)
             "pause_deny" -> teens.declined(d)
         }
@@ -1845,6 +1852,7 @@ class Family(internal val host: FamilyHost) {
         val (teen, pauseAsks) = lock.withLock {
             (if (st != null && mine != null) teens.view(st, mine, nowMs) else null) to teens.waiting(me)
         }
+        val asks = if (st != null) checkInAsks.view(st, me, nowMs) else emptyMap()
         val people = lock.withLock {
             if (st != null) forgetGoneDevices(st)
             st?.members?.values?.map { m ->
@@ -1875,6 +1883,7 @@ class Family(internal val host: FamilyHost) {
                     byDevice,
                     from,
                     pins,
+                    asks[key] ?: CheckInAsk(),
                 )
             }?.sortedWith(compareBy({ !it.isMe }, { it.name?.lowercase() ?: "￿" })) ?: emptyList()
         }
