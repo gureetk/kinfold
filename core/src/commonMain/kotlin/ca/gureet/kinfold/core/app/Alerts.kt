@@ -82,6 +82,15 @@ enum class AlertKind(val wire: String, val notifies: Boolean, val urgent: Boolea
     /** Something wrong with the family's places: a change put back, a phone writing noise, or a server that may hold places back (§8.7). */
     PLACE_TROUBLE("place_trouble", notifies = true, urgent = false),
 
+    /** A teen this person guards: their phone held a speed over their rules' limit (§8.2 `speed`). */
+    SPEED("speed", notifies = true, urgent = false),
+
+    /** A teen this person guards: their phone was unlocked while moving (§8.2 `phone_use`). */
+    PHONE_USE("phone_use", notifies = true, urgent = false),
+
+    /** On a teen's own phone: a drive report or driving alert it sent to their guardians, or what it will send (§8.2 *Driving*). */
+    DRIVE_TOLD("drive_told", notifies = true, urgent = false),
+
     /** A message in the family's chat (§8.2 `chat`). Notified only: the chat itself lists it. */
     CHAT("chat", notifies = true, urgent = false),
     ;
@@ -118,6 +127,9 @@ enum class AlertKind(val wire: String, val notifies: Boolean, val urgent: Boolea
             DISAGREE -> "A phone sees your family differently"
             PLACE -> "Someone arrived at a place or left it"
             PLACE_TROUBLE -> "Something is wrong with your places"
+            SPEED -> "A teen's phone went over their speed limit"
+            PHONE_USE -> "A teen's phone was used while moving"
+            DRIVE_TOLD -> "Kinfold told your guardians about a drive"
             CHAT -> "A message from your family"
         }
 

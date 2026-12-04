@@ -110,6 +110,7 @@ struct HomeView: View {
                             Button("Share by link") { showLinks = true }
                             Button("Your family") { showFamily = true }
                             Button("Places") { showPlaces = true }
+                            Button("Drives") { model.showDrives = true }
                         }
                         Button("Map of your area") { showMaps = true }
                         Button("Settings") { showSettings = true }
@@ -130,6 +131,7 @@ struct HomeView: View {
             .navigationDestination(item: $rulesOf) { TeenRulesView(account: $0.accountId) }
             .navigationDestination(isPresented: $model.showAlerts) { AlertsView() }
             .navigationDestination(isPresented: $model.showChat) { ChatView() }
+            .navigationDestination(isPresented: $model.showDrives) { DrivesView() }
             .sheet(isPresented: $inviting) {
                 InviteView()
             }

@@ -16,6 +16,7 @@ import ca.gureet.kinfold.core.app.Fix
 import ca.gureet.kinfold.core.app.FixDetails
 import ca.gureet.kinfold.core.app.Step
 import ca.gureet.kinfold.core.app.activityOf
+import ca.gureet.kinfold.core.app.driveFix
 import ca.gureet.kinfold.core.app.sendFix
 import ca.gureet.kinfold.core.app.sendHeartbeat
 import kotlinx.coroutines.CoroutineScope
@@ -39,6 +40,7 @@ class SharingService : Service() {
     private var started = false
     private var locator: Locator? = null
     private var watcher: Probes.Watcher? = null
+    private var driving: Driving? = null
 
     /** When the phone last uploaded anything, in elapsed time. */
     @Volatile
@@ -77,6 +79,7 @@ class SharingService : Service() {
         instance = null
         locator?.stop()
         watcher?.close()
+        driving?.stop()
         Connection.release(OWNER)
         runBlocking { Kinfold.family.flush() }
         scope.cancel()
@@ -104,6 +107,7 @@ class SharingService : Service() {
         }
         Connection.acquire(OWNER)
         watcher = Probes.Watcher(this)
+        driving = Driving(this, scope).also { it.start() }
         locator = Locator(this, ::onFix).also {
             it.start()
             if (Kinfold.sosActive) it.liveUntilEnded(Family.SOS_LASTS_MS)
@@ -128,6 +132,11 @@ class SharingService : Service() {
             "upload" to step.upload,
         )
         if (step.upload) upload(fix, step, location)
+        // Every fix, uploaded or not, goes to drive detection.
+        scope.launch {
+            Kinfold.home.driveFix(fix, step.mode, SystemClock.elapsedRealtime())
+            driving?.changed()
+        }
         update()
     }
 

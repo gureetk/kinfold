@@ -95,6 +95,9 @@ sealed interface Screen {
 
     /** The family's chat. */
     data object Chat : Screen
+
+    /** Drives: this person's own and those shared with them. */
+    data object Drives : Screen
 }
 
 /**
@@ -133,11 +136,12 @@ class MainActivity : ComponentActivity() {
         TestDriver.run(this, intent)
     }
 
-    /** A notification of an alert opens the alerts list; one of a message, the chat. */
+    /** A notification of an alert opens the alerts list; one of a message, the chat; one about driving, the drives. */
     private fun opened(intent: Intent?) {
         val to = when (intent?.getStringExtra(Notifications.OPEN)) {
             Notifications.OPEN_ALERTS -> Screen.Alerts
             Notifications.OPEN_CHAT -> Screen.Chat
+            Notifications.OPEN_DRIVES -> Screen.Drives
             else -> return
         }
         if (stack.lastOrNull() == Screen.Home) go(to)
@@ -253,6 +257,7 @@ class MainActivity : ComponentActivity() {
                 onFamily = { go(Screen.Family) },
                 onPlaces = { go(Screen.Places) },
                 onChat = { go(Screen.Chat) },
+                onDrives = { go(Screen.Drives) },
             )
             Screen.ShowInvite -> InviteScreen(family, onBack = ::back)
             Screen.Health -> HealthScreen(resumed, onBack = ::back, onFix = ::fix, onSharing = ::toggleSharing)
@@ -271,6 +276,7 @@ class MainActivity : ComponentActivity() {
             Screen.Links -> LinksScreen(family, onBack = ::back)
             Screen.Places -> PlacesScreen(family, onBack = ::back)
             Screen.Chat -> ChatScreen(family, onBack = ::back)
+            Screen.Drives -> DrivesScreen(family, onBack = ::back)
             is Screen.History -> HistoryScreen(family, screen.account, onBack = ::back)
             Screen.AskPause -> AskPauseScreen(family, onBack = ::back)
             is Screen.TeenRules -> TeenRulesScreen(family, screen.account, onBack = ::back)

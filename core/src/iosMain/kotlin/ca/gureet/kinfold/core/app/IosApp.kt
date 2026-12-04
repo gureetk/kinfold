@@ -894,6 +894,43 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault, private va
         scope.launch { done(family.addresses.find(text, lang, regionId)) }
     }
 
+    // ---- drives ----
+
+    private val jolts = JoltDetector()
+
+    /**
+     * One reading of Core Motion's device motion while a drive is under way ([FamilyState.driving]):
+     * the person's acceleration and gravity, both in g, at [atMs] by the sensor's clock. Hard
+     * braking and quick starts are found in them ([JoltDetector]). Called from one queue at a time.
+     */
+    fun motionReading(atMs: Long, ax: Double, ay: Double, az: Double, gx: Double, gy: Double, gz: Double) {
+        val mg = JoltDetector.horizontalMg(ax * 1_000, ay * 1_000, az * 1_000, gx * 1_000, gy * 1_000, gz * 1_000)
+        if (jolts.sample(atMs, mg)) scope.launch { family.drives.jolt() }
+    }
+
+    /** The phone was unlocked, or locked: phone use while moving counts from it ([Drives.screen]). */
+    fun screen(unlocked: Boolean) {
+        scope.launch { family.drives.screen(unlocked) }
+    }
+
+    /** An adult's choice: drive reports to the family, and with them phone use ([Drives.setSharing]). */
+    fun setDriveSharing(share: Boolean, phone: Boolean) {
+        scope.launch { attempt("changing drive sharing") { family.drives.setSharing(share, phone); true } }
+    }
+
+    /** Marks one of this phone's drives as ridden as a passenger, or not; [done] gets whether that went. */
+    fun setPassenger(startMs: Long, passenger: Boolean, done: (Boolean) -> Unit) {
+        scope.launch { done(attempt("marking a drive") { family.drives.setPassenger(startMs, passenger) }) }
+    }
+
+    /** Takes one of this phone's drives off it. */
+    fun deleteDrive(startMs: Long) {
+        scope.launch { attempt("deleting a drive") { family.drives.delete(startMs); true } }
+    }
+
+    /** "Last 7 days: …" for [account]'s drives among [cards] ([DriveWords.week]). */
+    fun driveWeek(cards: List<DriveCard>, account: Bytes): String? = DriveWords.week(cards, account, wallMillis(), family.unitsNow())
+
     // ---- places ----
 
     /** Makes a place; [done] gets it, or null if its name or radius doesn't do or the server can't be reached. */
@@ -1053,6 +1090,8 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault, private va
             "mode" to step.mode.name.lowercase(),
             "upload" to step.upload,
         )
+        // Every fix, uploaded or not, goes to drive detection; [atMs] is on the wall clock here.
+        scope.launch { home.driveFix(f, step.mode, now) }
         if (!step.upload) return
         val details = FixDetails(headingDeg.takeIf { it >= 0 }, if (batPct >= 0) Battery(batPct, charging) else null, activityOf(step.mode, f.spdCms), mock)
         scope.launch {
