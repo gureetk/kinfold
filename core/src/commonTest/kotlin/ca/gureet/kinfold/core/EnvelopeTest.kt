@@ -50,7 +50,7 @@ class EnvelopeTest {
     @Test
     fun valid() = sync {
         val cases = e.list("valid")
-        assertEquals(27, cases.size)
+        assertEquals(28, cases.size)
         for (t in cases) {
             val name = t.str("name")
             val state = stateAt(t.int("log_seq"))
