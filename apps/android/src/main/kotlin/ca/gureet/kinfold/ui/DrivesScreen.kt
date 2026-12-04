@@ -80,6 +80,8 @@ fun DrivesScreen(family: FamilyState, onBack: () -> Unit) {
             sharing.teenNote?.let { Text(it) }
         }
         HorizontalDivider()
+        CrashDetectionChoice(family)
+        HorizontalDivider()
         if (family.drives.isEmpty()) {
             Text("No drives yet.", style = MaterialTheme.typography.titleMedium)
         }

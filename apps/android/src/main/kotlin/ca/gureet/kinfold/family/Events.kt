@@ -9,6 +9,8 @@ import ca.gureet.kinfold.share.Connection
 import ca.gureet.kinfold.share.Notifications
 import ca.gureet.kinfold.share.SharingService
 import ca.gureet.kinfold.ui.MainActivity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 /** What the core's family events ask of this app: the sharing service, notifications and the connection. */
 object Events : FamilyHooks {
@@ -19,6 +21,12 @@ object Events : FamilyHooks {
     override fun silenceAlert(id: Int, title: String, text: String) = Notifications.alert(Kinfold.context, id, title, text)
 
     override fun alert(alert: Alert) = Notifications.family(Kinfold.context, alert)
+
+    /** Crash detection started an SOS: the location engine goes live until it ends, as for one started by hand ([Safety.startSos]). */
+    override fun crashSos() {
+        Kinfold.sosActive = true
+        Kinfold.scope.launch(Dispatchers.Main) { SharingService.sos(Kinfold.context, true) }
+    }
 
     override fun joinRequest(name: String) {
         if (!MainActivity.visible) Notifications.joinRequest(Kinfold.context, name)

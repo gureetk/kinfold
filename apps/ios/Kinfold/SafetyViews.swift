@@ -157,6 +157,44 @@ struct SosView: View {
     }
 }
 
+/**
+ * The countdown after a possible crash (CrashDetection): "I'm OK" stops it, and "Get help now"
+ * starts the SOS at once. It goes when the core says the countdown is over.
+ */
+struct CrashCountdownView: View {
+    let until: Int64
+    @EnvironmentObject private var model: Model
+    private let tick = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
+    @State private var now = Date()
+
+    var body: some View {
+        let left = max(0, Int64((Double(until) - now.timeIntervalSince1970 * 1000 + 999) / 1000))
+        VStack(spacing: 24) {
+            Spacer()
+            Text("Did you crash?").font(.largeTitle.bold())
+            Text(left > 0 ? "Your phone felt a hard impact, and the car stopped. Your family gets an SOS in \(left) seconds unless you say you're OK." : "Sending your family an SOS…")
+                .font(.title3)
+                .multilineTextAlignment(.center)
+            Button {
+                model.app.crashOk()
+            } label: {
+                Text("I'm OK").font(.title2.bold()).frame(maxWidth: .infinity).padding()
+            }
+            .buttonStyle(.borderedProminent)
+            Button(role: .destructive) {
+                model.app.crashHelpNow()
+            } label: {
+                Text("Get help now").frame(maxWidth: .infinity).padding()
+            }
+            .buttonStyle(.bordered)
+            Spacer()
+        }
+        .padding(24)
+        .onReceive(tick) { now = $0 }
+        .interactiveDismissDisabled()
+    }
+}
+
 /** Messages' compose sheet, addressed and filled in, for the person to send or cancel. */
 struct MessageComposer: UIViewControllerRepresentable {
     let recipients: [String]
@@ -354,8 +392,8 @@ struct SosBanners: View {
         ForEach(state.people.filter { !$0.isMe && $0.sos != nil }, id: \.self) { p in
             if let sos = p.sos {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("\(p.name ?? "Someone") needs help").font(.headline)
-                    Text("SOS since \(Shared.timeOfDay(sos.startedAt)) · last position \(Safety.ago(sos.ts)), \(state.units.accuracy(m: sos.accM))")
+                    Text("\(p.name ?? "Someone") " + (sos.crash ? "may have been in a crash" : "needs help")).font(.headline)
+                    Text((sos.crash ? "Their phone started an SOS at \(Shared.timeOfDay(sos.startedAt))" : "SOS since \(Shared.timeOfDay(sos.startedAt))") + " · last position \(Safety.ago(sos.ts)), \(state.units.accuracy(m: sos.accM))")
                         .font(.subheadline)
                     if let note = sos.note { Text(note).font(.subheadline) }
                 }

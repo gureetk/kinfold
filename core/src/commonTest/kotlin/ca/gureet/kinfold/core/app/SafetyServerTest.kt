@@ -4,6 +4,7 @@ package ca.gureet.kinfold.core.app
 import ca.gureet.kinfold.core.TestServer
 import ca.gureet.kinfold.core.blocking
 import ca.gureet.kinfold.core.client.ApiException
+import ca.gureet.kinfold.core.client.Client
 import ca.gureet.kinfold.core.client.HttpRequest
 import ca.gureet.kinfold.core.client.MemoryStorage
 import ca.gureet.kinfold.core.client.Payloads
@@ -143,7 +144,7 @@ class SafetyServerTest {
 
         // A heartbeat whose state hash isn't Alex's own at the same head (§6.9) gets Alex, an
         // admin, one alert, however many come.
-        repeat(2) { mc.send(mc.circles().first(), Payloads.heartbeat(mc.clock.now(), listOf("sharing"), mapOf("sh" to Json.Str("AAAAAAAAAAA")))) }
+        repeat(2) { mc.sendPatiently(mc.circles().first(), Payloads.heartbeat(mc.clock.now(), listOf("sharing"), mapOf("sh" to Json.Str("AAAAAAAAAAA")))) }
         until { alex.lines.count { "\"state_differs\"" in it } == 2 }
         assertEquals(listOf("Maya's phone sees the family differently"), alex.notified.filter { it.kind == AlertKind.DISAGREE }.map { it.title })
 
@@ -269,6 +270,9 @@ class SafetyServerTest {
         val sam = Phone("Sam")
         val teenStream = teens(p, server, a, alex, m, maya, sam)
         val jo = Phone("Jo")
+        // The server takes 20 envelopes a minute from each device, in minutes by its clock, and
+        // Alex's phone has sent many this minute, as it will in the next step: that starts afresh.
+        delay(60_000 - a.now().toLong() % 60_000 + 250)
         membership(p, server, a, alex, m, maya, jo)
         val added = devices(p, server, m)
 
@@ -407,7 +411,7 @@ class SafetyServerTest {
 
         // A phone that claims to share approximately with nothing allowing it: Alex, its
         // guardian, gets a tamper alert; Maya doesn't.
-        sc.send(sc.circles().first(), Payloads.heartbeat(sc.clock.now(), listOf("approx"), emptyMap()))
+        sc.sendPatiently(sc.circles().first(), Payloads.heartbeat(sc.clock.now(), listOf("approx"), emptyMap()))
         until { alex.notified.any { it.kind == AlertKind.TAMPER } && samOn(m)?.sharing == "approx" }
         assertEquals("Sam's phone says it shares an approximate location", alex.notified.last { it.kind == AlertKind.TAMPER }.title)
         assertTrue(maya.notified.none { it.kind == AlertKind.TAMPER })
@@ -429,8 +433,8 @@ class SafetyServerTest {
         until { tab.connected && t.family.ui.value.myName == "Sam" }
         val circle = sc.circles().first()
         val at = sc.clock.now()
-        sc.send(circle, Payloads.loc(at - 60_000UL, 492_850_000, -1_231_207_000, 10))
-        tc.send(circle, Payloads.loc(at, 492_860_000, -1_231_207_000, 10))
+        sc.sendPatiently(circle, Payloads.loc(at - 60_000UL, 492_850_000, -1_231_207_000, 10))
+        tc.sendPatiently(circle, Payloads.loc(at, 492_860_000, -1_231_207_000, 10))
         for (h in listOf(a, m)) {
             until { samOn(h)?.pins?.size == 2 && samOn(h)!!.byDevice.all { it.label != "Tablet" } }
             val them = samOn(h)!!
@@ -450,6 +454,7 @@ class SafetyServerTest {
         assertEquals(492_870_000L, s.family.ui.value.myPosition?.latE7)
 
         driving(a, alex, m, maya, s, sam)
+        crash(a, alex, m, maya)
 
         // Alex ends Sam's teen settings: Sam chooses freely now.
         assertTrue(a.family.teens.end(samOn(a)!!.accountId))
@@ -546,6 +551,85 @@ class SafetyServerTest {
     }
 
     private fun samOn(h: Home): Person? = h.family.ui.value.people.firstOrNull { it.name == "Sam" }
+
+    /**
+     * Sends straight from the test, as a phone would, waiting out the server's rate limit if a
+     * phone here has used up its minute (20 envelopes; the apps' own sends wait or drop instead).
+     */
+    private suspend fun Client.sendPatiently(circle: Bytes, payload: Json.Obj) {
+        try {
+            send(circle, payload)
+        } catch (e: ApiException) {
+            if (e.status != 429) throw e
+            delay(((e.retryAfterS ?: 60L) + 1) * 1_000)
+            send(circle, payload)
+        }
+    }
+
+    /**
+     * Crash detection (§8.2), on a shortened clock, on Maya's phone during a short drive. Off, an
+     * impact does nothing; on, one long after the last fast fix says nothing either, and one the
+     * car drives on from calls itself off. One with no fix after it counts down, and "I'm OK" stops
+     * it. One followed by a stop counts down to an SOS, which Alex hears of as a possible crash.
+     */
+    private suspend fun crash(a: Home, alex: Phone, m: Home, maya: Phone) {
+        val c = m.family.crashes
+        c.stopWithinMs = 300
+        c.countdownMs = 600
+        var lat = 492_800_000L
+        suspend fun go(cms: Long, at: Long = m.now().toLong()) {
+            lat += cms / 10 * 899 / 10
+            m.family.drives.fix(at, lat, -1_231_207_000, 8, cms, cms >= Motion.DRIVING_CMS)
+            if (m.family.drives.driving) c.fix(at, lat, -1_231_207_000, 8, cms)
+        }
+        fun crashLines(state: String) = maya.lines.count { "\"e\":\"crash\"" in it && "\"state\":\"$state\"" in it }
+
+        assertFalse(m.family.ui.value.crashDetection, "off unless the person turns it on")
+        go(0)
+        go(1500)
+        go(1500)
+        assertTrue(m.family.ui.value.driving)
+        c.impact()
+        assertEquals(0, maya.lines.count { "\"e\":\"crash\"" in it })
+
+        c.setEnabled(true)
+        assertTrue(m.family.ui.value.crashDetection)
+        c.impact()
+        assertEquals(1, crashLines("impact_slow"), "no fast fix since it was turned on")
+
+        go(1500)
+        c.impact()
+        go(1500, m.now().toLong() + CrashDetection.RESUMED_AFTER_MS)
+        assertEquals(1, crashLines("kept_going"))
+
+        go(1500)
+        c.impact()
+        until { m.family.ui.value.crashUntil != null }
+        assertEquals(1, crashLines("countdown"))
+        assertEquals("Did you crash?", maya.notified.last { it.kind == AlertKind.CRASH_CHECK }.title)
+        assertTrue(maya.notified.last().kind.urgent)
+        c.ok()
+        assertEquals(null, m.family.ui.value.crashUntil)
+        delay(900)
+        assertEquals(null, m.family.ui.value.mySos, "I'm OK sends nothing")
+
+        go(1500)
+        c.impact()
+        go(100)
+        assertTrue(m.family.ui.value.crashUntil != null)
+        until { m.family.ui.value.mySos != null }
+        assertEquals(null, m.family.ui.value.crashUntil)
+        until { alex.notified.any { it.title == "Maya may have been in a crash" } }
+        assertTrue(alex.notified.last { it.kind == AlertKind.SOS }.text.startsWith("Maya's phone felt what may have been a crash"))
+        until { a.family.ui.value.people.first { it.name == "Maya" }.sos?.crash == true }
+        assertTrue(m.family.endSos())
+        until { a.family.ui.value.people.first { it.name == "Maya" }.sos == null }
+
+        c.setEnabled(false)
+        // The drive ends, too short to keep.
+        go(0, m.now().toLong() + 6 * 60_000L)
+        assertFalse(m.family.ui.value.driving)
+    }
 
     /**
      * Who is in the family (§6.4), with Sam an adult by now. Jo joins. Alex makes Maya an admin,

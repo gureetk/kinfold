@@ -41,8 +41,9 @@ final class Driving {
         feeling = on
         if on {
             guard motion.isDeviceMotionAvailable else { return }
-            // 20 readings a second: a jolt the core counts lasts at least 400 ms.
-            motion.deviceMotionUpdateInterval = 0.05
+            // 20 readings a second: a jolt the core counts lasts at least 400 ms. With crash
+            // detection on, 50, since an impact lasts a tenth of a second or so.
+            motion.deviceMotionUpdateInterval = app.family.crashes.enabled ? 0.02 : 0.05
             motion.startDeviceMotionUpdates(to: queue) { reading, _ in
                 guard let r = reading else { return }
                 app.motionReading(

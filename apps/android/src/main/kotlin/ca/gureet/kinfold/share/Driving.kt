@@ -13,6 +13,7 @@ import android.hardware.SensorManager
 import android.os.Build
 import android.os.PowerManager
 import ca.gureet.kinfold.Kinfold
+import ca.gureet.kinfold.core.app.CrashDetection
 import ca.gureet.kinfold.core.app.JoltDetector
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -100,10 +101,12 @@ class Driving(private val context: Context, private val scope: CoroutineScope) :
             // Phones without both still find drives; they only count no jolts.
             val linear = s.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION) ?: return
             val down = s.getDefaultSensor(Sensor.TYPE_GRAVITY) ?: return
-            s.registerListener(this, down, SAMPLE_US)
-            s.registerListener(this, linear, SAMPLE_US)
+            // Crash detection reads impacts, which last a tenth of a second or so: 50 readings a second.
+            val every = if (Kinfold.family.crashes.enabled) CRASH_SAMPLE_US else SAMPLE_US
+            s.registerListener(this, down, every)
+            s.registerListener(this, linear, every)
             listening = true
-            Kinfold.log.write("drive", "sensor" to "on")
+            Kinfold.log.write("drive", "sensor" to "on", "crash" to (every == CRASH_SAMPLE_US))
         } else {
             s.unregisterListener(this)
             listening = false
@@ -116,8 +119,11 @@ class Driving(private val context: Context, private val scope: CoroutineScope) :
         when (event.sensor.type) {
             Sensor.TYPE_GRAVITY -> gravity = event.values.copyOf()
             Sensor.TYPE_LINEAR_ACCELERATION -> {
-                val g = gravity ?: return
                 val v = event.values
+                if (CrashDetection.magnitudeMg(v[0] / G_MG, v[1] / G_MG, v[2] / G_MG) >= CrashDetection.IMPACT_MG && Kinfold.family.crashes.enabled) {
+                    scope.launch { Kinfold.family.crashes.impact() }
+                }
+                val g = gravity ?: return
                 val mg = JoltDetector.horizontalMg(
                     v[0] / G_MG, v[1] / G_MG, v[2] / G_MG,
                     g[0] / G_MG, g[1] / G_MG, g[2] / G_MG,
@@ -140,6 +146,9 @@ class Driving(private val context: Context, private val scope: CoroutineScope) :
 
         /** 20 readings a second: a jolt the core counts lasts at least 400 ms. */
         const val SAMPLE_US = 50_000
+
+        /** 50 a second, with crash detection on. */
+        const val CRASH_SAMPLE_US = 20_000
 
         /** m/s² in one thousandth of g ([SensorManager.STANDARD_GRAVITY]). */
         const val G_MG = 9.80665 / 1_000.0

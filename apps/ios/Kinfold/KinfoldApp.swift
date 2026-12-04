@@ -87,6 +87,12 @@ struct RootView: View {
             }
         }
         .tint(Brand.tangerine)
+        // A possible crash's countdown shows over everything.
+        .fullScreenCover(isPresented: Binding(get: { model.family?.crashUntil != nil }, set: { _ in })) {
+            if let until = model.family?.crashUntil?.int64Value {
+                CrashCountdownView(until: until)
+            }
+        }
     }
 }
 

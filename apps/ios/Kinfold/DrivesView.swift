@@ -51,6 +51,14 @@ struct DrivesView: View {
                 } footer: {
                     Text("Kinfold notices a drive from how fast your phone moves, and keeps it on this phone as long as your history. It counts the distance, the time, the top speed held for 30 seconds, hard braking and quick starts, and how long the phone was unlocked while moving.")
                 }
+                Section {
+                    Toggle("Crash detection", isOn: Binding(
+                        get: { state.crashDetection },
+                        set: { model.app.setCrashDetection(on: $0) }
+                    ))
+                } footer: {
+                    Text("During a drive, if your phone feels a hard impact and the car then stops, it asks whether you're OK. Unless you answer within 30 seconds, your family gets an SOS saying you may have been in a crash. It's new and hasn't been tried in a car yet, so it may miss a crash or ask after a bump. It never calls emergency services.")
+                }
                 if state.drives.isEmpty {
                     Section {
                         Text("No drives yet.").foregroundStyle(.secondary)
