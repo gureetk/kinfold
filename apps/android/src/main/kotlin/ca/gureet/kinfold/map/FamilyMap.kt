@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.RectF
 import android.os.SystemClock
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.padding
@@ -93,13 +94,14 @@ fun FamilyMap(
             map = it
         }
     }
-    // The style again whenever the region on the phone changes.
-    LaunchedEffect(map, regionVersion) {
+    // The style again whenever the region on the phone changes, or dark mode does.
+    val dark = isSystemInDarkTheme()
+    LaunchedEffect(map, regionVersion, dark) {
         val m = map ?: return@LaunchedEffect
         val region = Maps.file()
         val started = SystemClock.elapsedRealtime()
         style = null
-        m.setStyle(Style.Builder().fromJson(styleJson(context, region))) {
+        m.setStyle(Style.Builder().fromJson(styleJson(context, region, dark))) {
             addFamily(it)
             style = it
             Kinfold.log.write("map", "state" to "style_loaded", "region" to (region != null), "took_ms" to SystemClock.elapsedRealtime() - started)
@@ -178,12 +180,12 @@ internal fun setUp(m: MapLibreMap) {
 }
 
 /**
- * The style in `assets/style.json` (apps/maps/style.py) pointed at the files: the world map and
- * the glyphs inside the app, and [region] if there is one. Without a region, its source and its
- * layers come out.
+ * The style in `assets/style.json` (apps/maps/style.py), or in dark mode `assets/style-dark.json`,
+ * pointed at the files: the world map and the glyphs inside the app, and [region] if there is one.
+ * Without a region, its source and its layers come out.
  */
-internal fun styleJson(context: Context, region: java.io.File?): String {
-    val text = context.assets.open("style.json").use { it.readBytes().decodeToString() }
+internal fun styleJson(context: Context, region: java.io.File?, dark: Boolean): String {
+    val text = context.assets.open(if (dark) "style-dark.json" else "style.json").use { it.readBytes().decodeToString() }
         .replace("pmtiles://KINFOLD_WORLD", "pmtiles://asset://world.pmtiles")
         .replace("KINFOLD_GLYPHS", "asset://glyphs")
     val style = JSONObject(if (region != null) text.replace("pmtiles://KINFOLD_REGION", "pmtiles://file://" + region.absolutePath) else text)

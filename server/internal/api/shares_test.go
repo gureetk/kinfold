@@ -115,6 +115,7 @@ func TestShares(t *testing.T) {
 		"/assets/map.js":                                 "text/javascript",
 		"/assets/mapstyle.js":                            "text/javascript",
 		"/assets/map-style.json":                         "application/json",
+		"/assets/map-style-dark.json":                    "application/json",
 		"/assets/glyphs/Noto%20Sans%20Regular/0-255.pbf": "application/x-protobuf",
 		"/assets/maplibre-gl.LICENSE.txt":                "text/plain",
 		"/assets/pmtiles.LICENSE.txt":                    "text/plain",

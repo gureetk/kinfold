@@ -5,7 +5,7 @@
 // comes from this server; nothing is asked of anyone else.
 
 import { Map as MapLibre, Marker, NavigationControl, addProtocol } from './maplibre-gl.mjs';
-import { ARCHIVE, viewerStyle, circle, zoomFor } from './mapstyle.js';
+import { ARCHIVE, DARK, styleFile, followScheme, viewerStyle, circle, zoomFor } from './mapstyle.js';
 
 // The map in [el], or null where this server has no coarse archive or the browser can't draw
 // one; the page shows the position as text either way.
@@ -15,18 +15,20 @@ export async function openMap(el, origin) {
     if (head.status !== 206 && head.status !== 200) {
       return null;
     }
-    const style = await (await fetch('/assets/map-style.json', { referrerPolicy: 'no-referrer' })).json();
+    const load = async dark => viewerStyle(await (await fetch(styleFile(dark), { referrerPolicy: 'no-referrer' })).json(), origin);
+    const style = await load(DARK?.matches);
     addProtocol('pmtiles', new globalThis.pmtiles.Protocol().tile);
-    return new SharedMap(el, viewerStyle(style, origin));
+    return new SharedMap(el, style, load);
   } catch {
     return null;
   }
 }
 
 class SharedMap {
-  constructor(el, style) {
+  constructor(el, style, load) {
     this.el = el;
     this.style = style;
+    this.load = load;
     this.map = null;
     this.follow = true; // until the viewer moves the map themselves
   }
@@ -44,7 +46,9 @@ class SharedMap {
       });
       this.map.addControl(new NavigationControl({ showCompass: false }));
       this.map.on('dragstart', () => { this.follow = false; });
-      this.map.on('load', () => {
+      followScheme(this.map, this.load);
+      // Each time a style loads, the first and after the colour scheme changes.
+      this.map.on('style.load', () => {
         this.map.addSource('area', { type: 'geojson', data: this.area ?? area });
         this.map.addLayer({ id: 'area', type: 'fill', source: 'area', paint: { 'fill-color': '#2F6FDE', 'fill-opacity': 0.15 } });
         this.map.addLayer({ id: 'area_edge', type: 'line', source: 'area', paint: { 'line-color': '#2F6FDE', 'line-width': 1.5, 'line-opacity': 0.6 } });

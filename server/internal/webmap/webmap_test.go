@@ -203,8 +203,8 @@ func TestPage(t *testing.T) {
 	}
 
 	for _, name := range []string{"app.js", "device.mjs", "family.mjs", "familymap.mjs", "store.mjs", "kinfold.mjs", "webmap.css",
-		"maplibre-gl.mjs", "maplibre-gl-worker.mjs", "maplibre-gl.css", "pmtiles.js", "map-style.json", "mapstyle.js",
-		"glyphs/Noto%20Sans%20Regular/0-255.pbf", "kinfold.mjs.LICENSE.txt", "maplibre-gl.LICENSE.txt"} {
+		"maplibre-gl.mjs", "maplibre-gl-worker.mjs", "maplibre-gl.css", "pmtiles.js", "map-style.json", "map-style-dark.json",
+		"mapstyle.js", "glyphs/Noto%20Sans%20Regular/0-255.pbf", "kinfold.mjs.LICENSE.txt", "maplibre-gl.LICENSE.txt"} {
 		resp := do(t, "GET", srv.URL+"/assets/"+name, nil, map[string]string{"Accept-Encoding": "gzip"})
 		if resp.StatusCode != 200 || resp.Header.Get("ETag") == "" || resp.Header.Get("Cache-Control") != "no-cache" {
 			t.Errorf("%s: %d %v", name, resp.StatusCode, resp.Header)

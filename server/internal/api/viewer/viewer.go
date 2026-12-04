@@ -23,14 +23,14 @@ import (
 //
 //go:embed index.html viewer.js share.js map.js mapstyle.js viewer.css
 //go:embed maplibre-gl.mjs maplibre-gl-worker.mjs maplibre-gl.css pmtiles.js
-//go:embed map-style.json maplibre-gl.LICENSE.txt pmtiles.LICENSE.txt
+//go:embed map-style.json map-style-dark.json maplibre-gl.LICENSE.txt pmtiles.LICENSE.txt
 //go:embed glyphs/OFL.txt "glyphs/Noto Sans Regular"
 var Files embed.FS
 
 // MapFiles are the names in [Files] that draw a map, for a page other than the viewer's: the
 // web map. Glyph ranges are under glyphs/.
 var MapFiles = []string{"maplibre-gl.mjs", "maplibre-gl-worker.mjs", "maplibre-gl.css", "pmtiles.js", "map-style.json",
-	"mapstyle.js", "maplibre-gl.LICENSE.txt", "pmtiles.LICENSE.txt", "glyphs/OFL.txt"}
+	"map-style-dark.json", "mapstyle.js", "maplibre-gl.LICENSE.txt", "pmtiles.LICENSE.txt", "glyphs/OFL.txt"}
 
 // Types are the content types of the files served, by extension; any other is not served.
 var Types = map[string]string{".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",

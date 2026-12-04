@@ -5,6 +5,7 @@ What the apps draw their map with, shared by both apps. Everything is drawn on t
 | File | What it is | Made by | License |
 | --- | --- | --- | --- |
 | `assets/style.json` | The style: plan §11's colours, with a `world` source drawn at every zoom and a `region` source drawn from zoom 7 | `style.py` | CC0-1.0 |
+| `assets/style-dark.json` | The same style in dark colours, for a phone or browser in dark mode | `style.py --dark` | CC0-1.0 |
 | `assets/world.pmtiles` | The whole world at zoom 0 to 6: land, lakes, country and state or province borders, the names of countries and cities (2.2 MB) | `world.py`, from Natural Earth 5.1.2 | Natural Earth is in the public domain; the archive is CC0-1.0 |
 | `assets/glyphs/` | Noto Sans Regular, Medium and Italic, as MapLibre glyph ranges for Latin, Greek, Cyrillic and punctuation | taken from [protomaps/basemaps-assets](https://github.com/protomaps/basemaps-assets) at commit `028c18f713baecad011301ff7a69acc39bcc2ae7` | OFL-1.1 (`assets/glyphs/OFL.txt`) |
 
@@ -26,6 +27,7 @@ The credits the data asks for are each source's `attribution`: "© OpenStreetMap
 
 ```sh
 python3 -I style.py assets/style.json
+python3 -I style.py --dark assets/style-dark.json
 
 # The files world.py reads, from tag v5.1.2 of Natural Earth (world.py checks each one's SHA-256)
 git init -q /tmp/ne && cd /tmp/ne

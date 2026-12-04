@@ -6,7 +6,7 @@
 // looking; it never sees a position. Every file comes from this page's own host.
 
 import { Map as MapLibre, Marker, NavigationControl, LngLatBounds, addProtocol } from './maplibre-gl.mjs';
-import { viewerStyle, circle } from './mapstyle.js';
+import { DARK, styleFile, followScheme, viewerStyle, circle } from './mapstyle.js';
 
 export const ARCHIVE = '/api/tiles/coarse.pmtiles';
 const BLUE = '#2F6FDE';
@@ -18,9 +18,10 @@ export async function openFamilyMap(el, onPick) {
   try {
     const head = await fetch(ARCHIVE, { headers: { Range: 'bytes=0-0' }, cache: 'no-store' });
     if (head.status !== 206 && head.status !== 200) return null;
-    const style = await (await fetch('/assets/map-style.json')).json();
+    const load = async dark => viewerStyle(await (await fetch(styleFile(dark))).json(), location.origin, ARCHIVE);
+    const style = await load(DARK?.matches);
     addProtocol('pmtiles', new globalThis.pmtiles.Protocol().tile);
-    return new FamilyMap(el, viewerStyle(style, location.origin, ARCHIVE), onPick);
+    return new FamilyMap(el, style, load, onPick);
   } catch {
     return null;
   }
@@ -41,7 +42,7 @@ export function initials(name) {
 }
 
 class FamilyMap {
-  constructor(el, style, onPick) {
+  constructor(el, style, load, onPick) {
     this.markers = new Map();
     // The map follows the family, fitting everyone in as positions arrive, until the person moves it.
     this.follow = true;
@@ -60,8 +61,11 @@ class FamilyMap {
     this.map.on('resize', () => {
       if (this.follow && this.lastCoords) this.fit(this.lastCoords);
     });
-    this.map.on('load', () => {
+    followScheme(this.map, load);
+    // Each time a style loads, the first and after the colour scheme changes.
+    this.map.on('style.load', () => {
       const m = this.map;
+      const dark = DARK?.matches;
       m.addSource('places', { type: 'geojson', data: this.data.places });
       m.addSource('areas', { type: 'geojson', data: this.data.areas });
       m.addSource('path', { type: 'geojson', data: this.data.path });
@@ -71,7 +75,7 @@ class FamilyMap {
         id: 'places_name', type: 'symbol', source: 'places',
         // Below the centre, where a person's dot may be.
         layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Regular'], 'text-size': 12, 'text-anchor': 'top', 'text-offset': [0, 1.6] },
-        paint: { 'text-color': '#145C3C', 'text-halo-color': '#fff', 'text-halo-width': 1.5 },
+        paint: { 'text-color': dark ? '#8FD6B1' : '#145C3C', 'text-halo-color': dark ? '#15171A' : '#fff', 'text-halo-width': 1.5 },
       });
       m.addLayer({ id: 'areas', type: 'fill', source: 'areas', paint: { 'fill-color': ['get', 'color'], 'fill-opacity': 0.12 } });
       m.addLayer({

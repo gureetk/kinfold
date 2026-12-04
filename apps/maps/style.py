@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: CC0-1.0
-"""Writes the map style both apps draw with: assets/style.json.
+"""Writes the map styles both apps draw with: assets/style.json, and with --dark the same map in
+dark colours, assets/style-dark.json, for a phone or browser in dark mode.
 
-usage: python3 -I style.py OUT.json
+usage: python3 -I style.py [--dark] OUT.json
 
 The friendly style of plan §11 (cream land, soft greens and blues, white streets, yellow highways,
 grey labels with white halos), after the layer names and properties of the Protomaps basemap.
@@ -212,11 +213,43 @@ def style():
     }
 
 
+# The dark map: the same layers, with the land dark and muted, water a deep blue, streets a little
+# lighter than the land, and light labels on dark halos. Each colour keeps its contrast with what
+# it is drawn on, as the light ones do.
+DARK = {
+    "LAND": "#1E2023",
+    "PARK": "#1D3024",
+    "WATER": "#132536",
+    "BUILDING": "#2A2D31",
+    "BUILDING_EDGE": "#34373C",
+    "STREET": "#3B3E44",
+    "STREET_CASING": "#26282C",
+    "MAJOR_CASING": "#2C2F33",
+    "HIGHWAY": "#7A6634",
+    "HIGHWAY_CASING": "#4E4324",
+    "BORDER": "#62666E",
+    "BORDER_REGION": "#474A50",
+    "LABEL": "#B7BBC2",
+    "LABEL_STRONG": "#E4E6E9",
+    "LABEL_WATER": "#7EA6C8",
+    "HALO": "#15171A",
+}
+
+
 def main():
-    if len(sys.argv) != 2:
-        raise SystemExit("usage: python3 -I style.py OUT.json")
-    with open(sys.argv[1], "w") as f:
-        json.dump(style(), f, indent=1, ensure_ascii=False)
+    args = sys.argv[1:]
+    dark = args[:1] == ["--dark"]
+    if dark:
+        args = args[1:]
+    if len(args) != 1:
+        raise SystemExit("usage: python3 -I style.py [--dark] OUT.json")
+    if dark:
+        globals().update(DARK)
+    out = style()
+    if dark:
+        out["name"] = "Kinfold dark"
+    with open(args[0], "w") as f:
+        json.dump(out, f, indent=1, ensure_ascii=False)
         f.write("\n")
 
 

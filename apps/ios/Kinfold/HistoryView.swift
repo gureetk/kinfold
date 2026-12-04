@@ -171,7 +171,8 @@ struct TrailMap: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> MLNMapView {
-        let view = MLNMapView(frame: .zero, styleURL: FamilyMap.styleURL(region: region, version: version))
+        let dark = context.environment.colorScheme == .dark
+        let view = MLNMapView(frame: .zero, styleURL: FamilyMap.styleURL(region: region, version: version, dark: dark))
         view.delegate = context.coordinator
         view.logoView.isHidden = true
         view.attributionButton.isHidden = true
@@ -179,6 +180,7 @@ struct TrailMap: UIViewRepresentable {
         view.isRotateEnabled = false
         view.isPitchEnabled = false
         context.coordinator.version = version
+        context.coordinator.dark = dark
         return view
     }
 
@@ -187,9 +189,11 @@ struct TrailMap: UIViewRepresentable {
         let changed = c.points != points
         c.points = points
         c.stays = segments.compactMap { $0 as? Stay }
-        if c.version != version {
+        let dark = context.environment.colorScheme == .dark
+        if c.version != version || c.dark != dark {
             c.version = version
-            view.styleURL = FamilyMap.styleURL(region: region, version: version)
+            c.dark = dark
+            view.styleURL = FamilyMap.styleURL(region: region, version: version, dark: dark)
             return
         }
         if changed { c.show(view) }
@@ -204,6 +208,7 @@ struct TrailMap: UIViewRepresentable {
         var stays: [Stay] = []
         var selected: Segment?
         var version = 0
+        var dark = false
         private var styled = false
 
         func mapView(_ mapView: MLNMapView, didFinishLoading style: MLNStyle) {
