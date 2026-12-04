@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: CC0-1.0
+#
+# The web console (kinfold-web) as a systemd service, beside the server's own unit. It runs as the
+# server's user, since it reaches the server only through the admin socket, and it can write
+# nothing. Install it only if you want the console.
+#
+# Install it as /etc/systemd/system/kinfold-web.service, then:
+# systemctl daemon-reload && systemctl enable --now kinfold-web
+# Open it with a link from `kinfold admin login`, over `ssh -L 8090:127.0.0.1:8090 SERVER`.
+
+[Unit]
+Description=Kinfold web console
+After=kinfold.service
+
+[Service]
+User=kinfold
+Group=kinfold
+# --listen: one address. The loopback interface, reached over SSH; or the machine's address on a
+# VPN, with --host naming it as the browser does, such as --host kinfold.vpn.
+ExecStart=/usr/local/bin/kinfold-web \
+    --data /var/lib/kinfold \
+    --listen 127.0.0.1:8090 \
+    --backups /var/backups/kinfold
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+# What the console may touch: nothing on disk. The server makes backups and copies maps itself.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

@@ -338,3 +338,52 @@ func TestBackup(t *testing.T) {
 		t.Errorf("memory store: %d", rec.Code)
 	}
 }
+
+// A link from `kinfold admin login` opens the web console once, within 5 minutes; at most 16
+// wait at once.
+func TestConsoleLinks(t *testing.T) {
+	clk := clock.NewFake(1_793_635_200_000)
+	h := (&admin.Admin{Store: memstore.New(), Clock: clk}).Handler()
+	call := func(method, path, body string, want int) map[string]any {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(body)))
+		if rec.Code != want {
+			t.Fatalf("%s %s %s: %d %s, want %d", method, path, body, rec.Code, rec.Body, want)
+		}
+		var out map[string]any
+		json.Unmarshal(rec.Body.Bytes(), &out)
+		return out
+	}
+	redeem := func(code string, want int) {
+		t.Helper()
+		call("POST", "/console/redeem", `{"code":"`+code+`"}`, want)
+	}
+	link := call("POST", "/console/links", ``, http.StatusCreated)
+	code, _ := link["code"].(string)
+	if b, err := wire.DecodeB64u(code); err != nil || len(b) != 32 || link["expires_at"] != float64(clk.Now()+admin.LinkLife) {
+		t.Fatalf("link: %v", link)
+	}
+	redeem(code, http.StatusNoContent)
+	redeem(code, http.StatusNotFound) // once only
+
+	late := call("POST", "/console/links", ``, http.StatusCreated)["code"].(string)
+	clk.Advance(admin.LinkLife)
+	redeem(late, http.StatusNotFound)
+
+	redeem(wire.EncodeB64u(make([]byte, 32)), http.StatusNotFound)
+	redeem("not a code", http.StatusNotFound)
+	call("POST", "/console/redeem", `not JSON`, http.StatusBadRequest)
+
+	var codes []string
+	for range admin.MaxLinks {
+		codes = append(codes, call("POST", "/console/links", ``, http.StatusCreated)["code"].(string))
+	}
+	call("POST", "/console/links", ``, http.StatusTooManyRequests)
+	redeem(codes[3], http.StatusNoContent) // one used makes room
+	call("POST", "/console/links", ``, http.StatusCreated)
+	clk.Advance(admin.LinkLife) // and those that ran out make room
+	for range admin.MaxLinks {
+		call("POST", "/console/links", ``, http.StatusCreated)
+	}
+}

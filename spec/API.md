@@ -537,7 +537,7 @@ Administration is a separate API on a Unix socket that file permissions protect.
 
 Removing a device on the server cuts off its sessions and deliveries at once. It doesn't change any circle's log, so phones keep encrypting to it until a member removes it there. It is the emergency step when the only admin's only phone is gone and there is no recovery kit.
 
-The web console adds its own protections, since a console on `localhost` is a known target for DNS rebinding: it checks `Host` and `Origin` on every request, uses anti-forgery tokens, and opens only through a one-time link from the command line.
+The web console adds its own protections, since a console on `localhost` is a known target for DNS rebinding: it checks `Host` on every request and `Origin` on every one that changes something, uses anti-forgery tokens, and opens only through a one-time link from the command line. Its sessions live in the console's memory and end after 30 minutes idle or 4 hours.
 
 **What exists so far.** The socket (`admin.sock` in the server's data directory, mode 0600) speaks JSON over HTTP:
 
@@ -559,6 +559,8 @@ The web console adds its own protections, since a console on `localhost` is a kn
 | `GET /status` | `kinfold status` | The server key's fingerprint, uptime, whether the clock is synchronized, free disk, open streams, pushes in flight, link mailboxes, whether the relay answers, Apple's last answer for each of the server's Apple keys, repair mode and the last backup |
 | `GET /regions`, `PUT /regions/{id}`, `DELETE /regions/{id}` | `kinfold region list\|add ID FILE [--name NAME]\|remove ID` | Map regions (§13). `PUT` takes `{"file", "name"}`: the server copies the file in, checks that it is a PMTiles version 3 archive, and keeps it under its SHA-256, so a file never changes under a download |
 | `PUT /coarse`, `DELETE /coarse` | `kinfold coarse set FILE\|remove` | The coarse archive (§13), refused if it goes past zoom 13 |
+| `POST /console/links` | `kinfold admin login [--console URL]` | `201 {"code", "expires_at"}`: a one-time code for the web console, 32 random bytes in base64url, good for 5 minutes. The command prints the console's link with it. The server keeps only each code's hash, in memory; 429 while 16 wait |
+| `POST /console/redeem` | — | `{"code"}`: the web console spends a code before it opens a session. 204 the first time within its 5 minutes, 404 otherwise |
 
 `kinfold setup` draws the setup code as a QR code when its output is a terminal, and prints it as text too, with the server key's fingerprint.
 

@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package main
+
+import (
+	"slices"
+	"testing"
+)
+
+func TestAllowedHosts(t *testing.T) {
+	for _, c := range []struct {
+		listen string
+		extra  []string
+		want   []string
+	}{
+		{"127.0.0.1:8090", nil, []string{"127.0.0.1:8090", "[::1]:8090", "localhost:8090"}},
+		{"localhost:9000", []string{""}, []string{"127.0.0.1:9000", "[::1]:9000", "localhost:9000"}},
+		{"10.8.0.1:8090", []string{"Kinfold.VPN", "box:443", "fd00::1"}, []string{"10.8.0.1:8090", "[fd00::1]:8090", "box:443", "kinfold.vpn:8090"}},
+		{"[fd00::1]:8090", nil, []string{"[fd00::1]:8090"}},
+	} {
+		got, err := allowedHosts(c.listen, c.extra)
+		if err != nil || !slices.Equal(got, c.want) {
+			t.Errorf("%s %v: %v %v, want %v", c.listen, c.extra, got, err, c.want)
+		}
+	}
+	for _, bad := range []string{"0.0.0.0:8090", "[::]:8090", ":8090", "8090"} {
+		if _, err := allowedHosts(bad, nil); err == nil {
+			t.Errorf("%s is allowed", bad)
+		}
+	}
+}
