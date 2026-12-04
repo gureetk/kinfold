@@ -306,6 +306,13 @@ struct PlaceSheet: View {
                 } else {
                     Text(PlaceLimits.radius(edit.place?.radiusM ?? 0, units) + ". Only an adult, or the teen who made it, can change it.")
                 }
+                if let place = edit.place {
+                    Section {
+                        DirectionsButton(latE7: place.latE7, lonE7: place.lonE7, label: "Directions to \(place.name)")
+                    } footer: {
+                        Text("Apple Maps gets this position, and nothing else from Kinfold.")
+                    }
+                }
             }
             .navigationTitle(edit.place == nil ? "Add a place" : edit.place!.name)
             .navigationBarTitleDisplayMode(.inline)
