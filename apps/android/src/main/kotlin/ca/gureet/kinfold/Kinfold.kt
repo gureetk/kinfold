@@ -20,6 +20,7 @@ import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
 import ca.gureet.kinfold.family.Events
 import ca.gureet.kinfold.log.EventLog
+import ca.gureet.kinfold.share.Deadlines
 import ca.gureet.kinfold.share.Notifications
 import ca.gureet.kinfold.share.Probes
 import ca.gureet.kinfold.store.AppStorage
@@ -108,6 +109,7 @@ object Kinfold {
         Notifications.channels(app)
         log.write("process", "state" to "start", "sdk" to Build.VERSION.SDK_INT)
         Probes.logExits(app)
+        Deadlines.watch(app)
     }
 
     /** Trusted time once there is a client (PROTOCOL.md §8.4), the phone's clock before. */

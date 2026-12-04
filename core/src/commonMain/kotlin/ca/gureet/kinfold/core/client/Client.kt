@@ -684,7 +684,8 @@ class Client private constructor(
             val k = keys
             val age = if (now > k.bundle.notBefore) now - k.bundle.notBefore else 0UL
             var next = k
-            if (clock.hasHeard && (force || age >= ROTATE_EVERY_MS)) {
+            // A bundle from a version without a feature this one has is replaced at once (§16.7).
+            if (clock.hasHeard && (force || age >= ROTATE_EVERY_MS || k.bundle.features != DeviceKeys.FEATURES)) {
                 next = k.rotated(p, now)
                 rotated = true
             }

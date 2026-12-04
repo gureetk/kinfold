@@ -98,6 +98,9 @@ sealed interface Screen {
 
     /** Drives: this person's own and those shared with them. */
     data object Drives : Screen
+
+    /** Safe walks: starting one, the person's own, and the family's. */
+    data object Walk : Screen
 }
 
 /**
@@ -142,6 +145,7 @@ class MainActivity : ComponentActivity() {
             Notifications.OPEN_ALERTS -> Screen.Alerts
             Notifications.OPEN_CHAT -> Screen.Chat
             Notifications.OPEN_DRIVES -> Screen.Drives
+            Notifications.OPEN_WALK -> Screen.Walk
             else -> return
         }
         if (stack.lastOrNull() == Screen.Home) go(to)
@@ -258,6 +262,7 @@ class MainActivity : ComponentActivity() {
                 onPlaces = { go(Screen.Places) },
                 onChat = { go(Screen.Chat) },
                 onDrives = { go(Screen.Drives) },
+                onWalk = { go(Screen.Walk) },
             )
             Screen.ShowInvite -> InviteScreen(family, onBack = ::back)
             Screen.Health -> HealthScreen(resumed, onBack = ::back, onFix = ::fix, onSharing = ::toggleSharing)
@@ -277,6 +282,7 @@ class MainActivity : ComponentActivity() {
             Screen.Places -> PlacesScreen(family, onBack = ::back)
             Screen.Chat -> ChatScreen(family, onBack = ::back)
             Screen.Drives -> DrivesScreen(family, onBack = ::back)
+            Screen.Walk -> WalkScreen(family, onBack = ::back, onHealth = { go(Screen.Health) })
             is Screen.History -> HistoryScreen(family, screen.account, onBack = ::back)
             Screen.AskPause -> AskPauseScreen(family, onBack = ::back)
             is Screen.TeenRules -> TeenRulesScreen(family, screen.account, onBack = ::back)
