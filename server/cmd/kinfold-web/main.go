@@ -148,11 +148,12 @@ func runMap(args []string) error {
 	server := fs.String("server", "", "the Kinfold server's URL, as its setup codes give it (https://…), or on the same machine the address it listens on (http://127.0.0.1:8080)")
 	listen := fs.String("listen", "127.0.0.1:8091", "the one address to listen on")
 	extra := fs.String("host", "", "other names the browser reaches the map by, comma-separated, such as a reverse proxy's")
+	plain := fs.Bool("plain-http", false, "allow an http:// --server that isn't on loopback, such as the server's container beside this one")
 	cert := fs.String("tls-cert", "", "a certificate to serve the page over HTTPS with, PEM")
 	key := fs.String("tls-key", "", "the certificate's private key, PEM")
 	fs.Parse(args)
 	if fs.NArg() > 0 || *server == "" || (*cert == "") != (*key == "") {
-		return errors.New("usage: kinfold-web map --server URL [--listen ADDRESS:PORT] [--host NAME,…] [--tls-cert FILE --tls-key FILE]")
+		return errors.New("usage: kinfold-web map --server URL [--plain-http] [--listen ADDRESS:PORT] [--host NAME,…] [--tls-cert FILE --tls-key FILE]")
 	}
 	u, err := url.Parse(*server)
 	if err != nil {
@@ -163,7 +164,7 @@ func runMap(args []string) error {
 		return err
 	}
 	log := slog.Default()
-	m, err := webmap.New(webmap.Config{Server: u, Hosts: hosts, TLS: *cert != "", Log: log})
+	m, err := webmap.New(webmap.Config{Server: u, PlainHTTP: *plain, Hosts: hosts, TLS: *cert != "", Log: log})
 	if err != nil {
 		return err
 	}

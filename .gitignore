@@ -22,3 +22,6 @@ xcuserdata/
 apps/android/build/
 *.hprof
 apps/ios/Config/Local.xcconfig
+
+# The compose install's settings, which name the server.
+server/deploy/compose/.env

@@ -28,6 +28,19 @@ go build -trimpath -o kinfold ./cmd/kinfold
 
 Each has the server's address as `kinfold.example.org`; change it to yours. CI installs the server from these files on a fresh machine (`deploy/check.sh`): the unit under systemd, then Caddy and nginx in front, each checked for health, the discovery document, a WebSocket upgrade that reaches the server, TLS 1.2 refused and no request in its log, then the cron file's backup, then the web console and the web map under their units.
 
+### With Docker Compose
+
+`deploy/compose` runs the same server with Docker Compose, with Caddy in front for TLS, from one command:
+
+```sh
+cd server/deploy/compose
+cp env.example .env          # set KINFOLD_DOMAIN, the name the phones reach the server by
+docker compose up -d --build
+docker compose exec kinfold kinfold setup
+```
+
+`server/Dockerfile` builds the server and `kinfold-web` from this directory onto a distroless base, with no shell, as a user without privileges; both base images, and Caddy's, are pinned by digest. The server keeps its data and backups in volumes (`docker compose down -v` deletes them), runs with a read-only root and no capabilities, and trusts only Caddy and the web map for the address a request came from. Every `kinfold` command works through `docker compose exec kinfold kinfold …`, such as `kinfold backup /var/backups/kinfold/kinfold.tar`, which writes to the backups volume (`docker compose cp` copies it out); a nightly backup is a line in the host's crontab. The web map is a profile: set `KINFOLD_MAP_DOMAIN` and `COMPOSE_PROFILES=map` in `.env`. Address search needs a Photon you run yourself, named in `KINFOLD_SEARCH`. CI runs the whole install with `deploy/compose/check.sh`.
+
 ### The web console
 
 `kinfold-web` is a separate, optional program (`go build -trimpath -o kinfold-web ./cmd/kinfold-web`), so a server that doesn't want a web interface never runs its code. It serves the operator's console, and with `kinfold-web map` the family web map (below). The console: the server's health, setup codes (drawn as QR codes) and registration tokens, accounts and devices with their nicknames, removing a device or an account, operators, circles, map regions and the coarse map, settings, rate limits, repair mode and backups. It reaches the server only through the admin socket, so it runs on the same machine as the server's user, and shows what the socket shows: IDs, device kinds, counts and days, never a location, a name or a role. Files it asks for, such as a backup or a region, are on the server, and the server reads or writes them itself.
@@ -48,7 +61,7 @@ It has no password. `kinfold admin login` asks the admin socket for a one-time c
 kinfold-web map --server http://127.0.0.1:8080 --listen 127.0.0.1:8091 --host map.kinfold.example.org
 ```
 
-`--server` is the server's own plain address when the map runs on the same machine, or its `https://` URL from anywhere else. Put the map behind the reverse proxy on a host name of its own, with TLS, as the commented sites at the end of the Caddyfile and nginx.conf do: a browser keeps the page's keys under that name, and needs HTTPS for them (`localhost` aside). `--tls-cert` and `--tls-key` serve TLS directly instead.
+`--server` is the server's own plain address when the map runs on the same machine, or its `https://` URL from anywhere else; `--plain-http` allows a plain address that isn't loopback, such as the server's container on a network only the two share, as `deploy/compose` does. Put the map behind the reverse proxy on a host name of its own, with TLS, as the commented sites at the end of the Caddyfile and nginx.conf do: a browser keeps the page's keys under that name, and needs HTTPS for them (`localhost` aside). `--tls-cert` and `--tls-key` serve TLS directly instead.
 
 The program holds no key and decrypts nothing. It serves the page's files, all from its own host, and passes on to the server only the calls a web device makes (an allowlist of the API, each body at most 128 KB), with only the headers those calls need, and the browser's address in `X-Forwarded-For` for the server's per-address limits. Since a browser can't put a session on a WebSocket, the page sends its session as the stream's first message and `kinfold-web` opens the stream to the server with it. It answers only its own host names, takes a call only from its own origin, and serves the page under a Content-Security-Policy that allows scripts, styles and connections from its own origin only. The map's tiles are the server's coarse archive (API.md §13), so the server learns roughly where the map looks, as for the share viewer; without a coarse archive the page lists everyone's positions without a map.
 

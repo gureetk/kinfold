@@ -118,3 +118,17 @@ jobs:
 
       - name: Install and check
         run: server/deploy/check.sh "$RUNNER_TEMP/bin/caddy"
+
+  # The server with Docker Compose, from server/deploy/compose as shipped: the image built from
+  # server/Dockerfile on its pinned bases, Caddy in front, the operator's commands, a backup and
+  # the web map, checked as a person would.
+  compose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install and check
+        run: server/deploy/compose/check.sh

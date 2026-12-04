@@ -1,0 +1,107 @@
+# SPDX-License-Identifier: CC0-1.0
+#
+# Kinfold with Docker Compose: the server, and Caddy in front of it for TLS, on one machine.
+# From this directory:
+#
+#   cp env.example .env       # then set KINFOLD_DOMAIN to the server's name
+#   docker compose up -d --build
+#   docker compose exec kinfold kinfold setup
+#
+# What server/README.md says about the server holds here too; this file runs the same programs
+# with the same settings as deploy/kinfold.service and deploy/Caddyfile. The family web map is a
+# profile: set KINFOLD_MAP_DOMAIN and COMPOSE_PROFILES=map in .env.
+#
+# The containers share a network of their own with fixed addresses, so the server can trust Caddy,
+# and only Caddy, for the address each request came from (--trusted-proxy). The server's data and
+# backups are volumes; `docker compose down` keeps them, `down -v` deletes them.
+
+name: kinfold
+
+services:
+  kinfold:
+    build: ../..
+    image: kinfold:local
+    restart: unless-stopped
+    # 0.0.0.0 inside its own container, which only Caddy and the web map can reach.
+    command:
+      - serve
+      - --url=https://${KINFOLD_DOMAIN:?set KINFOLD_DOMAIN in .env}
+      - --listen=0.0.0.0:8080
+      - --trusted-proxy=172.30.53.2,172.30.53.11
+      - --search=${KINFOLD_SEARCH:-}
+    volumes:
+      - data:/var/lib/kinfold
+      - backups:/var/backups/kinfold
+    networks:
+      kinfold:
+        ipv4_address: 172.30.53.10
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/kinfold", "status"]
+      interval: 30s
+      timeout: 10s
+      start_period: 10s
+      retries: 3
+
+  caddy:
+    image: caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
+    restart: unless-stopped
+    depends_on:
+      kinfold:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      KINFOLD_DOMAIN: ${KINFOLD_DOMAIN}
+      KINFOLD_MAP_DOMAIN: ${KINFOLD_MAP_DOMAIN:-}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      kinfold:
+        ipv4_address: 172.30.53.2
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: [no-new-privileges:true]
+
+  # The family web map (server/README.md, "The family web map"). It calls the server over plain
+  # HTTP on this network, which only these containers share (--plain-http).
+  webmap:
+    profiles: [map]
+    image: kinfold:local
+    restart: unless-stopped
+    depends_on:
+      kinfold:
+        condition: service_healthy
+    entrypoint: ["/usr/local/bin/kinfold-web"]
+    command:
+      - map
+      - --server=http://172.30.53.10:8080
+      - --plain-http
+      - --listen=172.30.53.11:8091
+      - --host=${KINFOLD_MAP_DOMAIN:-map.localhost}
+    networks:
+      kinfold:
+        ipv4_address: 172.30.53.11
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+networks:
+  kinfold:
+    ipam:
+      config:
+        - subnet: 172.30.53.0/24
+
+volumes:
+  data:
+  backups:
+  caddy-data:
+  caddy-config:
