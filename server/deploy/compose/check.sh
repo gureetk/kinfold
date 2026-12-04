@@ -5,8 +5,9 @@
 # names kinfold.localhost and map.kinfold.localhost, for which Caddy makes its own certificates:
 # the image built from server/Dockerfile, the server healthy, health, discovery and a stream
 # upgrade through Caddy, TLS 1.2 refused, the operator's commands through `docker compose exec`,
-# a backup written to its volume, and the web map's page and calls on its own name. Then removes
-# everything it made, volumes included.
+# a backup written to its volume, and the web map's page and calls on its own name; then the
+# operator's guide (docs/running-a-server.md): member tokens on, a map region added from maps/,
+# and the backup restored. Then removes everything it made, volumes included.
 #
 # usage: deploy/compose/check.sh    (KINFOLD_NO_BUILD=1 uses an image kinfold:local already built)
 set -eu
@@ -22,7 +23,7 @@ cd "$here"
 } > .env
 cleanup() {
     docker compose down -v --remove-orphans > /dev/null 2>&1 || true
-    rm -f .env
+    rm -f .env maps/check.pmtiles
     rm -rf "$work"
 }
 trap cleanup EXIT INT TERM
@@ -71,4 +72,24 @@ c "$map/api/.well-known/kinfold" | grep -q '"web_devices"' || fail "web map: the
 code=$(c -o /dev/null -w '%{http_code}' -H 'Origin: https://attacker.test' -H 'Content-Type: application/json' -d '{}' "$map/api/v1/auth/challenge")
 [ "$code" = 403 ] || fail "web map: another origin's call got $code"
 echo "web map: its page, the server's discovery through it, another origin's call refused"
+
+# The operator's guide, step by step.
+docker compose exec -T kinfold kinfold settings --member-tokens on | grep -q '^member tokens true' || fail "member tokens on"
+c "$url/.well-known/kinfold" | grep -q '"member_tokens"' || fail "discovery lacks member tokens"
+cp "$here/../../../apps/maps/assets/world.pmtiles" maps/check.pmtiles
+docker compose exec -T kinfold kinfold region add check /maps/check.pmtiles --name Check > /dev/null || fail "kinfold region add from maps/"
+rm maps/check.pmtiles
+docker compose exec -T kinfold kinfold region list | grep -q '^check  "Check"' || fail "the region isn't listed"
+c "$url/.well-known/kinfold" | grep -q '"tiles"' || fail "discovery lacks tiles"
+echo "guide: member tokens, a region from maps/"
+docker compose stop kinfold > /dev/null 2>&1
+docker compose run --rm --no-deps -T kinfold restore /var/backups/kinfold/check.tar | grep -q 'starts in repair mode' || fail "kinfold restore"
+docker compose start kinfold > /dev/null 2>&1
+for _ in $(seq 1 60); do
+    docker compose exec -T kinfold kinfold status > /dev/null 2>&1 && break
+    sleep 1
+done
+docker compose exec -T kinfold kinfold settings | grep -q 'repair until 2' || fail "no repair mode after the restore"
+[ "$(c "$url/healthz")" = '{"ok":true}' ] || fail "healthz after the restore"
+echo "guide: the backup restored, in repair mode"
 echo "PASSED"
