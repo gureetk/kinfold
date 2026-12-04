@@ -41,6 +41,10 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
     @Published var showChat = false
     /** Whether the drives show: the person tapped a notification about driving. */
     @Published var showDrives = false
+    /** Whether the safe walk shows: the person tapped a notification about a walk. */
+    @Published var showWalk = false
+    /** The deadlines last given to iOS as notifications, by ID and time. */
+    private var deadlineKeys: [String]?
 
     let log = Shared.log
     let locator = Locator()
@@ -422,6 +426,11 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
     func familyChanged(state: FamilyState) {
         family = state
         driving.driving(state.driving, app)
+        let keys = state.deadlines.map { "\($0.id)-\($0.atMs)" }
+        if keys != deadlineKeys {
+            deadlineKeys = keys
+            Shared.syncDeadlines(state.deadlines)
+        }
         locator.watch(places: state.places.map {
             PlaceWatch.Spot(key: "\($0.id.hex)-\($0.latE7)-\($0.lonE7)-\($0.leaveRadiusM)", latE7: $0.latE7, lonE7: $0.lonE7, radiusM: $0.leaveRadiusM)
         })

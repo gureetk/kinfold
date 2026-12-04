@@ -27,6 +27,12 @@ class PushOutcome(
     val urgent: Boolean = false,
     /** The same for alerts that belong together, such as one person's SOS and its end ([Alert.tag]); null for none. */
     val group: String? = null,
+    /**
+     * The phone's deadlines after the push ([Family.deadlines]), for the extension to keep the
+     * app's notifications for them in step, as when a safe walk's end came in; null if the push
+     * didn't open.
+     */
+    val deadlines: List<Deadline>? = null,
 )
 
 /**
@@ -128,7 +134,7 @@ class IosExtension(dir: String, sealer: IosSealer, private val ios: IosPlatform,
         val sentAt = (receipt as? PushReceipt.Opened)?.message?.sentAt
         log("push", "route" to route, "kind" to kind, "age_ms" to sentAt?.let { home.now().toLong() - it.toLong() }, "took_ms" to ranMs())
         val opened = receipt is PushReceipt.Opened
-        return PushOutcome(kind, alert?.first, alert?.second, opened && sharing, urgent, group)
+        return PushOutcome(kind, alert?.first, alert?.second, opened && sharing, urgent, group, if (opened) home.family.deadlines() else null)
     }
 
     /**

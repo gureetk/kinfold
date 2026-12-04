@@ -150,7 +150,14 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault, private va
     val family: Family get() = home.family
 
     init {
-        scope.launch { family.ui.collect { hooks.familyChanged(it) } }
+        scope.launch {
+            family.ui.collect {
+                // During the person's own safe walk the engine never stops (§8.2).
+                val walking = it.myWalk != null
+                if (walking != motion.walking && motion.walk(walking)) log("engine", "mode" to motion.mode.name.lowercase(), "why" to "walk")
+                hooks.familyChanged(it)
+            }
+        }
         scope.launch { family.refresh() }
         log("process", "state" to "start")
     }
@@ -921,6 +928,23 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault, private va
     /** Marks one of this phone's drives as ridden as a passenger, or not; [done] gets whether that went. */
     fun setPassenger(startMs: Long, passenger: Boolean, done: (Boolean) -> Unit) {
         scope.launch { done(attempt("marking a drive") { family.drives.setPassenger(startMs, passenger) }) }
+    }
+
+    // ---- safe walks ----
+
+    /** Starts a safe walk of [forMin] minutes to the place [place], if any, with [note]; [done] gets whether the family was told. */
+    fun startWalk(forMin: Int, place: Bytes?, note: String?, done: (Boolean) -> Unit) {
+        scope.launch { done(attempt("starting a walk") { family.walks.start(forMin, place, note) }) }
+    }
+
+    /** Gives the person's walk [byMin] more minutes; [done] gets whether the family was told. */
+    fun extendWalk(byMin: Int, done: (Boolean) -> Unit) {
+        scope.launch { done(attempt("giving a walk more time") { family.walks.extend(byMin) }) }
+    }
+
+    /** The person is there; [done] gets whether the family was told yet (it is told later otherwise). */
+    fun endWalk(done: (Boolean) -> Unit) {
+        scope.launch { done(attempt("ending a walk") { family.walks.end() }) }
     }
 
     /** Takes one of this phone's drives off it. */

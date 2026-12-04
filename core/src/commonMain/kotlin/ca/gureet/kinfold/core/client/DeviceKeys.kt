@@ -107,7 +107,7 @@ class DeviceKeys private constructor(
         val dekPrivate = p.random(32)
         val dek = p.crypto.x25519(dekPrivate)
         val notBefore = if (now > BUNDLE_BACKDATE_MS) now - BUNDLE_BACKDATE_MS else 0UL
-        val bundle = KeyBundle.sign(p, signing, accountId, dek.publicKey, notBefore, notBefore + ROTATED_LIFE_MS)
+        val bundle = KeyBundle.sign(p, signing, accountId, dek.publicKey, notBefore, notBefore + ROTATED_LIFE_MS, features = FEATURES)
         val kept = retired + Retired(this.dekPrivate, encryption, keyId, now)
         return DeviceKeys(kind, ikSealed, dskSeed, dekPrivate, cert, bundle, identityPub, signing, dek, accountId, deviceId, bundle.keyId(p), kept.takeLast(MAX_RETIRED), chain)
     }
@@ -180,6 +180,9 @@ class DeviceKeys private constructor(
 
         private const val MARK_EVERY_MS: ULong = 3_600_000UL
 
+        /** The optional features this core's devices have (§16.7): it follows safe walks. */
+        const val FEATURES = KeyBundle.FEATURE_WALK
+
         /** How long a new bundle is good for: the most §4.4 allows, starting an hour back to allow for clocks. */
         private const val BUNDLE_LIFE_MS: ULong = KeyBundle.MAX_LIFE_MS
         private const val BUNDLE_BACKDATE_MS: ULong = 3_600_000UL
@@ -199,7 +202,7 @@ class DeviceKeys private constructor(
             val accountId = Ids.account(p, ik.publicKey)
             val cert = DeviceCert.issue(p, ik, accountId, dsk.publicKey, kind, now)
             val notBefore = if (now > BUNDLE_BACKDATE_MS) now - BUNDLE_BACKDATE_MS else 0UL
-            val bundle = KeyBundle.sign(p, dsk, accountId, dek.publicKey, notBefore, notBefore + BUNDLE_LIFE_MS)
+            val bundle = KeyBundle.sign(p, dsk, accountId, dek.publicKey, notBefore, notBefore + BUNDLE_LIFE_MS, features = FEATURES)
             return build(p, kind, sealedOf(vault, ikSeed), ik.publicKey, dskSeed, dekPrivate, cert, bundle, emptyList(), IdentityChain.EMPTY)
         }
 
@@ -230,7 +233,7 @@ class DeviceKeys private constructor(
             val dsk = p.crypto.ed25519(dskSeed)
             val dek = p.crypto.x25519(dekPrivate)
             val notBefore = if (now > BUNDLE_BACKDATE_MS) now - BUNDLE_BACKDATE_MS else 0UL
-            val bundle = KeyBundle.sign(p, dsk, accountId, dek.publicKey, notBefore, notBefore + BUNDLE_LIFE_MS)
+            val bundle = KeyBundle.sign(p, dsk, accountId, dek.publicKey, notBefore, notBefore + BUNDLE_LIFE_MS, features = FEATURES)
             return Half(dskSeed, dekPrivate, dsk.publicKey, bundle)
         }
 

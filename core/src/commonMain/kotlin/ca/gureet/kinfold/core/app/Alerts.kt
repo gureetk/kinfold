@@ -91,6 +91,18 @@ enum class AlertKind(val wire: String, val notifies: Boolean, val urgent: Boolea
     /** On a teen's own phone: a drive report or driving alert it sent to their guardians, or what it will send (§8.2 *Driving*). */
     DRIVE_TOLD("drive_told", notifies = true, urgent = false),
 
+    /** Someone started a safe walk, or gave it more time (§8.2 `walk`). */
+    WALK("walk", notifies = true, urgent = false),
+
+    /** Someone's safe walk ended. */
+    WALK_END("walk_end", notifies = true, urgent = false),
+
+    /** Someone's safe walk passed its end without ending. */
+    WALK_LATE("walk_late", notifies = true, urgent = true),
+
+    /** On the walker's own phone: their walk passed its end; are they there? */
+    WALK_CHECK("walk_check", notifies = true, urgent = true),
+
     /** A message in the family's chat (§8.2 `chat`). Notified only: the chat itself lists it. */
     CHAT("chat", notifies = true, urgent = false),
     ;
@@ -130,6 +142,10 @@ enum class AlertKind(val wire: String, val notifies: Boolean, val urgent: Boolea
             SPEED -> "A teen's phone went over their speed limit"
             PHONE_USE -> "A teen's phone was used while moving"
             DRIVE_TOLD -> "Kinfold told your guardians about a drive"
+            WALK -> "Someone in your family started a safe walk"
+            WALK_END -> "A safe walk ended"
+            WALK_LATE -> "A safe walk is running late"
+            WALK_CHECK -> "Are you there?"
             CHAT -> "A message from your family"
         }
 
@@ -160,7 +176,10 @@ data class Alert(
     val title: String,
     val text: String,
 ) {
-    val tag: String get() = kind.wire.removeSuffix("_end") + ":" + (account?.let { Base64Url.encode(it.toByteArray()) } ?: id.toString())
+    val tag: String get() = group + ":" + (account?.let { Base64Url.encode(it.toByteArray()) } ?: id.toString())
+
+    /** A walk's start, end and lateness replace one another's notification, as an SOS and its end do. */
+    private val group: String get() = if (kind == AlertKind.WALK_LATE) "walk" else kind.wire.removeSuffix("_end")
 
     /** The alert with no name, place or note in it, as a notification shows it while the person hides them. */
     fun plain(): Alert = copy(title = kind.plainTitle, text = kind.plainText)

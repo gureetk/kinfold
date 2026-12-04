@@ -66,6 +66,11 @@ class Locator(private val context: Context, private val onFix: (Fix, Step, Locat
         }
     }
 
+    /** A safe walk started or ended: during one the engine never stops, so fixes go up at a moving phone's rate. */
+    fun walking(on: Boolean) {
+        handler.post { if (motion.walk(on)) apply("walk") }
+    }
+
     /** Live updates until [endLive], with no lock held: an SOS, which may last hours. */
     fun liveUntilEnded(maxMs: Long) {
         handler.post { if (motion.live(SystemClock.elapsedRealtime(), maxMs)) apply("sos") }

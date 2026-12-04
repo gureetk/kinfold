@@ -72,7 +72,9 @@ class SafetyServerTest {
 
         override fun sharing(): Boolean = true
 
-        override fun live(forMs: Long) {}
+        override fun live(forMs: Long) {
+            livedMs = forMs
+        }
 
         override fun silenceAlert(id: Int, title: String, text: String) {}
 
@@ -95,6 +97,9 @@ class SafetyServerTest {
 
         @kotlin.concurrent.Volatile
         var connected = false
+
+        @kotlin.concurrent.Volatile
+        var livedMs = 0L
         private val wall = TimeSource.Monotonic.markNow()
         val myName = name
     }
@@ -256,6 +261,8 @@ class SafetyServerTest {
         until { mayaOn(a)?.sharing == "sharing" }
         assertEquals(null, m.family.ui.value.scheduledUntil)
         assertTrue(m.family.setSchedule(emptyList(), ""))
+        // After the schedule: choosing how to share, as the walk does, keeps a window from applying today.
+        walks(a, alex, m, maya)
 
         val sam = Phone("Sam")
         val teenStream = teens(p, server, a, alex, m, maya, sam)
@@ -695,6 +702,57 @@ class SafetyServerTest {
         a.family.chat.setViewing(false)
         assertEquals(listOf("Alex", "Maya", "Maya"), a.family.ui.value.chat.map { it.name })
         assertEquals(a.family.ui.value.chat.map { it.id }, m.family.ui.value.chat.map { it.id }, "one order on both phones")
+    }
+
+    /**
+     * Safe walks (§8.2 `walk`), on a shortened clock. Maya, sharing approximately, starts a walk;
+     * her phone shares exactly for it, and Alex is told. Once it runs late, Maya's phone asks her
+     * and goes live, and Alex's, after fetching its inbox, alerts him, once. More time takes the
+     * lateness back; the walk's end reaches Alex, and both phones forget it.
+     */
+    private suspend fun walks(a: Home, alex: Phone, m: Home, maya: Phone) {
+        fun walkAlerts(phone: Phone) = phone.notified.filter { it.kind.wire.startsWith("walk") }
+        m.family.walks.minuteMs = 1_500
+        a.family.walks.lateAfterMs = 200
+        assertTrue(m.family.setPrecision(Precision.APPROX))
+        assertTrue(m.family.walks.start(2, null, "  Home by the park\u0007 "))
+        assertEquals(Precision.EXACT, m.family.ui.value.precision, "a walk shares exactly")
+        assertEquals(emptyList(), m.family.ui.value.walkUnfollowed, "every phone here follows walks")
+        assertTrue(m.family.ui.value.myWalk != null)
+        until { a.family.ui.value.walks.size == 1 }
+        val w = a.family.ui.value.walks.single()
+        assertEquals("Maya", w.name)
+        assertEquals("Home by the park", w.note)
+        assertFalse(w.late)
+        assertEquals("Maya started a safe walk", walkAlerts(alex).single().title)
+        assertEquals(1, a.family.ui.value.deadlines.size)
+
+        delay(3_500)
+        m.family.walks.tick()
+        assertEquals(AlertKind.WALK_CHECK, walkAlerts(maya).single().kind)
+        assertEquals(Walks.LIVE_STEP_MS, maya.livedMs, "late, Maya's phone goes live")
+        a.family.walks.tick()
+        assertEquals("Maya isn't there yet", walkAlerts(alex).last().title)
+        assertTrue(walkAlerts(alex).last().kind.urgent)
+        assertTrue(a.family.ui.value.walks.single().late)
+        assertTrue(a.family.ui.value.deadlines.isEmpty())
+        a.family.walks.tick()
+        assertEquals(2, walkAlerts(alex).size, "alerted once")
+
+        assertTrue(m.family.walks.extend(10))
+        until { walkAlerts(alex).size == 3 }
+        assertEquals("Maya needs more time", walkAlerts(alex).last().title)
+        assertFalse(a.family.ui.value.walks.single().late)
+        assertTrue(m.family.walks.end())
+        until { walkAlerts(alex).size == 4 }
+        assertEquals(AlertKind.WALK_END, walkAlerts(alex).last().kind)
+        assertTrue(a.family.ui.value.walks.isEmpty())
+        assertTrue(a.family.ui.value.deadlines.isEmpty())
+        m.family.walks.tick()
+        assertEquals(null, m.family.ui.value.myWalk)
+        assertEquals(Precision.APPROX, m.family.ui.value.precision)
+        assertTrue(m.family.setPrecision(Precision.EXACT))
+        assertTrue((maya.lines + alex.lines).none { "park" in it }, "the log never holds the note")
     }
 
     private suspend fun search(a: Home, alex: Phone) {

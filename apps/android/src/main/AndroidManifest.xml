@@ -51,6 +51,10 @@
             android:exported="false" />
 
         <receiver
+            android:name=".share.Deadlines"
+            android:exported="false" />
+
+        <receiver
             android:name=".share.Restart"
             android:exported="true">
             <intent-filter>

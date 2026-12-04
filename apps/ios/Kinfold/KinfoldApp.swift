@@ -51,6 +51,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             Model.shared.showChat = true
         } else if ["speed:", "phone_use:", "drive_told:"].contains(where: { thread.hasPrefix($0) }) {
             Model.shared.showDrives = true
+        } else if thread.hasPrefix("walk:") || request.identifier.hasPrefix("deadline-walk-") {
+            Model.shared.showWalk = true
         } else if request.identifier != "join-request" {
             Model.shared.showAlerts = true
         }

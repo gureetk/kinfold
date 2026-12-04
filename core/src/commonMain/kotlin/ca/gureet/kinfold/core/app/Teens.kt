@@ -141,6 +141,14 @@ class Teens internal constructor(private val f: Family) {
      * choice goes back to exact.
      */
     internal suspend fun sharingNow(): SharingNow {
+        val chosen = sharingAsChosen()
+        // A safe walk shares exactly for its length, whatever was chosen (§8.2 *Safe walks*).
+        if (chosen.precision == Precision.EXACT || !f.walks.sharingExactly(now())) return chosen
+        shares = TeenRules.Effective(Precision.EXACT, null, null)
+        return SharingNow(Precision.EXACT, chosen.flags, null)
+    }
+
+    private suspend fun sharingAsChosen(): SharingNow {
         val h = here()
         val mine = h?.mine
         if (h == null || mine == null || mine.role != Role.TEEN) {

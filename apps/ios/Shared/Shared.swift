@@ -7,6 +7,7 @@
 import Foundation
 import KinfoldCore
 import UIKit
+import UserNotifications
 
 enum Shared {
     /** The app group of the app and its extensions. Its ID is also the Keychain access group of the storage key. */
@@ -90,6 +91,40 @@ enum Shared {
             }
         }
         return result == KERN_SUCCESS ? Int64(info.phys_footprint / 1_048_576) : -1
+    }
+
+    /** How long after a deadline its notification shows: the app, if it runs then, checks first and takes it back. */
+    static let deadlineGrace: TimeInterval = 120
+
+    /**
+     * The core's deadlines (Deadline), such as a safe walk due to end, as notifications a little
+     * after each: iOS may have suspended the app by then, so that it can't check itself. A
+     * notification whose deadline is no longer in [deadlines], as when the walk ended, is taken
+     * back; [done] runs once iOS has them.
+     */
+    static func syncDeadlines(_ deadlines: [Deadline], done: @escaping () -> Void = {}) {
+        let center = UNUserNotificationCenter.current()
+        var wanted: [String: Deadline] = [:]
+        // The time is in the identifier, so a deadline that moved replaces its notification.
+        for d in deadlines { wanted["deadline-\(d.id)-\(d.atMs)"] = d }
+        center.getPendingNotificationRequests { pending in
+            let ids = pending.map(\.identifier)
+            let stale = ids.filter { $0.hasPrefix("deadline-") && wanted[$0] == nil }
+            if !stale.isEmpty { center.removePendingNotificationRequests(withIdentifiers: stale) }
+            let group = DispatchGroup()
+            for (id, d) in wanted where !ids.contains(id) {
+                let content = UNMutableNotificationContent()
+                content.title = d.title
+                content.body = d.text
+                content.sound = .default
+                content.interruptionLevel = .timeSensitive
+                let fire = Date(timeIntervalSince1970: Double(d.atMs) / 1000 + deadlineGrace)
+                let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, fire.timeIntervalSinceNow), repeats: false)
+                group.enter()
+                center.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger)) { _ in group.leave() }
+            }
+            group.notify(queue: .main, execute: done)
+        }
     }
 
     /**

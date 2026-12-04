@@ -48,6 +48,23 @@ class MotionTest {
     }
 
     @Test
+    fun aSafeWalkWakesTheEngineAndKeepsItGoing() {
+        val m = Motion()
+        for (s in 0L..240L step 30) m.add(fix(s, 0.0, 0))
+        assertEquals(Mode.STILL, m.mode)
+        assertTrue(m.walk(true), "a walk wakes a still phone")
+        assertEquals(Mode.MOVING, m.mode)
+        assertFalse(m.walk(true))
+        // Waiting at a crossing for five minutes: still moving, each fix up at a moving phone's rate.
+        val steps = (270L..570L step 30).map { m.add(fix(it, 1.0, 0)) }
+        assertTrue(steps.all { it.mode == Mode.MOVING })
+        assertTrue(steps.count { it.upload } >= 5)
+        assertFalse(m.walk(false))
+        for (s in 600L..840L step 30) m.add(fix(s, 1.0, 0))
+        assertEquals(Mode.STILL, m.mode, "after the walk, the engine stops again")
+    }
+
+    @Test
     fun drivingBatchesAMinuteOfFixes() {
         val m = Motion()
         m.add(fix(0, 0.0, 1_500))
