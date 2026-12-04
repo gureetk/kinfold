@@ -31,6 +31,8 @@ import ca.gureet.kinfold.core.client.joinAsks
 import ca.gureet.kinfold.core.client.leave
 import ca.gureet.kinfold.core.client.makeRecoveryKit
 import ca.gureet.kinfold.core.client.offerLink
+import ca.gureet.kinfold.core.client.scanWebLink
+import ca.gureet.kinfold.core.client.setOptions
 import ca.gureet.kinfold.core.client.pendingInvites
 import ca.gureet.kinfold.core.client.postShare
 import ca.gureet.kinfold.core.client.registerWatch
@@ -44,6 +46,7 @@ import ca.gureet.kinfold.core.client.setAdmin
 import ca.gureet.kinfold.core.client.shareInfo
 import ca.gureet.kinfold.core.client.shares
 import ca.gureet.kinfold.core.client.watches
+import ca.gureet.kinfold.core.log.Options
 import ca.gureet.kinfold.core.log.MemberTerms
 import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.core.identity.SafetyCode
@@ -207,6 +210,8 @@ data class FamilyState(
     val myPosition: Seen? = null,
     /** Whether this person may leave now: not while they are the only admin and others stay (§6.4 `last_admin`). */
     val canLeave: Boolean = true,
+    /** Whether the family allows web browsers as devices (§16.7), which its admins choose. */
+    val webDevices: Boolean = false,
     /** The family's places, by name (§8.2 `place`). */
     val places: List<Place> = emptyList(),
     /** Whether this phone tells the family when its person arrives at a place or leaves, and whether the person may choose: a teen's always does. */
@@ -623,6 +628,30 @@ class Family(internal val host: FamilyHost) {
         return c.offerLink().also { log("add_device", "state" to "offered") }
     }
 
+    /**
+     * Starts adding the web browser or Home Assistant install showing [code], read by this phone's
+     * own scanner (PROTOCOL.md §10.1, direction 2), once the person has been told that it will see
+     * where everyone in the family is. Then [awaitLinkAsk] and [confirmLink], as for a phone.
+     */
+    suspend fun scanWebLink(code: String): LinkOffer {
+        val c = client() ?: throw ClientException("this phone isn't set up")
+        return c.scanWebLink(code).also { log("add_device", "state" to "scanned") }
+    }
+
+    /**
+     * Lets people in the family add a web browser as one of their devices, or stops new ones being
+     * added (PROTOCOL.md §16.7). Only an admin may; everyone is told. Browsers already added stay
+     * until their person or an admin removes them.
+     */
+    suspend fun allowWebDevices(allow: Boolean) {
+        val c = client() ?: return
+        val id = c.circles().firstOrNull() ?: return
+        val st = c.state(id) ?: return
+        c.setOptions(id, if (allow) st.options or Options.WEB else st.options and Options.WEB.inv())
+        log("add_device", "state" to if (allow) "web_allowed" else "web_stopped")
+        refresh()
+    }
+
     /** The new device's request once it has scanned the code, or null if none came in time. */
     suspend fun awaitLinkAsk(offer: LinkOffer): LinkAsk? {
         val c = client() ?: throw ClientException("this phone isn't set up")
@@ -631,8 +660,8 @@ class Family(internal val host: FamilyHost) {
 
     /**
      * Adds the asking device to the account, once the person has seen that both screens show the
-     * same six digits and passed the phone's passcode or biometric check, since the identity key
-     * goes to it.
+     * same six digits and passed the phone's passcode or biometric check: the identity key goes to
+     * a phone or tablet, and signs a web browser's certificate.
      */
     suspend fun confirmLink(ask: LinkAsk) {
         val c = client() ?: throw ClientException("this phone isn't set up")
@@ -1859,6 +1888,7 @@ class Family(internal val host: FamilyHost) {
             }
                 ?.sortedBy { !it.thisPhone } ?: emptyList(),
             canLeave = st == null || mine?.admin != true || st.members.size == 1 || st.members.values.count { it.admin } > 1,
+            webDevices = st != null && st.options and Options.WEB != 0L,
             places = placeList,
             placeArrivals = arrivals || mine?.role == Role.TEEN,
             canChoosePlaceArrivals = mine?.role != Role.TEEN,

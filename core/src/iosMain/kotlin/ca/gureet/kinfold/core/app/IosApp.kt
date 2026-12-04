@@ -677,6 +677,38 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault, private va
     }
 
     /**
+     * Starts adding the web browser whose code this phone's camera read (§10, direction 2), once the
+     * person has been told what that means: posts the offer and waits for the browser's request.
+     * [asked] gets it once it checks out, for [confirmLink]; [failed] gets what went wrong in words.
+     * [stopOffer] ends it, as when the screen closes.
+     */
+    fun scanWebLink(code: String, asked: (DeviceAsk) -> Unit, failed: (String) -> Unit) {
+        offer?.cancel()
+        asking = null
+        offer = scope.launch {
+            try {
+                val o = family.scanWebLink(code)
+                val ask = family.awaitLinkAsk(o)
+                if (ask == null) {
+                    failed("The browser didn't answer in time. Show a new code in the browser and scan it again.")
+                    return@launch
+                }
+                asking = ask
+                asked(DeviceAsk(ask.kind.name, ask.name.replace('\n', ' ').trim().take(60), ask.code, ask.expiresAt.toLong()))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("add_device", "state" to "failed", "error" to describe(e))
+                failed(explain(e))
+            }
+        }
+    }
+
+    /** Lets people in the family add web browsers, or stops new ones (§16.7); admins only. */
+    fun allowWebDevices(allow: Boolean, done: (String?) -> Unit) =
+        act(if (allow) "allowing web browsers" else "stopping web browsers", done) { family.allowWebDevices(allow) }
+
+    /**
      * Adds the device that asked, once the person has seen the same six digits on both screens and
      * passed the phone's passcode, Face ID or Touch ID, since the identity key goes to it. [done]
      * gets null, or what went wrong.

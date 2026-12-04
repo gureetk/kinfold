@@ -14,6 +14,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -57,7 +58,7 @@ private class Confirm(
  * and leaving. Every removal hands the family a new key the removed device never gets.
  */
 @Composable
-fun FamilyScreen(family: FamilyState, onBack: () -> Unit, onAddDevice: () -> Unit, onKit: (String) -> Unit) {
+fun FamilyScreen(family: FamilyState, onBack: () -> Unit, onAddDevice: () -> Unit, onAddWeb: () -> Unit, onKit: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val me = family.people.firstOrNull { it.isMe }
@@ -185,12 +186,41 @@ fun FamilyScreen(family: FamilyState, onBack: () -> Unit, onAddDevice: () -> Uni
             }
         }
         OutlinedButton(enabled = !busy, onClick = onAddDevice, modifier = Modifier.fillMaxWidth()) { Text("Add a phone or tablet") }
+        if (family.webDevices) {
+            OutlinedButton(enabled = !busy, onClick = onAddWeb, modifier = Modifier.fillMaxWidth()) { Text("Add a web browser") }
+        }
         Text(
             "Lost a phone? Remove it here from another of your devices, so it can no longer see the family. Then replace your account's key, " +
                 "which the lost phone still knows.",
             style = MaterialTheme.typography.bodySmall,
         )
         TextButton(enabled = !busy, onClick = { offerNewKey = true }) { Text("Replace your account's key") }
+
+        HorizontalDivider()
+        Text("Web browsers", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+        if (admin) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Let people add a web browser as one of their devices", Modifier.weight(1f))
+                Switch(checked = family.webDevices, enabled = !busy, onCheckedChange = { on ->
+                    act(if (on) "allowing web browsers" else "stopping web browsers") { Kinfold.family.allowWebDevices(on) }
+                })
+            }
+            Text(
+                "A browser added to someone's account sees the family's map, places and drives on a computer, through your server's " +
+                    "web companion. It can't change the family. Everyone is told when this changes and whenever someone adds a browser. " +
+                    "Turning it off adds no more, and leaves those already added.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        } else {
+            Text(
+                if (family.webDevices) {
+                    "The family's admins allow web browsers: you can add one in Your devices, above."
+                } else {
+                    "The family's admins haven't allowed web browsers."
+                },
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
 
         HorizontalDivider()
         Text("Recovery kit", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)

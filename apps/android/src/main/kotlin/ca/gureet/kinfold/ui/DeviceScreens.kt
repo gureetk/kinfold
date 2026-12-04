@@ -370,6 +370,124 @@ fun AddDeviceScreen(onBack: () -> Unit) {
     }
 }
 
+/**
+ * On the person's phone, adding a web browser to their account from the code it shows (PROTOCOL.md
+ * §10, direction 2): first what that means, since the browser will see where everyone is; then the
+ * phone's offer, the browser's request with the six digits to compare, and the passcode or
+ * biometric check before the identity key signs for it.
+ */
+@Composable
+fun AddWebScreen(code: String, onBack: () -> Unit) {
+    NoScreenshots()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var go by remember { mutableStateOf(false) }
+    var step by remember { mutableStateOf<Adding>(Adding.Starting) }
+    var now by remember { mutableLongStateOf(Kinfold.now().toLong()) }
+
+    LaunchedEffect(go) {
+        if (!go) return@LaunchedEffect
+        step = Adding.Starting
+        step = try {
+            val offer = Kinfold.family.scanWebLink(code)
+            val ask = Kinfold.family.awaitLinkAsk(offer)
+            if (ask == null) Adding.Stopped("The browser didn't answer in time. Show a new code in the browser and scan it again.") else Adding.Asked(ask)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ClientException) {
+            Adding.Stopped("That didn't work: ${e.message}.")
+        } catch (e: Exception) {
+            Kinfold.log.write("add_device", "state" to "failed", "error" to Kinfold.describe(e))
+            Adding.Stopped("Couldn't reach your server. Check that the phone is online and try again.")
+        }
+    }
+    val ticking = step is Adding.Asked
+    LaunchedEffect(ticking) {
+        while (ticking) {
+            now = Kinfold.now().toLong()
+            delay(1_000)
+        }
+    }
+
+    fun confirm(ask: LinkAsk) {
+        scope.launch {
+            if (!Guard.hasLock(context)) {
+                step = Adding.Stopped(Guard.NO_LOCK_TEXT)
+                return@launch
+            }
+            step = Adding.Confirming
+            var error: String? = null
+            var cancelled = false
+            Kinfold.scope.launch {
+                try {
+                    Kinfold.family.confirmLink(ask)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: IdentityLockedException) {
+                    error = Guard.explain(e)
+                    cancelled = error == null
+                } catch (e: ClientException) {
+                    error = "Couldn't add it: ${e.message}."
+                } catch (e: Exception) {
+                    Kinfold.log.write("add_device", "state" to "failed", "error" to Kinfold.describe(e))
+                    error = "Couldn't add it. Check that the phone is online, then start again."
+                }
+            }.join()
+            step = when {
+                cancelled -> Adding.Asked(ask)
+                else -> error?.let { Adding.Stopped(it) } ?: Adding.Added
+            }
+        }
+    }
+
+    Page("Add a web browser", onBack) {
+        if (!go) {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("A web browser is asking to be added to your account", style = MaterialTheme.typography.titleMedium)
+                    Text("Once added, it sees where everyone in your family is, with their places and drives, until you remove it.")
+                    Text("It can't invite or remove anyone or change the family's settings. Everyone in the family is told it was added.")
+                    Text("Add it only if it's your own computer, and you scanned its code yourself, from its screen.")
+                }
+            }
+            Button(onClick = { go = true }, modifier = Modifier.fillMaxWidth()) { Text("Continue") }
+            OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
+            return@Page
+        }
+        when (val s = step) {
+            Adding.Starting -> Waiting("Waiting for the browser")
+            is Adding.Showing -> Waiting("Waiting for the browser")
+            is Adding.Asked -> {
+                val name = s.ask.name.replace('\n', ' ').trim().take(60).ifEmpty { "No name" }
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("A ${s.ask.kind.word} is asking to be added to your account", style = MaterialTheme.typography.titleMedium)
+                        Text("It calls itself “$name”.")
+                    }
+                }
+                Text("Check that the browser shows the same six digits:")
+                Digits(s.ask.code)
+                Button(onClick = { confirm(s.ask) }, modifier = Modifier.fillMaxWidth()) { Text("They match: add it") }
+                OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("They don't match") }
+                Text(
+                    "If they differ, someone else may be answering the code. Nothing is added unless you confirm, within ${left(s.ask.expiresAt, now)}.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            Adding.Confirming -> Waiting("Adding it to your family")
+            Adding.Added -> {
+                Text("Added.", style = MaterialTheme.typography.titleMedium)
+                Text("The browser shows the family's map now, and your family is told. You can remove it at any time in Your family.")
+                Button(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("Done") }
+            }
+            is Adding.Stopped -> {
+                Text(s.message, color = MaterialTheme.colorScheme.error)
+                Button(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("Back") }
+            }
+        }
+    }
+}
+
 /** The time from [nowMs] to [untilMs], as minutes and seconds. */
 private fun left(untilMs: ULong, nowMs: Long): String {
     val s = ((untilMs.toLong() - nowMs) / 1000).coerceAtLeast(0)
