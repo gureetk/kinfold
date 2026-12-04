@@ -16,7 +16,7 @@
 # and then in the background; it checks in, keeps an SOS on for a while as it walks, then ends it,
 # and shares approximately, then exactly again; it reads its walk back from its history; and it
 # makes a share link that the test opens as a viewer would, then ends it. The harness's log must show all of it, and the phone's own log must
-# hold no coordinate and no link.
+# hold no coordinate and no link. Last, the joiner deletes its account, which erases what the app kept.
 #
 # Run it through core/test-with-server.sh, which builds and starts the server, from apps/ios/:
 #
@@ -112,7 +112,7 @@ joiner)
     code=$("$harness" invite --data "$data" --cacert "$KINFOLD_CACERT" | grep -o 'KFI0[A-Za-z0-9_-]*' | head -n 1)
     [ -n "$code" ] || fail "no invite code from the harness"
     run_harness
-    launch -KinfoldTestInvite "$code"
+    launch -KinfoldTestInvite "$code" -KinfoldTestDelete YES
     await journal '"e":"joined"' 120
     ;;
 creator)
@@ -232,6 +232,19 @@ fi
 if applog | grep -E '"(lat|lon|latitude|longitude)"|49\.[0-9]{3}|-123\.[0-9]{3}|[:,[]49[0-9]{7}[],}]|[:,[]-123[0-9]{7}[],}]' > "$work/leak" 2>&1; then
     cat "$work/leak" >&2
     fail "the phone's log holds a coordinate"
+fi
+
+# Deleting the account (API.md §5), as Settings does, on the joiner, whom the harness's admin
+# needn't hand anything over: the phone makes its export, leaves the family, the server deletes
+# the account, and the phone erases everything Kinfold kept, its log too, then starts again as a
+# phone that was never set up, with nothing in its files.
+if [ "$role" = joiner ]; then
+    touch "$container/Documents/run-delete"
+    await applog '"e":"account","state":"erased","files_left":0,"keychain":0' 120
+    await applog '"e":"test","state":"deleted","error":""' 30
+    if applog | grep -q '"e":"test","state":"in"'; then
+        fail "the log from before the account was deleted is still there"
+    fi
 fi
 
 if ls "$HOME"/Library/Logs/DiagnosticReports/Kinfold* > /dev/null 2>&1; then

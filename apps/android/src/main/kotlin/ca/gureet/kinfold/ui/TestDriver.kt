@@ -36,9 +36,11 @@ import kotlinx.coroutines.withContext
  * - `--ez sos true`: start an SOS, keep it on for [SOS_TEST_MS], then end it;
  * - `--es precision exact|approx|paused`: share that precisely;
  * - `--ez link true`: make a share link lasting an hour, and print its address to logcat;
- * - `--ez endlinks true`: end every open share link.
+ * - `--ez endlinks true`: end every open share link;
+ * - `--ez delete true`: make the export Settings saves, print its size to logcat, then delete the
+ *   account as Settings does, which erases the app's data and closes it.
  *
- * The last five work on a phone already in, sent to the running app (`am start` again).
+ * The last six work on a phone already in, sent to the running app (`am start` again).
  *
  * Once in, it shows the home screen, so that the map is drawn.
  *
@@ -61,9 +63,10 @@ object TestDriver {
         val link = intent.getBooleanExtra("link", false)
         val endLinks = intent.getBooleanExtra("endlinks", false)
         val history = intent.getBooleanExtra("history", false)
+        val delete = intent.getBooleanExtra("delete", false)
         // Read once: an intent handed to the activity again must not repeat its steps.
         intent.replaceExtras(android.os.Bundle())
-        if (setup == null && invite == null && !share && !checkIn && !sos && precision == null && !link && !endLinks && !history) return
+        if (setup == null && invite == null && !share && !checkIn && !sos && precision == null && !link && !endLinks && !history && !delete) return
         Kinfold.scope.launch {
             try {
                 if (setup != null) {
@@ -135,6 +138,10 @@ object TestDriver {
                     delay(5_000)
                     Kinfold.log.write("history", "points" to points.size, "segments" to Timeline.of(points).size)
                     home(activity)
+                }
+                if (delete) {
+                    Log.i(TAG, "export ${Kinfold.family.export().length} characters")
+                    Log.i(TAG, "delete failed: ${deleteAccount(activity.applicationContext)}")
                 }
             } catch (e: Exception) {
                 Kinfold.log.write("test", "state" to "failed", "error" to Kinfold.describe(e))

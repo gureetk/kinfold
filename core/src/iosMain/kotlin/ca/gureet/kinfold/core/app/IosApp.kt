@@ -34,6 +34,7 @@ import ca.gureet.kinfold.core.wire.Bytes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import platform.Foundation.NSData
@@ -759,6 +760,38 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault, private va
 
     /** This person leaves the family, and this phone forgets it. */
     fun leaveFamily(done: (String?) -> Unit) = act("leaving the family", done) { family.leave() }
+
+    /**
+     * Deletes this person's account ([Home.deleteAccount]), with the connection closed first.
+     * [done] gets null once the account is gone: the app then [close]s this object, erases
+     * everything it keeps and makes a new one.
+     */
+    fun deleteAccount(done: (String?) -> Unit) = act("deleting the account", done) {
+        disconnect()
+        home.deleteAccount()
+    }
+
+    /** Everything the phone keeps about the person and their family ([Family.export]), or null if it can't be read. */
+    fun exportData(done: (String?) -> Unit) {
+        scope.launch {
+            done(
+                try {
+                    family.export()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    log("failed", "what" to "exporting", "error" to describe(e))
+                    null
+                },
+            )
+        }
+    }
+
+    /** Stops all this object does, for good, as after the account is deleted. */
+    fun close() {
+        disconnect()
+        scope.cancel()
+    }
 
     fun askForLive(account: Bytes) {
         scope.launch { family.askForLive(account) }

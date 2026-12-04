@@ -143,6 +143,26 @@ suspend fun Client.leave(circleId: Bytes) {
 }
 
 /**
+ * Deletes this device's account from the server (API.md §5): its devices, this one among them,
+ * their sessions, push registrations and watches, its invites and its share links. The account
+ * leaves every circle first ([leave]); while this device knows it to be a member of one,
+ * [ClientException]. A circle it was removed from doesn't count.
+ *
+ * When the server no longer lets this device log in, the account is taken to be gone already, as
+ * it is once another of its devices deleted it: the device can reach nothing more of it either
+ * way. The device is of no use after this, and the app erases what it keeps.
+ */
+suspend fun Client.deleteAccount() {
+    if (circles().any { state(it)?.members?.containsKey(keys.accountId) == true }) throw ClientException("the account is still in a circle: leave it first")
+    try {
+        authed { api.deleteAccount() }
+    } catch (e: ApiException) {
+        if (e.status != 401) throw e
+    }
+    api.token = null
+}
+
+/**
  * Removes the device [deviceId] from [circleId] (§6.4): one of this account's, or, for an admin,
  * anyone's. An admin removing a device from another of their devices starts a new epoch wrapped
  * to every other receiving device; otherwise, and for a recovery device, none starts, and a
