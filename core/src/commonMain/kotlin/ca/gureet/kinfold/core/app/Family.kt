@@ -233,6 +233,8 @@ data class FamilyState(
     val walkUnfollowed: List<String> = emptyList(),
     /** This phone's "not there by" checks ([ArrivalChecks]), by person and time. */
     val arrivalChecks: List<ArrivalCheck> = emptyList(),
+    /** The person's emergency contacts outside the family ([EmergencyContacts]), in the order they were added. */
+    val emergencyContacts: List<EmergencyContact> = emptyList(),
     /** What this phone means to check, and when ([Deadline]), the soonest first. */
     val deadlines: List<Deadline> = emptyList(),
 )
@@ -294,6 +296,9 @@ class Family(internal val host: FamilyHost) {
 
     /** "Not there by" checks this phone keeps on others. */
     val arrivalChecks = ArrivalChecks(this)
+
+    /** The person's emergency contacts outside the family, for the SOS screen. */
+    val contacts = EmergencyContacts(this)
 
     /** Tells the person of each change to the circle (§6.8). */
     private val changes = CircleAlerts(this)
@@ -1845,6 +1850,7 @@ class Family(internal val host: FamilyHost) {
             walks = walkList,
             walkUnfollowed = unfollowed,
             arrivalChecks = checks,
+            emergencyContacts = contacts.shown(),
             deadlines = deadlines,
         )
     }
