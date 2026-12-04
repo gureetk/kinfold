@@ -17,7 +17,7 @@ A free, self-hosted family location app: native Android and iOS apps and a small
 | [`reference/js/`](reference/js/) | Independent WebCrypto implementation (written from the spec alone) | Apache-2.0 |
 | [`reference/go/`](reference/go/) | Go standard-library checker for everything a server enforces (public mode); the seed of the server's protocol package | Apache-2.0 |
 | [`reference/platforms/`](reference/platforms/) | The Ed25519 edge cases run through platform libraries: the JDK, Tink, Conscrypt and Bouncy Castle (in CI), and CryptoKit (a script for a Mac) | Apache-2.0 |
-| [`server/`](server/) | Go server (Phase 1): so far, the protocol's public rules and the HTTP API for accounts, member logs, envelopes, the stream, silence watches, invites, device linking, share links, push, map regions and search; and `kinfold-web`, the optional web companion, so far the operator's console | AGPL-3.0-or-later |
+| [`server/`](server/) | Go server (Phase 1): so far, the protocol's public rules and the HTTP API for accounts, member logs, envelopes, the stream, silence watches, invites, device linking, share links, push, map regions and search; and `kinfold-web`, the optional web companion: the operator's console and the family web map | AGPL-3.0-or-later |
 | [`core/`](core/), [`apps/`](apps/) | The shared Kotlin Multiplatform core, for the JVM, Android and iOS, and the apps built on it: so far the Android app's walking skeleton | GPL-3.0-or-later with an app-store permission (draft) |
 
 Full license texts are in [`LICENSES/`](LICENSES/); [`REUSE.toml`](REUSE.toml) maps every path to its license. The app-store permission is a draft awaiting legal review.

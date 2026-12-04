@@ -4,9 +4,6 @@ package api
 
 import (
 	"bytes"
-	"compress/gzip"
-	"crypto/sha256"
-	"embed"
 	"errors"
 	"io/fs"
 	"net/http"
@@ -16,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gureetk/kinfold/server/internal/api/viewer"
 	"github.com/gureetk/kinfold/server/internal/identity"
 	"github.com/gureetk/kinfold/server/internal/store"
 	"github.com/gureetk/kinfold/server/internal/wire"
@@ -31,25 +29,10 @@ const (
 
 var errStaleUpdate = &apiError{status: http.StatusConflict, code: "stale_update", msg: "the server has an update with this seq or a higher one"}
 
-// The viewer page: the same static files for every link. The map's files come from
-// elsewhere (vendor.py fetches and checks them): MapLibre GL JS, which draws it, PMTiles,
-// which reads the coarse archive, and the apps' style and glyphs.
-//
-//go:embed viewer/index.html viewer/viewer.js viewer/share.js viewer/map.js viewer/mapstyle.js viewer/viewer.css
-//go:embed viewer/maplibre-gl.mjs viewer/maplibre-gl-worker.mjs viewer/maplibre-gl.css viewer/pmtiles.js
-//go:embed viewer/map-style.json viewer/maplibre-gl.LICENSE.txt viewer/pmtiles.LICENSE.txt
-//go:embed viewer/glyphs/OFL.txt "viewer/glyphs/Noto Sans Regular"
-var viewerFiles embed.FS
-
 // viewerCSP lets the page load its scripts, styles and map files from this server and talk
 // to it, and nothing else (API.md §11). The map's controls draw their icons from data: URLs.
 const viewerCSP = "default-src 'none'; script-src 'self'; style-src 'self'; worker-src 'self'; connect-src 'self'; " +
 	"img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-
-// viewerTypes are the viewer's files by extension; any other name is not found.
-var viewerTypes = map[string]string{".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
-	".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json",
-	".pbf": "application/x-protobuf", ".txt": "text/plain; charset=utf-8"}
 
 // createShare is POST /v1/shares: a share link from this device.
 func (s *Server) createShare(q *request) error {
@@ -319,10 +302,9 @@ func (s *Server) viewerGlyphs(q *request) error {
 }
 
 // viewerFile answers with one of the viewer's files. The page is never kept; the files
-// under /assets/, the same for every link, are kept and checked again by their ETag, and
-// sent gzipped to a browser that takes it, since MapLibre alone is 1.7 MB.
+// under /assets/, the same for every link, are kept and checked again by their ETag.
 func (s *Server) viewerFile(q *request, name string) error {
-	typ := viewerTypes[path.Ext(name)]
+	typ := viewer.Types[path.Ext(name)]
 	if typ == "" || strings.HasSuffix(name, "_test.mjs") || !fs.ValidPath(name) {
 		return errNotFound
 	}
@@ -331,87 +313,18 @@ func (s *Server) viewerFile(q *request, name string) error {
 		return errNotFound
 	}
 	h := q.w.Header()
-	h.Set("Content-Type", typ)
 	h.Set("Content-Security-Policy", viewerCSP)
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("X-Content-Type-Options", "nosniff")
-	b, tag := f.plain, f.etag
-	if name != "index.html" {
-		h.Set("Cache-Control", "no-cache")
-		h.Set("Vary", "Accept-Encoding")
-		if f.gz != nil && takesGzip(q.r.Header.Get("Accept-Encoding")) {
-			b, tag = f.gz, f.etag+"-gz"
-			h.Set("Content-Encoding", "gzip")
-		}
-		tag = `"` + tag + `"`
-		h.Set("ETag", tag)
-		if inm := q.r.Header.Get("If-None-Match"); inm != "" && strings.Contains(inm, tag) {
-			q.w.WriteHeader(http.StatusNotModified)
-			return nil
-		}
-	}
-	h.Set("Content-Length", strconv.Itoa(len(b)))
-	q.w.WriteHeader(http.StatusOK)
-	q.w.Write(b)
+	viewer.Serve(q.w, q.r, f, typ, name != "index.html")
 	return nil
 }
 
-// A viewer file as it is served: its bytes, gzipped where that saves something, and its ETag.
-type viewerFileServed struct {
-	plain, gz []byte
-	etag      string
-}
-
-// viewerPacked is every viewer file by its name under viewer/, read and gzipped once.
-var viewerPacked = sync.OnceValue(func() map[string]viewerFileServed {
-	out := map[string]viewerFileServed{}
-	err := fs.WalkDir(viewerFiles, "viewer", func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		b, err := viewerFiles.ReadFile(p)
-		if err != nil {
-			return err
-		}
-		sum := sha256.Sum256(b)
-		f := viewerFileServed{plain: b, etag: wire.EncodeB64u(sum[:16])}
-		var z bytes.Buffer
-		w, _ := gzip.NewWriterLevel(&z, gzip.BestCompression)
-		w.Write(b)
-		w.Close()
-		if z.Len() < len(b)*9/10 {
-			f.gz = z.Bytes()
-		}
-		out[strings.TrimPrefix(p, "viewer/")] = f
-		return nil
-	})
+// viewerPacked is every viewer file by its name, read and gzipped once.
+var viewerPacked = sync.OnceValue(func() map[string]viewer.File {
+	out, err := viewer.Pack(viewer.Files, ".")
 	if err != nil {
 		panic("the viewer's embedded files: " + err.Error())
 	}
 	return out
 })
-
-// takesGzip says whether an Accept-Encoding header accepts gzip: by name, or else by *, with
-// a q above 0. A q that doesn't parse refuses.
-func takesGzip(accept string) bool {
-	named, star := -1, -1 // 1 accepted, 0 refused, -1 not mentioned
-	for _, part := range strings.Split(accept, ",") {
-		coding, params, _ := strings.Cut(part, ";")
-		ok := 1
-		if k, v, _ := strings.Cut(params, "="); strings.EqualFold(strings.TrimSpace(k), "q") {
-			if f, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err != nil || !(f > 0) {
-				ok = 0
-			}
-		}
-		switch strings.ToLower(strings.TrimSpace(coding)) {
-		case "gzip", "x-gzip":
-			named = ok
-		case "*":
-			star = ok
-		}
-	}
-	if named >= 0 {
-		return named == 1
-	}
-	return star == 1
-}

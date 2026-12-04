@@ -11,6 +11,8 @@ plugins {
 }
 
 val vectorsFile: String = layout.projectDirectory.file("../spec/vectors/kinfold-v0.json").asFile.canonicalPath
+// The web map's device code run in Node, as the browser in WebMapServerTest on the JVM.
+val webMapPeer: String = layout.projectDirectory.file("../server/internal/webmap/testdata/peer.mjs").asFile.canonicalPath
 val protocolFile: String = layout.projectDirectory.file("../spec/PROTOCOL.md").asFile.canonicalPath
 
 // The device tests read the vectors and the spec as Java resources of the test APK.
@@ -120,10 +122,12 @@ kotlin {
 
 tasks.withType<Test>().configureEach {
     systemProperty("kinfold.vectors", vectorsFile)
+    systemProperty("kinfold.webmap.peer", webMapPeer)
     // A running server for the client layer's tests on the JVM (test-with-server.sh starts one): its URL,
     // a setup code and a spare one, the certificate it serves, its command and data directory for the
-    // operator's commands, and a script that restarts it from a backup. Without them those tests are skipped.
-    for (name in listOf("kinfold.server", "kinfold.setup", "kinfold.setup.spare", "kinfold.cacert", "kinfold.bin", "kinfold.data", "kinfold.restore")) {
+    // operator's commands, a script that restarts it from a backup, and kinfold-web built beside it.
+    // Without them those tests are skipped.
+    for (name in listOf("kinfold.server", "kinfold.setup", "kinfold.setup.spare", "kinfold.cacert", "kinfold.bin", "kinfold.data", "kinfold.restore", "kinfold.web")) {
         providers.gradleProperty(name).orNull?.let { systemProperty(name, it) }
     }
 }

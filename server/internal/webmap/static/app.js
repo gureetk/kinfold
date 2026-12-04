@@ -1,0 +1,498 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+// The web map's page: linking this browser to a person's account, then their families' map.
+// Every name, note and place here comes from other people's phones, so it goes into the page as
+// text, never as markup.
+
+import { Api, Linking, WebDevice, DeviceError, ApiError } from './device.mjs';
+import { IdbStore } from './store.mjs';
+import * as F from './family.mjs';
+import { toHex as hex, b64uEncode } from './kinfold.mjs';
+import { openFamilyMap } from './familymap.mjs';
+
+const $ = id => document.getElementById(id);
+const PAGES = ['loading', 'intro', 'linking', 'gone', 'busy', 'app'];
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+
+function show(page) {
+  for (const p of PAGES) $(p).hidden = p !== page;
+}
+
+function el(tag, attrs = {}, ...children) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'class') e.className = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v);
+  }
+  for (const c of children.flat()) if (c !== null && c !== undefined && c !== false) e.append(c instanceof Node ? c : String(c));
+  return e;
+}
+
+// ---- words ----
+
+const rel = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
+function ago(ts, now) {
+  const s = Math.round((ts - now) / 1000);
+  const a = Math.abs(s);
+  if (a < 45) return 'just now';
+  if (a < 3600) return rel.format(Math.round(s / 60), 'minute');
+  if (a < 86400) return rel.format(Math.round(s / 3600), 'hour');
+  return rel.format(Math.round(s / 86400), 'day');
+}
+const clock = ts => new Date(ts).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+const dateTime = ts => new Date(ts).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+const dayKey = ts => new Date(ts).toLocaleDateString('en-CA');
+const kmh = cms => Math.round(cms * 0.036);
+const km = m => (m >= 10_000 ? `${Math.round(m / 1000)} km` : `${(m / 1000).toFixed(1)} km`);
+/** "45 s", "22 min", "1 h 5 min": the apps' words for a drive (core's DriveWords). */
+const duration = ms => {
+  const s = Math.floor(ms / 1000);
+  if (s < 60) return `${s} s`;
+  const m = Math.floor((s + 30) / 60);
+  if (s < 3600) return `${m} min`;
+  return m % 60 === 0 ? `${m / 60} h` : `${Math.floor(m / 60)} h ${m % 60} min`;
+};
+const count = (n, one, many) => (n === 0 ? `no ${many}` : n === 1 ? `1 ${one}` : `${n} ${many}`);
+
+const ALERT_WORDS = {
+  drive_start: n => `${n}'s phone started a drive`,
+  loc_off: n => `${n}'s phone has location turned off`,
+  perm_low: n => `${n}'s phone no longer lets Kinfold use location all the time`,
+  precise_off: n => `${n}'s phone gives Kinfold approximate location only`,
+  bg_off: n => `${n}'s phone restricts Kinfold in the background`,
+  mock: n => `${n}'s phone reports a simulated location`,
+  saver_on: n => `${n}'s phone turned battery saver on`,
+  saver_off: n => `${n}'s phone turned battery saver off`,
+  clock: n => `${n}'s phone clock disagrees with the server's`,
+  tz: n => `${n}'s phone changed time zone`,
+  stopped: n => `${n}'s phone stopped sharing`,
+  resume: n => `${n}'s phone is sharing again`,
+};
+
+// ---- state ----
+
+let device = null;
+let api = null;
+let store = null;
+let family = F.emptyFamily();
+let map = null;
+let selected = null;
+let selectedDay = null;
+let tab = 'people';
+let saveTimer = null;
+let renderTimer = null;
+
+const me = () => hex(device.accountId);
+const states = () => device.activeCircles().map(c => c.state);
+const nameOf = account => family.names[account] ?? (account === me() ? 'You' : 'Someone');
+
+function saveSoon() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => store.put('family', family).catch(() => {}), 2000);
+}
+
+function renderSoon() {
+  if (renderTimer) return;
+  renderTimer = requestAnimationFrame(() => {
+    renderTimer = null;
+    render();
+  });
+}
+
+// ---- starting ----
+
+async function main() {
+  if (!globalThis.isSecureContext || !crypto?.subtle) {
+    $('loading-text').textContent = 'The web map works only over HTTPS, or at localhost: browsers keep their cryptography from other pages.';
+    return;
+  }
+  if (navigator.locks) {
+    // One tab runs the device: two would each open the stream and close the other's.
+    navigator.locks.request('kinfold-webmap', { ifAvailable: true }, lock => {
+      if (!lock) {
+        show('busy');
+        return null;
+      }
+      return run().then(() => new Promise(() => {})); // held for as long as the tab is open
+    });
+  } else {
+    await run();
+  }
+}
+
+async function run() {
+  try {
+    store = await IdbStore.open();
+  } catch {
+    $('loading-text').textContent = 'This browser won\'t let the page keep anything, as in a private window. The web map needs to keep its keys.';
+    return;
+  }
+  api = new Api('/api');
+  device = await WebDevice.load(api, store);
+  if (!device) {
+    showIntro();
+    return;
+  }
+  await start();
+}
+
+function showIntro(error) {
+  show('intro');
+  $('intro-error').hidden = !error;
+  $('intro-error').textContent = error ?? '';
+}
+
+async function start() {
+  family = (await store.get('family')) ?? F.emptyFamily();
+  device.listeners.onDelivery = d => {
+    const c = device.circles.get(hex(d.circleId));
+    F.deliver(family, d, { state: c.state, me: me(), now: api.clock.now() });
+    saveSoon();
+    renderSoon();
+  };
+  device.listeners.onObject = o => {
+    F.placeObject(family, o.circleId, o.payload);
+    saveSoon();
+    renderSoon();
+  };
+  device.listeners.onChange = () => renderSoon();
+  show('loading');
+  $('loading-text').textContent = 'Catching up with your family…';
+  for (let wait = 2000; ; wait = Math.min(wait * 2, 60_000)) {
+    try {
+      if (device.idle) {
+        $('loading-text').textContent = 'This browser wasn\'t opened for 30 days, so it is removing itself…';
+        await device.remove();
+        showGone('This browser removed itself', 'It wasn\'t opened for 30 days, so it left your families and deleted its keys.');
+        return;
+      }
+      await device.open();
+      break;
+    } catch (e) {
+      if (e instanceof DeviceError) {
+        $('loading-text').textContent = `This browser can't continue: ${e.message}.`;
+        return;
+      }
+      $('loading-text').textContent = 'Can\'t reach your Kinfold server. Trying again…';
+      await new Promise(r => setTimeout(r, wait));
+    }
+  }
+  if (!device.activeCircles().length) {
+    showGone();
+    return;
+  }
+  show('app');
+  map = await openFamilyMap($('map'), account => select(account));
+  if (!map) $('map').textContent = 'Your server has no map for browsers. The list still shows where everyone is.';
+  device.runStream();
+  device.renewKey().catch(() => {});
+  setInterval(() => device.renewKey().catch(() => {}), 6 * HOUR);
+  setInterval(() => {
+    F.prune(family, states(), me(), api.clock.now());
+    saveSoon();
+  }, HOUR);
+  setInterval(() => {
+    device.rec.usedAt = api.clock.now();
+    device.saveDevice().catch(() => {});
+    renderSoon();
+  }, 60_000);
+  F.prune(family, states(), me(), api.clock.now());
+  render();
+}
+
+function showGone(title, text) {
+  show('gone');
+  if (title) $('gone-title').textContent = title;
+  if (text) $('gone-text').textContent = text;
+}
+
+// ---- linking ----
+
+let linking = null;
+let linkAbort = null;
+
+$('intro-form').addEventListener('submit', async ev => {
+  ev.preventDefault();
+  const name = $('device-name').value.trim().slice(0, 60) || 'Web browser';
+  $('intro-error').hidden = true;
+  try {
+    linking = await Linking.start(api, store);
+  } catch (e) {
+    showIntro(e.message === 'off'
+      ? 'Your Kinfold server doesn\'t allow web browsers. Its operator can switch them on (kinfold settings --web-devices on).'
+      : e instanceof ApiError && e.status === 429 ? 'Too many codes for now. Wait a few minutes, then try again.'
+        : 'Can\'t reach your Kinfold server. Try again in a moment.');
+    return;
+  }
+  linkAbort = new AbortController();
+  show('linking');
+  $('link-digits').hidden = true;
+  $('link-error').hidden = true;
+  $('link-step').textContent = 'On your phone, open Kinfold, then Family, then Add a web browser, and scan this code.';
+  await drawQR(linking.code);
+  const tick = setInterval(() => {
+    const left = Math.max(0, Math.round((linking.expiresAt - api.clock.now()) / 1000));
+    $('link-time').textContent = left ? `The code works for ${left} more seconds.` : 'The code has expired.';
+  }, 1000);
+  try {
+    await link(name, linkAbort.signal);
+  } finally {
+    clearInterval(tick);
+  }
+});
+
+async function link(name, signal) {
+  const failed = text => {
+    $('link-error').textContent = text;
+    $('link-error').hidden = false;
+  };
+  try {
+    if (!await linking.offer(signal)) return failed('The code expired before a phone scanned it. Cancel, then show a new one.');
+    $('link-qr').replaceChildren();
+    $('link-qr').hidden = true;
+    $('link-step').textContent = 'Your phone scanned the code. Getting the six digits…';
+    const digits = await linking.request(name, signal);
+    if (!digits) return failed('The code expired. Cancel, then start again.');
+    $('link-digits').textContent = `${digits.slice(0, 3)} ${digits.slice(3)}`;
+    $('link-digits').hidden = false;
+    $('link-step').textContent = 'Check that your phone shows these same six digits, then confirm on your phone.';
+    const d = await linking.finish(signal);
+    if (!d) return failed('The phone didn\'t confirm in time. Cancel, then start again.');
+    device = d;
+    await start();
+  } catch (e) {
+    if (signal.aborted) return;
+    failed(e instanceof DeviceError ? `Linking didn't work: ${e.message}.` : 'Linking didn\'t work: the server stopped answering. Cancel, then try again.');
+  }
+}
+
+async function drawQR(code) {
+  const r = await fetch('/qr', { method: 'POST', body: code, headers: { 'Content-Type': 'text/plain' }, cache: 'no-store' });
+  const url = URL.createObjectURL(await r.blob());
+  const img = el('img', { src: url, alt: 'A QR code for your phone\'s Kinfold scanner' });
+  img.addEventListener('load', () => URL.revokeObjectURL(url));
+  $('link-qr').replaceChildren(img);
+  $('link-qr').hidden = false;
+}
+
+$('link-cancel').addEventListener('click', () => {
+  linkAbort?.abort();
+  linking = null;
+  showIntro();
+});
+
+$('gone-again').addEventListener('click', async () => {
+  if (device) {
+    await device.remove().catch(() => {});
+    device = null;
+  } else {
+    await store.clear();
+  }
+  location.reload();
+});
+
+// ---- the app ----
+
+for (const t of ['people', 'events', 'settings']) {
+  $(`tab-${t}`).addEventListener('click', () => {
+    tab = t;
+    if (t !== 'people') select(null);
+    render();
+  });
+}
+$('person-back').addEventListener('click', () => select(null));
+$('remove').addEventListener('click', () => {
+  $('remove-confirm').hidden = false;
+  $('remove-yes').focus();
+});
+$('remove-no').addEventListener('click', () => { $('remove-confirm').hidden = true; });
+$('remove-yes').addEventListener('click', async () => {
+  $('remove-yes').disabled = true;
+  await device.remove().catch(() => {});
+  device = null;
+  showGone('This browser was removed', 'It left your families and deleted its keys and everything it held.');
+});
+
+function select(account) {
+  selected = account;
+  selectedDay = null;
+  if (account) {
+    tab = 'people';
+  } else if (map) {
+    map.path([]);
+    $('person-pane').dataset.drawn = '';
+    map.overview();
+  }
+  render(); // a person's path and position are fitted in as their pane is drawn
+}
+
+function render() {
+  if (!device || $('app').hidden) return;
+  const now = api.clock.now();
+  const st = states();
+  if (!st.length) {
+    showGone();
+    return;
+  }
+  const names = [...new Set(st.map(s => s.name).filter(Boolean))];
+  $('family-name').textContent = names.join(', ') || 'Your family';
+  const conn = { open: 'Live', connecting: 'Connecting…', waiting: 'Offline: trying again soon', replaced: 'Open in another tab', too_old: 'This web map is too old for the server', closed: '' }[device.streamState] ?? '';
+  $('conn').textContent = conn;
+  $('conn').classList.toggle('bad', device.streamState !== 'open');
+  for (const t of ['people', 'events', 'settings']) $(`tab-${t}`).setAttribute('aria-pressed', String(tab === t));
+  $('people-pane').hidden = tab !== 'people' || !!selected;
+  $('person-pane').hidden = tab !== 'people' || !selected;
+  $('events-pane').hidden = tab !== 'events';
+  $('settings-pane').hidden = tab !== 'settings';
+
+  const everyone = F.people(family, st, me());
+  renderSos(everyone, now);
+  if (tab === 'people' && !selected) renderPeople(everyone, now);
+  if (tab === 'people' && selected) renderPerson(everyone.find(p => p.account === selected), now);
+  if (tab === 'events') renderEvents(now);
+  if (tab === 'settings') renderSettings(st);
+  if (map) {
+    map.people(everyone, selected);
+    const places = [];
+    for (const s of st) places.push(...Object.values(family.places[hex(s.circle_id)] ?? {}));
+    map.places(places);
+  }
+}
+
+function statusLine(p, now) {
+  const parts = [];
+  const s = p.status;
+  if (p.sos) parts.push(p.sos.cause === 'crash' ? 'SOS: possible crash' : 'SOS');
+  if (p.walk) parts.push(F.walkLate(p.walk, now) ? `Not there yet: expected by ${clock(p.walk.until)}` : `On a safe walk until ${clock(p.walk.until)}`);
+  if (s && (!p.seen || s.ts >= p.seen.ts) && s.mode !== 'sharing') {
+    parts.push(s.honest ? (s.mode === 'paused' ? 'Paused' : 'Sharing approximately')
+      : `Says ${s.mode === 'paused' ? 'paused' : 'approximate'}, with no approved pause`);
+  }
+  if (p.seen) parts.push(`${p.seen.approx ? 'Around here' : 'Seen'} ${ago(p.seen.ts, now)}`);
+  else if (p.heard) parts.push(`Heard from ${ago(p.heard, now)}`);
+  else parts.push('Nothing yet');
+  const bat = s?.ts > (p.seen?.ts ?? 0) ? s.bat : p.seen?.bat;
+  if (Number.isInteger(bat)) parts.push(`battery ${bat}%`);
+  return parts.join(' · ');
+}
+
+function avatar(p) {
+  const a = el('span', { class: 'avatar' + (p.sos ? ' sos' : ''), 'aria-hidden': 'true' }, initials(p.name ?? nameOf(p.account)));
+  a.style.background = p.seen?.approx ? '#8A8F98' : p.color ?? '';
+  return a;
+}
+
+const initials = name => name.trim().split(/\s+/).slice(0, 2).map(w => [...w][0].toUpperCase()).join('') || '?';
+
+function renderPeople(everyone, now) {
+  $('people').replaceChildren(...everyone.map(p => el('li', {},
+    el('button', { type: 'button', onclick: () => select(p.account) },
+      avatar(p),
+      el('span', {},
+        el('span', { class: 'who' }, p.me ? `${nameOf(p.account)} (you)` : nameOf(p.account)),
+        p.teen ? el('span', { class: 'badge' }, 'teen') : null,
+        el('br'),
+        el('span', { class: 'sub' }, statusLine(p, now)))))));
+}
+
+function renderPerson(p, now) {
+  if (!p) {
+    select(null);
+    return;
+  }
+  $('person-name').textContent = p.me ? `${nameOf(p.account)} (you)` : nameOf(p.account);
+  $('person-line').textContent = statusLine(p, now);
+  const h = family.history[p.account] ?? [];
+  const days = [...new Set(h.map(x => dayKey(x[0])))].sort().reverse();
+  if (!selectedDay || !days.includes(selectedDay)) selectedDay = days[0] ?? null;
+  $('person-days').replaceChildren(...days.map(d => el('button', {
+    type: 'button', 'aria-pressed': String(d === selectedDay),
+    onclick: () => { selectedDay = d; render(); },
+  }, new Date(d + 'T12:00').toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }))));
+  const points = h.filter(x => dayKey(x[0]) === selectedDay);
+  $('person-path-note').textContent = points.length
+    ? `${points.length} position${points.length === 1 ? '' : 's'}, ${clock(points[0][0])} to ${clock(points[points.length - 1][0])}. Kept for ${F.keepDays(states(), p.account, me())} days in this browser.`
+    : 'No path kept yet. This browser keeps what reaches it from when it was added.';
+  const shown = `${p.account}/${selectedDay}`;
+  const was = $('person-pane').dataset.drawn ?? '';
+  if (map && was !== `${shown}/${points.length}`) {
+    map.path(points);
+    // A newly chosen person or day is fitted in; a new point on the same path leaves the map be.
+    if (!was.startsWith(shown + '/')) {
+      const coords = points.map(x => [x[2] / 1e7, x[1] / 1e7]);
+      const seen = family.seen[p.account];
+      if (seen && selectedDay === days[0]) coords.push([seen.lon / 1e7, seen.lat / 1e7]);
+      map.focus(coords);
+    }
+    $('person-pane').dataset.drawn = `${shown}/${points.length}`;
+  }
+  const drives = family.drives[p.account] ?? [];
+  $('person-drives').replaceChildren(...(drives.length ? drives.map(d => el('li', {}, el('div', {},
+    el('span', { class: 'who' }, dateTime(d.start)),
+    d.as === 'passenger' ? el('span', { class: 'badge' }, 'passenger') : null,
+    el('br'),
+    // "14.2 km · 22 min · top 87 km/h", then "1 hard brake · no rapid starts · 45 s on the phone", as the apps say it.
+    el('span', { class: 'sub' }, [
+      d.dist !== null ? km(d.dist) : null,
+      duration(d.ts - d.start),
+      d.top !== null ? `top ${kmh(d.top)} km/h` : null,
+    ].filter(Boolean).join(' · ')),
+    el('br'),
+    el('span', { class: 'sub' }, [
+      d.brakes !== null ? count(d.brakes, 'hard brake', 'hard brakes') : null,
+      d.accels !== null ? count(d.accels, 'rapid start', 'rapid starts') : null,
+      d.phone !== null ? (d.phone === 0 ? 'phone not used' : `${duration(d.phone * 1000)} on the phone`) : null,
+    ].filter(Boolean).join(' · '))))) : [el('li', {}, el('div', { class: 'sub' }, 'No drive reports.'))]));
+}
+
+function eventText(e) {
+  const n = nameOf(e.account);
+  const place = F.placeName(family, e.family, e.place) ?? 'a place';
+  const passenger = e.as === 'passenger' ? ' (marked as a passenger)' : '';
+  switch (e.k) {
+    case 'arrive': return `${n} arrived at ${place}`;
+    case 'leave': return `${n} left ${place}`;
+    case 'drive_end': return `${n}'s phone finished a drive${passenger}`;
+    case 'speed': return `${n}'s phone moved at ${kmh(e.spd)} km/h, over the ${e.limit} km/h alert${passenger}`;
+    case 'phone_use': return `${n}'s phone was unlocked for ${e.dur} seconds while moving${passenger}`;
+    case 'checkin': return `${n} checked in${e.note ? `: “${e.note}”` : ''}`;
+    case 'sos': return e.cause === 'crash' ? `${n}'s phone detected a possible crash and started an SOS` : `${n} started an SOS`;
+    case 'sos_end': return `${n}'s SOS ended`;
+    case 'walk_start': return `${n} started a safe walk${e.place ? ` to ${place}` : ''}, expecting to be there by ${clock(e.until)}`;
+    case 'walk_end': return `${n}'s safe walk ended`;
+    case 'tamper': return `${n}'s phone says it is ${e.mode === 'paused' ? 'paused' : 'sharing approximately'}, but no pause or schedule allows it now`;
+    default: return (ALERT_WORDS[e.k] ?? (x => `${x}: ${e.k}`))(n) + (e.detail ? ` (${e.detail})` : '');
+  }
+}
+
+function renderEvents(now) {
+  const list = family.events;
+  $('events').replaceChildren(...(list.length ? list.map(e => el('li', {}, el('div', {},
+    el('span', {}, eventText(e)), el('br'), el('span', { class: 'sub' }, `${dateTime(e.ts)} (${ago(e.ts, now)})`))))
+    : [el('li', {}, el('div', { class: 'sub' }, 'Nothing yet. Arrivals, departures, check-ins and alerts show here as they reach this browser.'))]));
+}
+
+function renderSos(everyone, now) {
+  const on = everyone.filter(p => p.sos);
+  const b = $('sos-banner');
+  b.hidden = !on.length;
+  if (!on.length) return;
+  b.replaceChildren(...on.map(p => el('span', {},
+    `${p.sos.cause === 'crash' ? 'Possible crash: ' : 'SOS: '}${nameOf(p.account)}, ${ago(p.sos.ts, now)}${p.sos.note ? ` — “${p.sos.note}”` : ''}`,
+    el('button', { type: 'button', onclick: () => { select(p.account); map?.show(p.sos.lat, p.sos.lon); } }, 'Show'))));
+}
+
+function renderSettings(st) {
+  const rows = [
+    ['Name', device.name],
+    ['Families', st.map(s => s.name || 'A family').join(', ')],
+    ['Added', new Date(device.rec.linkedAt).toLocaleDateString(undefined, { dateStyle: 'medium' })],
+    ['Server', device.rec.serverUrl],
+    ['Device ID', b64uEncode(device.deviceId)],
+  ];
+  $('about').replaceChildren(...rows.flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v)]));
+}
+
+main();

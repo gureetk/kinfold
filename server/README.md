@@ -23,13 +23,14 @@ go build -trimpath -o kinfold ./cmd/kinfold
 - `kinfold.service`, the systemd unit: the server as its own user, restarted if it stops, able to write only its data and backup folders;
 - `Caddyfile` and `nginx.conf`, for the reverse proxy in front of it on the same machine: TLS 1.3 only, no access log, WebSockets passed through and kept open, map downloads streamed, and the phone's address added to `X-Forwarded-For`. The Caddyfile says how to get the certificate by DNS when the phones reach the server only over a VPN;
 - `kinfold-backup.cron`, a backup every night, kept for two weeks;
-- `kinfold-web.service`, for the web console below, if you want it: as the server's user, able to write nothing.
+- `kinfold-web.service`, for the web console below, if you want it: as the server's user, able to write nothing;
+- `kinfold-web-map.service`, for the family web map below, if the families want it: as a user systemd makes for it, touching no file. The Caddyfile and nginx.conf each end with the map's own site, commented out.
 
-Each has the server's address as `kinfold.example.org`; change it to yours. CI installs the server from these files on a fresh machine (`deploy/check.sh`): the unit under systemd, then Caddy and nginx in front, each checked for health, the discovery document, a WebSocket upgrade that reaches the server, TLS 1.2 refused and no request in its log, then the cron file's backup, then the web console under its unit.
+Each has the server's address as `kinfold.example.org`; change it to yours. CI installs the server from these files on a fresh machine (`deploy/check.sh`): the unit under systemd, then Caddy and nginx in front, each checked for health, the discovery document, a WebSocket upgrade that reaches the server, TLS 1.2 refused and no request in its log, then the cron file's backup, then the web console and the web map under their units.
 
 ### The web console
 
-`kinfold-web` is a separate, optional program (`go build -trimpath -o kinfold-web ./cmd/kinfold-web`), so a server that doesn't want a web interface never runs its code. So far it serves the operator's console: the server's health, setup codes (drawn as QR codes) and registration tokens, accounts and devices with their nicknames, removing a device or an account, operators, circles, map regions and the coarse map, settings, rate limits, repair mode and backups. It reaches the server only through the admin socket, so it runs on the same machine as the server's user, and shows what the socket shows: IDs, device kinds, counts and days, never a location, a name or a role. Files it asks for, such as a backup or a region, are on the server, and the server reads or writes them itself.
+`kinfold-web` is a separate, optional program (`go build -trimpath -o kinfold-web ./cmd/kinfold-web`), so a server that doesn't want a web interface never runs its code. It serves the operator's console, and with `kinfold-web map` the family web map (below). The console: the server's health, setup codes (drawn as QR codes) and registration tokens, accounts and devices with their nicknames, removing a device or an account, operators, circles, map regions and the coarse map, settings, rate limits, repair mode and backups. It reaches the server only through the admin socket, so it runs on the same machine as the server's user, and shows what the socket shows: IDs, device kinds, counts and days, never a location, a name or a role. Files it asks for, such as a backup or a region, are on the server, and the server reads or writes them itself.
 
 ```sh
 kinfold-web --data /var/lib/kinfold                   # listens on 127.0.0.1:8090
@@ -38,6 +39,18 @@ kinfold admin login                                   # on the server: prints a 
 ```
 
 It has no password. `kinfold admin login` asks the admin socket for a one-time code and prints the console's link with it (`--console` if the browser reaches the console at another address); the console has the socket redeem the code and opens a session, which ends after 30 minutes idle or 4 hours, or at **Sign out**. Since a console on `localhost` is a known target, it answers only requests whose `Host` names its own address (`--listen`, the loopback interface's other names when it listens there, and any `--host`), takes a form only from its own origin and with the session's anti-forgery token, keeps the session cookie `HttpOnly` and `SameSite=Strict`, and serves pages without script, under a Content-Security-Policy that allows none. It won't listen on every interface at once: to reach it over a VPN instead of SSH, give `--listen` the machine's VPN address and `--host` the name the browser uses for it. Forward the same port over SSH, since the port is part of the address it checks.
+
+### The family web map
+
+`kinfold-web map` serves a page that makes a browser one of a person's devices, of kind web (PROTOCOL.md §6.3, §10): a phone adds it by scanning the code it shows, in a family whose admins allow browsers, and from then on the browser shows that family's map, the people in it with their last positions and seven days of paths, places, drive reports and what happened. Everything is decrypted in the browser, with keys it makes itself as non-extractable WebCrypto keys and keeps in IndexedDB; it never gets the account's identity key, and it can change nothing in a family but its own key and its own removal. Its protocol code is the JavaScript reference (`reference/js/kinfold.mjs`), copied unchanged and kept identical by a test. The server must allow web devices first: `kinfold settings --web-devices on`.
+
+```sh
+kinfold-web map --server http://127.0.0.1:8080 --listen 127.0.0.1:8091 --host map.kinfold.example.org
+```
+
+`--server` is the server's own plain address when the map runs on the same machine, or its `https://` URL from anywhere else. Put the map behind the reverse proxy on a host name of its own, with TLS, as the commented sites at the end of the Caddyfile and nginx.conf do: a browser keeps the page's keys under that name, and needs HTTPS for them (`localhost` aside). `--tls-cert` and `--tls-key` serve TLS directly instead.
+
+The program holds no key and decrypts nothing. It serves the page's files, all from its own host, and passes on to the server only the calls a web device makes (an allowlist of the API, each body at most 128 KB), with only the headers those calls need, and the browser's address in `X-Forwarded-For` for the server's per-address limits. Since a browser can't put a session on a WebSocket, the page sends its session as the stream's first message and `kinfold-web` opens the stream to the server with it. It answers only its own host names, takes a call only from its own origin, and serves the page under a Content-Security-Policy that allows scripts, styles and connections from its own origin only. The map's tiles are the server's coarse archive (API.md §13), so the server learns roughly where the map looks, as for the share viewer; without a coarse archive the page lists everyone's positions without a map.
 
 ### Apple push keys
 

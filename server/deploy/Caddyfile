@@ -26,3 +26,14 @@ kinfold.example.org {
 	header Strict-Transport-Security "max-age=31536000"
 	reverse_proxy 127.0.0.1:8080
 }
+
+# The family web map (kinfold-web-map.service), if you run it: a host name of its own, since a
+# browser keeps the page's keys per host name. Uncomment, and change the name to the map's.
+#
+# map.kinfold.example.org {
+# 	tls {
+# 		protocols tls1.3
+# 	}
+# 	header Strict-Transport-Security "max-age=31536000"
+# 	reverse_proxy 127.0.0.1:8091
+# }

@@ -4,6 +4,7 @@ name: Client
 # The core's client layer against a real server: the server built from server/, started with TLS
 # by core/test-with-server.sh, and the core's client test run against it on the JVM, on Android
 # emulators and in the iOS simulator. A change on either side can break the other, so both start it.
+# On the JVM the web map's device code runs too, in Node, as a browser the core's phone adds.
 on:
   # Branches are tested through their pull requests; pushes only on main.
   push:
@@ -39,6 +40,11 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+
+      # Node runs the web map's device code as the browser in WebMapServerTest.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
 
       # Gradle's downloads, kept from run to run so that a run asks Maven Central for nothing when
       # all of them were kept (.github/bin/gradle): it turns busy runners away. Gradle checks every
@@ -91,12 +97,16 @@ jobs:
           done
           python3 - <<'PY'
           import glob, xml.etree.ElementTree as ET
-          ran = 0
-          for f in glob.glob("build/test-results/jvmTest/*ClientServerTest.xml"):
-              t = ET.parse(f).getroot()
-              ran += int(t.get("tests", 0)) - int(t.get("skipped", 0))
-          print(f"{ran} tests against the server")
-          raise SystemExit(0 if ran else 1)
+          missing = []
+          for name in ("ClientServerTest", "WebMapServerTest"):
+              ran = 0
+              for f in glob.glob(f"build/test-results/jvmTest/*{name}.xml"):
+                  t = ET.parse(f).getroot()
+                  ran += int(t.get("tests", 0)) - int(t.get("skipped", 0))
+              print(f"{name}: {ran} tests against the server")
+              if not ran:
+                  missing.append(name)
+          raise SystemExit(1 if missing else 0)
           PY
 
   # The same test on Android, through OkHttp, in an emulator running stock Android: the oldest

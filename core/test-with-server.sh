@@ -20,6 +20,7 @@
 # next port up; without Python the server offers no search, and the tests of it are skipped.
 # Gradle also gets kinfold.restore, a script that stops the server, restores the backup file it is
 # given (`kinfold restore`, which starts repair mode) and starts the server again on the same port.
+# And kinfold.web, kinfold-web built from the same tree, whose `map` the web map's test runs.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -46,7 +47,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-(cd "$here/../server" && CGO_ENABLED=0 go build -trimpath -o "$work/kinfold" ./cmd/kinfold)
+(cd "$here/../server" && CGO_ENABLED=0 go build -trimpath -o "$work/kinfold" ./cmd/kinfold && CGO_ENABLED=0 go build -trimpath -o "$work/kinfold-web" ./cmd/kinfold-web)
 
 # A certificate authority that lives a day, and a certificate for 127.0.0.1 that it signs. The tests
 # trust the authority and nothing else. The server's certificate is laid out as Apple's systems
@@ -114,7 +115,7 @@ if [ -n "${KINFOLD_TEST_CMD:-}" ]; then
 else
     # shellcheck disable=SC2086 # the tasks are words
     gradle --console=plain $tasks -Pkinfold.server="$url" -Pkinfold.setup="$code" -Pkinfold.setup.spare="$spare" -Pkinfold.cacert="$work/ca.pem" \
-        -Pkinfold.bin="$work/kinfold" -Pkinfold.data="$work/data" -Pkinfold.restore="$work/restore.sh" "$@" || status=$?
+        -Pkinfold.bin="$work/kinfold" -Pkinfold.data="$work/data" -Pkinfold.restore="$work/restore.sh" -Pkinfold.web="$work/kinfold-web" "$@" || status=$?
 fi
 if [ "$status" -ne 0 ]; then
     echo "The server's log:" >&2

@@ -5,7 +5,7 @@
 # systemd and sudo (CI's), then makes the install checks through Caddy and through nginx:
 # health, the discovery document, a WebSocket upgrade that reaches the server, TLS 1.2 refused,
 # no access log, the server's status, the nightly backup run as the cron file runs it, and the web
-# console under its own unit.
+# console and the family web map under their own units.
 #
 # usage: deploy/check.sh CADDY    (CADDY: the caddy binary; nginx comes from the system)
 set -eu
@@ -145,6 +145,26 @@ curl -fsS -b "$jar" "$console/" | grep -q 'Backed up to /var/backups/kinfold/fro
 echo "console: opened once by its link, another Host and origin turned away, a backup made through the server"
 sudo systemd-analyze security kinfold-web --no-pager | tail -1
 sudo systemctl stop kinfold-web
+
+# 7. The family web map, under its own unit: it serves the page to its own host name only, passes
+#    the page's calls to the server over loopback, and refuses a call from another origin.
+sed "s#--host map.kinfold.example.org#--host map.$host#" "$here/kinfold-web-map.service" | sudo tee /etc/systemd/system/kinfold-web-map.service > /dev/null
+sudo systemd-analyze verify /etc/systemd/system/kinfold-web-map.service
+sudo systemctl daemon-reload
+sudo systemctl start kinfold-web-map
+webmap=http://127.0.0.1:8091
+for _ in $(seq 1 30); do
+    [ "$(code -H "Host: map.$host" "$webmap/assets/webmap.css")" = 200 ] && break
+    sleep 1
+done
+[ "$(code -H "Host: map.$host" "$webmap/")" = 200 ] || { sudo journalctl -u kinfold-web-map --no-pager | tail -20; fail "web map: no page"; }
+[ "$(code -H 'Host: attacker.test' "$webmap/")" = 421 ] || fail "web map: it answered another Host"
+curl -fsS -H "Host: map.$host" "$webmap/api/.well-known/kinfold" | grep -q '"server_info"' || fail "web map: the server's discovery didn't come through"
+[ "$(code -H "Host: map.$host" -H 'Origin: https://attacker.test' -H 'Content-Type: application/json' -d '{}' "$webmap/api/v1/auth/challenge")" = 403 ] ||
+    fail "web map: it passed on another origin's call"
+echo "web map: its page on its own host only, the server reached over loopback, another origin's call refused"
+sudo systemd-analyze security kinfold-web-map --no-pager | tail -1
+sudo systemctl stop kinfold-web-map
 
 sudo systemctl stop kinfold
 echo "PASSED"

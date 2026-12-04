@@ -1,0 +1,393 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+// What the web map shows, built from what reaches it: who is where, since when, their history
+// and drives, the family's places, and what happened. Written from PROTOCOL.md §8, apart from
+// the apps, and held to the same rules: §8.1's ignoring of what isn't known, §8.2's ranges and
+// who sees a teen's driving, §8.4's check of a teen's paused heartbeat, and §5.5's history_days.
+//
+// Each function takes the model and gives it back changed; nothing here touches the network,
+// the page or a key. Accounts, devices, places and families are keyed by their IDs in hex.
+
+import { toHex as hex, b64uDecode, bytesEqual } from './kinfold.mjs';
+
+const DAY = 86_400_000;
+/** How long this browser keeps a history, unless a teen's rules say less (§5.5). */
+export const HISTORY_DAYS = 7;
+/** What happened, newest first, at most this many. */
+export const MAX_EVENTS = 200;
+const MAX_NAME = 64;
+const MAX_NOTE = 500;
+const MAX_PREV = 8;
+
+export const ALERT_KINDS = new Set(['arrive', 'leave', 'drive_start', 'drive_end', 'speed', 'phone_use', 'loc_off', 'perm_low',
+  'precise_off', 'bg_off', 'mock', 'saver_on', 'saver_off', 'clock', 'tz', 'stopped', 'resume']);
+const MODES = ['sharing', 'paused', 'approx'];
+
+export function emptyFamily() {
+  return {
+    names: {}, colors: {}, deviceNames: {},
+    seen: {},      // account → { ts, lat, lon, acc, approx, bat, chg, act, device }: the newest position
+    seqs: {},      // device → the highest seq a position came with, as a string (§7.6)
+    status: {},    // account → { ts, mode, flags, bat, chg, honest }: the newest heartbeat
+    heard: {},     // account → when anything was last heard from them
+    history: {},   // account → [[ts, lat, lon, acc, approx], …], oldest first
+    places: {},    // family → place → { id, name, lat, lon, r, creator }
+    events: [],    // { id, ts, family, account, k, … }, newest first
+    drives: {},    // account → [{ start, ts, dist, top, brakes, accels, phone, as }], newest first
+    walks: {},     // account → { id, ts, until, place, note, family }
+    sos: {},       // account → { ts, lat, lon, acc, note, cause, family }
+    nextEvent: 1,
+  };
+}
+
+const str = (v, max = MAX_NAME) => {
+  if (typeof v !== 'string') return null;
+  const s = [...v.replace(/\p{Cc}/gu, '')].slice(0, max).join('').trim();
+  return s || null;
+};
+const int = v => (Number.isSafeInteger(v) ? v : null);
+const inRange = (v, lo, hi) => Number.isSafeInteger(v) && v >= lo && v <= hi;
+const latOk = v => inRange(v, -900_000_000, 900_000_000);
+const lonOk = v => inRange(v, -1_800_000_000, 1_800_000_000);
+
+/** A member of a family's verified state, by account hex. */
+const member = (state, account) => state?.members?.get(account) ?? null;
+const isTeen = (state, account) => member(state, account)?.role === 'teen';
+/** Whether `me` may see `teen`'s driving: the teen themselves, or one of their guardians (§8.2). */
+const seesDriving = (state, teen, me) => teen === me || (member(state, teen)?.guardians ?? []).includes(me);
+
+/**
+ * How long a person's history is kept here: this browser's days, fewer for a teen whose rules
+ * say so, and never more than the rules of this browser's own person if they are a teen (§5.5).
+ */
+export function keepDays(states, account, me, mine = HISTORY_DAYS) {
+  let days = mine;
+  for (const st of states) {
+    const t = member(st, account);
+    if (t?.role === 'teen' && t.rules) days = Math.min(days, t.rules.history_days);
+    const self = member(st, me);
+    if (self?.role === 'teen' && self.rules) days = Math.min(days, self.rules.history_days);
+  }
+  return days;
+}
+
+function event(f, e) {
+  f.events.unshift({ id: f.nextEvent++, ...e });
+  if (f.events.length > MAX_EVENTS) f.events.length = MAX_EVENTS;
+}
+
+/**
+ * One delivery that passed every check of §7.6. ctx = { state: the family's verified state,
+ * me: this browser's account in hex, now: trusted time }.
+ */
+export function deliver(f, d, ctx) {
+  const p = d.payload;
+  const account = hex(d.sender.accountId);
+  const device = hex(d.sender.deviceId);
+  const family = hex(d.circleId);
+  switch (p.t) {
+    case 'loc': position(f, p, account, device, d.seq, ctx); break;
+    case 'hb': heartbeat(f, p, account, ctx); break;
+    case 'profile': profile(f, p, account, ctx.state); break;
+    case 'evt': alert(f, p, account, family, ctx); break;
+    case 'checkin': checkin(f, p, account, family); break;
+    case 'sos': sos(f, p, account, family); break;
+    case 'walk': walk(f, p, account, family); break;
+    default: break; // §8.1: ignore what isn't known, or isn't for the map
+  }
+  return f;
+}
+
+function position(f, p, account, device, seq, ctx) {
+  const ts = int(p.ts);
+  if (ts === null || !latOk(p.lat) || !lonOk(p.lon) || !(int(p.acc) >= 0)) return;
+  // A lower seq never replaces what a higher one set (§7.6).
+  const last = f.seqs[device];
+  if (last !== undefined && BigInt(seq) <= BigInt(last)) return;
+  f.seqs[device] = String(seq);
+  const approx = p.prec === 'approx';
+  heard(f, account, ts);
+  const old = f.seen[account];
+  if (!old || old.ts < ts) {
+    f.seen[account] = {
+      ts, lat: p.lat, lon: p.lon, acc: p.acc, approx,
+      bat: inRange(p.bat, 0, 100) ? p.bat : old?.bat ?? null,
+      chg: typeof p.chg === 'boolean' ? p.chg : old?.chg ?? null,
+      act: typeof p.act === 'string' ? p.act : null, device,
+    };
+  }
+  const points = [[ts, p.lat, p.lon, p.acc, approx ? 1 : 0]];
+  if (!approx && Array.isArray(p.prev)) {
+    for (const q of p.prev.slice(0, MAX_PREV)) {
+      if (Array.isArray(q) && q.length === 4 && int(q[0]) !== null && latOk(q[1]) && lonOk(q[2]) && int(q[3]) >= 0) points.push([q[0], q[1], q[2], q[3], 0]);
+    }
+  }
+  const h = f.history[account] ?? (f.history[account] = []);
+  const have = new Set(h.map(x => x[0]));
+  for (const pt of points) if (!have.has(pt[0])) h.push(pt);
+  h.sort((a, b) => a[0] - b[0]);
+}
+
+function heard(f, account, ts) {
+  f.heard[account] = Math.max(f.heard[account] ?? 0, ts);
+}
+
+function heartbeat(f, p, account, ctx) {
+  const ts = int(p.ts);
+  if (ts === null || !Array.isArray(p.flags)) return;
+  const modes = p.flags.filter(x => MODES.includes(x));
+  if (modes.length !== 1) return;
+  heard(f, account, ts);
+  const old = f.status[account];
+  if (old && old.ts >= ts) return;
+  const mode = modes[0];
+  const honest = mode === 'sharing' || pauseHonest(ctx.state, account, mode, ctx.me, ctx.now);
+  f.status[account] = {
+    ts, mode, flags: p.flags.filter(x => typeof x === 'string').slice(0, 16), honest,
+    bat: inRange(p.bat, 0, 100) ? p.bat : null, chg: typeof p.chg === 'boolean' ? p.chg : null,
+  };
+  if (!honest && !(old && old.mode === mode && old.honest === false)) {
+    event(f, { ts, family: hex(ctx.state.circle_id), account, k: 'tamper', mode });
+  }
+}
+
+/**
+ * §8.4: a guardian takes a teen's paused or approximate heartbeat as honest only if, by trusted
+ * time, a stored pause of that kind is in force or a schedule window of that kind is open. Anyone
+ * else takes it as it comes.
+ */
+export function pauseHonest(state, account, mode, me, now) {
+  const teen = member(state, account);
+  if (teen?.role !== 'teen' || !teen.guardians.includes(me)) return true;
+  const kind = mode === 'paused' ? 1 : 2;
+  for (const pz of teen.pauses?.values() ?? []) {
+    if (pz.kind === kind && BigInt(now) >= BigInt(pz.start) && BigInt(now) < BigInt(pz.end)) return true;
+  }
+  return windowOpen(teen.rules, kind, now);
+}
+
+/** Whether a schedule window of kind is open at now in the rules' zone (§5.5). An unknown zone opens none. */
+export function windowOpen(rules, kind, now) {
+  if (!rules?.schedule?.length || !rules.tz) return false;
+  let parts;
+  try {
+    parts = new Intl.DateTimeFormat('en-US', { timeZone: rules.tz, weekday: 'short', hour: 'numeric', minute: 'numeric', hourCycle: 'h23' })
+      .formatToParts(new Date(now));
+  } catch {
+    return false;
+  }
+  const get = t => parts.find(x => x.type === t)?.value;
+  const day = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].indexOf(get('weekday'));
+  const minute = Number(get('hour')) * 60 + Number(get('minute'));
+  if (day < 0 || !Number.isFinite(minute)) return false;
+  return rules.schedule.some(w => w.kind === kind && (w.days >> day) & 1 && minute >= w.start_min && minute < w.end_min);
+}
+
+function profile(f, p, account, state) {
+  const name = str(p.name);
+  if (!name) return;
+  f.names[account] = name;
+  if (typeof p.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(p.color)) f.colors[account] = p.color.toLowerCase();
+  if (p.devices && typeof p.devices === 'object' && !Array.isArray(p.devices)) {
+    for (const [k, v] of Object.entries(p.devices)) {
+      let id;
+      try { id = hex(b64uDecode(k)); } catch { continue; }
+      // Names for the sender's own phones and tablets only: no one names another's devices.
+      const m = member(state, account);
+      const dev = m?.devices.get(id);
+      const n = str(v);
+      if (dev && (dev.kind === 1 || dev.kind === 2) && n) f.deviceNames[id] = n;
+    }
+  }
+}
+
+function alert(f, p, account, family, ctx) {
+  const ts = int(p.ts);
+  if (ts === null || !ALERT_KINDS.has(p.k)) return;
+  heard(f, account, ts);
+  const k = p.k;
+  const teen = isTeen(ctx.state, account);
+  const driving = k === 'speed' || k === 'phone_use' || (k === 'drive_end' && hasReport(p));
+  if (driving && teen && !seesDriving(ctx.state, account, ctx.me)) return; // §8.2: discarded unseen
+  const as = p.as === 'passenger' ? 'passenger' : null;
+  switch (k) {
+    case 'speed': {
+      const rules = member(ctx.state, account)?.rules;
+      if (!teen || !rules?.speed_alert_kmh || !inRange(p.spd, 0, 10_000) || !inRange(p.limit, 1, 300)) return;
+      event(f, { ts, family, account, k, spd: p.spd, limit: p.limit, as });
+      return;
+    }
+    case 'phone_use': {
+      const rules = member(ctx.state, account)?.rules;
+      if (!teen || !rules?.phone_use_alerts || !inRange(p.dur, 0, 86_400)) return;
+      event(f, { ts, family, account, k, dur: p.dur, as });
+      return;
+    }
+    case 'drive_end': {
+      const report = driveReport(p, ts);
+      if (report) {
+        const list = f.drives[account] ?? (f.drives[account] = []);
+        // A later report of the same drive replaces the earlier one (§8.2).
+        const i = list.findIndex(x => x.start === report.start);
+        if (i >= 0) list.splice(i, 1);
+        list.push({ ...report, as, family });
+        list.sort((a, b) => b.start - a.start);
+      }
+      event(f, { ts, family, account, k, report: !!report, as });
+      return;
+    }
+    case 'arrive':
+    case 'leave': {
+      let place = null;
+      if (typeof p.place === 'string') {
+        try { place = hex(b64uDecode(p.place)); } catch { place = null; }
+      }
+      event(f, { ts, family, account, k, place });
+      return;
+    }
+    default:
+      event(f, { ts, family, account, k, detail: str(p.detail, MAX_NOTE) });
+  }
+}
+
+const hasReport = p => ['start', 'dist', 'top', 'brakes', 'accels', 'phone'].some(x => x in p);
+
+/** A drive report within §8.2's ranges, or null: one outside them is ignored. */
+export function driveReport(p, ts) {
+  if (!hasReport(p)) return null;
+  const start = p.start;
+  if (!Number.isSafeInteger(start) || start >= ts || ts - start > DAY) return null;
+  const opt = (v, hi) => (v === undefined ? null : inRange(v, 0, hi) ? v : undefined);
+  const dist = opt(p.dist, 5_000_000), top = opt(p.top, 10_000), brakes = opt(p.brakes, 65_535), accels = opt(p.accels, 65_535);
+  const phone = opt(p.phone, Math.floor((ts - start) / 1000));
+  if ([dist, top, brakes, accels, phone].includes(undefined)) return null;
+  return { start, ts, dist, top, brakes, accels, phone };
+}
+
+function checkin(f, p, account, family) {
+  const ts = int(p.ts);
+  if (ts === null || !latOk(p.lat) || !lonOk(p.lon) || !(int(p.acc) >= 0)) return;
+  heard(f, account, ts);
+  event(f, { ts, family, account, k: 'checkin', lat: p.lat, lon: p.lon, acc: p.acc, note: str(p.note, MAX_NOTE) });
+}
+
+function sos(f, p, account, family) {
+  const ts = int(p.ts);
+  if (ts === null || !['start', 'update', 'cancel'].includes(p.state)) return;
+  heard(f, account, ts);
+  const old = f.sos[account];
+  if (old && old.ts > ts) return;
+  if (p.state === 'cancel') {
+    if (old) event(f, { ts, family, account, k: 'sos_end' });
+    delete f.sos[account];
+    return;
+  }
+  if (!latOk(p.lat) || !lonOk(p.lon) || !(int(p.acc) >= 0)) return;
+  // §8.2: a cause this map doesn't know makes an ordinary SOS.
+  const cause = p.cause === 'crash' ? 'crash' : null;
+  if (!old) event(f, { ts, family, account, k: 'sos', cause });
+  f.sos[account] = { ts, lat: p.lat, lon: p.lon, acc: p.acc, note: str(p.note, MAX_NOTE), cause, family };
+}
+
+function walk(f, p, account, family) {
+  const ts = int(p.ts);
+  if (ts === null || typeof p.id !== 'string') return;
+  const old = f.walks[account];
+  if (p.state === 'start') {
+    // §8.2: until is after ts and at most 12 hours after it.
+    if (!Number.isSafeInteger(p.until) || p.until <= ts || p.until - ts > 12 * 3_600_000) return;
+    if (old && old.id !== p.id && old.ts > ts) return;
+    let place = null;
+    if (typeof p.place === 'string') {
+      try { place = hex(b64uDecode(p.place)); } catch { place = null; }
+    }
+    if (!old || old.id !== p.id) event(f, { ts, family, account, k: 'walk_start', until: p.until, place });
+    f.walks[account] = { id: p.id, ts, until: p.until, place, note: str(p.note, MAX_NOTE), family };
+  } else if (p.state === 'end') {
+    if (old?.id === p.id) {
+      delete f.walks[account];
+      event(f, { ts, family, account, k: 'walk_end' });
+    }
+  }
+}
+
+/** A walk is late once until has passed without an end, and over 12 hours after it (§8.2). */
+export function walkLate(w, now) {
+  return now > w.until && now <= w.until + 12 * 3_600_000;
+}
+
+/**
+ * A stored place (§8.7) that passed every check: kept, replaced, or deleted. `place` objects
+ * are the only type there is.
+ */
+export function placeObject(f, circleId, payload) {
+  if (payload.t !== 'place' || typeof payload.id !== 'string') return f;
+  let id;
+  try { id = hex(b64uDecode(payload.id)); } catch { return f; }
+  const family = hex(circleId);
+  const places = f.places[family] ?? (f.places[family] = {});
+  if (payload.del === true) {
+    delete places[id];
+    return f;
+  }
+  const name = str(payload.name);
+  if (!name || !latOk(payload.lat) || !lonOk(payload.lon) || !inRange(payload.r, 1, 100_000)) return f;
+  places[id] = { id, name, lat: payload.lat, lon: payload.lon, r: payload.r, creator: typeof payload.creator === 'string' ? payload.creator : null };
+  return f;
+}
+
+/** A place by its ID, looked up in a family's places first, then in any. */
+export function placeName(f, family, id) {
+  if (!id) return null;
+  return f.places[family]?.[id]?.name ?? Object.values(f.places).find(ps => ps[id])?.[id]?.name ?? null;
+}
+
+/**
+ * Deletes what is older than it may be kept (§5.5), and the people no family of this browser
+ * holds any more. states: the verified states of the families this browser is in.
+ */
+export function prune(f, states, me, now, mine = HISTORY_DAYS) {
+  const members = new Set();
+  for (const st of states) for (const k of st.members.keys()) members.add(k);
+  for (const k of Object.keys(f.history)) {
+    const cut = now - keepDays(states, k, me, mine) * DAY;
+    f.history[k] = f.history[k].filter(x => x[0] >= cut);
+    if (!f.history[k].length || !members.has(k)) delete f.history[k];
+  }
+  for (const k of Object.keys(f.drives)) {
+    const cut = now - keepDays(states, k, me, mine) * DAY;
+    f.drives[k] = f.drives[k].filter(x => x.ts >= cut);
+    if (!f.drives[k].length || !members.has(k)) delete f.drives[k];
+  }
+  f.events = f.events.filter(e => e.ts >= now - keepDays(states, e.account, me, mine) * DAY && members.has(e.account));
+  for (const map of [f.seen, f.status, f.walks, f.sos, f.heard, f.names, f.colors]) {
+    for (const k of Object.keys(map)) if (!members.has(k)) delete map[k];
+  }
+  for (const k of Object.keys(f.places)) if (!states.some(st => hex(st.circle_id) === k)) delete f.places[k];
+  return f;
+}
+
+/** Everyone in the families, for the list: account, name, devices, and where they were last seen. */
+export function people(f, states, me) {
+  const out = new Map();
+  for (const st of states) {
+    for (const [k, m] of st.members) {
+      const p = out.get(k) ?? {
+        account: k, name: f.names[k] ?? null, color: f.colors[k] ?? null, me: k === me, teen: false, families: [],
+        seen: f.seen[k] ?? null, status: f.status[k] ?? null, heard: f.heard[k] ?? null, sos: f.sos[k] ?? null, walk: f.walks[k] ?? null,
+        devices: [],
+      };
+      p.teen ||= m.role === 'teen';
+      p.families.push(hex(st.circle_id));
+      for (const [id, d] of m.devices) {
+        if (!p.devices.some(x => x.id === id)) p.devices.push({ id, kind: d.kind, name: f.deviceNames[id] ?? null });
+      }
+      out.set(k, p);
+    }
+  }
+  // This browser's person first, then by name, and those not yet named last.
+  const rank = p => (p.me ? 0 : p.name ? 1 : 2);
+  return [...out.values()].sort((a, b) => rank(a) - rank(b) || (a.name ?? '').localeCompare(b.name ?? ''));
+}
+
+export { bytesEqual };

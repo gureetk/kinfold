@@ -8,6 +8,8 @@ package qr
 
 import (
 	"errors"
+	"fmt"
+	"html"
 	"math"
 	"strings"
 )
@@ -56,6 +58,25 @@ type Code struct {
 
 // Dark reports whether the module in column x of row y is dark.
 func (c *Code) Dark(x, y int) bool { return c.dark[y*c.Size+x] }
+
+// SVG draws the code as an SVG image, dark on white whatever the page around it, with the
+// quiet zone of four modules, and label for screen readers.
+func (c *Code) SVG(label string) string {
+	n := c.Size + 8
+	var b strings.Builder
+	fmt.Fprintf(&b, `<svg class="qr" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" shape-rendering="crispEdges" role="img" aria-label="%s">`,
+		n, n, html.EscapeString(label))
+	fmt.Fprintf(&b, `<rect width="%d" height="%d" fill="#fff"/><path fill="#000" d="`, n, n)
+	for y := range c.Size {
+		for x := range c.Size {
+			if c.Dark(x, y) {
+				fmt.Fprintf(&b, "M%d %dh1v1h-1z", x+4, y+4)
+			}
+		}
+	}
+	b.WriteString(`"/></svg>`)
+	return b.String()
+}
 
 // Encode makes the smallest QR code that holds data in byte mode at the level, with the mask
 // that the standard's penalty rules choose.

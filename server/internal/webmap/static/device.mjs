@@ -1,0 +1,877 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+// The web map as one of a person's devices, of kind web (PROTOCOL.md §6.3, §10). It makes its
+// own keys, non-extractable WebCrypto keys that never leave this browser; a phone adds it to the
+// person's account by scanning the code it shows (direction 2), and gives it the epoch secrets
+// of the families that allow web devices, never the identity key. From then on it logs in,
+// verifies each family's log, and opens what is sent to it. It can change nothing in a family:
+// the protocol lets a web device publish its own new key and remove itself, and nothing else.
+//
+// Every protocol check is kinfold.mjs's, the independent implementation in reference/js that the
+// vectors hold to the spec. This file only moves bytes between it, the server and the page.
+
+import * as K from './kinfold.mjs';
+
+const DAY = 86_400_000;
+/** §4.5: a new bundle every 7 days, each valid for 14. */
+export const RENEW_EVERY = 7 * DAY;
+export const BUNDLE_LIFE = 14 * DAY;
+/** A bundle starts an hour back, so that a server whose clock is a little behind still takes it. */
+const BUNDLE_BACKDATE = 3_600_000;
+/** §4.5: an old private key is kept until every envelope wrapped to it has expired. */
+export const KEEP_RETIRED = 32 * DAY;
+/** Direction 2's code lives at most 300 seconds (§10.1); this leaves room for clocks that differ. */
+export const LINK_LIFE = 240_000;
+/** A browser that isn't opened for this long removes itself from the families when it next is. */
+export const IDLE_LIMIT = 30 * DAY;
+/** How long a session is used before it ends: a new one is made a minute early. */
+const SESSION_MARGIN = 60_000;
+/** Envelopes a frozen private state holds back, per family (§7.6). */
+const MAX_HELD = 512;
+/** The time to live of what this device sends: a refresh_req matters for a day. */
+const TTL_S = 86_400;
+/** A refresh_req is sent again at most this often. */
+const ASK_EVERY = 10 * 60_000;
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+const b64 = K.b64uEncode;
+const hex = K.toHex;
+
+export class DeviceError extends Error {}
+
+/** An answer outside 2xx (API.md §2). */
+export class ApiError extends Error {
+  constructor(status, code, message, body = {}, retryAfter = null) {
+    super(message || code);
+    this.status = status;
+    this.code = code;
+    this.body = body;
+    this.retryAfter = retryAfter;
+  }
+}
+
+/**
+ * Trusted time (§8.4): the server's clock as last heard, carried forward by the page's own
+ * monotonic clock. Before the server is heard from, the later of the wall clock and the last
+ * server time this browser kept.
+ */
+export class TrustedClock {
+  constructor(floor = 0) {
+    this.server = null;
+    this.mono = 0;
+    this.floor = floor;
+  }
+
+  observe(t) {
+    this.server = t;
+    this.mono = performance.now();
+  }
+
+  get heard() { return this.server !== null; }
+
+  now() {
+    if (this.server !== null) return Math.round(this.server + (performance.now() - this.mono));
+    return Math.max(Date.now(), this.floor);
+  }
+}
+
+/**
+ * The server's API as the page reaches it: through kinfold-web, under `base` (/api). `fetch`
+ * and `WebSocket` are the browser's, or Node's in tests, where `headers` stands in for the ones
+ * a browser adds itself, such as Origin.
+ */
+export class Api {
+  constructor(base, { fetch: f, WebSocket: W, clock, headers = {} } = {}) {
+    this.base = base.replace(/\/$/, '');
+    this.fetch = f ?? globalThis.fetch.bind(globalThis);
+    this.WebSocket = W ?? globalThis.WebSocket;
+    this.clock = clock ?? new TrustedClock();
+    this.headers = headers;
+    this.token = null;
+    this.tokenEnds = 0;
+  }
+
+  /** One call: { status, headers, bytes }, or ApiError. `body` is bytes or JSON. */
+  async call(method, path, { body, auth = true } = {}) {
+    const headers = { ...this.headers };
+    if (path.startsWith('/v1/')) headers['Kinfold-Api'] = '1';
+    if (auth && this.token) headers.Authorization = 'Bearer ' + this.token;
+    let sent;
+    if (body instanceof Uint8Array) {
+      headers['Content-Type'] = 'application/octet-stream';
+      sent = body;
+    } else if (body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      sent = JSON.stringify(body);
+    }
+    const res = await this.fetch(this.base + path, { method, headers, body: sent, cache: 'no-store', credentials: 'omit', redirect: 'error' });
+    const t = Number(res.headers.get('Kinfold-Time'));
+    if (Number.isSafeInteger(t) && t > 0) this.clock.observe(t);
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (!res.ok) {
+      let j = {};
+      try { j = JSON.parse(dec.decode(bytes)); } catch { /* not JSON */ }
+      throw new ApiError(res.status, j.error ?? `http_${res.status}`, j.message ?? '', j, res.headers.get('Retry-After'));
+    }
+    return { status: res.status, headers: res.headers, bytes };
+  }
+
+  async json(method, path, opts) {
+    const r = await this.call(method, path, opts);
+    return r.bytes.length ? JSON.parse(dec.decode(r.bytes)) : null;
+  }
+
+  /** The stream's address: the page's own host, over ws: or wss: as the page is served. */
+  streamUrl(since) {
+    const base = new URL(this.base + '/v1/stream', globalThis.location?.href ?? this.base);
+    base.protocol = base.protocol === 'https:' ? 'wss:' : 'ws:';
+    if (since) base.searchParams.set('since', since);
+    return base.toString();
+  }
+}
+
+/** A body of frames: a u32 length, then that many bytes, repeated (API.md §1). */
+export function unframe(bytes) {
+  const out = [];
+  let i = 0;
+  while (i < bytes.length) {
+    if (bytes.length - i < 4) throw new DeviceError('a frame is cut short');
+    const n = ((bytes[i] << 24) >>> 0) + (bytes[i + 1] << 16) + (bytes[i + 2] << 8) + bytes[i + 3];
+    i += 4;
+    if (n > bytes.length - i) throw new DeviceError('a frame is cut short');
+    out.push(bytes.slice(i, i + n));
+    i += n;
+  }
+  return out;
+}
+
+/** Runs calls one after another, so that two never change the device's state at once. */
+class Queue {
+  constructor() { this.tail = Promise.resolve(); }
+  run(fn) {
+    const r = this.tail.then(fn);
+    this.tail = r.catch(() => {});
+    return r;
+  }
+}
+
+/** The server's identity (§13.1), believed on first use: the phone that scans the code checks it. */
+async function serverInfo(api) {
+  const d = await api.json('GET', '/.well-known/kinfold', { auth: false });
+  let info;
+  try {
+    info = K.parseServerInfo(K.b64uDecode(d.server_info));
+  } catch {
+    throw new DeviceError('the server\'s identity document is malformed');
+  }
+  if (!await K.verify(info.server_key, 'server-info', info.signed, info.sig)) throw new DeviceError('the server\'s identity isn\'t signed by its key');
+  if (d.api && !(d.api.min <= 1 && 1 <= d.api.max)) throw new DeviceError('this web map is too old for the server');
+  return { info, discovery: d };
+}
+
+// ---------------------------------------------------------------------------
+// Linking: the new device's side of direction 2 (§10.2, §10.3)
+// ---------------------------------------------------------------------------
+
+/**
+ * One attempt at becoming a device: start() makes the mailbox and the code to show; offer()
+ * waits for a phone to scan it; request() makes this browser's keys and shows the six digits;
+ * finish() waits for the phone's confirmation and keeps the keys.
+ */
+export class Linking {
+  constructor(api, store, fields) {
+    Object.assign(this, fields);
+    this.api = api;
+    this.store = store;
+  }
+
+  /** Makes the mailbox, without a session, and the code to show. 'off' when the server allows no web devices. */
+  static async start(api, store) {
+    const { info, discovery } = await serverInfo(api);
+    if (!(discovery.features ?? []).includes('web_devices')) throw new DeviceError('off');
+    const secret = K.randomBytes(16);
+    const linkId = await K.linkId(secret);
+    const expiresAt = api.clock.now() + LINK_LIFE;
+    await api.call('POST', '/v1/links', { body: { link_id: b64(linkId), direction: 2, expires_at: expiresAt }, auth: false });
+    const code = K.linkCodeText(K.serializeLink({
+      direction: 2, server_url: info.server_url, server_key: info.server_key, secret, expires_at: BigInt(expiresAt),
+    }));
+    return new Linking(api, store, { serverUrl: info.server_url, serverKey: info.server_key, secret, linkId, expiresAt, code });
+  }
+
+  get expired() { return this.api.clock.now() >= this.expiresAt; }
+
+  /** What a slot holds, waiting for it until the code expires; null once it has. */
+  async slot(name, signal) {
+    while (!this.expired) {
+      if (signal?.aborted) return null;
+      const r = await this.api.call('GET', `/v1/links/${b64(this.linkId)}/${name}?wait=25`, { auth: false });
+      if (r.status === 200 && r.bytes.length) return r.bytes;
+    }
+    return null;
+  }
+
+  /** Waits for a phone to scan the code: true once it has offered its account. */
+  async offer(signal) {
+    const bytes = await this.slot('offer', signal);
+    if (!bytes) return false;
+    const m = await K.openLinkMessage(bytes, this.secret);
+    if (m.msg_type !== K.LINK_OFFER) throw new DeviceError('the phone\'s offer is malformed');
+    this.account = K.parseOffer(m.plaintext);
+    return true;
+  }
+
+  /**
+   * Makes this browser's keys, commits to its request, takes the phone's nonce and posts the
+   * request: the six digits both screens show, or null if the code expired first.
+   */
+  async request(name, signal) {
+    const now = this.api.clock.now();
+    this.dsk = await K.generateSigningKey();
+    this.dek = await K.generateDecryptionKey();
+    this.notBefore = Math.max(0, now - BUNDLE_BACKDATE);
+    this.bundle = await K.buildKeyBundle(this.dsk, {
+      account_id: this.account.account_id, dek_pub: this.dek.pub,
+      not_before: BigInt(this.notBefore), not_after: BigInt(this.notBefore + BUNDLE_LIFE),
+    });
+    this.name = name;
+    const body = K.concat(this.dsk.pub, K.u8(K.KIND.WEB), this.bundle, K.vec16(enc.encode(name)));
+    const rNew = K.randomBytes(32);
+    const put = async (slot, type, pt) =>
+      this.api.call('PUT', `/v1/links/${b64(this.linkId)}/${slot}`, { body: await K.sealLinkMessage(this.secret, type, pt), auth: false });
+    await put('commit', K.LINK_COMMIT, await K.linkCommit(this.linkId, rNew, body));
+    const nonce = await this.slot('nonce', signal);
+    if (!nonce) return null;
+    const m = await K.openLinkMessage(nonce, this.secret);
+    if (m.msg_type !== K.LINK_NONCE || m.plaintext.length !== 32) throw new DeviceError('the phone\'s answer is malformed');
+    await put('request', K.LINK_REQUEST, K.concat(rNew, body));
+    return K.linkCode(this.linkId, m.plaintext, rNew, body);
+  }
+
+  /** Waits for the phone's response and keeps what it gives: the new device, or null if the code expired first. */
+  async finish(signal) {
+    const bytes = await this.slot('response', signal);
+    if (!bytes) return null;
+    const me = { dsk_pub: this.dsk.pub, device_kind: K.KIND.WEB, dek: this.dek };
+    const r = await K.openLinkResponse(bytes, this.secret, me, this.account);
+    if (!r.ok) throw new DeviceError('the phone\'s response doesn\'t check out: ' + r.failures.join(', '));
+    if (r.payload.ik !== undefined || r.payload.chain !== undefined) throw new DeviceError('the phone sent an identity key, which a browser never takes');
+    const circles = [];
+    for (const c of r.payload.circles) {
+      const id = K.b64uDecode(c.id);
+      if (id.length !== 16 || !Array.isArray(c.epochs)) throw new DeviceError('the phone\'s response is malformed');
+      const secrets = new Map();
+      c.epochs.forEach((s, i) => {
+        const b = typeof s === 'string' ? K.b64uDecode(s) : null;
+        if (b?.length === 32) secrets.set(i, b);
+      });
+      circles.push({ id, secrets });
+    }
+    const deviceId = await K.deviceIdOf(this.dsk.pub);
+    const now = this.api.clock.now();
+    const rec = {
+      format: 1, serverUrl: this.serverUrl, serverKey: this.serverKey, accountId: this.account.account_id, ikPub: this.account.ik_pub,
+      deviceId, cert: r.cert.raw, dsk: this.dsk, deks: [{ keyId: hex(await K.keyIdOf(this.dek.pub)), key: this.dek.key, pub: this.dek.pub, retiredAt: null }],
+      bundle: this.bundle, notBefore: this.notBefore, name: this.name, linkedAt: now, usedAt: now, serverTime: now,
+    };
+    await this.store.clear();
+    await this.store.put('device', rec);
+    for (const c of circles) await this.store.put('circle:' + hex(c.id), newCircle(c.id, c.secrets));
+    // The page opens it, once it listens for what the device receives.
+    return WebDevice.load(this.api, this.store);
+  }
+}
+
+function newCircle(id, secrets = new Map()) {
+  return {
+    id, state: K.emptyState(), secrets, objects: new Map(), objectsCursor: null, seq: 0, held: [], heldObjects: [],
+    removed: false, askedAt: 0,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// The device
+// ---------------------------------------------------------------------------
+
+/**
+ * A linked browser. Listeners: onDelivery({ circleId, payload, sender, kind, seq, sentAt,
+ * receivedAt }) for every payload that passed every check of §7.6; onObject({ circleId, objectId,
+ * payload, author }) for every stored object accepted (§8.7); onChange() whenever a family's log,
+ * this device or its stream changed; onAlert(push) for a silence alert (§14.2); onRefused(what).
+ */
+export class WebDevice {
+  constructor(api, store, rec) {
+    this.api = api;
+    this.store = store;
+    this.rec = rec;
+    this.circles = new Map();
+    this.queue = new Queue();
+    this.replay = new Map();
+    this.cursor = null;
+    this.listeners = { onDelivery() {}, onObject() {}, onChange() {}, onAlert() {}, onRefused() {} };
+    this.stream = null;
+    this.streamState = 'closed';
+    if (rec.serverTime) api.clock.floor = Math.max(api.clock.floor, rec.serverTime);
+  }
+
+  /** The device this browser holds, or null when it holds none. */
+  static async load(api, store) {
+    const rec = await store.get('device');
+    if (!rec) return null;
+    const d = new WebDevice(api, store, rec);
+    for (const key of await store.keys('circle:')) {
+      const c = await store.get(key);
+      if (c) d.circles.set(hex(c.id), c);
+    }
+    d.replay = (await store.get('replay')) ?? new Map();
+    d.cursor = (await store.get('cursor')) ?? null;
+    return d;
+  }
+
+  get deviceId() { return this.rec.deviceId; }
+  get accountId() { return this.rec.accountId; }
+  get name() { return this.rec.name; }
+
+  /** Checks the server, logs in and catches up: every family's log and objects, then the inbox. */
+  async open() {
+    await this.checkServer();
+    await this.login();
+    await this.catchUp();
+    this.rec.usedAt = this.api.clock.now();
+    await this.saveDevice();
+  }
+
+  /** §13.1: the server must still be the one the phone vouched for, at the same address. */
+  async checkServer() {
+    const { info } = await serverInfo(this.api);
+    if (!K.bytesEqual(info.server_key, this.rec.serverKey) || info.server_url !== this.rec.serverUrl) {
+      throw new DeviceError('the server isn\'t the one this browser was linked with');
+    }
+  }
+
+  /** §13.2: signs the server's challenge only once the key it trusts has signed it. */
+  async login() {
+    const id = b64(this.deviceId);
+    const ch = await this.api.json('POST', '/v1/auth/challenge', { body: { device_id: id }, auth: false });
+    const challenge = K.b64uDecode(ch.challenge);
+    if (!await K.verifyChallenge(this.rec.serverKey, challenge, this.deviceId, BigInt(ch.expires_at), K.b64uDecode(ch.challenge_sig))) {
+      throw new DeviceError('the server\'s login challenge isn\'t signed by its key');
+    }
+    const sig = await K.signLogin(this.rec.dsk, this.rec.serverKey, challenge, this.deviceId);
+    const s = await this.api.json('POST', '/v1/auth/session', { body: { device_id: id, challenge: ch.challenge, device_sig: b64(sig) }, auth: false });
+    this.api.token = s.token;
+    this.api.tokenEnds = s.expires_at;
+  }
+
+  /** Runs call with a session: a new one first if it is about to end, and once more after a 401. */
+  async authed(call) {
+    if (!this.api.token || this.api.clock.now() + SESSION_MARGIN >= this.api.tokenEnds) await this.login();
+    try {
+      return await call();
+    } catch (e) {
+      if (!(e instanceof ApiError) || e.status !== 401) throw e;
+      await this.login();
+      return call();
+    }
+  }
+
+  /** Every family's log, then its objects; then what the inbox holds. */
+  async catchUp() {
+    await this.queue.run(async () => {
+      for (const c of this.circles.values()) {
+        if (c.removed) continue;
+        await this.sync(c);
+        await this.listObjects(c);
+        await this.askForSecrets(c);
+      }
+    });
+    await this.fetchInbox();
+    this.listeners.onChange();
+  }
+
+  // ---- logs ----
+
+  /** Fetches and verifies what c's log gained (§6.3). Under the queue. */
+  async sync(c) {
+    let changed = false;
+    for (;;) {
+      const after = c.state.empty ? '' : `?after=${c.state.seq}`;
+      let r;
+      try {
+        r = await this.authed(() => this.api.call('GET', `/v1/circles/${b64(c.id)}/log${after}`));
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 404) {
+          // Not this device's family (any more): it was removed more than 30 days ago, or never added.
+          c.removed = true;
+          await this.saveCircle(c);
+          return true;
+        }
+        throw e;
+      }
+      const frames = unframe(r.bytes);
+      for (const raw of frames) {
+        const before = c.state;
+        const res = await K.processEntry(before, raw, { mode: 'client', secrets: c.secrets });
+        if (res.result === 'fatal') {
+          throw new DeviceError(res.reason === 'bad_version' || res.reason === 'unknown_entry_type'
+            ? 'this family needs a newer version of the web map' : `the family's log doesn't check out (${res.reason})`);
+        }
+        c.state = res.state;
+        await this.openEpochWrap(c, before, res);
+        changed = true;
+      }
+      const seq = BigInt(r.headers.get('Kinfold-Seq') ?? '-1');
+      const head = r.headers.get('Kinfold-Head');
+      if (c.state.seq >= seq) {
+        if (c.state.seq === seq && head && !K.bytesEqual(K.b64uDecode(head), c.state.head)) {
+          throw new DeviceError('the server shows another version of the family\'s log (§7.7)');
+        }
+        break;
+      }
+      if (!frames.length) throw new DeviceError('the server reports more of the log than it serves');
+    }
+    if (!K.findDevice(c.state, this.deviceId)) {
+      // Removed, by a phone or by this browser itself: it read the log up to its removal.
+      if (!c.removed) changed = true;
+      c.removed = true;
+    }
+    if (changed) {
+      if (c.state.locked) c.state = await K.resumePrivate(c.state, c.secrets);
+      await this.saveCircle(c);
+      await this.openHeld(c);
+    }
+    return changed;
+  }
+
+  /** §5.6: the secret of a new epoch, from this device's wrap in the entry that started it. */
+  async openEpochWrap(c, before, res) {
+    const e = res.entry;
+    if (res.state.epoch === before.epoch || !res.body?.wraps?.length) return;
+    const keys = this.keys();
+    const opened = await K.openWrap(res.body.wraps, this.deviceId, keys,
+      w => K.epochWrapInfo(e.circle_id, e.seq, e.prev_hash, e.epoch + 1, w.recipient_device_id, w.key_id));
+    if (opened.secret && K.bytesEqual(await K.epochCommit(res.state.epoch, opened.secret), res.state.commits.get(res.state.epoch))) {
+      c.secrets.set(res.state.epoch, opened.secret);
+    }
+  }
+
+  /** The epochs up to the current one whose secret this device lacks. */
+  missingEpochs(c) {
+    const out = [];
+    for (let e = 0; e <= c.state.epoch && out.length < 256; e++) if (!c.secrets.has(e)) out.push(e);
+    return out;
+  }
+
+  /** §8.5: asks the family's phones for the epoch secrets this device lacks, at most every ten minutes. */
+  async askForSecrets(c) {
+    if (c.removed || c.state.empty) return;
+    const missing = this.missingEpochs(c);
+    const now = this.api.clock.now();
+    if (!missing.length || now - c.askedAt < ASK_EVERY) return;
+    c.askedAt = now;
+    await this.saveCircle(c);
+    try {
+      await this.send(c, { t: 'refresh_req', epochs: missing });
+    } catch (e) {
+      this.listeners.onRefused({ what: 'refresh_req', error: e.code ?? e.message });
+    }
+  }
+
+  /** Seals payload as a circle envelope from this device (§7.5) and uploads it; once more after stale_head or bad_wraps. */
+  async send(c, payload) {
+    for (let attempt = 0; ; attempt++) {
+      const recipients = K.receivingDevices(c.state).filter(d => !K.bytesEqual(d.device_id, this.deviceId));
+      if (!recipients.length) return;
+      c.seq += 1;
+      await this.saveCircle(c); // a seq is used once it is stored (§7.5)
+      const header = {
+        kind: 1, circle_id: c.id, sender_device_id: this.deviceId, seq: BigInt(c.seq), sent_at: BigInt(this.api.clock.now()),
+        ttl_s: TTL_S, log_head: c.state.head,
+      };
+      const raw = await K.sealEnvelope({ header, recipients, payload: enc.encode(JSON.stringify(payload)), signer: this.rec.dsk });
+      try {
+        await this.authed(() => this.api.call('POST', `/v1/circles/${b64(c.id)}/envelopes`, { body: raw }));
+        return;
+      } catch (e) {
+        if (attempt > 0 || !(e instanceof ApiError) || !['stale_head', 'bad_wraps', 'unknown_log_head'].includes(e.code)) throw e;
+        await this.sync(c);
+      }
+    }
+  }
+
+  // ---- envelopes ----
+
+  /** This device's private keys by key ID: the current one and those it still keeps. */
+  keys() {
+    return new Map(this.rec.deks.map(k => [k.keyId, { key: k.key, pub: k.pub }]));
+  }
+
+  /** Fetches what the inbox holds after the last cursor (API.md §7). */
+  async fetchInbox() {
+    for (let pages = 0; pages < 64; pages++) {
+      const q = this.cursor ? `?since=${encodeURIComponent(this.cursor)}` : '';
+      const r = await this.authed(() => this.api.call('GET', `/v1/inbox${q}`));
+      for (const rec of unframe(r.bytes)) await this.receive(rec);
+      const cursor = r.headers.get('Kinfold-Cursor');
+      if (cursor) await this.saveCursor(cursor);
+      if (r.headers.get('Kinfold-More') !== '1') break;
+    }
+  }
+
+  /** One delivery record: u64 received_at ‖ envelope (API.md §7). */
+  receive(record) {
+    return this.queue.run(() => this.receiveNow(record));
+  }
+
+  async receiveNow(record, again = false) {
+    if (record.length < 8 + 20) return;
+    const receivedAt = Number(new K.Reader(record.slice(0, 8)).u64());
+    const raw = record.slice(8);
+    const c = this.circles.get(hex(raw.slice(4, 20)));
+    if (!c || c.removed) return;
+    const ctx = { state: c.state, now: this.api.clock.now(), deviceId: this.deviceId, keys: this.keys(), replay: this.replay };
+    const r = await K.receiveEnvelope(ctx, raw);
+    if (r.held) {
+      c.held.push(record);
+      if (c.held.length > MAX_HELD) c.held.shift();
+      await this.saveCircle(c);
+      return;
+    }
+    if (!r.ok) {
+      // Steps 5 and 7: a sender or head this device doesn't know yet means fetching the log first.
+      if (!again && (r.error === 'unknown_log_head' || r.error === 'sender_not_active')) {
+        if (await this.sync(c)) return this.receiveNow(record, true);
+      }
+      if (r.error !== 'replay') this.listeners.onRefused({ what: 'envelope', circleId: c.id, error: r.error });
+      return;
+    }
+    this.saveReplaySoon();
+    const v = r.envelope;
+    const sender = K.findDevice(c.state, v.sender_device_id);
+    const t = r.payload.t;
+    if (t === 'welcome' || t === 'refresh') {
+      await this.takeSecrets(c, r.payload);
+      return;
+    }
+    this.listeners.onDelivery({
+      circleId: c.id, payload: r.payload, kind: v.kind, seq: v.seq, sentAt: Number(v.sent_at), receivedAt,
+      sender: { accountId: sender.member.account_id, deviceId: sender.device.device_id, kind: sender.device.kind },
+    });
+  }
+
+  /** §8.5: the secrets of a welcome or refresh, each checked against the log. */
+  async takeSecrets(c, payload) {
+    let got = await K.epochSecretsFrom(payload, c.state);
+    if (got === null) {
+      await this.sync(c);
+      got = await K.epochSecretsFrom(payload, c.state);
+      if (got === null) return;
+    }
+    let added = false;
+    for (const [e, s] of got) {
+      if (!c.secrets.has(e)) {
+        c.secrets.set(e, s);
+        added = true;
+      }
+    }
+    if (!added) return;
+    if (c.state.locked) c.state = await K.resumePrivate(c.state, c.secrets);
+    await this.saveCircle(c);
+    await this.openHeld(c);
+    await this.openHeldObjects(c);
+    this.listeners.onChange();
+  }
+
+  /** Envelopes held for a frozen private state, tried again. */
+  async openHeld(c) {
+    if (c.state.locked || !c.held.length) return;
+    const held = c.held;
+    c.held = [];
+    await this.saveCircle(c);
+    for (const rec of held) await this.receiveNow(rec);
+  }
+
+  // ---- stored objects ----
+
+  /** Lists c's objects that changed since its cursor (API.md §17) and accepts each that checks out (§8.7). */
+  async listObjects(c) {
+    if (c.removed || c.state.empty) return;
+    for (let pages = 0; pages < 64; pages++) {
+      const q = c.objectsCursor ? `?since=${encodeURIComponent(c.objectsCursor)}` : '';
+      const r = await this.authed(() => this.api.call('GET', `/v1/circles/${b64(c.id)}/objects${q}`));
+      for (const raw of unframe(r.bytes)) await this.takeObject(c, raw);
+      const cursor = r.headers.get('Kinfold-Cursor');
+      if (cursor) c.objectsCursor = cursor;
+      await this.saveCircle(c);
+      if (r.headers.get('Kinfold-More') !== '1') break;
+    }
+  }
+
+  async takeObject(c, raw, again = false) {
+    if (raw.length < 33) return;
+    const id = hex(raw.slice(17, 33));
+    const accepted = c.objects.get(id) ?? null;
+    const r = await K.receiveObject({ state: c.state, secrets: c.secrets, accepted }, raw);
+    if (r.held) {
+      if (!c.heldObjects.some(x => K.bytesEqual(x, raw))) c.heldObjects.push(raw);
+      return;
+    }
+    if (!r.ok) {
+      if (!again && (r.error === 'unknown_log_head' || r.error === 'sender_not_active') && await this.sync(c)) {
+        return this.takeObject(c, raw, true);
+      }
+      // A lower revision than the one kept is a rollback (§8.7); the one kept stays.
+      if (!(r.error === 'stale_rev' && accepted && K.bytesEqual(accepted.raw, raw))) {
+        this.listeners.onRefused({ what: 'object', circleId: c.id, error: r.error });
+      }
+      return;
+    }
+    if (accepted && K.bytesEqual(accepted.raw, raw)) return;
+    c.objects.set(id, { rev: r.object.rev, raw, payload: r.payload, author: r.object.author_device_id });
+    this.listeners.onObject({ circleId: c.id, objectId: r.object.object_id, payload: r.payload, author: r.object.author_device_id });
+  }
+
+  async openHeldObjects(c) {
+    const held = c.heldObjects;
+    c.heldObjects = [];
+    for (const raw of held) await this.takeObject(c, raw);
+    await this.saveCircle(c);
+  }
+
+  // ---- the stream ----
+
+  /**
+   * Keeps the stream open (API.md §7) until stop(): each connection sends the session first, as
+   * kinfold-web asks, then takes what comes. Backs off from 1 second to 5 minutes between tries.
+   */
+  runStream() {
+    if (this.stream) return;
+    let stopped = false;
+    let delay = 1000;
+    let socket = null;
+    let timer = null;
+    const set = s => { this.streamState = s; this.listeners.onChange(); };
+    const again = (min = 0) => {
+      if (stopped) return;
+      const wait = Math.max(min, delay / 2 + Math.random() * delay / 2);
+      delay = Math.min(delay * 2, 300_000);
+      set('waiting');
+      timer = setTimeout(connect, wait);
+    };
+    const connect = async () => {
+      if (stopped) return;
+      try {
+        if (!this.api.token || this.api.clock.now() + SESSION_MARGIN >= this.api.tokenEnds) await this.login();
+      } catch {
+        again();
+        return;
+      }
+      set('connecting');
+      const ws = new this.api.WebSocket(this.api.streamUrl(this.cursor));
+      socket = ws;
+      ws.binaryType = 'arraybuffer';
+      let opened = false;
+      ws.onopen = () => ws.send(JSON.stringify({ token: this.api.token }));
+      ws.onmessage = ev => {
+        const msg = new Uint8Array(ev.data);
+        if (!opened) {
+          opened = true;
+          delay = 1000;
+          set('open');
+          // Frames and events sent while there was no stream are gone: catch up (API.md §7).
+          this.catchUp().catch(e => this.listeners.onRefused({ what: 'catch_up', error: e.message }));
+        }
+        this.onStreamMessage(msg).catch(e => this.listeners.onRefused({ what: 'stream', error: e.message }));
+      };
+      ws.onclose = ev => {
+        if (socket !== ws) return;
+        socket = null;
+        if (stopped) return;
+        switch (ev.code) {
+          case 4401: this.api.token = null; again(); break;
+          case 4409: stopped = true; set('replaced'); break; // this device opened a newer one, in another tab
+          case 4426: stopped = true; set('too_old'); break;
+          case 4429: again(60_000); break;
+          default: again();
+        }
+      };
+    };
+    this.stream = {
+      stop: () => {
+        stopped = true;
+        clearTimeout(timer);
+        socket?.close(1000);
+        socket = null;
+        this.stream = null;
+        set('closed');
+      },
+    };
+    connect();
+  }
+
+  stopStream() { this.stream?.stop(); }
+
+  async onStreamMessage(msg) {
+    const body = msg.slice(1);
+    switch (msg[0]) {
+      case 0x01: await this.receive(body); break;
+      case 0x02: {
+        // After the records before it: a cursor kept ahead of them would skip them next time.
+        const cursor = dec.decode(body);
+        await this.queue.run(() => this.saveCursor(cursor));
+        break;
+      }
+      case 0x03: {
+        const c = this.circles.get(hex(body.slice(0, 16)));
+        if (c && !c.removed) {
+          await this.queue.run(async () => {
+            if (await this.sync(c)) await this.listObjects(c);
+          });
+          this.listeners.onChange();
+        }
+        break;
+      }
+      case 0x04: this.listeners.onAlert(body); break;
+      case 0x05: {
+        let ev = null;
+        try { ev = JSON.parse(dec.decode(body)); } catch { /* not JSON */ }
+        const c = typeof ev?.circle_id === 'string' ? this.circles.get(hex(K.b64uDecode(ev.circle_id))) : null;
+        if (c && (ev.type === 'removed' || ev.type === 'objects')) {
+          await this.queue.run(async () => {
+            await this.sync(c);
+            await this.listObjects(c);
+          });
+          this.listeners.onChange();
+        }
+        break;
+      }
+      case 0x06: {
+        if (body.length === 8) this.api.clock.observe(Number(new K.Reader(body).u64()));
+        break;
+      }
+      default: break;
+    }
+  }
+
+  // ---- its own key, and leaving ----
+
+  /**
+   * §4.5: a new key every 7 days, published in every family with an UPDATE_KEY entry, the one
+   * kind of entry a web device may write besides its own removal. The old private key is kept
+   * until whatever was wrapped to it has expired.
+   */
+  renewKey(force = false) {
+    return this.queue.run(async () => {
+      const now = this.api.clock.now();
+      if (!this.api.clock.heard) return false;
+      let renewed = false;
+      if (force || now - this.rec.notBefore >= RENEW_EVERY) {
+        const dek = await K.generateDecryptionKey();
+        const notBefore = Math.max(0, now - BUNDLE_BACKDATE);
+        const bundle = await K.buildKeyBundle(this.rec.dsk, {
+          account_id: this.accountId, dek_pub: dek.pub, not_before: BigInt(notBefore), not_after: BigInt(notBefore + BUNDLE_LIFE),
+        });
+        for (const k of this.rec.deks) k.retiredAt ??= now;
+        this.rec.deks.push({ keyId: hex(await K.keyIdOf(dek.pub)), key: dek.key, pub: dek.pub, retiredAt: null });
+        this.rec.bundle = bundle;
+        this.rec.notBefore = notBefore;
+        await this.saveDevice(); // first: an UPDATE_KEY must never name a key this browser lost
+        renewed = true;
+      }
+      const keyId = this.rec.deks.find(k => k.retiredAt === null).keyId;
+      for (const c of this.circles.values()) {
+        if (c.removed) continue;
+        const mine = K.findDevice(c.state, this.deviceId);
+        if (!mine || mine.device.key_id && hex(mine.device.key_id) === keyId) continue;
+        await this.append(c, K.ENTRY.UPDATE_KEY, K.serializeEntryBody(K.ENTRY.UPDATE_KEY, { bundle: this.rec.bundle }));
+      }
+      this.rec.deks = this.rec.deks.filter(k => k.retiredAt === null || now - k.retiredAt < KEEP_RETIRED);
+      await this.saveDevice();
+      return renewed;
+    });
+  }
+
+  /** Appends one entry this device wrote, on the head it holds; after a conflict, catches up and builds it again. */
+  async append(c, type, body) {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const header = {
+        type, circle_id: c.id, seq: c.state.seq + 1n, prev_hash: c.state.head, created_at: BigInt(this.api.clock.now()),
+        author: this.deviceId, epoch: c.state.epoch,
+      };
+      const raw = await K.buildEntry(header, body, this.rec.dsk);
+      try {
+        await this.authed(() => this.api.call('POST', `/v1/circles/${b64(c.id)}/log`, { body: raw }));
+        await this.sync(c);
+        return;
+      } catch (e) {
+        if (!(e instanceof ApiError) || e.status !== 409 || e.code !== 'conflict') throw e;
+        await this.sync(c);
+      }
+    }
+    throw new DeviceError('the family\'s log kept changing');
+  }
+
+  /**
+   * Removes this browser from every family it is in, deregisters it, and forgets everything it
+   * holds. What the server refuses doesn't stop the forgetting.
+   */
+  async remove() {
+    await this.queue.run(async () => {
+      this.stopStream();
+      for (const c of this.circles.values()) {
+        if (c.removed) continue;
+        try {
+          await this.sync(c);
+          if (c.removed) continue;
+          const body = K.serializeEntryBody(K.ENTRY.REMOVE_DEVICE, { device_id: this.deviceId, epoch_commit: new Uint8Array(32), wraps: [] });
+          await this.append(c, K.ENTRY.REMOVE_DEVICE, body);
+        } catch (e) {
+          this.listeners.onRefused({ what: 'remove', error: e.code ?? e.message });
+        }
+      }
+      try {
+        await this.authed(() => this.api.call('DELETE', `/v1/devices/${b64(this.deviceId)}`));
+      } catch (e) {
+        this.listeners.onRefused({ what: 'deregister', error: e.code ?? e.message });
+      }
+      this.api.token = null;
+      await this.store.clear();
+    });
+  }
+
+  /** Whether this browser has gone unused for so long that it should leave (IDLE_LIMIT). */
+  get idle() { return this.api.clock.now() - this.rec.usedAt > IDLE_LIMIT; }
+
+  /** The families this device is in now. */
+  activeCircles() { return [...this.circles.values()].filter(c => !c.removed && !c.state.empty); }
+
+  // ---- storage ----
+
+  async saveDevice() {
+    this.rec.serverTime = Math.max(this.rec.serverTime ?? 0, this.api.clock.now());
+    await this.store.put('device', this.rec);
+  }
+
+  async saveCircle(c) { await this.store.put('circle:' + hex(c.id), c); }
+
+  async saveCursor(cursor) {
+    this.cursor = cursor;
+    await this.store.put('cursor', cursor);
+  }
+
+  saveReplaySoon() {
+    if (this.replayTimer) return;
+    this.replayTimer = setTimeout(() => {
+      this.replayTimer = null;
+      K.pruneReplayRecord(this.replay, this.api.clock.now());
+      this.store.put('replay', this.replay).catch(() => {});
+    }, 2000);
+  }
+
+  async flush() {
+    clearTimeout(this.replayTimer);
+    this.replayTimer = null;
+    await this.store.put('replay', this.replay);
+  }
+}
