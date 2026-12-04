@@ -77,6 +77,15 @@ fail() {
     applog >&2
     echo "The simulator's lines from the app:" >&2
     xcrun simctl spawn "$sim" log show --last 10m --style compact --predicate 'process == "Kinfold"' 2> /dev/null | tail -n 80 >&2 || true
+    # Whether iOS suspended or ended it, and whether it crashed.
+    echo "What iOS did with the app:" >&2
+    xcrun simctl spawn "$sim" log show --last 10m --style compact --predicate 'process == "runningboardd" AND eventMessage CONTAINS "kinfold"' 2> /dev/null | tail -n 20 >&2 || true
+    for report in "$HOME"/Library/Logs/DiagnosticReports/Kinfold*; do
+        if [ -f "$report" ]; then
+            echo "$report:" >&2
+            head -c 20000 "$report" >&2
+        fi
+    done
     exit 1
 }
 
@@ -237,7 +246,8 @@ fi
 # Deleting the account (API.md §5), as Settings does, on the joiner, whom the harness's admin
 # needn't hand anything over: the phone makes its export, leaves the family, the server deletes
 # the account, and the phone erases everything Kinfold kept, its log too, then starts again as a
-# phone that was never set up, with nothing in its files.
+# phone that was never set up, with nothing in its files. The app is still in the background, and
+# sharing stops first, so only its background task keeps iOS from suspending it half way.
 if [ "$role" = joiner ]; then
     touch "$container/Documents/run-delete"
     await applog '"e":"account","state":"erased","files_left":0,"keychain":0' 120

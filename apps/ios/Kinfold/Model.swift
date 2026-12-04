@@ -387,11 +387,22 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
      * Deletes the person's account (API.md §5): sharing stops, the core leaves the family and
      * deletes the account, then the phone erases everything Kinfold keeps and starts again as a
      * phone never set up. [done] gets what went wrong, with sharing back on if it was, or nil.
+     *
+     * It all runs as a background task: with sharing stopped, nothing else keeps the app running
+     * once the person leaves it, and iOS would suspend it with the account gone from the server
+     * and the phone half erased.
      */
     func deleteAccount(done: @escaping (String?) -> Void) {
         let wasSharing = sharingOn
+        var task = UIBackgroundTaskIdentifier.invalid
+        let finish = {
+            if task != .invalid { UIApplication.shared.endBackgroundTask(task) }
+            task = .invalid
+        }
+        task = UIApplication.shared.beginBackgroundTask(withName: "delete account", expirationHandler: finish)
         stopSharing()
         app.deleteAccount { [weak self] error in
+            defer { finish() }
             guard let self else { return }
             if let error {
                 if wasSharing, self.family?.circleId != nil { self.startSharing(why: "account not deleted") }
