@@ -33,6 +33,7 @@ import ca.gureet.kinfold.core.client.leave
 import ca.gureet.kinfold.core.client.makeRecoveryKit
 import ca.gureet.kinfold.core.client.offerLink
 import ca.gureet.kinfold.core.client.scanWebLink
+import ca.gureet.kinfold.core.client.withoutPresence
 import ca.gureet.kinfold.core.client.setOptions
 import ca.gureet.kinfold.core.client.pendingInvites
 import ca.gureet.kinfold.core.client.postShare
@@ -215,6 +216,14 @@ data class FamilyState(
     val canLeave: Boolean = true,
     /** Whether the family allows web browsers as devices (§16.7), which its admins choose. */
     val webDevices: Boolean = false,
+    /** Whether the family lets Home Assistant installs in (§16.7), which its admins choose. */
+    val homeAssistant: Boolean = false,
+    /** While it doesn't: those whose devices need a newer Kinfold before it can (§4.7), by name. */
+    val homeAssistantWaitsFor: List<String> = emptyList(),
+    /** Whether the family's server takes Home Assistant installs at all, which its operator chooses (API.md). */
+    val serverTakesHomeAssistant: Boolean = false,
+    /** Home Assistant: an install to ask this person about, those that see them, and their own ([HomeAssistant]). */
+    val presence: HomeAssistantView = HomeAssistantView(),
     /** The family's places, by name (§8.2 `place`). */
     val places: List<Place> = emptyList(),
     /** Whether this phone tells the family when its person arrives at a place or leaves, and whether the person may choose: a teen's always does. */
@@ -315,6 +324,9 @@ class Family(internal val host: FamilyHost) {
     /** Crash detection, the person's own choice, during drives. */
     val crashes = CrashDetection(this)
 
+    /** Home Assistant installs: where each sits, who lets them see them, and what goes to them. */
+    val homeAssistant = HomeAssistant(this)
+
     /** Called once crash detection started an SOS, for the app to go into its SOS mode as for one the person started. */
     @Volatile
     var onCrash: (() -> Unit)? = null
@@ -410,15 +422,17 @@ class Family(internal val host: FamilyHost) {
         val nowMs = host.now().toLong()
         val name = rec.myName
         val devices = st.receivingDevices().map { b64(it.id) }.sorted()
-        if (name != null && (nowMs - rec.profileAt > PROFILE_EVERY_MS || !rec.profileFor.containsAll(devices))) {
+        val homesDue = homeAssistant.profileDue()
+        if (name != null && (nowMs - rec.profileAt > PROFILE_EVERY_MS || !rec.profileFor.containsAll(devices) || homesDue)) {
             attempt("sending the profile") {
-                val p = Json.Obj(
-                    linkedMapOf(
-                        "t" to Json.Str("profile"),
-                        "name" to Json.Str(name),
-                        "devices" to Json.Obj(mapOf(b64(c.keys.deviceId) to Json.Str(host.deviceName()))),
-                    ),
+                val fields = linkedMapOf<String, Json>(
+                    "t" to Json.Str("profile"),
+                    "name" to Json.Str(name),
+                    "devices" to Json.Obj(mapOf(b64(c.keys.deviceId) to Json.Str(host.deviceName()))),
                 )
+                // Where the person's Home Assistant installs sit (§8.2).
+                homeAssistant.homesToSend(st, c.keys.accountId)?.let { fields["homes"] = it }
+                val p = Json.Obj(fields)
                 try {
                     c.send(id, p)
                 } catch (e: ApiException) {
@@ -432,6 +446,7 @@ class Family(internal val host: FamilyHost) {
                     rec.profileFor = devices.toSet()
                     save()
                 }
+                if (homesDue) homeAssistant.profileSent()
                 log("profile", "state" to "sent", "why" to why, "devices" to devices.size)
             }
         }
@@ -669,12 +684,29 @@ class Family(internal val host: FamilyHost) {
 
     /**
      * Starts adding the web browser or Home Assistant install showing [code], read by this phone's
-     * own scanner (PROTOCOL.md §10.1, direction 2), once the person has been told that it will see
-     * where everyone in the family is. Then [awaitLinkAsk] and [confirmLink], as for a phone.
+     * own scanner (PROTOCOL.md §10.1, direction 2). The person chose [kind] before scanning, and
+     * was told what such a device sees: for a browser, where everyone in the family is; for Home
+     * Assistant, whether each person who allows it is at the place its owner chooses. A request of
+     * the other kind is refused. Then [awaitLinkAsk] and [confirmLink], as for a phone.
      */
-    suspend fun scanWebLink(code: String): LinkOffer {
+    suspend fun scanWebLink(code: String, kind: DeviceKind = DeviceKind.WEB): LinkOffer {
         val c = client() ?: throw ClientException("this phone isn't set up")
-        return c.scanWebLink(code).also { log("add_device", "state" to "scanned") }
+        return c.scanWebLink(code, kind).also { log("add_device", "state" to "scanned", "kind" to kind.code) }
+    }
+
+    /**
+     * Lets people in the family add a Home Assistant install, or stops new ones being added
+     * (PROTOCOL.md §16.7). Only an admin may, and only once everyone's devices know installs
+     * ([FamilyState.homeAssistantWaitsFor]); everyone is told. Installs already added stay until
+     * their person or an admin removes them.
+     */
+    suspend fun allowHomeAssistant(allow: Boolean) {
+        val c = client() ?: return
+        val id = c.circles().firstOrNull() ?: return
+        val st = c.state(id) ?: return
+        c.setOptions(id, if (allow) st.options or Options.HOME_ASSISTANT else st.options and Options.HOME_ASSISTANT.inv())
+        log("add_device", "state" to if (allow) "home_assistant_allowed" else "home_assistant_stopped")
+        refresh()
     }
 
     /**
@@ -848,6 +880,7 @@ class Family(internal val host: FamilyHost) {
         walks.forget()
         arrivalChecks.forget()
         checkInAsks.forget()
+        homeAssistant.forget()
     }
 
     // ---- check-in, SOS and how precisely the phone shares ----
@@ -1292,6 +1325,7 @@ class Family(internal val host: FamilyHost) {
                     save()
                     learned
                 }
+                homeAssistant.profile(d, st)
                 log("profile", "state" to "received", "from" to b64(d.sender.id), "named" to devices.size)
                 refresh()
                 // ...and sends its own profile, which names it, now that it can.
@@ -1934,6 +1968,14 @@ class Family(internal val host: FamilyHost) {
                 ?.sortedBy { !it.thisPhone } ?: emptyList(),
             canLeave = st == null || mine?.admin != true || st.members.size == 1 || st.members.values.count { it.admin } > 1,
             webDevices = st != null && st.options and Options.WEB != 0L,
+            homeAssistant = st != null && st.options and Options.HOME_ASSISTANT != 0L,
+            homeAssistantWaitsFor = if (st == null || st.options and Options.HOME_ASSISTANT != 0L) {
+                emptyList()
+            } else {
+                withoutPresence(st).map { nameOf(it) }.sorted()
+            },
+            serverTakesHomeAssistant = "presence_devices" in c.features,
+            presence = if (st != null) homeAssistant.view(c, st, placeList, places.lastFixAt() > 0, nameOf) else HomeAssistantView(),
             places = placeList,
             placeArrivals = arrivals || mine?.role == Role.TEEN,
             canChoosePlaceArrivals = mine?.role != Role.TEEN,

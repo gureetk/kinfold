@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.app.FamilyState
 import ca.gureet.kinfold.core.app.MyDevice
+import ca.gureet.kinfold.core.app.MyInstall
 import ca.gureet.kinfold.core.app.Person
 import ca.gureet.kinfold.core.client.ClientException
 import ca.gureet.kinfold.core.client.IdentityLockedException
@@ -58,7 +59,14 @@ private class Confirm(
  * and leaving. Every removal hands the family a new key the removed device never gets.
  */
 @Composable
-fun FamilyScreen(family: FamilyState, onBack: () -> Unit, onAddDevice: () -> Unit, onAddWeb: () -> Unit, onKit: (String) -> Unit) {
+fun FamilyScreen(
+    family: FamilyState,
+    onBack: () -> Unit,
+    onAddDevice: () -> Unit,
+    onAddWeb: () -> Unit,
+    onAddHomeAssistant: () -> Unit,
+    onKit: (String) -> Unit,
+) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val me = family.people.firstOrNull { it.isMe }
@@ -67,6 +75,7 @@ fun FamilyScreen(family: FamilyState, onBack: () -> Unit, onAddDevice: () -> Uni
     var busy by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf<String?>(null) }
     var offerNewKey by remember { mutableStateOf(false) }
+    var placing by remember { mutableStateOf<MyInstall?>(null) }
 
     // Left, or removed from elsewhere: nothing more to show here.
     LaunchedEffect(family.circleId) { if (family.circleId == null) onBack() }
@@ -165,7 +174,7 @@ fun FamilyScreen(family: FamilyState, onBack: () -> Unit, onAddDevice: () -> Uni
 
         HorizontalDivider()
         Text("Your devices", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-        for (d in family.myDevices) DeviceRow(d, canRemove = !d.thisPhone, busy = busy) {
+        for (d in family.myDevices) DeviceRow(d, family.presence.mine.firstOrNull { it.installId == d.id }, canRemove = !d.thisPhone, busy = busy, onPlace = { placing = it }) {
             confirm = if (d.kind == DeviceKind.RECOVERY) {
                 Confirm(
                     "Remove your recovery kit?",
@@ -174,6 +183,14 @@ fun FamilyScreen(family: FamilyState, onBack: () -> Unit, onAddDevice: () -> Uni
                     "removing the recovery kit",
                     check = "Remove your recovery kit",
                 ) { Kinfold.family.removeRecoveryKit() }
+            } else if (d.kind == DeviceKind.HOME_ASSISTANT) {
+                Confirm(
+                    "Remove Home Assistant?",
+                    "It stops hearing whether anyone is home, at once. It never had the family's key, so nothing else changes. " +
+                        "To use it again, add it from here.",
+                    "Remove",
+                    "removing Home Assistant",
+                ) { Kinfold.family.removeDevice(d.id) }
             } else {
                 Confirm(
                     "Remove ${d.label ?: deviceName(d.kind).lowercase()}?",
@@ -188,6 +205,9 @@ fun FamilyScreen(family: FamilyState, onBack: () -> Unit, onAddDevice: () -> Uni
         OutlinedButton(enabled = !busy, onClick = onAddDevice, modifier = Modifier.fillMaxWidth()) { Text("Add a phone or tablet") }
         if (family.webDevices) {
             OutlinedButton(enabled = !busy, onClick = onAddWeb, modifier = Modifier.fillMaxWidth()) { Text("Add a web browser") }
+        }
+        if (family.homeAssistant && family.serverTakesHomeAssistant) {
+            OutlinedButton(enabled = !busy, onClick = onAddHomeAssistant, modifier = Modifier.fillMaxWidth()) { Text("Add Home Assistant") }
         }
         Text(
             "Lost a phone? Remove it here from another of your devices, so it can no longer see the family. Then replace your account's key, " +
@@ -220,6 +240,11 @@ fun FamilyScreen(family: FamilyState, onBack: () -> Unit, onAddDevice: () -> Uni
                 },
                 style = MaterialTheme.typography.bodySmall,
             )
+        }
+
+        HorizontalDivider()
+        HomeAssistantSection(family, admin, busy) { on ->
+            act(if (on) "allowing Home Assistant" else "stopping Home Assistant") { Kinfold.family.allowHomeAssistant(on) }
         }
 
         HorizontalDivider()
@@ -257,6 +282,13 @@ fun FamilyScreen(family: FamilyState, onBack: () -> Unit, onAddDevice: () -> Uni
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Leave the family") }
             }
+        }
+    }
+
+    placing?.let { install ->
+        InstallPlaceDialog(install, family.places, onDismiss = { placing = null }) { place ->
+            placing = null
+            act("putting Home Assistant at ${place.name}") { Kinfold.family.homeAssistant.setPlace(install.installId, place.id) }
         }
     }
 
@@ -330,9 +362,24 @@ private fun PersonRow(p: Person, canManage: Boolean, busy: Boolean, onAdmin: (Bo
 }
 
 @Composable
-private fun DeviceRow(d: MyDevice, canRemove: Boolean, busy: Boolean, onRemove: () -> Unit) {
+private fun DeviceRow(d: MyDevice, install: MyInstall?, canRemove: Boolean, busy: Boolean, onPlace: (MyInstall) -> Unit, onRemove: () -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text((d.label ?: deviceName(d.kind)) + if (d.thisPhone) " · this one" else "", Modifier.weight(1f))
+        Column(Modifier.weight(1f)) {
+            Text((d.label ?: deviceName(d.kind)) + if (d.thisPhone) " · this one" else "")
+            if (install != null) {
+                Text(
+                    when {
+                        install.keyRanOut -> "Its key ran out over a month ago, so it has stopped. Remove it, then add it again."
+                        install.place != null -> "At ${install.place}"
+                        else -> "Choose where it is, so the family can be asked"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+        if (install != null && !install.keyRanOut) {
+            TextButton(enabled = !busy, onClick = { onPlace(install) }) { Text(if (install.place == null) "Choose" else "Change") }
+        }
         if (canRemove) TextButton(enabled = !busy, onClick = onRemove) { Text("Remove", color = MaterialTheme.colorScheme.error) }
     }
 }

@@ -218,6 +218,8 @@ class Places internal constructor(private val f: Family) {
                 ),
             )
             val sent = f.attemptSend("telling of an arrival") { c.send(id, payload, wake = Wake.NOTIFY) }
+            // A Home Assistant install at this place hears of it now, right after (§8.2).
+            if (sent) f.homeAssistant.arrivedOrLeft(c, id, st, pl.id)
             if (!sent) lock.withLock {
                 rec.outbox.add(payload)
                 while (rec.outbox.size > OUTBOX_MAX) rec.outbox.removeAt(0)
@@ -247,6 +249,21 @@ class Places internal constructor(private val f: Family) {
             }
         }
     }
+
+    /**
+     * For a Home Assistant install at [placeId] (§8.2): whether this phone is inside it, null while
+     * that is undecided, and since when; and whether the phone keeps arrivals while it shares
+     * approximately.
+     */
+    internal suspend fun fenceOf(placeId: Bytes): Pair<Boolean?, Long> = lock.withLock {
+        val fence = rec.fences[Family.b64(placeId)]
+        (fence?.inside) to (fence?.since ?: 0)
+    }
+
+    internal suspend fun keptWhileApprox(): Boolean = lock.withLock { rec.whileApprox }
+
+    /** When this phone last had a fix of its own, by trusted time; 0 if never. */
+    internal suspend fun lastFixAt(): Long = lock.withLock { rec.lastFix }
 
     // ---- what comes in ----
 
@@ -385,9 +402,9 @@ class Places internal constructor(private val f: Family) {
 }
 
 /**
- * Whether this phone is inside one place: [inside] as it last counted, null before the first look;
- * a change it has seen once ([pending], since [pendingSince]); and the centre and radius it was
- * worked out for.
+ * Whether this phone is inside one place: [inside] as it last counted, null before the first look,
+ * and the time of the fix that made it so ([since], 0 when not known); a change it has seen once
+ * ([pending], since [pendingSince]); and the centre and radius it was worked out for.
  */
 internal class Fence(
     var inside: Boolean? = null,
@@ -396,10 +413,12 @@ internal class Fence(
     var latE7: Long = 0,
     var lonE7: Long = 0,
     var radiusM: Long = 0,
+    var since: Long = 0,
 ) {
     fun reset(pl: Place) {
         inside = null
         pending = null
+        since = 0
         latE7 = pl.latE7
         lonE7 = pl.lonE7
         radiusM = pl.radiusM
@@ -421,6 +440,7 @@ internal class Fence(
         }
         if (inside == null) {
             inside = looks
+            since = seen.ts
             pending = null
             return false
         }
@@ -438,6 +458,7 @@ internal class Fence(
             return false
         }
         inside = looks
+        since = seen.ts
         pending = null
         return true
     }
@@ -467,6 +488,7 @@ internal class PlaceRecords {
                             Json.Num(f.latE7),
                             Json.Num(f.lonE7),
                             Json.Num(f.radiusM),
+                            Json.Num(f.since),
                         ),
                     )
                 },
@@ -490,7 +512,7 @@ internal class PlaceRecords {
             (o["fences"] as? Json.Obj)?.fields?.forEach { (k, v) ->
                 val a = (v as? Json.Arr)?.items ?: return@forEach
                 if (a.size < 6) return@forEach
-                r.fences[k] = Fence(bool(a[0]), bool(a[1]), num(a[2]) ?: 0, num(a[3]) ?: 0, num(a[4]) ?: 0, num(a[5]) ?: 0)
+                r.fences[k] = Fence(bool(a[0]), bool(a[1]), num(a[2]) ?: 0, num(a[3]) ?: 0, num(a[4]) ?: 0, num(a[5]) ?: 0, a.getOrNull(6)?.let { num(it) } ?: 0)
             }
             (o["quiet"] as? Json.Arr)?.items?.forEach { (it as? Json.Str)?.value?.let { s -> r.quiet.add(s) } }
             r.send = bool(o["send"]) ?: true

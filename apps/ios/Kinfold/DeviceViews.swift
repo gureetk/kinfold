@@ -417,12 +417,14 @@ struct AddDeviceView: View {
 }
 
 /**
- * On the person's phone, adding a web browser to their account from the code it shows (§10,
- * direction 2): what that means first, since the browser will see where everyone is; then the
- * camera, the browser's request with the six digits to compare, and the passcode, Face ID or Touch
- * ID before the identity key signs for it.
+ * On the person's phone, adding a web browser or, with [homeAssistant], a Home Assistant install to
+ * their account from the code it shows (§10, direction 2), the person having chosen which before
+ * scanning: what that means first, since a browser will see where everyone is and an install only
+ * whether each person who says yes is at one place; then the camera, the request with the six
+ * digits to compare, and the passcode, Face ID or Touch ID before the identity key signs for it.
  */
 struct AddWebView: View {
+    var homeAssistant = false
     @EnvironmentObject private var model: Model
     @Environment(\.dismiss) private var dismiss
     @State private var step: Step = .explaining
@@ -444,21 +446,30 @@ struct AddWebView: View {
         Form {
             switch step {
             case .explaining:
-                Section {
-                    Text("Adding a web browser to your account").font(.headline)
-                    Text("Once added, it sees where everyone in your family is, with their places and drives, until you remove it.")
-                    Text("It can't invite or remove anyone or change the family's settings. Everyone in the family is told it was added.")
-                    Text("Add it only if it's your own computer. In its browser, open your family's web map and choose Add this browser, then scan the code it shows.")
+                if homeAssistant {
+                    Section {
+                        Text("Adding Home Assistant to your account").font(.headline)
+                        Text("Once added, it hears whether each person who says yes is at the place you choose for it, such as Home, and their name.")
+                        Text("It never sees where anyone is, the family's messages or anything else. It can't change the family. Everyone in the family is told it was added.")
+                        Text("Add it only if it's your own Home Assistant. In Home Assistant, add the Kinfold integration, then scan the code it shows.")
+                    }
+                } else {
+                    Section {
+                        Text("Adding a web browser to your account").font(.headline)
+                        Text("Once added, it sees where everyone in your family is, with their places and drives, until you remove it.")
+                        Text("It can't invite or remove anyone or change the family's settings. Everyone in the family is told it was added.")
+                        Text("Add it only if it's your own computer. In its browser, open your family's web map and choose Add this browser, then scan the code it shows.")
+                    }
                 }
                 Section {
-                    Button("Scan the browser's code") { step = .scanning }
+                    Button(homeAssistant ? "Scan Home Assistant's code" : "Scan the browser's code") { step = .scanning }
                     Button("Cancel", role: .cancel) { dismiss() }
                 }
             case .scanning:
                 Section {
                     ScanOnly(prefix: "KFL0") { code in
                         step = .waiting
-                        model.app.scanWebLink(code: code, asked: { ask in
+                        model.app.scanWebLink(code: code, homeAssistant: homeAssistant, asked: { ask in
                             DispatchQueue.main.async { step = .asked(ask) }
                         }, failed: { message in
                             DispatchQueue.main.async { step = .stopped(message) }
@@ -468,14 +479,14 @@ struct AddWebView: View {
             case .waiting:
                 HStack {
                     ProgressView()
-                    Text("Waiting for the browser")
+                    Text(homeAssistant ? "Waiting for Home Assistant" : "Waiting for the browser")
                 }
             case let .asked(ask):
                 Section {
                     Text("A \(deviceWord(ask.kind)) is asking to be added to your account").font(.headline)
                     Text("It calls itself “\(ask.name.isEmpty ? "No name" : ask.name)”.")
                 }
-                Section("Check that the browser shows the same six digits") {
+                Section(homeAssistant ? "Check that Home Assistant shows the same six digits" : "Check that the browser shows the same six digits") {
                     DigitsText(digits: ask.digits)
                 }
                 Section {
@@ -492,7 +503,9 @@ struct AddWebView: View {
             case .added:
                 Section {
                     Text("Added.").font(.headline)
-                    Text("The browser shows the family's map now, and your family is told. You can remove it at any time in Your family.")
+                    Text(homeAssistant
+                        ? "Your family is told. Now choose where it is, in Your family, so that everyone can be asked whether it may hear when they're there."
+                        : "The browser shows the family's map now, and your family is told. You can remove it at any time in Your family.")
                     Button("Done") { dismiss() }
                 }
             case let .stopped(message):
@@ -500,7 +513,7 @@ struct AddWebView: View {
                 Button("Back") { dismiss() }
             }
         }
-        .navigationTitle("Add a web browser")
+        .navigationTitle(homeAssistant ? "Add Home Assistant" : "Add a web browser")
         .onDisappear { model.app.stopOffer() }
         .onReceive(tick) { now = $0 }
         .modifier(HiddenInSwitcher())

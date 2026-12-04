@@ -678,20 +678,21 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault, private va
     }
 
     /**
-     * Starts adding the web browser whose code this phone's camera read (§10, direction 2), once the
-     * person has been told what that means: posts the offer and waits for the browser's request.
-     * [asked] gets it once it checks out, for [confirmLink]; [failed] gets what went wrong in words.
-     * [stopOffer] ends it, as when the screen closes.
+     * Starts adding the web browser or, with [homeAssistant], the Home Assistant install whose code
+     * this phone's camera read (§10, direction 2): the person chose which before scanning, and was
+     * told what that means. Posts the offer and waits for the request, refusing one of the other
+     * kind. [asked] gets it once it checks out, for [confirmLink]; [failed] gets what went wrong in
+     * words. [stopOffer] ends it, as when the screen closes.
      */
-    fun scanWebLink(code: String, asked: (DeviceAsk) -> Unit, failed: (String) -> Unit) {
+    fun scanWebLink(code: String, homeAssistant: Boolean, asked: (DeviceAsk) -> Unit, failed: (String) -> Unit) {
         offer?.cancel()
         asking = null
         offer = scope.launch {
             try {
-                val o = family.scanWebLink(code)
+                val o = family.scanWebLink(code, if (homeAssistant) DeviceKind.HOME_ASSISTANT else DeviceKind.WEB)
                 val ask = family.awaitLinkAsk(o)
                 if (ask == null) {
-                    failed("The browser didn't answer in time. Show a new code in the browser and scan it again.")
+                    failed(if (homeAssistant) "Home Assistant didn't answer in time. Show a new code there and scan it again." else "The browser didn't answer in time. Show a new code in the browser and scan it again.")
                     return@launch
                 }
                 asking = ask
@@ -708,6 +709,26 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault, private va
     /** Lets people in the family add web browsers, or stops new ones (§16.7); admins only. */
     fun allowWebDevices(allow: Boolean, done: (String?) -> Unit) =
         act(if (allow) "allowing web browsers" else "stopping web browsers", done) { family.allowWebDevices(allow) }
+
+    // ---- Home Assistant (PROTOCOL.md §8.2) ----
+
+    /** Lets people in the family add Home Assistant, or stops new ones (§16.7); admins only, once everyone's devices know installs. */
+    fun allowHomeAssistant(allow: Boolean, done: (String?) -> Unit) =
+        act(if (allow) "allowing Home Assistant" else "stopping Home Assistant", done) { family.allowHomeAssistant(allow) }
+
+    /** Puts one of this person's installs at one of the family's places; everyone is asked again. */
+    fun setInstallPlace(installId: Bytes, placeId: Bytes, done: (String?) -> Unit) =
+        act("putting Home Assistant at a place", done) { family.homeAssistant.setPlace(installId, placeId) }
+
+    /** The person's answer about an install: whether it may hear when they're at its place, and with their name. */
+    fun answerPresence(ask: PresenceAsk, allow: Boolean, withName: Boolean, done: (String?) -> Unit) =
+        act("answering about Home Assistant", done) { family.homeAssistant.answer(ask, allow, withName) }
+
+    /** Not now: asked again in a day. */
+    fun presenceLater(ask: PresenceAsk, done: (String?) -> Unit) = act("answering about Home Assistant", done) { family.homeAssistant.later(ask) }
+
+    /** Stops an install hearing about this person, from Settings. */
+    fun stopPresence(installId: Bytes, done: (String?) -> Unit) = act("stopping Home Assistant", done) { family.homeAssistant.stop(installId) }
 
     /**
      * Adds the device that asked, once the person has seen the same six digits on both screens and

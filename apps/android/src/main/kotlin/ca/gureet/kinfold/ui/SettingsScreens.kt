@@ -160,6 +160,10 @@ fun SettingsScreen(family: FamilyState, onBack: () -> Unit, onLiveAsks: () -> Un
             })
         }
         OutlinedButton(onClick = onLiveAsks, modifier = Modifier.fillMaxWidth()) { Text("Who asked for live updates") }
+        if (family.presence.shares.isNotEmpty()) {
+            HorizontalDivider()
+            HomeAssistantSettings(family)
+        }
         HorizontalDivider()
         Text("Help", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
         Text("Kinfold keeps a log of how sharing went: times, distances and connection states, never where you were. You can send it to whoever helps you.")

@@ -57,6 +57,28 @@ struct SettingsView: View {
             } footer: {
                 Text("Notifications then say only what happened, such as \"SOS from your family\", on the lock screen, a watch or CarPlay. Open Kinfold to see who and where. The alerts list keeps everything. Without it, iOS still hides notification previews while the phone is locked, unless Settings › Notifications says to show them always.")
             }
+            // §8.2: every install the person lets see them, each with a way to stop.
+            if !current.presence.shares.isEmpty {
+                Section {
+                    ForEach(Array(current.presence.shares.enumerated()), id: \.offset) { _, share in
+                        HStack {
+                            VStack(alignment: .leading) {
+                                Text(share.ownerIsMe ? "Your Home Assistant" : "\(share.owner)'s Home Assistant")
+                                Text("Whether you're at \(share.place)" + (share.withName ? ", with your name" : ""))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("Stop", role: .destructive) { model.app.stopPresence(installId: share.installId) { _ in } }
+                                .buttonStyle(.borderless)
+                        }
+                    }
+                } header: {
+                    Text("Home Assistant")
+                } footer: {
+                    Text("These hear whether you're at one place, and nothing else.")
+                }
+            }
             Section("Who asked for live updates") {
                 let asks = current.liveAsks
                 if asks.isEmpty {
@@ -329,10 +351,12 @@ struct FamilyView: View {
     @State private var failed: String?
     @State private var kit: String?
     @State private var offerNewKey = false
+    @State private var placing: MyInstall?
 
     var body: some View {
         let state = model.family
         let people = state?.people ?? []
+        let installs = state?.presence.mine ?? []
         let admin = people.first { $0.isMe }?.admin == true
         let devices = state?.myDevices ?? []
         let spare = devices.contains { !$0.thisPhone && ($0.kind.isPhoneOrTablet || $0.kind.name == "RECOVERY") }
@@ -384,11 +408,33 @@ struct FamilyView: View {
             Section {
                 ForEach(Array(devices.enumerated()), id: \.offset) { _, d in
                     HStack {
-                        Text((d.label ?? Self.deviceName(d.kind.name)) + (d.thisPhone ? " · this one" : ""))
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text((d.label ?? Self.deviceName(d.kind.name)) + (d.thisPhone ? " · this one" : ""))
+                            // A Home Assistant install: the place it hears about (§8.2).
+                            if let install = installs.first(where: { $0.installId == d.id }) {
+                                Text(install.keyRanOut
+                                    ? "Its key ran out over a month ago, so it has stopped. Remove it, then add it again."
+                                    : install.place.map { "At \($0)" } ?? "Choose where it is, so the family can be asked")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                if !install.keyRanOut {
+                                    Button(install.place == nil ? "Choose where it is" : "Change where it is") { placing = install }
+                                        .buttonStyle(.borderless)
+                                        .disabled(busy)
+                                }
+                            }
+                        }
                         Spacer()
                         if !d.thisPhone {
                             Button("Remove", role: .destructive) {
-                                if d.kind.name == "RECOVERY" {
+                                if d.kind.name == "HOME_ASSISTANT" {
+                                    confirm = FamilyConfirm(
+                                        title: "Remove Home Assistant?",
+                                        text: "It stops hearing whether anyone is home, at once. It never had the family's key, so nothing else changes. To use it again, add it from here.",
+                                        action: "Remove",
+                                        run: { model.app.removeDevice(deviceId: d.id, done: $0) }
+                                    )
+                                } else if d.kind.name == "RECOVERY" {
                                     confirm = FamilyConfirm(
                                         title: "Remove your recovery kit?",
                                         text: "The kit you printed stops working. You can make a new one at any time.",
@@ -418,6 +464,10 @@ struct FamilyView: View {
                     NavigationLink("Add a web browser") { AddWebView() }
                         .disabled(busy)
                 }
+                if state?.homeAssistant == true && state?.serverTakesHomeAssistant == true {
+                    NavigationLink("Add Home Assistant") { AddWebView(homeAssistant: true) }
+                        .disabled(busy)
+                }
                 Button("Replace your account's key") { offerNewKey = true }
                     .disabled(busy)
             } header: {
@@ -442,6 +492,35 @@ struct FamilyView: View {
             } footer: {
                 if admin {
                     Text("A browser added to someone's account sees the family's map, places and drives on a computer, through your server's web companion. It can't change the family. Everyone is told when this changes and whenever someone adds a browser. Turning it off adds no more, and leaves those already added.")
+                }
+            }
+            Section {
+                if admin {
+                    Toggle("Let people add Home Assistant", isOn: Binding(
+                        get: { state?.homeAssistant == true },
+                        set: { on in go { model.app.allowHomeAssistant(allow: on, done: $0) } }
+                    ))
+                    // §4.7: not until everyone's devices know installs, and the server takes them.
+                    .disabled(busy || (state?.homeAssistant != true && (!(state?.homeAssistantWaitsFor ?? []).isEmpty || state?.serverTakesHomeAssistant != true)))
+                    if state?.homeAssistant != true {
+                        if state?.serverTakesHomeAssistant != true {
+                            Text("Your server doesn't take Home Assistant yet. Whoever runs it can turn that on.")
+                                .font(.caption)
+                        } else if let waiting = state?.homeAssistantWaitsFor, !waiting.isEmpty {
+                            Text("Waiting for \(Self.names(waiting)) to update Kinfold on every phone, tablet and browser they use.")
+                                .font(.caption)
+                        }
+                    }
+                } else {
+                    Text(state?.homeAssistant == true
+                        ? "The family's admins allow Home Assistant: you can add yours in Your devices, above. It hears only whether each person who says yes is at one place."
+                        : "The family's admins haven't allowed Home Assistant.")
+                }
+            } header: {
+                Text("Home Assistant")
+            } footer: {
+                if admin {
+                    Text("Home Assistant can turn on the lights when someone gets home. Added to someone's account, it hears only whether each person who says yes is at one place, the one its owner chooses, and their name. It never sees where anyone is, or anything else the family shares. Everyone is told when this changes and whenever someone adds one. Turning it off adds no more.")
                 }
             }
             Section {
@@ -497,6 +576,23 @@ struct FamilyView: View {
             Button("Cancel", role: .cancel) {}
         } message: { c in
             Text(c.text)
+        }
+        .confirmationDialog(
+            "Where is Home Assistant?",
+            isPresented: Binding(get: { placing != nil }, set: { if !$0 { placing = nil } }),
+            titleVisibility: .visible,
+            presenting: placing
+        ) { install in
+            ForEach(Array((state?.places ?? []).enumerated()), id: \.offset) { _, place in
+                Button(place.name) {
+                    go { model.app.setInstallPlace(installId: install.installId, placeId: place.id, done: $0) }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text((state?.places ?? []).isEmpty
+                ? "Add the place first, in Places. Then choose it here."
+                : "It hears whether each person who says yes is at this place. Everyone in the family is asked again when you change it.")
         }
         .alert("Replace your account's key?", isPresented: $offerNewKey) {
             Button("Replace the key") {
@@ -554,6 +650,12 @@ struct FamilyView: View {
                 if error == nil { then?() }
             }
         }
+    }
+
+    /** "Alex", "Alex and Sam", "Alex, Sam and Maya". */
+    private static func names(_ list: [String]) -> String {
+        guard let last = list.last else { return "" }
+        return list.count == 1 ? last : list.dropLast().joined(separator: ", ") + " and " + last
     }
 
     private static func roles(_ p: Person) -> String {

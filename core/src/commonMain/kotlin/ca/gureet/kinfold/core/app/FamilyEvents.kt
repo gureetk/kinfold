@@ -11,6 +11,7 @@ import ca.gureet.kinfold.core.client.StreamChange
 import ca.gureet.kinfold.core.log.Device
 import ca.gureet.kinfold.core.push.PushReceipt
 import ca.gureet.kinfold.core.wire.Bytes
+import kotlinx.coroutines.launch
 
 /** What the client tells an app, sent on to [family], the log, [reach] and the app's own [hooks]. */
 class FamilyEvents(private val family: Family, private val host: FamilyHost, private val hooks: FamilyHooks, private val reach: Reach) : ClientListener {
@@ -66,6 +67,12 @@ class FamilyEvents(private val family: Family, private val host: FamilyHost, pri
 
     override suspend fun stateDiffers(circleId: Bytes, sender: Device) {
         family.stateDiffers(sender)
+    }
+
+    override suspend fun uploaded(circleId: Bytes) {
+        // Not on the uploading coroutine, which may hold the family's records (§8.2 *When it goes*).
+        val sharing = hooks.sharing()
+        family.background.launch { family.attempt("telling Home Assistant") { family.homeAssistant.uploaded(circleId, sharing) } }
     }
 
     override suspend fun pushDropped(reason: PushReceipt.Drop) {

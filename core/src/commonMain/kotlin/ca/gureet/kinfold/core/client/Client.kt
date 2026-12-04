@@ -155,6 +155,12 @@ interface ClientListener {
     suspend fun failed(what: String, error: Throwable) {}
 
     /**
+     * A circle envelope from this device reached the server, in [circleId]. What goes beside one,
+     * such as a `presence` to a Home Assistant install (PROTOCOL.md §8.2), goes now.
+     */
+    suspend fun uploaded(circleId: Bytes) {}
+
+    /**
      * [item] is now the revision of a stored object (PROTOCOL.md §8.7) that this device holds: a
      * new object, a change, or a deletion. Calls for one object made at nearly the same moment may
      * arrive out of order; the higher [StoredItem.rev] is the newer, and [storedObject] has it.
@@ -732,28 +738,49 @@ class Client private constructor(
      * a direct envelope, to the devices in [to]. [wake] asks the server to wake recipients that have
      * no stream open (§14.3). When the server says the envelope was built on an old view of the
      * log, the device catches up and builds it again, once. The server's `received_at`, or null
-     * when the circle had no one else to send to.
+     * when the circle had no one else to send to. A circle envelope that went up is then told to
+     * the listener ([ClientListener.uploaded]).
+     *
+     * A direct envelope may instead name one presence device alone (§1.3), with a `ttl_s` of
+     * [Envelopes.PRESENCE_TTL_S] and no wake-up (§7.5).
      */
     suspend fun send(circleId: Bytes, payload: Json.Obj, to: Collection<Bytes>? = null, wake: Wake? = null, ttlS: Long = DEFAULT_TTL_S): ULong? {
         require(wake != Wake.LOCATE || to != null) { "locate is for direct envelopes" }
         var again = true
         while (true) {
-            val raw = lock.withLock { seal(circleId, payload, to, ttlS) } ?: return null
-            try {
-                return upload(circleId, raw, wake)
+            val raw = lock.withLock { seal(circleId, payload, to, ttlS, wake) } ?: return null
+            val at = try {
+                upload(circleId, raw, wake)
             } catch (e: ApiException) {
                 if (!again || e.reason !in RESEAL) throw e
                 again = false
                 sync(circleId)
+                continue
             }
+            if (to == null) {
+                try {
+                    listener.uploaded(circleId)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    listener.failed("sending what goes with an upload", e)
+                }
+            }
+            return at
         }
     }
 
-    private suspend fun seal(circleId: Bytes, payload: Json.Obj, to: Collection<Bytes>?, ttlS: Long): ByteArray? {
+    private suspend fun seal(circleId: Bytes, payload: Json.Obj, to: Collection<Bytes>?, ttlS: Long, wake: Wake?): ByteArray? {
         val v = views[circleId] ?: notMember()
         if (v.state.device(keys.deviceId) == null) throw ClientException("this device is no longer in the circle")
+        val presence = to?.singleOrNull()?.let { v.state.device(it) }?.takeIf { it.kind.isPresence }
         val recipients = if (to == null) {
             Envelopes.circleRecipients(v.state, keys.deviceId)
+        } else if (presence != null) {
+            // One install, in the one shape a server takes for it (§7.5).
+            if (!keys.kind.isPhoneOrTablet) throw ClientException("only a phone or tablet sends to a Home Assistant install")
+            if (ttlS != Envelopes.PRESENCE_TTL_S || wake != null) throw ClientException("an envelope to a Home Assistant install lives a day and wakes nothing")
+            listOf(presence)
         } else {
             val named = to.toSet()
             v.state.receivingDevices().filter { it.id in named }.also {

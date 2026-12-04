@@ -212,6 +212,7 @@ fun HomeScreen(
         }
     }
     AsksDialog(family.asks)
+    if (family.asks.isEmpty()) PresenceAskDialog(family.presence.ask)
     if (checkIn) CheckInDialog(onDismiss = { checkIn = false })
     newPlace?.let { (lat, lon) ->
         PlaceDialog(null, lat, lon, onDismiss = { newPlace = null }, onDone = { ok ->
@@ -438,6 +439,7 @@ fun InviteScreen(family: FamilyState, onBack: () -> Unit) {
         }
     }
     AsksDialog(family.asks)
+    if (family.asks.isEmpty()) PresenceAskDialog(family.presence.ask)
 }
 
 fun initials(name: String?): String =

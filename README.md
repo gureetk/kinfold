@@ -2,7 +2,7 @@
 
 A free, self-hosted family location app: native Android and iOS apps and a small Go server, with end-to-end encryption, so the server that relays your family's locations can't read them. Built to feel familiar to people coming from Life360.
 
-> **Status: in development, not released.** The protocol spec (draft 0.3), the HTTP API draft and test vectors are here, with four implementations that agree on them. The server, the Android and iOS apps and the web companion cover the plan's first three phases and most of the fifth: sharing with a choice of precision, the family map drawn from files on the phone, history, places and arrivals, check-in and SOS, teens and guardians, chat, safe walks, drives, share links, a home-screen widget, the family web map, account deletion and data export, and a one-command install. Nothing has been audited yet, and parts have been tried only in emulators; see the guides for what each part does.
+> **Status: in development, not released.** The protocol spec (draft 0.3), the HTTP API draft and test vectors are here, with four implementations that agree on them. The server, the Android and iOS apps and the web companion cover the plan's first three phases and most of the fifth: sharing with a choice of precision, the family map drawn from files on the phone, history, places and arrivals, check-in and SOS, teens and guardians, chat, safe walks, drives, share links, a home-screen widget, the family web map, account deletion and data export, and a one-command install. Nothing has been audited yet, and parts have been tried only in emulators; see the guides for what each part does, and [STATUS.md](STATUS.md) for what is left.
 >
 > Not affiliated with other apps that use the name Kinfold.
 
