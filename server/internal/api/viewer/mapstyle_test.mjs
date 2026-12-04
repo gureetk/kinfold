@@ -35,6 +35,8 @@ const dist = ([lo, la]) => {
   const a = Math.sin((la - 43.6532) * r / 2) ** 2 + Math.cos(43.6532 * r) * Math.cos(la * r) * Math.sin((lo + 79.3832) * r / 2) ** 2;
   return 2 * R * Math.asin(Math.sqrt(a));
 };
+check('another path to the archive, for the web map',
+  viewerStyle(apps, 'https://map.example', '/api/tiles/coarse.pmtiles').sources.region.url === 'pmtiles://https://map.example/api/tiles/coarse.pmtiles');
 check('a closed ring', ring.length === 65 && ring[0][0] === ring[64][0] && ring[0][1] === ring[64][1]);
 check('of the right radius', ring.every(p => Math.abs(dist(p) - 1000) < 1));
 check('closer for an exact position', zoomFor(15) > zoomFor(1000) && zoomFor(1000) > zoomFor(5000));

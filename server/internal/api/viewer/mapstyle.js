@@ -6,12 +6,13 @@
 export const ARCHIVE = '/tiles/coarse.pmtiles';
 
 // The style both apps draw with, adapted: it has no world map underneath, only the coarse
-// archive in place of the family's region, and one weight of glyphs.
-export function viewerStyle(style, origin) {
+// archive in place of the family's region, and one weight of glyphs. The web map in kinfold-web
+// reaches the archive at another path.
+export function viewerStyle(style, origin, archive = ARCHIVE) {
   const s = structuredClone(style);
   const land = s.layers.find(l => l.id === 'region_earth')?.paint?.['fill-color'];
   delete s.sources.world;
-  s.sources.region.url = `pmtiles://${origin}${ARCHIVE}`;
+  s.sources.region.url = `pmtiles://${origin}${archive}`;
   s.glyphs = `${origin}/assets/glyphs/{fontstack}/{range}.pbf`;
   s.layers = s.layers.filter(l => l.source !== 'world').map(l => {
     const out = { ...l };

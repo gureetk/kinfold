@@ -1,0 +1,102 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="same-origin">
+<title>Kinfold web map</title>
+<link rel="stylesheet" href="/assets/maplibre-gl.css">
+<link rel="stylesheet" href="/assets/webmap.css">
+<script src="/assets/pmtiles.js"></script>
+<script type="module" src="/assets/app.js"></script>
+</head>
+<body>
+<noscript><p class="page">The web map needs JavaScript: it decrypts everything it shows in this browser.</p></noscript>
+
+<section id="loading" class="page" aria-live="polite">
+<h1>Kinfold web map</h1>
+<p id="loading-text">Opening&hellip;</p>
+</section>
+
+<section id="intro" class="page" hidden>
+<h1>Kinfold web map</h1>
+<p>This browser can become one of your devices and show your family's map. It decrypts everything here, with keys it makes for itself that never leave it. It can't change anything in your family: it can't invite or remove anyone, or change rules or admins.</p>
+<p>An admin of your family switches web browsers on first, on a phone: <strong>Family</strong>, then <strong>Web browsers</strong>. Everyone in the family sees that, and sees when a browser is added.</p>
+<form id="intro-form">
+<label for="device-name">A name for this browser</label>
+<input id="device-name" name="name" maxlength="60" autocomplete="off" required value="Web browser">
+<button type="submit">Show the code to scan</button>
+</form>
+<p class="note">The map's tiles come from your Kinfold server as you look around, so the server learns roughly which area the map shows. It never learns anyone's position.</p>
+<p id="intro-error" class="error" role="alert" hidden></p>
+</section>
+
+<section id="linking" class="page" hidden>
+<h1>Scan this with your phone</h1>
+<p id="link-step" aria-live="polite">On your phone, open Kinfold, then <strong>Family</strong>, then <strong>Add a web browser</strong>, and scan this code.</p>
+<div id="link-qr" class="qr-box"></div>
+<p id="link-digits" class="digits" hidden aria-live="polite"></p>
+<p id="link-time" class="note"></p>
+<p id="link-error" class="error" role="alert" hidden></p>
+<button id="link-cancel" type="button" class="secondary">Cancel</button>
+</section>
+
+<section id="gone" class="page" hidden>
+<h1 id="gone-title">This browser isn't in a family any more</h1>
+<p id="gone-text">A phone removed it, or it removed itself. It holds nothing more of your family's.</p>
+<button id="gone-again" type="button">Start again</button>
+</section>
+
+<section id="busy" class="page" hidden>
+<h1>The web map is open in another tab</h1>
+<p>One tab at a time keeps the family's map up to date. Close the other tab, or use it.</p>
+</section>
+
+<div id="app" hidden>
+<header>
+<h1 id="family-name">Family</h1>
+<span id="conn" class="conn" aria-live="polite"></span>
+<nav>
+<button type="button" id="tab-people" aria-pressed="true">People</button>
+<button type="button" id="tab-events" aria-pressed="false">What happened</button>
+<button type="button" id="tab-settings" aria-pressed="false">This browser</button>
+</nav>
+</header>
+<div id="sos-banner" class="sos-banner" role="alert" hidden></div>
+<main>
+<aside id="side">
+<section id="people-pane" aria-label="People">
+<ul id="people" class="list"></ul>
+</section>
+<section id="person-pane" hidden aria-label="Person">
+<button type="button" id="person-back" class="link">&larr; Everyone</button>
+<h2 id="person-name"></h2>
+<p id="person-line"></p>
+<h3>Path</h3>
+<div id="person-days" class="days" role="group" aria-label="Day"></div>
+<p id="person-path-note" class="note"></p>
+<h3>Drives</h3>
+<ul id="person-drives" class="list"></ul>
+</section>
+<section id="events-pane" hidden aria-label="What happened">
+<ul id="events" class="list"></ul>
+</section>
+<section id="settings-pane" hidden aria-label="This browser">
+<h2>This browser</h2>
+<dl id="about"></dl>
+<p class="note">The map's tiles come from your Kinfold server as you look around, so the server learns roughly which area the map shows. Positions never leave this browser.</p>
+<p class="note">A browser that isn't opened for 30 days removes itself the next time it is. A phone can remove it at any time.</p>
+<button type="button" id="remove" class="danger">Remove this browser</button>
+<div id="remove-confirm" hidden>
+<p>This takes the browser out of your families and deletes its keys and everything it holds. To add it again, you'll scan a new code.</p>
+<button type="button" id="remove-yes" class="danger">Remove it</button>
+<button type="button" id="remove-no" class="secondary">Keep it</button>
+</div>
+</section>
+</aside>
+<div id="map" aria-label="Map"></div>
+</main>
+</div>
+</body>
+</html>

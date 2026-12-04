@@ -5,7 +5,6 @@ package console
 import (
 	"fmt"
 	"html/template"
-	"strings"
 	"time"
 
 	"github.com/gureetk/kinfold/server/internal/qr"
@@ -80,24 +79,12 @@ func short(s string) string {
 	return s[:12] + "…"
 }
 
-// qrSVG draws text as a QR code in SVG, with the quiet zone of four modules around it. It is
-// built from numbers alone, so it is safe to put in a page as it is.
+// qrSVG draws text as a QR code in SVG. It is built from numbers and a fixed label alone, so it
+// is safe to put in a page as it is.
 func qrSVG(text string) template.HTML {
 	code, err := qr.Encode([]byte(text), qr.M)
 	if err != nil {
 		return ""
 	}
-	n := code.Size + 8
-	var b strings.Builder
-	fmt.Fprintf(&b, `<svg class="qr" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" shape-rendering="crispEdges" role="img" aria-label="QR code of the setup code">`, n, n)
-	fmt.Fprintf(&b, `<rect width="%d" height="%d" fill="#fff"/><path fill="#000" d="`, n, n)
-	for y := range code.Size {
-		for x := range code.Size {
-			if code.Dark(x, y) {
-				fmt.Fprintf(&b, "M%d %dh1v1h-1z", x+4, y+4)
-			}
-		}
-	}
-	b.WriteString(`"/></svg>`)
-	return template.HTML(b.String())
+	return template.HTML(code.SVG("QR code of the setup code"))
 }

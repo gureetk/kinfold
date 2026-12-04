@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: CC0-1.0
+#
+# The family web map (kinfold-web map) as a systemd service, beside the server's own unit. It
+# serves the page, which decrypts everything in the family's browsers, and passes the page's calls
+# on to the server; it holds no key and sees only what the server sees. It needs nothing of the
+# server's, so it runs as a user of its own that systemd makes, and touches no file. Install it
+# only if the families on this server want a map in the browser, and switch web devices on:
+# `kinfold settings --web-devices on`.
+#
+# Install it as /etc/systemd/system/kinfold-web-map.service, then:
+# systemctl daemon-reload && systemctl enable --now kinfold-web-map
+# and put the map's own host name in front of it, with TLS: the second site in the Caddyfile or
+# nginx.conf beside this file. A browser keeps the page's keys per host name, so keep that name.
+
+[Unit]
+Description=Kinfold family web map
+After=kinfold.service
+
+[Service]
+DynamicUser=yes
+# --server: the server's plain address on this machine, as its own unit listens; its calls carry
+# each browser's address in X-Forwarded-For, which the server takes from 127.0.0.1 (--trusted-proxy).
+# --host: the map's host name, as browsers reach it through the proxy.
+ExecStart=/usr/local/bin/kinfold-web map \
+    --server http://127.0.0.1:8080 \
+    --listen 127.0.0.1:8091 \
+    --host map.kinfold.example.org
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+# What the map may touch: nothing on disk, and the network only.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

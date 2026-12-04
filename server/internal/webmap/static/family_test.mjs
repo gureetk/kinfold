@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+// Checks family.mjs against PROTOCOL.md §8: positions in order, the ranges of drive reports,
+// who sees a teen's driving, a guardian's check of a teen's pause, places, walks and history_days.
+// Run: node family_test.mjs (internal/webmap runs it when node is found).
+
+import * as F from './family.mjs';
+import { toHex, b64uEncode } from './kinfold.mjs';
+
+let failed = 0;
+const check = (what, ok) => { if (!ok) { failed++; console.error('FAIL', what); } };
+
+const DAY = 86_400_000;
+const NOW = 1_793_635_200_000;
+const id = n => new Uint8Array(16).fill(n);
+const circle = id(9);
+const [ADULT, TEEN, GUARDIAN, OTHER] = [1, 2, 3, 4].map(id);
+const rules = (o = {}) => ({ pause_mode: 1, approx_mode: 1, speed_alert_kmh: 0, phone_use_alerts: 0, history_days: 7, silence_alert_min: 60, tz: '', schedule: [], ...o });
+const dev = (n, kind = 1) => [toHex(id(n)), { device_id: id(n), kind }];
+function state(teenRules = rules(), pauses = new Map()) {
+  const m = (acc, role, devices, extra = {}) => [toHex(acc), { account_id: acc, role, admin: role !== 'teen', guardians: [], rules: null, pauses: new Map(), devices: new Map(devices), ...extra }];
+  return {
+    circle_id: circle,
+    members: new Map([
+      m(ADULT, 'adult', [dev(11), dev(12, 3)]),
+      m(TEEN, 'teen', [dev(21)], { guardians: [toHex(GUARDIAN)], rules: teenRules, pauses }),
+      m(GUARDIAN, 'adult', [dev(31)]),
+      m(OTHER, 'adult', [dev(41)]),
+    ]),
+  };
+}
+const d = (account, device, payload, seq = 1) => ({ circleId: circle, payload, sender: { accountId: account, deviceId: id(device) }, seq: BigInt(seq) });
+const ctx = (me, st = state(), now = NOW) => ({ state: st, me: toHex(me), now });
+
+// Positions: the newest wins, a lower seq never replaces a higher one, and prev joins the history.
+{
+  const f = F.emptyFamily();
+  F.deliver(f, d(ADULT, 11, { t: 'loc', ts: NOW - 1000, lat: 436532000, lon: -793832000, acc: 10, prec: 'exact', bat: 80,
+    prev: [[NOW - 3000, 436531000, -793831000, 12], [NOW - 2000, 436531500, -793831500, 12], ['x', 1, 2, 3], [NOW - 2500, 999999999, 0, 1]] }, 5), ctx(GUARDIAN));
+  const a = toHex(ADULT);
+  check('a position is kept', f.seen[a]?.lat === 436532000 && f.seen[a].bat === 80 && !f.seen[a].approx);
+  check('with the earlier fixes in range, oldest first', f.history[a].length === 3 && f.history[a][0][0] === NOW - 3000);
+  F.deliver(f, d(ADULT, 11, { t: 'loc', ts: NOW, lat: 1, lon: 1, acc: 10, prec: 'exact' }, 4), ctx(GUARDIAN));
+  check('a lower seq is ignored', f.seen[a].lat === 436532000);
+  F.deliver(f, d(ADULT, 11, { t: 'loc', ts: NOW + 1000, lat: 2, lon: 2, acc: 2000, prec: 'approx', prev: [[NOW + 500, 3, 3, 3]] }, 6), ctx(GUARDIAN));
+  check('a newer one replaces it, keeping the battery', f.seen[a].lat === 2 && f.seen[a].approx && f.seen[a].bat === 80);
+  check('an approximate one brings no earlier fixes', !f.history[a].some(x => x[0] === NOW + 500));
+  F.deliver(f, d(ADULT, 11, { t: 'loc', ts: NOW + 2000, lat: 900_000_001, lon: 0, acc: 1, prec: 'exact' }, 7), ctx(GUARDIAN));
+  check('a latitude out of range is ignored', f.seen[a].lat === 2);
+  F.deliver(f, d(ADULT, 11, { t: 'nonsense', ts: NOW }, 8), ctx(GUARDIAN));
+  check('an unknown type is ignored', Object.keys(f.seen).length === 1);
+}
+
+// Drive reports and teen alerts (§8.2).
+{
+  const report = { t: 'evt', k: 'drive_end', ts: NOW, start: NOW - 1_800_000, dist: 12_000, top: 2_500, brakes: 1, accels: 0, phone: 30 };
+  const teenAlerts = rules({ speed_alert_kmh: 100, phone_use_alerts: 1 });
+  const f = F.emptyFamily();
+  F.deliver(f, d(TEEN, 21, report), ctx(OTHER, state(teenAlerts)));
+  F.deliver(f, d(TEEN, 21, { t: 'evt', k: 'speed', ts: NOW, spd: 3_500, limit: 100 }), ctx(OTHER, state(teenAlerts)));
+  check('someone who isn\'t the teen\'s guardian keeps nothing of the teen\'s driving', !f.drives[toHex(TEEN)] && f.events.length === 0);
+  F.deliver(f, d(TEEN, 21, report), ctx(GUARDIAN, state(teenAlerts)));
+  F.deliver(f, d(TEEN, 21, { t: 'evt', k: 'speed', ts: NOW, spd: 3_500, limit: 100 }), ctx(GUARDIAN, state(teenAlerts)));
+  F.deliver(f, d(TEEN, 21, { t: 'evt', k: 'phone_use', ts: NOW, dur: 12, as: 'passenger' }), ctx(GUARDIAN, state(teenAlerts)));
+  check('a guardian keeps the report', f.drives[toHex(TEEN)]?.length === 1 && f.drives[toHex(TEEN)][0].dist === 12_000);
+  check('and the alerts', f.events.filter(e => e.k === 'speed' || e.k === 'phone_use').length === 2 && f.events[0].as === 'passenger');
+  const g = F.emptyFamily();
+  F.deliver(g, d(TEEN, 21, { t: 'evt', k: 'speed', ts: NOW, spd: 3_500, limit: 100 }), ctx(GUARDIAN, state(rules())));
+  check('a speed alert the teen\'s rules don\'t turn on is ignored', g.events.length === 0);
+  F.deliver(g, d(ADULT, 11, { t: 'evt', k: 'speed', ts: NOW, spd: 3_500, limit: 100 }), ctx(GUARDIAN));
+  check('so is one from an adult', g.events.length === 0);
+  F.deliver(g, d(ADULT, 11, { ...report, start: NOW - 2 * DAY }), ctx(GUARDIAN));
+  F.deliver(g, d(ADULT, 11, { ...report, top: 10_001 }), ctx(GUARDIAN));
+  F.deliver(g, d(ADULT, 11, { ...report, phone: 1801 }), ctx(GUARDIAN));
+  check('a report out of range is ignored, the drive_end kept', !g.drives[toHex(ADULT)] && g.events.length === 3);
+  F.deliver(g, d(ADULT, 11, report), ctx(GUARDIAN));
+  F.deliver(g, d(ADULT, 11, { ...report, ts: NOW + 60_000, as: 'passenger' }), ctx(GUARDIAN));
+  check('a later report of the same drive replaces the earlier', g.drives[toHex(ADULT)].length === 1 && g.drives[toHex(ADULT)][0].as === 'passenger');
+}
+
+// A guardian checks a teen's paused heartbeat (§8.4).
+{
+  const hb = (ts, mode) => ({ t: 'hb', ts, flags: [mode, 'saver'] });
+  const f = F.emptyFamily();
+  F.deliver(f, d(TEEN, 21, hb(NOW, 'paused')), ctx(GUARDIAN));
+  check('a pause nobody approved is flagged', f.status[toHex(TEEN)].honest === false && f.events[0]?.k === 'tamper');
+  const pauses = new Map([['aa', { kind: 1, start: BigInt(NOW - 1000), end: BigInt(NOW + 1000) }]]);
+  F.deliver(f, d(TEEN, 21, hb(NOW + 1, 'paused')), ctx(GUARDIAN, state(rules(), pauses), NOW + 1));
+  check('an approved one is not', f.status[toHex(TEEN)].honest === true && f.events.length === 1);
+  F.deliver(f, d(TEEN, 21, hb(NOW + 2, 'approx')), ctx(GUARDIAN, state(rules(), pauses), NOW + 2));
+  check('a pause of the other kind doesn\'t allow approximate', f.status[toHex(TEEN)].honest === false);
+  const g = F.emptyFamily();
+  F.deliver(g, d(TEEN, 21, hb(NOW, 'paused')), ctx(OTHER));
+  check('someone who isn\'t a guardian takes it as it comes', g.status[toHex(TEEN)].honest === true && g.events.length === 0);
+  F.deliver(g, d(TEEN, 21, { t: 'hb', ts: NOW + 5, flags: ['paused', 'sharing'] }), ctx(OTHER));
+  check('a heartbeat with two modes is ignored', g.status[toHex(TEEN)].ts === NOW);
+}
+
+// Schedule windows, in the rules' zone.
+{
+  // 2026-11-02 16:00 UTC is a Monday, 21:30 in Kolkata, which keeps no daylight time.
+  const r = rules({ tz: 'Asia/Kolkata', schedule: [{ kind: 1, days: 0b0000001, start_min: 21 * 60, end_min: 22 * 60 }] });
+  check('open on a Monday evening in Kolkata', F.windowOpen(r, 1, NOW));
+  check('not for the other kind', !F.windowOpen(r, 2, NOW));
+  check('closed an hour later', !F.windowOpen(r, 1, NOW + 3_600_000));
+  check('closed on Tuesday', !F.windowOpen(r, 1, NOW + DAY));
+  check('a zone nobody knows opens nothing', !F.windowOpen({ ...r, tz: 'Nowhere/Never' }, 1, NOW));
+}
+
+// Places, walks, SOS and check-ins.
+{
+  const f = F.emptyFamily();
+  const pid = b64uEncode(new Uint8Array(8).fill(7));
+  F.placeObject(f, circle, { t: 'place', id: pid, creator: b64uEncode(ADULT), n: 'x', name: 'Home\u0007', lat: 1, lon: 2, r: 150 });
+  check('a place is kept, without control characters', f.places[toHex(circle)][toHex(new Uint8Array(8).fill(7))].name === 'Home');
+  F.deliver(f, d(ADULT, 11, { t: 'evt', k: 'arrive', ts: NOW, place: pid }), ctx(GUARDIAN));
+  check('an arrival names the place', F.placeName(f, f.events[0].family, f.events[0].place) === 'Home');
+  F.placeObject(f, circle, { t: 'place', id: pid, del: true });
+  check('a deletion deletes it', Object.keys(f.places[toHex(circle)]).length === 0);
+
+  F.deliver(f, d(ADULT, 11, { t: 'walk', id: 'w1', ts: NOW, state: 'start', until: NOW + 13 * 3_600_000 }), ctx(GUARDIAN));
+  check('a walk too long is ignored', !f.walks[toHex(ADULT)]);
+  F.deliver(f, d(ADULT, 11, { t: 'walk', id: 'w1', ts: NOW, state: 'start', until: NOW + 1_800_000 }), ctx(GUARDIAN));
+  check('a walk is followed', f.walks[toHex(ADULT)]?.until === NOW + 1_800_000);
+  check('and is late once until passes', !F.walkLate(f.walks[toHex(ADULT)], NOW) && F.walkLate(f.walks[toHex(ADULT)], NOW + 1_800_001));
+  F.deliver(f, d(ADULT, 11, { t: 'walk', id: 'w2', ts: NOW + 1, state: 'end' }), ctx(GUARDIAN));
+  check('another walk\'s end leaves it', !!f.walks[toHex(ADULT)]);
+  F.deliver(f, d(ADULT, 11, { t: 'walk', id: 'w1', ts: NOW + 2, state: 'end' }), ctx(GUARDIAN));
+  check('its own ends it', !f.walks[toHex(ADULT)]);
+
+  F.deliver(f, d(OTHER, 41, { t: 'sos', ts: NOW, state: 'start', lat: 1, lon: 1, acc: 5, cause: 'meteor' }), ctx(GUARDIAN));
+  check('an SOS with a cause nobody knows is an ordinary SOS', f.sos[toHex(OTHER)]?.cause === null);
+  F.deliver(f, d(OTHER, 41, { t: 'sos', ts: NOW + 1, state: 'update', lat: 2, lon: 2, acc: 5, cause: 'crash' }), ctx(GUARDIAN));
+  check('updated', f.sos[toHex(OTHER)].lat === 2 && f.sos[toHex(OTHER)].cause === 'crash');
+  F.deliver(f, d(OTHER, 41, { t: 'sos', ts: NOW + 2, state: 'cancel' }), ctx(GUARDIAN));
+  check('and ended', !f.sos[toHex(OTHER)] && f.events[0].k === 'sos_end');
+  F.deliver(f, d(OTHER, 41, { t: 'profile', name: '  Sam  ', color: '#AABBCC', devices: { [b64uEncode(id(41))]: 'Sam\'s phone', [b64uEncode(id(11))]: 'Not Sam\'s' } }), ctx(GUARDIAN));
+  check('a profile names the person', f.names[toHex(OTHER)] === 'Sam' && f.colors[toHex(OTHER)] === '#aabbcc');
+  check('and only their own phones', f.deviceNames[toHex(id(41))] === 'Sam\'s phone' && !f.deviceNames[toHex(id(11))]);
+}
+
+// history_days: a teen's rules shorten what is kept of them, and of everyone on a teen's own devices.
+{
+  const f = F.emptyFamily();
+  const st = state(rules({ history_days: 2 }));
+  for (const [acc, dv] of [[ADULT, 11], [TEEN, 21]]) {
+    for (let i = 4; i >= 0; i--) F.deliver(f, d(acc, dv, { t: 'loc', ts: NOW - i * DAY, lat: i, lon: i, acc: 5, prec: 'exact' }, 100 - i), ctx(GUARDIAN, st));
+  }
+  F.prune(f, [st], toHex(GUARDIAN), NOW);
+  check('a teen\'s history is cut to their history_days', f.history[toHex(TEEN)].length === 3);
+  check('an adult\'s is cut to this browser\'s days', f.history[toHex(ADULT)].length === 5);
+  check('a teen\'s own browser keeps nobody\'s longer', F.keepDays([st], toHex(ADULT), toHex(TEEN)) === 2);
+  const gone = { ...st, members: new Map([...st.members].filter(([k]) => k !== toHex(ADULT))) };
+  F.prune(f, [gone], toHex(GUARDIAN), NOW);
+  check('someone who left is forgotten', !f.history[toHex(ADULT)] && !f.seen[toHex(ADULT)]);
+}
+
+// The list of people.
+{
+  const f = F.emptyFamily();
+  f.names[toHex(OTHER)] = 'Ann';
+  f.names[toHex(GUARDIAN)] = 'Zed';
+  const list = F.people(f, [state()], toHex(GUARDIAN));
+  check('this browser\'s person first, then by name', list[0].account === toHex(GUARDIAN) && list[0].me && list[1].name === 'Ann');
+  check('a teen is marked', list.find(p => p.account === toHex(TEEN)).teen);
+}
+
+if (failed) process.exit(1);
+console.log('family.mjs: ok');
