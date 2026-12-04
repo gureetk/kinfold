@@ -1545,6 +1545,7 @@ LOC_APPROX = {"t": "loc", "ts": T0 + 2 * DAY - 9000, "lat": alat, "lon": alon, "
 PAUSE_REQ = {"t": "pause_req", "id": b64u(rnd("pause/2", 8)), "kind": 1, "start": T0 + 2 * DAY + HOUR,
              "end": T0 + 2 * DAY + 3 * HOUR, "note": "Study group at the library"}
 LIVE_REQ = {"t": "sig", "k": "live_req", "until": T0 + 2 * DAY + 5 * MIN}
+CHECKIN_REQ = {"t": "sig", "k": "checkin_req"}
 GRANT_ISSUED = T0 + 2 * DAY      # when Maya's phone signed GRANT: as it sent it
 GRANT = ps.make_watch_grant(mp.dsk, CID, mp.id, J.acc, 60, GRANT_ISSUED, RECEIVER_NOW + 7 * DAY)
 PLACE_N = rnd("place/1/n", 8)
@@ -1634,10 +1635,15 @@ VALID = [
     ("f20", "an update to Maya's SOS, started by her phone's crash detection", mp, ev.CIRCLE, others(mp), SOS_CRASH,
      None, FINAL, None),
     ("f21", "Maya starts a safe walk home", mp, ev.CIRCLE, others(mp), WALK, None, FINAL, None),
+    ("f22", "Jordan asks Maya to check in: direct to her phone, which has the checkin_ask feature, and kept by the "
+            "server for 15 minutes at most", jp, ev.DIRECT, [mp], CHECKIN_REQ, None, FINAL, None),
 ]
+# Envelopes kept for less than the usual week (section 8.2: a request to check in).
+TTL = {"f22": 900}
 for tag, desc, sender, kind, recips, payload, sent, at_seq, head in VALID:
     st = LOGS[at_seq][0]
-    raw, meta = env(tag, sender, kind, recips, payload, sent_at=sent or T0 + 2 * DAY, at_seq=at_seq, head=head)
+    raw, meta = env(tag, sender, kind, recips, payload, sent_at=sent or T0 + 2 * DAY, ttl=TTL.get(tag, 7 * 86400),
+                    at_seq=at_seq, head=head)
     expect = ev.parse_payload(payload) if isinstance(payload, bytes) else payload
     assert server(raw, st) is None, tag
     rec = []

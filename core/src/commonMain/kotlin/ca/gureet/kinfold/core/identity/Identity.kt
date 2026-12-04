@@ -269,6 +269,9 @@ class KeyBundle(
         /** The `walk` device feature (§16.7): the device follows safe walks and alerts when one runs late. */
         const val FEATURE_WALK = 0x00000001L
 
+        /** The `checkin_ask` device feature (§16.7): the device shows requests to check in, and answers one only with a check-in its person makes. */
+        const val FEATURE_CHECKIN_ASK = 0x00000002L
+
         /** 35 days, the longest a bundle may last. */
         const val MAX_LIFE_MS: ULong = 3_024_000_000UL
 

@@ -26,6 +26,9 @@ object Payloads {
     fun liveRequest(until: ULong? = null): Json.Obj =
         obj("t" to str("sig"), "k" to str("live_req"), extra = until?.let { mapOf("until" to num(it)) } ?: emptyMap())
 
+    /** `sig` with `checkin_req`: asks the receiver's person to check in, which only they can answer. */
+    fun checkInRequest(): Json.Obj = obj("t" to str("sig"), "k" to str("checkin_req"))
+
     /** `sos` (`state` is `start`, `update` or `cancel`), always with an exact position. */
     fun sos(ts: ULong, state: String, latE7: Long, lonE7: Long, accM: Long, cause: String? = null): Json.Obj =
         obj(

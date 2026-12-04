@@ -43,12 +43,18 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         completionHandler([.banner, .list, .sound])
     }
 
-    /** Tapping a notification about the family opens the alerts list; one of a message, the chat; one about driving, the drives. */
+    /**
+     * Tapping a notification about the family opens the alerts list; one of a message, the chat;
+     * one about driving, the drives; an ask to check in, the check-in sheet, which sends nothing
+     * until the person checks in (PROTOCOL.md §8.2).
+     */
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
         let request = response.notification.request
         let thread = request.content.threadIdentifier
         if thread.hasPrefix("chat:") {
             Model.shared.showChat = true
+        } else if thread.hasPrefix("checkin_ask:") {
+            Model.shared.showCheckIn = true
         } else if ["speed:", "phone_use:", "drive_told:"].contains(where: { thread.hasPrefix($0) }) {
             Model.shared.showDrives = true
         } else if thread.hasPrefix("walk:") || request.identifier.hasPrefix("deadline-walk-") {

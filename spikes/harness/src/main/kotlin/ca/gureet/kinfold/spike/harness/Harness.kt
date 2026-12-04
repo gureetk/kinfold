@@ -15,6 +15,7 @@ import ca.gureet.kinfold.core.client.admit
 import ca.gureet.kinfold.core.client.grantOf
 import ca.gureet.kinfold.core.client.pendingInvites
 import ca.gureet.kinfold.core.client.registerWatch
+import ca.gureet.kinfold.core.identity.KeyBundle
 import ca.gureet.kinfold.core.log.Device
 import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.push.PushReceipt
@@ -60,6 +61,9 @@ class Harness(
 
     /** When the server received each phone's latest live-view request, until the phone answers it. */
     private val asked = ConcurrentHashMap<Bytes, ULong>()
+
+    /** The phones asked to check in, once each. */
+    private val checkInAsked = ConcurrentHashMap.newKeySet<Bytes>()
     private val joinRequests = Channel<Unit>(Channel.CONFLATED)
 
     private fun now(): ULong = client.clock.now()
@@ -83,12 +87,20 @@ class Harness(
     suspend fun phones(): List<Device> =
         client.state(circleId)?.receivingDevices()?.filter { it.kind.isPhoneOrTablet && it.id != client.keys.deviceId } ?: emptyList()
 
-    /** Asks every phone for a live update, waking its location extension where it has one (§8.2, `sig`). */
+    /**
+     * Asks every phone for a live update, waking its location extension where it has one (§8.2,
+     * `sig`). Each phone that shows asks to check in (§16.7 `checkin_ask`) is also asked to, once.
+     */
     suspend fun askForLocations() {
         for (d in phones()) {
             val receivedAt = client.send(circleId, Payloads.liveRequest(), to = listOf(d.id), wake = Wake.LOCATE) ?: continue
             asked[d.id] = receivedAt
             log.write(now(), "live_req", "device" to id(d.id), "received_at" to receivedAt)
+            if ((d.bundle?.features ?: 0L) and KeyBundle.FEATURE_CHECKIN_ASK != 0L && d.id !in checkInAsked) {
+                val at = client.send(circleId, Payloads.checkInRequest(), to = listOf(d.id), wake = Wake.NOTIFY, ttlS = 900) ?: continue
+                checkInAsked.add(d.id)
+                log.write(now(), "checkin_req", "device" to id(d.id), "received_at" to at)
+            }
         }
     }
 

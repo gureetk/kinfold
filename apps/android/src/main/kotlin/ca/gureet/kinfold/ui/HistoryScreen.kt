@@ -78,6 +78,7 @@ fun HistoryScreen(family: FamilyState, account: Bytes, onBack: () -> Unit) {
         if (person != null && !person.isMe && now != null && person.sharing != "approx") {
             DirectionsButton(now.latE7, now.lonE7, "Directions to ${person.name ?: "them"}")
         }
+        if (person != null && !person.isMe) AskToCheckIn(person)
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (i in 0 until family.historyDays) {
                 FilterChip(selected = back == i, onClick = { back = i }, label = { Text(dayName(today, i)) })

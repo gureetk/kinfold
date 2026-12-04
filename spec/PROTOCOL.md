@@ -54,7 +54,8 @@ The server is never given: positions, names, avatars, places, chat, check-ins, S
 - Silence watches point from guardians to teens' phones, and only guardians and admins author `POLICY` entries, so a server can usually work out who is a teen and who guards them.
 - An upload that asks for a wake-up is an alert of some kind (§14.3), though the server can't tell an SOS from an arrival. In context it can guess more: a wake-up in the middle of a drive from a phone it takes for a teen's is probably a speed or phone-use alert, and a wake-up followed by uploads every few seconds is probably an SOS, or a safe walk running late.
 - Upload rhythm shows whether a phone is still, walking or driving. IP addresses show roughly where a phone is and whether it is on its home network.
-- Device features (§16.7) show which phones can follow a safe walk.
+- A direct envelope that asks for a wake-up with `notify` is either a `welcome`, right after someone joins or adds a device, or a request to check in (§8.2). So the server sees who asks whom to check in, and roughly when the person asked answers, since a check-in is an alert too.
+- Device features (§16.7) show which phones can follow a safe walk, and which can be asked to check in.
 
 Hiding these is out of scope for v0. Documentation for users SHOULD say so plainly and SHOULD NOT claim that the server learns nothing.
 
@@ -327,7 +328,7 @@ To open its wrap, a device finds the entry with its own device ID (none: `not_a_
 
 ### 4.7 Versions and features
 
-Every receiving device advertises, in its current bundle, the highest protocol version its software supports and the optional features it has (§16.7). v0 defines version 0 and one feature, `walk`. Three rules make later upgrades safe:
+Every receiving device advertises, in its current bundle, the highest protocol version its software supports and the optional features it has (§16.7). v0 defines version 0 and two features, `walk` and `checkin_ask`. Three rules make later upgrades safe:
 
 - An author MUST NOT write a log entry type, policy subtype, cipher suite or required payload field that some receiving device in the circle doesn't advertise. Until every device has updated, the circle keeps working the old way.
 - A client that meets `bad_version` or `unknown_entry_type` in a log (§6.3) MUST tell the person that this circle needs a newer version of the app, and MUST NOT present it as tampering.
@@ -785,7 +786,7 @@ A malicious server could show different members different logs — for example, 
 | `loc` | circle | phone, tablet | `ts`, `lat`, `lon`, `acc`, `prec` (`"exact"` or `"approx"`); optional `alt`, `spd`, `hdg` (degrees), `bat` (0–100), `chg` (bool), `act` (`"still"`, `"walk"`, `"run"`, `"cycle"`, `"drive"`), `mock` (bool), `prev` (up to 8 earlier fixes, oldest first, each `[ts, lat, lon, acc]`) |
 | `hb` | circle | phone, tablet | Heartbeat with no position: `ts`, `flags` (array, §8.4); optional `bat`, `chg`, `pause_id`, `tz` (the phone's UTC offset in minutes), `sh` (state hash, §6.9) |
 | `evt` | circle | phone, tablet | Something to alert on: `ts`, `k` (`"arrive"`, `"leave"`, `"drive_start"`, `"drive_end"`, `"speed"`, `"phone_use"`, `"loc_off"`, `"perm_low"`, `"precise_off"`, `"bg_off"`, `"mock"`, `"saver_on"`, `"saver_off"`, `"clock"`, `"tz"`, `"stopped"`, `"resume"`); optional `place` (with `arrive` and `leave`: the place's `id`, which each receiver looks up among the places it holds), `detail`; with `drive_end`, optionally a drive report: `start`, `dist`, `top`, `brakes`, `accels`, `phone`; with `speed`: `spd`, `limit`; with `phone_use`: `dur`; with any of the last three, optional `as` (`"passenger"`) (see *Driving*, below) |
-| `sig` | direct | phone, tablet, web | Short control signal: `k` (`"live_req"`, `"live_end"`); optional `until` |
+| `sig` | direct | phone, tablet, web | Short control signal: `k` (`"live_req"`, `"live_end"`, `"checkin_req"`); optional `until` |
 | `checkin` | circle | phone, tablet | `ts`, `lat`, `lon`, `acc`; optional `place`, `note` |
 | `sos` | circle | phone, tablet | `ts`, `state` (`"start"`, `"update"`, `"cancel"`), `lat`, `lon`, `acc`; optional `note`, `cause` (`"crash"`, on `start` and `update`, when the phone's crash detection started it). Always exact, even while paused |
 | `place` | object | phone, tablet | `id` (its identity field, §8.7), `creator` (account ID), `n` (8 random bytes), `name`, `lat`, `lon`, `r` (radius, m). A deletion carries `id`, `creator`, `n` and `del: true`. `id` MUST equal `H("place-id", creator ‖ n)[0:8]` |
@@ -808,6 +809,11 @@ A malicious server could show different members different logs — for example, 
 - `ik` counts only from a phone or tablet of the receiver's own account, and only if the seed derives the identity key the log now shows for that account.
 - `place` counts only if its `id` is the hash of its `creator` and `n`. An adult may create, change or delete any place. A teen may create places, and may change or delete only places whose `creator` is their own account.
 - `sig` with `live_req` asks the receiver for frequent updates for a few minutes. The receiver MUST NOT share more precisely than its current setting allows, MUST limit how often each requester can ask, and MUST record each request where its owner can see who asked and when.
+- `sig` with `checkin_req` asks the receiver's person to check in. Only a phone or tablet asks, and only someone else. It goes to those of the person's phones and tablets whose bundle has the `checkin_ask` feature (§16.7), and to no other device, with `notify` (§14.3) and a `ttl_s` of at most 900. An account asks one person at most once every 10 minutes and at most six times in 24 hours. A receiver:
+  - ignores a `checkin_req` from a web or Home Assistant device, from its own account, sent more than 15 minutes before its trusted time, from an account its person has muted, or beyond the limits above from the same account. These are app-level rules, not `not_allowed`, as for driving alerts below;
+  - MUST NOT send anything because of one. Only the person answers, with an ordinary `checkin` they make themselves. The request opens the screen where they check in, which says what a check-in sends, exactly where they are whatever the phone shares (§8.3, §8.4). Nothing may send a check-in from the notification alone, or while the phone is locked;
+  - MUST say who asked, and MUST record each request it shows where its owner can see who asked and when;
+  - MUST let its person mute requests from any member for 24 hours, a guardian's included. Muting is the receiver's alone: no one is told, and it changes nothing else anyone sees.
 
 **Driving.** Drives are detected and measured on the driver's phone; the server learns nothing new from them.
 
@@ -1318,10 +1324,10 @@ A phone with a live connection to its server gets every envelope at once. A slee
 | Value | Meaning | Used for |
 | --- | --- | --- |
 | *(none)* | Deliver when the recipient next connects | Positions, heartbeats, profiles, and `evt` with `drive_start` or `drive_end` |
-| `notify` | Wake offline recipients with a visible notification | Every alert alike: `sos`, every other `evt`, `checkin`, `chat`, `walk`, `pause_req`, `pause_deny`, `welcome` |
+| `notify` | Wake offline recipients with a visible notification | Every alert alike: `sos`, every other `evt`, `checkin`, `chat`, `walk`, `pause_req`, `pause_deny`, `welcome`, `sig` with `checkin_req` |
 | `locate` | Wake offline recipients' location extension | `sig` with `live_req` |
 
-Senders MUST use `notify` for every alert type without distinction and MUST NOT signal urgency to the server in any other way, so that the server can't tell an SOS from an arrival. `drive_start` and `drive_end` are reports rather than alerts, and go without a wake-up, so that the server isn't handed the moment each drive starts and ends; `speed` and `phone_use` are alerts like any other `evt`. The receiving phone decides how loudly to alert after it has decrypted the envelope. The server does learn which uploads are alerts, and who asks for whose live location (§1.2).
+Senders MUST use `notify` for every alert type without distinction and MUST NOT signal urgency to the server in any other way, so that the server can't tell an SOS from an arrival. `drive_start` and `drive_end` are reports rather than alerts, and go without a wake-up, so that the server isn't handed the moment each drive starts and ends; `speed` and `phone_use` are alerts like any other `evt`. The receiving phone decides how loudly to alert after it has decrypted the envelope. The server does learn which uploads are alerts, who asks for whose live location, and who asks whom to check in (§1.2).
 
 ### 14.4 The iOS relay
 
@@ -1484,6 +1490,7 @@ Every implementation applies the same limits, so that none accepts what another 
 | Bit | Value | The device |
 | --- | --- | --- |
 | 0 | 0x00000001 | `walk`: follows safe walks, and alerts when one runs late (§8.2) |
+| 1 | 0x00000002 | `checkin_ask`: shows requests to check in, and answers one only with a check-in its person makes (§8.2) |
 
 ---
 

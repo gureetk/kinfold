@@ -40,7 +40,7 @@ object Notifications {
     const val OPEN_WALK = "walk"
     const val OPEN_CRASH = "crash"
 
-    /** The home-screen widget's own taps: the app as it was, and the check-in dialog. */
+    /** The home-screen widget's own taps, the app as it was and the check-in dialog; an ask to check in opens the dialog too. */
     const val OPEN_HOME = "home"
     const val OPEN_CHECKIN = "checkin"
 
@@ -117,6 +117,8 @@ object Notifications {
                     in WALKS -> open(context, OPEN_WALK, 4)
                     // The countdown shows over whatever screen the app opens on.
                     AlertKind.CRASH_CHECK -> open(context, OPEN_CRASH, 5)
+                    // An ask to check in opens the Check in dialog, which sends nothing until the person does (§8.2).
+                    AlertKind.CHECK_IN_ASK -> open(context, OPEN_CHECKIN, 6)
                     else -> openAlerts(context)
                 },
             )

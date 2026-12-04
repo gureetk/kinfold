@@ -92,6 +92,12 @@ For each place, choose whether your phone tells you when people arrive and leave
 
 **Check in** sends where you are now to the whole family, with a note if you want, and their phones show a notification. It sends your exact position, even while you share approximately or have paused.
 
+### Asking someone to check in
+
+On someone's history, **Ask *their name* to check in** shows a notification on their phones and tablets saying you asked. Their phone sends nothing because of it: tapping the notification opens **Check in**, and they choose whether to send it. You can ask the same person once every 10 minutes and six times a day, and an ask they don't see within 15 minutes is dropped. Only a phone or tablet can ask, and only phones and tablets with a recent Kinfold can be asked.
+
+When someone has asked you, their history offers **Mute their asks for a day**. That works for anyone in the family, a guardian too, and they aren't told.
+
 ### SOS
 
 **SOS** opens a screen with a button. Hold it for three seconds. Letting go earlier starts nothing. An SOS reaches the whole family at once. On Android phones it sounds as an alarm, even on vibrate. On iPhones it is a time-sensitive notification, which most Focus modes let through. Your phone then shares exactly, every 15 seconds, until you end it, whatever you chose before.
@@ -132,7 +138,7 @@ The teen settings end on the date the invite named. Once it has passed, the teen
 
 Kinfold's notifications never show more on a locked phone than it allows. Settings › **Hide names and places in notifications** makes every notification say only that something happened, on a watch or a car's display too, and keeps names off the home-screen widget.
 
-**Alerts**, at the top of the home screen, keeps everything: check-ins, SOS, low batteries, and changes in how people share.
+**Alerts**, at the top of the home screen, keeps everything: check-ins, asks to check in, SOS, low batteries, and changes in how people share.
 
 ## Your data
 
@@ -149,4 +155,4 @@ Settings › **Your data**:
 
 ## What the server learns
 
-The server can't read anything your family shares. It does see that your phone sends something, how big it is and when, and which accounts are in a family together. When it's asked for map tiles for a share link or the web map, it learns roughly where that map is looking. A search for an address sends your words to it. Settings › **Your server** shows which server your phone uses. Whoever runs that server can see the same, and no more.
+The server can't read anything your family shares. It does see that your phone sends something, how big it is and when, and which accounts are in a family together. It can tell when one person's phone wakes another person's phone with a notification, as an ask to check in does, but not what the notification says. When it's asked for map tiles for a share link or the web map, it learns roughly where that map is looking. A search for an address sends your words to it. Settings › **Your server** shows which server your phone uses. Whoever runs that server can see the same, and no more.

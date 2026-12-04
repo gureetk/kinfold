@@ -23215,6 +23215,38 @@
       }
      }
     ]
+   },
+   {
+    "name": "f22",
+    "description": "Jordan asks Maya to check in: direct to her phone, which has the checkin_ask feature, and kept by the server for 15 minutes at most",
+    "log_seq": 20,
+    "sender": "jordan/phone",
+    "kind": 2,
+    "seq": 1,
+    "sent_at": 1793808000000,
+    "ttl_s": 900,
+    "log_head": "8ed67dd2d49708f816e4ac38d180ca0d7e8ec9f13b617af5397ec6ba3ec2ce39",
+    "message_secret": "d3e5ff17630c9c49ebeb0db9fdcf7222d1c112bd02245cd71ba7cc173640648a",
+    "wrap_ikm": {
+     "db50dde3f64eca07f4813587a8578abd": "9dc3f5af0cb0b1e349cf7fe9000ab84eb1ecc272af34cecd0778d2d9e9d35801"
+    },
+    "payload_bytes": "7b2274223a22736967222c226b223a22636865636b696e5f726571227d",
+    "padded_length": 256,
+    "raw": "000001021e373f3f3b0436798becf98a7f660240f6089fa716a7e1a20af09b1582e0e9d40000000000000001000001a1a749e400000003848ed67dd2d49708f816e4ac38d180ca0d7e8ec9f13b617af5397ec6ba3ec2ce3900000068db50dde3f64eca07f4813587a8578abd36300b97eed4b768dd12336f89930e78618968aed8fafb7a37951f948651f66635b735da4ec2cc79b66c99c3a59af0709e9ce7959dcc173de543efde9abc422e5658041aeaa9bf7aa447f13443d0691ace2cf89b3b19977900000110dc554930a98344bd75fa87401db55db47f535b972e064709c958fd479d2a1c18abbf65b20e1f21d61c8d595d0a4228304713bdf2b4f2dd995fd33c521bc1b43b710e1b456a561fe8aa64f4f8073fe0a1bf8fec2e98d40b7b41d055e4732a72a041dd9aec41557315ecd08a4aa76c51f74fec55e15aa3d365bb9cef25048fecc7a38b51c9bd0843bed8dc5775729d0623be4b9d7ab702846e29f99acb6210befab0a52986cddf371b672d05597ff2385b95c576a21767b58d4978cd7e477a09693149f32049d2f090dd3a9e195460db729156bf127d3f14a6734e9a31fde16ea894f29f27d9952c65e069bbef9ae1eb4bb5c95b8c46b70bdfa7fa6d53b7709146677e287b55257812789699a2d308f41504c8c68e6ecd4d429d1464446b13752278f6de5808112b35b8cb6f6a02b9f65f9afdef5ab07826428b484f89928628d8923096ab086ce8e57ee42c9a8755a70e",
+    "payload": {
+     "t": "sig",
+     "k": "checkin_req"
+    },
+    "recipients": [
+     {
+      "device": "maya/phone",
+      "device_id": "db50dde3f64eca07f4813587a8578abd",
+      "keys": {
+       "87c9bb759920174b": "0ec08ec6fda7bda8a1af5c07ed1ff849c5f40d0ecf08e00ba5e5b7cde3c0a351",
+       "36300b97eed4b768": "4b1e2cc0cb69ae1f6b1cbeb9432f712abca7c95ba87463df460dac601decf118"
+      }
+     }
+    ]
    }
   ],
   "invalid": [

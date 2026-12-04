@@ -202,6 +202,8 @@ class SafetyServerTest {
         m.family.alertsSeen()
         assertEquals(0, m.family.ui.value.unseenAlerts)
 
+        checkInAsks(a, alex, m, maya)
+
         // A share link (§12), made with Alex's position: a viewer opens it with nothing but the
         // address, and loading its page shows up on Alex's phone as a view and an alert.
         val link = a.family.createLink(3_600_000, here(492_829_000)) ?: error("no link")
@@ -405,7 +407,10 @@ class SafetyServerTest {
         // An ask for approximate location tonight, declined with a note.
         assertTrue(s.family.teens.askToPause(TeenRules.APPROX, now + 7_200_000L, now + 10_800_000L, null))
         until { a.family.ui.value.pauseAsks.isNotEmpty() }
-        assertTrue(a.family.teens.decline(a.family.ui.value.pauseAsks.single(), "Not tonight"))
+        // Alex's phone may have used up its minute of envelopes (20) on the steps before, asks
+        // to check in among them: then it declines in the next minute.
+        val tonight = a.family.ui.value.pauseAsks.single()
+        assertTrue(a.family.teens.decline(tonight, "Not tonight") || run { delay(61_000); a.family.teens.decline(tonight, "Not tonight") })
         until { s.family.ui.value.teen?.asks?.firstOrNull()?.answer == PauseAnswer.DECLINED }
         val no = sam.notified.last()
         assertEquals("Alex didn't allow your approximate location", no.title)
@@ -711,6 +716,61 @@ class SafetyServerTest {
     }
 
     private fun alexOn(m: Home): Person = m.family.ui.value.people.first { it.name == "Alex" }
+
+    /**
+     * Asking to check in (§8.2 `checkin_req`). Both phones show asks, so each can ask the other,
+     * and no one can ask themselves. Alex asks Maya: her phone lists the ask and notifies her, and
+     * Alex can't ask again for 10 minutes. Then, straight from Alex's client, asks her phone must
+     * ignore: another within the 10 minutes, and one while she has muted Alex. Muting is hers alone.
+     */
+    private suspend fun checkInAsks(a: Home, alex: Phone, m: Home, maya: Phone) {
+        fun mayaOn(h: Home): Person = h.family.ui.value.people.first { it.name == "Maya" }
+        until { mayaOn(a).checkIn.canAsk && alexOn(m).checkIn.canAsk }
+        assertFalse(a.family.ui.value.people.first { it.isMe }.checkIn.canAsk, "no one asks themselves")
+        val mayaId = mayaOn(a).accountId
+        var outcome = a.family.checkInAsks.ask(mayaId)
+        if (outcome == AskOutcome.NOT_SENT) {
+            // Alex's phone used up its minute of envelopes (20) on the steps before: the next one.
+            delay(61_000 - a.now().toLong() % 60_000)
+            outcome = a.family.checkInAsks.ask(mayaId)
+        }
+        assertEquals(AskOutcome.SENT, outcome)
+        until { m.family.ui.value.alerts.any { it.kind == AlertKind.CHECK_IN_ASK } }
+        assertEquals("Alex asks you to check in", m.family.ui.value.alerts.first { it.kind == AlertKind.CHECK_IN_ASK }.title)
+        assertEquals(AlertKind.CHECK_IN_ASK, maya.notified.last().kind)
+        assertNotNull(alexOn(m).checkIn.askedMeAt)
+        assertNotNull(mayaOn(a).checkIn.askedAt)
+        val next = mayaOn(a).checkIn.nextAt ?: error("Alex may ask again at once")
+        assertTrue(next - a.now().toLong() in 9 * 60_000L..10 * 60_000L)
+        assertEquals(AskOutcome.TOO_SOON, a.family.checkInAsks.ask(mayaId))
+
+        val ac = a.client ?: error("Alex has no client")
+        val circle = ac.circles().first()
+        val phones = CheckInAsks.askable(ac.state(circle) ?: error("no state"), mayaId)
+        assertTrue(phones.isNotEmpty())
+        // Without a wake-up, which Maya's phone doesn't need with its stream open, so that the
+        // test spends none of Alex's notifications for the hour.
+        suspend fun ask() {
+            try {
+                ac.send(circle, Payloads.checkInRequest(), to = phones, ttlS = CheckInAsks.TTL_S)
+            } catch (e: ApiException) {
+                if (e.status != 429) throw e
+                delay(((e.retryAfterS ?: 60L) + 1) * 1_000)
+                ac.send(circle, Payloads.checkInRequest(), to = phones, ttlS = CheckInAsks.TTL_S)
+            }
+        }
+        ask()
+        until { maya.lines.any { "\"checkin_ask\"" in it && "\"limit\"" in it } }
+        m.family.checkInAsks.mute(alexOn(m).accountId, true)
+        assertNotNull(alexOn(m).checkIn.mutedUntil)
+        ask()
+        until { maya.lines.any { "\"checkin_ask\"" in it && "\"muted\"" in it } }
+        assertEquals(1, m.family.ui.value.alerts.count { it.kind == AlertKind.CHECK_IN_ASK })
+        m.family.checkInAsks.mute(alexOn(m).accountId, false)
+        assertNull(alexOn(m).checkIn.mutedUntil)
+        // Nothing went back to Alex: only Maya answers, by checking in herself.
+        assertTrue(alex.notified.none { it.kind == AlertKind.CHECK_IN })
+    }
 
     /**
      * Places (§8.2, §8.7). Alex makes one where Alex is, and Maya's phone gets it. Alex's phone
