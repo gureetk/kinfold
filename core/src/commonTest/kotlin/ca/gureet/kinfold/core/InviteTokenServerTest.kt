@@ -12,6 +12,7 @@ import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
@@ -29,7 +30,9 @@ class InviteTokenServerTest {
         try {
             blocking {
                 withTimeout(60_000) {
-                    val a = Client.setUp(p, server.transport, MemoryStorage(), server.setupCode)
+                    // A family of its own: the client test spends the shared setup code.
+                    val code = assertNotNull(Regex("KFS0[A-Za-z0-9_-]*").find(admin(listOf("setup")))?.value, "a setup code")
+                    val a = Client.setUp(p, server.transport, MemoryStorage(), code)
                     assertFalse("member_tokens" in a.features)
                     val circle = a.createCircle("Family")
                     val pending = a.invite(circle, "Family", "A")
