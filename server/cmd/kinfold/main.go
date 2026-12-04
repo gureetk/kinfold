@@ -29,6 +29,7 @@
 //	kinfold region add ID FILE [--name NAME]      offer a PMTiles region for download
 //	kinfold region list | region remove ID
 //	kinfold coarse set FILE | coarse remove       the share viewer's map, zoom 13 at most
+//	kinfold admin login [--console http://127.0.0.1:8090]   a one-time link to the web console (kinfold-web)
 //
 // Every command but serve talks to the running server through the admin socket in the data
 // directory (DIR/admin.sock), which only the server's user can open.
@@ -88,7 +89,7 @@ func main() {
 	case "restore":
 		err = restore(args)
 	case "setup", "token", "settings", "operator", "repair", "region", "coarse", "accounts", "circles", "account", "device",
-		"backup", "status", "limits":
+		"backup", "status", "limits", "admin":
 		err = adminCommand(cmd, args)
 	default:
 		usage()
@@ -101,7 +102,7 @@ func main() {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, "usage: kinfold serve|setup|token|settings|limits|operator|repair|status|backup|restore|accounts|circles|"+
-		"account|device|region|coarse [flags]; see the package documentation")
+		"account|device|region|coarse|admin [flags]; see the package documentation")
 	os.Exit(2)
 }
 
@@ -543,6 +544,7 @@ func adminCommand(cmd string, args []string) error {
 	webDevices := fs.String("web-devices", "", "on or off: web and Home Assistant devices may be registered")
 	webRanges := fs.String("web-tile-ranges", "", "on or off: web devices may read map regions in parts, which shows the server what they look at")
 	name := fs.String("name", "", "the region's name, as apps show it; its ID if left out")
+	consoleURL := fs.String("console", "http://127.0.0.1:8090", "the web console's address, as the browser reaches it")
 	sub := words(fs, args)
 	c := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", filepath.Join(*data, "admin.sock"))
@@ -784,6 +786,18 @@ func adminCommand(cmd string, args []string) error {
 	case cmd == "region" && len(sub) == 2 && sub[0] == "remove":
 		_, _, err := call("DELETE", "/regions/"+neturl.PathEscape(sub[1]), nil)
 		return err
+	case cmd == "admin" && len(sub) == 1 && sub[0] == "login":
+		base, err := consoleBase(*consoleURL)
+		if err != nil {
+			return err
+		}
+		out, _, err := call("POST", "/console/links", nil)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Open this link in a browser by %v. It works once, and the session it opens lasts 4 hours at most:\n\n  %s/login?code=%v\n\n",
+			when(out["expires_at"]), base, out["code"])
+		fmt.Println("kinfold-web must be running. Over SSH, forward its port first, such as: ssh -L 8090:127.0.0.1:8090 SERVER")
 	case cmd == "coarse" && len(sub) == 1 && sub[0] == "remove":
 		_, _, err := call("DELETE", "/coarse", nil)
 		return err
@@ -791,6 +805,17 @@ func adminCommand(cmd string, args []string) error {
 		usage()
 	}
 	return nil
+}
+
+// consoleBase is the web console's address without a trailing slash: http or https, a host, no
+// path, query or fragment.
+func consoleBase(s string) (string, error) {
+	u, err := neturl.Parse(s)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil ||
+		(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("--console is the console's address, such as http://127.0.0.1:8090")
+	}
+	return u.Scheme + "://" + u.Host, nil
 }
 
 var kindNames = map[int]string{1: "phone", 2: "tablet", 3: "web", 4: "home assistant", 5: "recovery kit"}

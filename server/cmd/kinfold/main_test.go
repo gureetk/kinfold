@@ -232,3 +232,21 @@ func TestWords(t *testing.T) {
 		}
 	}
 }
+
+func TestConsoleBase(t *testing.T) {
+	for in, want := range map[string]string{
+		"http://127.0.0.1:8090":    "http://127.0.0.1:8090",
+		"http://localhost:8090/":   "http://localhost:8090",
+		"https://kinfold.vpn:8443": "https://kinfold.vpn:8443",
+	} {
+		if got, err := consoleBase(in); err != nil || got != want {
+			t.Errorf("%s: %q %v, want %q", in, got, err, want)
+		}
+	}
+	for _, bad := range []string{"", "127.0.0.1:8090", "ftp://box", "http://", "http://box/console", "http://box/?x=1", "http://u@box",
+		"javascript:alert(1)"} {
+		if got, err := consoleBase(bad); err == nil {
+			t.Errorf("%s: %q accepted", bad, got)
+		}
+	}
+}

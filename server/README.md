@@ -22,9 +22,22 @@ go build -trimpath -o kinfold ./cmd/kinfold
 
 - `kinfold.service`, the systemd unit: the server as its own user, restarted if it stops, able to write only its data and backup folders;
 - `Caddyfile` and `nginx.conf`, for the reverse proxy in front of it on the same machine: TLS 1.3 only, no access log, WebSockets passed through and kept open, map downloads streamed, and the phone's address added to `X-Forwarded-For`. The Caddyfile says how to get the certificate by DNS when the phones reach the server only over a VPN;
-- `kinfold-backup.cron`, a backup every night, kept for two weeks.
+- `kinfold-backup.cron`, a backup every night, kept for two weeks;
+- `kinfold-web.service`, for the web console below, if you want it: as the server's user, able to write nothing.
 
-Each has the server's address as `kinfold.example.org`; change it to yours. CI installs the server from these files on a fresh machine (`deploy/check.sh`): the unit under systemd, then Caddy and nginx in front, each checked for health, the discovery document, a WebSocket upgrade that reaches the server, TLS 1.2 refused and no request in its log, then the cron file's backup.
+Each has the server's address as `kinfold.example.org`; change it to yours. CI installs the server from these files on a fresh machine (`deploy/check.sh`): the unit under systemd, then Caddy and nginx in front, each checked for health, the discovery document, a WebSocket upgrade that reaches the server, TLS 1.2 refused and no request in its log, then the cron file's backup, then the web console under its unit.
+
+### The web console
+
+`kinfold-web` is a separate, optional program (`go build -trimpath -o kinfold-web ./cmd/kinfold-web`), so a server that doesn't want a web interface never runs its code. So far it serves the operator's console: the server's health, setup codes (drawn as QR codes) and registration tokens, accounts and devices with their nicknames, removing a device or an account, operators, circles, map regions and the coarse map, settings, rate limits, repair mode and backups. It reaches the server only through the admin socket, so it runs on the same machine as the server's user, and shows what the socket shows: IDs, device kinds, counts and days, never a location, a name or a role. Files it asks for, such as a backup or a region, are on the server, and the server reads or writes them itself.
+
+```sh
+kinfold-web --data /var/lib/kinfold                   # listens on 127.0.0.1:8090
+ssh -L 8090:127.0.0.1:8090 your-server                # from your computer
+kinfold admin login                                   # on the server: prints a link that works once, for 5 minutes
+```
+
+It has no password. `kinfold admin login` asks the admin socket for a one-time code and prints the console's link with it (`--console` if the browser reaches the console at another address); the console has the socket redeem the code and opens a session, which ends after 30 minutes idle or 4 hours, or at **Sign out**. Since a console on `localhost` is a known target, it answers only requests whose `Host` names its own address (`--listen`, the loopback interface's other names when it listens there, and any `--host`), takes a form only from its own origin and with the session's anti-forgery token, keeps the session cookie `HttpOnly` and `SameSite=Strict`, and serves pages without script, under a Content-Security-Policy that allows none. It won't listen on every interface at once: to reach it over a VPN instead of SSH, give `--listen` the machine's VPN address and `--host` the name the browser uses for it. Forward the same port over SSH, since the port is part of the address it checks.
 
 ### Apple push keys
 

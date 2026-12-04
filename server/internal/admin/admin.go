@@ -3,8 +3,9 @@
 // Package admin is the operator's API (API.md §16): JSON over HTTP on a Unix socket that
 // file permissions protect, never on the network. It handles nothing encrypted and shows
 // no location, name or role. So far it covers what a first device needs: setup codes and
-// registration tokens, plus the settings, operators, repair mode, the map files, and the
-// accounts, devices and circles as far as the server knows them.
+// registration tokens, plus the settings, operators, repair mode, the map files, the
+// accounts, devices and circles as far as the server knows them, and the one-time links that
+// open the web console in kinfold-web.
 package admin
 
 import (
@@ -21,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -58,6 +60,9 @@ type Admin struct {
 	API *api.Server
 	// DataDir is the server's data directory, where backups take the keys from.
 	DataDir string
+
+	mu    sync.Mutex
+	links map[[32]byte]uint64 // the web console's one-time links: the hash of each code, and when it runs out
 }
 
 // Handler returns the HTTP handler to serve on the admin socket.
@@ -91,6 +96,8 @@ func (a *Admin) Handler() http.Handler {
 	m.HandleFunc("DELETE /regions/{id}", a.wrap(a.deleteRegion))
 	m.HandleFunc("PUT /coarse", a.wrap(a.putCoarse))
 	m.HandleFunc("DELETE /coarse", a.wrap(a.deleteCoarse))
+	m.HandleFunc("POST /console/links", a.wrap(a.createLink))
+	m.HandleFunc("POST /console/redeem", a.wrap(a.redeemLink))
 	return m
 }
 
@@ -789,6 +796,61 @@ func (a *Admin) deleteCoarse(*http.Request) (int, any, error) {
 	}
 	if err := lib.RemoveCoarse(); err != nil {
 		return 0, nil, mapError(err)
+	}
+	return http.StatusNoContent, nil, nil
+}
+
+// ---- the web console's one-time links ----
+
+const (
+	// LinkLife is how long a link from `kinfold admin login` opens the web console.
+	LinkLife = 5 * 60_000
+	// MaxLinks is how many links may wait at once.
+	MaxLinks = 16
+)
+
+// createLink makes a one-time code for the web console (kinfold-web), which redeems it here
+// before it opens a session. Codes live in memory only, so a restart forgets them.
+func (a *Admin) createLink(*http.Request) (int, any, error) {
+	now := a.Clock.Now()
+	code := a.random(32)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.links == nil {
+		a.links = map[[32]byte]uint64{}
+	}
+	for h, until := range a.links {
+		if until <= now {
+			delete(a.links, h)
+		}
+	}
+	if len(a.links) >= MaxLinks {
+		return 0, nil, &httpError{http.StatusTooManyRequests, "16 links are waiting: use one, or wait 5 minutes"}
+	}
+	a.links[sha256.Sum256(code)] = now + LinkLife
+	return http.StatusCreated, map[string]any{"code": wire.EncodeB64u(code), "expires_at": now + LinkLife}, nil
+}
+
+// redeemLink spends a code from createLink: 204 the first time within its life, 404 after.
+func (a *Admin) redeemLink(r *http.Request) (int, any, error) {
+	var in struct {
+		Code string `json:"code"`
+	}
+	if err := decode(r, &in); err != nil {
+		return 0, nil, err
+	}
+	gone := &httpError{http.StatusNotFound, "no such link: it was used, or it ran out"}
+	code, err := wire.DecodeB64u(in.Code)
+	if err != nil || len(code) != 32 {
+		return 0, nil, gone
+	}
+	h := sha256.Sum256(code)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	until, ok := a.links[h]
+	delete(a.links, h)
+	if !ok || until <= a.Clock.Now() {
+		return 0, nil, gone
 	}
 	return http.StatusNoContent, nil, nil
 }
