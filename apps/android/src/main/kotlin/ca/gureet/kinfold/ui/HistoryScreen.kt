@@ -29,6 +29,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.app.FamilyState
@@ -112,7 +114,11 @@ fun HistoryScreen(family: FamilyState, account: Bytes, onBack: () -> Unit) {
 @Composable
 private fun SegmentRow(s: Segment, selected: Boolean, onClick: () -> Unit) {
     Column(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(14.dp),
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClickLabel = if (selected) "Show the whole day" else "Show it on the map", onClick = onClick)
+            .semantics { this.selected = selected }
+            .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         val times = "${Kinfold.timeOfDay(s.from)} – ${Kinfold.timeOfDay(s.to)} · ${duration(s.to - s.from)}"

@@ -37,6 +37,9 @@ struct FamilyMap: UIViewRepresentable {
         view.compassView.isHidden = true
         view.isRotateEnabled = false
         view.isPitchEnabled = false
+        // VoiceOver can't read the map's dots, so the map is one element that says where the same is in words.
+        view.isAccessibilityElement = true
+        view.accessibilityLabel = "Map of your family. Everyone on it is also listed below the map."
         let press = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.pressed(_:)))
         view.addGestureRecognizer(press)
         context.coordinator.region = region != nil

@@ -123,7 +123,7 @@ private struct SegmentRow: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             if selected {
-                Text("Shown on the map").font(.caption).foregroundStyle(Brand.tangerine)
+                Text("Shown on the map").font(.caption).foregroundStyle(Brand.accent)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -177,6 +177,8 @@ struct TrailMap: UIViewRepresentable {
         let dark = context.environment.colorScheme == .dark
         let view = MLNMapView(frame: .zero, styleURL: FamilyMap.styleURL(region: region, version: version, dark: dark))
         view.delegate = context.coordinator
+        view.isAccessibilityElement = true
+        view.accessibilityLabel = "Map of the trail. Each stay and move is also listed below the map."
         view.logoView.isHidden = true
         view.attributionButton.isHidden = true
         view.compassView.isHidden = true

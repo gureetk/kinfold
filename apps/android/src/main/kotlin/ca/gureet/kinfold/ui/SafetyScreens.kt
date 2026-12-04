@@ -44,8 +44,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -197,7 +200,16 @@ private fun HoldButton(onHeld: () -> Unit) {
         Modifier
             .size(200.dp)
             .background(if (pressed) MaterialTheme.colorScheme.error.copy(alpha = 0.75f) else MaterialTheme.colorScheme.error, CircleShape)
-            .semantics(mergeDescendants = true) { contentDescription = "SOS. Press and hold for $HOLD_SECONDS seconds to alert your family." }
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                // While held, TalkBack reads the count as it changes.
+                if (pressed) {
+                    contentDescription = "Keep holding, $left"
+                    liveRegion = LiveRegionMode.Assertive
+                } else {
+                    contentDescription = "SOS. Press and hold for $HOLD_SECONDS seconds to alert your family."
+                }
+            }
             .pointerInput(Unit) {
                 detectTapGestures(onPress = {
                     pressed = true
@@ -349,7 +361,8 @@ private fun AlertRow(a: Alert) {
         AlertKind.BATTERY -> Brand.warn
         else -> MaterialTheme.colorScheme.primary
     }
-    Row(verticalAlignment = Alignment.Top) {
+    // One stop for TalkBack: the dot's colour says nothing the title doesn't.
+    Row(Modifier.semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.Top) {
         Box(Modifier.padding(top = 6.dp).size(10.dp).background(colour, CircleShape))
         Column(Modifier.padding(start = 12.dp).weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(a.title, style = MaterialTheme.typography.titleSmall)

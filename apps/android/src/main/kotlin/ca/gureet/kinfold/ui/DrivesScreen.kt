@@ -142,7 +142,7 @@ fun DrivesScreen(family: FamilyState, onBack: () -> Unit) {
 
 @Composable
 private fun DriveRow(d: DriveCard, units: Units, onClick: (() -> Unit)?) {
-    val modifier = if (onClick != null) Modifier.fillMaxWidth().clickable(onClick = onClick) else Modifier.fillMaxWidth()
+    val modifier = if (onClick != null) Modifier.fillMaxWidth().clickable(onClickLabel = "Open the drive", onClick = onClick) else Modifier.fillMaxWidth()
     Card(modifier) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(d.title, style = MaterialTheme.typography.titleSmall)

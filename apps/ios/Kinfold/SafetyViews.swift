@@ -180,7 +180,7 @@ struct CrashCountdownView: View {
             } label: {
                 Text("I'm OK").font(.title2.bold()).frame(maxWidth: .infinity).padding()
             }
-            .buttonStyle(.borderedProminent)
+            .prominentButton()
             Button(role: .destructive) {
                 model.app.crashHelpNow()
             } label: {
@@ -191,7 +191,19 @@ struct CrashCountdownView: View {
         }
         .padding(24)
         .onReceive(tick) { now = $0 }
+        .onChange(of: Self.step(left), initial: true) { _, step in
+            UIAccessibility.post(notification: .announcement, argument: Self.spoken(step))
+        }
         .interactiveDismissDisabled()
+    }
+
+    /** Where the countdown is, as VoiceOver hears it: in steps of 10 seconds, then each of the last 5. */
+    static func step(_ left: Int64) -> Int64 { left <= 5 ? max(0, left) : (left + 9) / 10 * 10 }
+
+    static func spoken(_ step: Int64) -> String {
+        if step <= 0 { return "Sending your family an SOS." }
+        if step <= 5 { return "SOS in \(step). Tap I'm OK to stop it." }
+        return "Did you crash? Your family gets an SOS in about \(step) seconds unless you tap I'm OK."
     }
 }
 
@@ -299,8 +311,12 @@ private struct HoldButton: View {
         pressed = true
         left = holdSeconds
         timer?.invalidate()
+        UIAccessibility.post(notification: .announcement, argument: "Keep holding, \(left)")
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
-            if left > 1 { left -= 1 }
+            if left > 1 {
+                left -= 1
+                UIAccessibility.post(notification: .announcement, argument: "\(left)")
+            }
         }
     }
 
@@ -424,12 +440,14 @@ struct AlertsView: View {
             ForEach(alerts, id: \.id) { a in
                 HStack(alignment: .top, spacing: 12) {
                     Circle().fill(Self.colour(a.kind)).frame(width: 10, height: 10).padding(.top, 6)
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(a.title).font(.headline)
                         Text(a.text).font(.subheadline)
                         Text(SettingsView.when(a.at)).font(.caption).foregroundStyle(.secondary)
                     }
                 }
+                .accessibilityElement(children: .combine)
             }
         }
         .navigationTitle("Alerts")

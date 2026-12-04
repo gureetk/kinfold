@@ -34,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import ca.gureet.kinfold.Kinfold
@@ -61,13 +62,24 @@ fun HealthScreen(resumed: Int, onBack: () -> Unit, onFix: (Health.Fix) -> Unit, 
     }
     val checks = remember(resumed, tick) { Health.checks(context) }
     Page("Sharing health", onBack) {
-        Text("Everything Kinfold needs to keep your family up to date. Tap anything red to fix it.")
+        Text("Everything Kinfold needs to keep your family up to date. Tap anything that needs fixing.")
         Card(Modifier.fillMaxWidth()) {
             Column {
                 checks.forEachIndexed { i, c ->
                     if (i > 0) HorizontalDivider()
+                    val fix = c.fix.takeIf { !c.ok }
+                    // The dot's colour is also said in words, for TalkBack and for anyone who can't tell red from green.
+                    val status = when {
+                        c.ok -> "OK"
+                        c.warningOnly -> "Worth a look"
+                        else -> "Needs fixing"
+                    }
                     Row(
-                        Modifier.fillMaxWidth().padding(14.dp).let { if (!c.ok && c.fix != null) it.clickable { onFix(c.fix) } else it },
+                        Modifier
+                            .fillMaxWidth()
+                            .let { if (fix != null) it.clickable(onClickLabel = "Fix it") { onFix(fix) } else it }
+                            .semantics(mergeDescendants = true) {}
+                            .padding(14.dp),
                         verticalAlignment = Alignment.Top,
                     ) {
                         Box(
@@ -83,6 +95,7 @@ fun HealthScreen(resumed: Int, onBack: () -> Unit, onFix: (Health.Fix) -> Unit, 
                         Column(Modifier.padding(start = 12.dp).weight(1f)) {
                             Text(c.title, style = MaterialTheme.typography.titleSmall)
                             Text(c.detail, style = MaterialTheme.typography.bodySmall)
+                            Text(if (fix != null) "$status: tap to fix" else status, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                         }
                     }
                 }
