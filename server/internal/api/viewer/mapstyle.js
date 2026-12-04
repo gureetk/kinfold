@@ -1,9 +1,27 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// What the viewer's map draws, apart from MapLibre itself: the apps' style adapted to the
-// server's coarse archive, the circle of a position's accuracy, and the zoom to show it at.
+// What the viewer's map draws, apart from MapLibre itself: the apps' style, light or dark,
+// adapted to the server's coarse archive, the circle of a position's accuracy, and the zoom to
+// show it at.
 
 export const ARCHIVE = '/tiles/coarse.pmtiles';
+
+// The apps' two styles: the dark one while the browser asks for a dark page.
+export const DARK = globalThis.matchMedia?.('(prefers-color-scheme: dark)');
+export const styleFile = dark => (dark ? '/assets/map-style-dark.json' : '/assets/map-style.json');
+
+// Restyles [map] when the browser's colour scheme changes, with load(dark), the adapted style.
+// The map is built afresh rather than changed in place, so its 'style.load' handler draws the
+// page's own layers over the new style.
+export function followScheme(map, load) {
+  DARK?.addEventListener('change', async () => {
+    try {
+      map.setStyle(await load(DARK.matches), { diff: false });
+    } catch {
+      // The map keeps the style it has.
+    }
+  });
+}
 
 // The style both apps draw with, adapted: it has no world map underneath, only the coarse
 // archive in place of the family's region, and one weight of glyphs. The web map in kinfold-web

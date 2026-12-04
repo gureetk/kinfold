@@ -314,7 +314,7 @@ jobs:
           export KINFOLD_TEST_APP="$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator/Kinfold.app"
           ../../core/test-with-server.sh --no-daemon
 
-  # The map files the apps carry (apps/maps), made again from their sources and compared: the style
+  # The map files the apps carry (apps/maps), made again from their sources and compared: the styles
   # byte for byte, the world map tile for tile (check.py: zlib and zlib-ng compress differently),
   # and the glyphs byte for byte with the commit they were taken from. Each source is fetched by
   # commit, and world.py checks the SHA-256 of every file it reads.
@@ -326,11 +326,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: The style
+      - name: The styles, light and dark
         working-directory: apps/maps
         run: |
           python3 -I style.py "$RUNNER_TEMP/style.json"
           cmp "$RUNNER_TEMP/style.json" assets/style.json
+          python3 -I style.py --dark "$RUNNER_TEMP/style-dark.json"
+          cmp "$RUNNER_TEMP/style-dark.json" assets/style-dark.json
 
       - name: The world map, from Natural Earth 5.1.2
         run: |

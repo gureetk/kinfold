@@ -29,7 +29,8 @@ struct FamilyMap: UIViewRepresentable {
 
     func makeUIView(context: Context) -> MLNMapView {
         MLNLoggingConfiguration.shared.loggingLevel = .error
-        let view = MLNMapView(frame: .zero, styleURL: Self.styleURL(region: region, version: version))
+        let dark = context.environment.colorScheme == .dark
+        let view = MLNMapView(frame: .zero, styleURL: Self.styleURL(region: region, version: version, dark: dark))
         view.delegate = context.coordinator
         view.logoView.isHidden = true
         view.attributionButton.isHidden = true
@@ -41,6 +42,7 @@ struct FamilyMap: UIViewRepresentable {
         context.coordinator.region = region != nil
         context.coordinator.started = Date()
         context.coordinator.version = version
+        context.coordinator.dark = dark
         context.coordinator.log("map", ["state"], ["ready"])
         return view
     }
@@ -50,19 +52,25 @@ struct FamilyMap: UIViewRepresentable {
         c.people = people
         c.places = places
         c.onLongPress = onLongPress
-        if c.version != version {
+        // The style again whenever the region on the phone changes, or dark mode does.
+        let dark = context.environment.colorScheme == .dark
+        if c.version != version || c.dark != dark {
             c.version = version
+            c.dark = dark
             c.restyling(region: region != nil)
-            view.styleURL = Self.styleURL(region: region, version: version)
+            view.styleURL = Self.styleURL(region: region, version: version, dark: dark)
         } else {
             c.show(view)
         }
     }
 
-    /** The style with its placeholders filled in (apps/maps/README.md), written where the map can read it. */
-    static func styleURL(region: URL?, version: Int) -> URL? {
+    /**
+     * The style, or in dark mode the dark one, with its placeholders filled in (apps/maps/README.md),
+     * written where the map can read it.
+     */
+    static func styleURL(region: URL?, version: Int, dark: Bool) -> URL? {
         guard let assets = Bundle.main.url(forResource: "assets", withExtension: nil),
-              let raw = try? String(contentsOf: assets.appendingPathComponent("style.json"), encoding: .utf8) else { return nil }
+              let raw = try? String(contentsOf: assets.appendingPathComponent(dark ? "style-dark.json" : "style.json"), encoding: .utf8) else { return nil }
         func file(_ url: URL) -> String {
             var s = URL(fileURLWithPath: url.path).absoluteString
             while s.hasSuffix("/") { s.removeLast() }
@@ -87,7 +95,7 @@ struct FamilyMap: UIViewRepresentable {
                 text = s
             }
         }
-        let out = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("style-\(version)-\(region == nil ? 0 : 1).json")
+        let out = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("style-\(version)-\(region == nil ? 0 : 1)\(dark ? "-dark" : "").json")
         do {
             try text.write(to: out, atomically: true, encoding: .utf8)
         } catch {
@@ -103,6 +111,7 @@ struct FamilyMap: UIViewRepresentable {
         var onLongPress: ((Int64, Int64) -> Void)?
         var region = false
         var version = 0
+        var dark = false
         var started = Date()
         private var styled = false
         private var first = false

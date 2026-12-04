@@ -6,8 +6,9 @@ usage: python3 -I vendor.py [--check]
 - MapLibre GL JS and PMTiles, from npm: each package pinned by version and its tarball checked
   against the SHA-512 npm publishes for it (its `integrity`). PMTiles' license isn't in its
   package, so it comes from its repository at a pinned commit, checked by SHA-256.
-- The map style and the Noto Sans Regular glyphs, copied from apps/maps/assets, which both apps
-  draw with; the viewer adapts the style to the server's coarse archive as it loads it.
+- The map styles, light and dark, and the Noto Sans Regular glyphs, copied from apps/maps/assets,
+  which both apps draw with; the viewer adapts a style to the server's coarse archive as it loads
+  it.
 
 Run from anywhere; it writes next to itself. With --check it writes nothing and fails if a kept
 file differs from its source. Python's standard library only.
@@ -43,7 +44,8 @@ FILES = [
 ]
 
 # Copied from apps/maps/assets: (path there, path here)
-COPIED = [("style.json", "map-style.json"), ("glyphs/OFL.txt", "glyphs/OFL.txt")] + [
+COPIED = [("style.json", "map-style.json"), ("style-dark.json", "map-style-dark.json"),
+          ("glyphs/OFL.txt", "glyphs/OFL.txt")] + [
     (f"glyphs/Noto Sans Regular/{r}.pbf", f"glyphs/Noto Sans Regular/{r}.pbf")
     for r in ("0-255", "256-511", "512-767", "768-1023", "1024-1279", "8192-8447")
 ]

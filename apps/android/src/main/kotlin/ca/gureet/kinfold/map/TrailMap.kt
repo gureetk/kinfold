@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 package ca.gureet.kinfold.map
 
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -49,10 +50,11 @@ fun TrailMap(points: List<Point>, segments: List<Segment>, selected: Segment?, l
             map = it
         }
     }
-    LaunchedEffect(map, regionVersion) {
+    val dark = isSystemInDarkTheme()
+    LaunchedEffect(map, regionVersion, dark) {
         val m = map ?: return@LaunchedEffect
         style = null
-        m.setStyle(Style.Builder().fromJson(styleJson(context, Maps.file()))) {
+        m.setStyle(Style.Builder().fromJson(styleJson(context, Maps.file(), dark))) {
             addTrail(it)
             style = it
         }
