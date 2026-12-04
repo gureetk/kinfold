@@ -1,0 +1,248 @@
+{{/* SPDX-License-Identifier: AGPL-3.0-or-later */}}
+{{define "layout"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="same-origin">
+<title>{{.Title}} · Kinfold console</title>
+<link rel="stylesheet" href="/console.css">
+</head>
+<body>
+<header>
+  <strong>Kinfold console</strong>
+  {{if .CSRF}}
+  <nav aria-label="Console">
+    <a href="/"{{if eq .Page "overview"}} aria-current="page"{{end}}>Overview</a>
+    <a href="/tokens"{{if or (eq .Page "tokens") (eq .Page "setup") (eq .Page "token")}} aria-current="page"{{end}}>Setup and tokens</a>
+    <a href="/accounts"{{if eq .Page "accounts"}} aria-current="page"{{end}}>Accounts and devices</a>
+    <a href="/circles"{{if eq .Page "circles"}} aria-current="page"{{end}}>Circles</a>
+    <a href="/maps"{{if eq .Page "maps"}} aria-current="page"{{end}}>Maps</a>
+    <a href="/settings"{{if eq .Page "settings"}} aria-current="page"{{end}}>Settings</a>
+  </nav>
+  <form method="post" action="/logout" class="inline">{{template "csrf" .}}<button>Sign out</button></form>
+  {{end}}
+</header>
+<main>
+<h1>{{.Title}}</h1>
+{{if .Note}}<p class="note" role="status">{{.Note}}</p>{{end}}
+{{if .Fault}}<p class="fault" role="alert">{{.Fault}}</p>{{end}}
+{{if eq .Page "signin"}}{{template "signin" .}}
+{{else if eq .Page "overview"}}{{template "overview" .}}
+{{else if eq .Page "tokens"}}{{template "tokens" .}}
+{{else if eq .Page "setup"}}{{template "setup" .}}
+{{else if eq .Page "token"}}{{template "token" .}}
+{{else if eq .Page "accounts"}}{{template "accounts" .}}
+{{else if eq .Page "circles"}}{{template "circles" .}}
+{{else if eq .Page "maps"}}{{template "maps" .}}
+{{else if eq .Page "settings"}}{{template "settings" .}}
+{{else if eq .Page "trouble"}}<p>Check that the server is running, then reload this page.</p>
+{{end}}
+</main>
+<footer>The console shows what the server knows: IDs, device kinds, counts and days. It never sees a location, a name or a role.</footer>
+</body>
+</html>
+{{end}}
+
+{{define "csrf"}}<input type="hidden" name="csrf" value="{{.CSRF}}">{{end}}
+
+{{define "signin"}}
+<p>To open the console, run this on the server and open the link it prints. A link works once, for 5 minutes:</p>
+<pre>kinfold admin login</pre>
+<p>Over SSH, forward the console's port first, for example <code>ssh -L 8090:127.0.0.1:8090 your-server</code>.</p>
+{{end}}
+
+{{define "overview"}}{{with .Data}}
+<table class="facts">
+<tr><th scope="row">Server key fingerprint</th><td><code>{{.Fingerprint}}</code></td></tr>
+<tr><th scope="row">Running for</th><td>{{uptime .UptimeMS}}</td></tr>
+<tr><th scope="row">Clock</th><td>{{if .ClockSynced}}synchronized{{else}}<span class="bad">not synchronized: the server refuses phones until it is</span>{{end}}</td></tr>
+{{if .FreeDisk}}<tr><th scope="row">Free disk</th><td>{{size (deref .FreeDisk)}}</td></tr>{{end}}
+<tr><th scope="row">Streams open</th><td>{{.Streams}}</td></tr>
+<tr><th scope="row">Pushes in flight</th><td>{{.PushesInFlight}}</td></tr>
+<tr><th scope="row">Link mailboxes</th><td>{{.LinkMailboxes}}</td></tr>
+{{if .Relay}}<tr><th scope="row">iOS relay</th><td>{{if yes .Relay}}answers{{else}}<span class="bad">doesn't answer</span>{{end}}</td></tr>{{end}}
+{{range .Apple}}<tr><th scope="row">Apple {{.Environment}} key {{.KeyID}}</th><td>{{if .LastAnswer}}last push {{when .LastAt}}: {{.LastAnswer}}{{else}}no push yet{{end}}</td></tr>{{end}}
+<tr><th scope="row">Repair mode</th><td>{{if .RepairUntil}}<span class="bad">on until {{when .RepairUntil}}</span>{{else}}off{{end}}</td></tr>
+<tr><th scope="row">Last backup</th><td>{{when .LastBackupAt}}</td></tr>
+</table>
+{{end}}
+{{if .Data.RepairUntil}}
+<h2>Repair mode</h2>
+<p>Phones are putting back what the server lost in a restore, and nothing new is added to the circles' logs. End it once every family's phones have been online.</p>
+<form method="post" action="/repair/end">{{template "csrf" .}}<button>End repair mode</button></form>
+{{end}}
+<h2>Back up</h2>
+<p>The database, as of now, and the server's keys, in one file on the server, which must not exist yet. Map files are left out. Keep the file as safe as the keys.</p>
+<form method="post" action="/backup">{{template "csrf" .}}
+<label>File on the server <input name="file" required size="50" value="{{.Data.BackupFile}}" placeholder="/var/backups/kinfold/kinfold.tar"></label>
+<button>Back up now</button>
+</form>
+{{end}}
+
+{{define "tokens"}}
+<h2>Setup code for the first phone</h2>
+<p>A setup code carries the server's address, its key and a registration token. The first phone scans it, and knows it has reached this server.</p>
+<form method="post" action="/setup">{{template "csrf" .}}
+<label>Works for <input name="hours" type="number" min="1" max="720" value="24"> hours</label>
+<button>Make a setup code</button>
+</form>
+<h2>Registration tokens</h2>
+<p>A token lets one more account register: for a family on this server whose admins can't make tokens with their invites. The token is shown once.</p>
+<form method="post" action="/tokens">{{template "csrf" .}}
+<label>Works for <input name="days" type="number" min="1" max="30" value="7"> days</label>
+<button>Make a token</button>
+</form>
+{{if .Data}}
+<table>
+<thead><tr><th scope="col">ID</th><th scope="col">Made</th><th scope="col">Runs out</th><th scope="col">State</th><th scope="col"></th></tr></thead>
+<tbody>
+{{range .Data}}<tr><td><code>{{.ID}}</code></td><td>{{when .CreatedAt}}</td><td>{{when .ExpiresAt}}</td>
+<td>{{if .Spent}}used{{else}}waiting{{end}}{{if .Invite}}, made with an invite{{end}}</td>
+<td>{{if not .Spent}}<form method="post" action="/tokens/revoke" class="inline">{{template "csrf" $}}<input type="hidden" name="id" value="{{.ID}}"><button>Revoke</button></form>{{end}}</td></tr>
+{{end}}
+</tbody>
+</table>
+{{else}}<p>No tokens.</p>{{end}}
+{{end}}
+
+{{define "setup"}}{{with .Data}}
+<p>Scan this in the Kinfold app on the first phone, or type the code below. It works once, until {{when .ExpiresAt}}.</p>
+<figure>{{.QR}}</figure>
+<pre class="code">{{.Code}}</pre>
+<table class="facts">
+<tr><th scope="row">Server</th><td>{{.ServerURL}}</td></tr>
+<tr><th scope="row">Fingerprint</th><td><code>{{.Fingerprint}}</code></td></tr>
+</table>
+<p>A phone set up by typing the address instead shows the fingerprint: compare it with the one above before trusting it. This page isn't kept: leave it and the code can't be shown again.</p>
+{{end}}<p><a href="/tokens">Back to setup and tokens</a></p>
+{{end}}
+
+{{define "token"}}{{with .Data}}
+<p>Give this to the person who will register. It works once, until {{when .ExpiresAt}}, and can't be shown again.</p>
+<pre class="code">{{.Token}}</pre>
+<p>Its ID, to revoke it: <code>{{.ID}}</code></p>
+{{end}}<p><a href="/tokens">Back to setup and tokens</a></p>
+{{end}}
+
+{{define "accounts"}}
+<p>Accounts and their devices, by ID. The server never knows names: nicknames are yours, and only this console shows them. Days are in UTC.</p>
+{{range .Data}}
+<section class="account">
+<h2><code>{{.ID}}</code>{{if .Nickname}} · {{.Nickname}}{{end}}</h2>
+<p>Since {{.CreatedDay}}, in {{.Circles}} {{if eq .Circles 1}}circle{{else}}circles{{end}}{{if .Operator}}, an operator{{end}}.</p>
+<div class="actions">
+<form method="post" action="/accounts/nickname">{{template "csrf" $}}<input type="hidden" name="id" value="{{.ID}}">
+<label>Nickname <input name="nickname" maxlength="64" value="{{.Nickname}}"></label><button>Save</button></form>
+<form method="post" action="/operators">{{template "csrf" $}}<input type="hidden" name="id" value="{{.ID}}">
+{{if .Operator}}<input type="hidden" name="on" value="no"><button>Stop being an operator</button>
+{{else}}<input type="hidden" name="on" value="yes"><button>Make an operator</button>{{end}}</form>
+{{if eq .Circles 0}}<form method="post" action="/accounts/remove">{{template "csrf" $}}<input type="hidden" name="id" value="{{.ID}}">
+<label><input type="checkbox" name="confirm" value="yes" required> Remove this account and its devices</label><button class="danger">Remove</button></form>{{end}}
+</div>
+{{if .Devices}}
+<table>
+<thead><tr><th scope="col">Device</th><th scope="col">Kind</th><th scope="col">Since</th><th scope="col">Last seen</th><th scope="col">Nickname</th><th scope="col">Cut off</th></tr></thead>
+<tbody>
+{{range .Devices}}<tr><td><code>{{.ID}}</code></td><td>{{kind .Kind}}</td><td>{{.CreatedDay}}</td><td>{{.LastSeenDay}}</td>
+<td><form method="post" action="/devices/nickname" class="inline">{{template "csrf" $}}<input type="hidden" name="id" value="{{.ID}}"><input name="nickname" maxlength="64" value="{{.Nickname}}" aria-label="Nickname"><button>Save</button></form></td>
+<td><form method="post" action="/devices/remove" class="inline">{{template "csrf" $}}<input type="hidden" name="id" value="{{.ID}}"><label><input type="checkbox" name="confirm" value="yes" required> I'm sure</label><button class="danger">Remove</button></form></td></tr>
+{{end}}
+</tbody>
+</table>
+{{end}}
+</section>
+{{else}}<p>No accounts yet. Make a setup code for the first phone.</p>
+{{end}}
+<p>Removing a device here cuts it off at once: its sessions, pushes and stream end. The family's phones still list it until someone removes it in the app. It's the step for a lost phone when no admin's phone is left to remove it.</p>
+{{end}}
+
+{{define "circles"}}
+<p>The server knows a circle only by its ID and how big it is. A circle with no members is closed.</p>
+{{if .Data}}
+<table>
+<thead><tr><th scope="col">Circle</th><th scope="col">Members</th><th scope="col">Devices</th><th scope="col">Log entries</th><th scope="col">Head</th><th scope="col">Since</th></tr></thead>
+<tbody>
+{{range .Data}}<tr><td><code>{{.ID}}</code>{{if .Closed}} (closed){{end}}</td><td>{{.Members}}</td><td>{{.Devices}}</td><td>{{.Entries}}</td><td><code>{{short .Head}}</code></td><td>{{.CreatedDay}}</td></tr>
+{{end}}
+</tbody>
+</table>
+{{else}}<p>No circles yet.</p>{{end}}
+{{end}}
+
+{{define "maps"}}{{with .Data}}
+{{if .None}}<p>This server keeps no maps.</p>{{else}}
+<h2>Regions</h2>
+<p>Phones download a region whole, once, and draw the map from it. A file is a PMTiles archive on the server; the server copies it in and checks it.</p>
+{{if .Regions}}
+<table>
+<thead><tr><th scope="col">ID</th><th scope="col">Name</th><th scope="col">Zoom</th><th scope="col">Size</th><th scope="col">SHA-256</th><th scope="col">Updated</th><th scope="col"></th></tr></thead>
+<tbody>
+{{range .Regions}}<tr><td><code>{{.ID}}</code></td><td>{{.Name}}</td><td>{{.MinZoom}} to {{.MaxZoom}}</td><td>{{size .Size}}</td><td><code>{{short .SHA256}}</code></td><td>{{when .UpdatedAt}}</td>
+<td><form method="post" action="/regions/remove" class="inline">{{template "csrf" $}}<input type="hidden" name="id" value="{{.ID}}"><label><input type="checkbox" name="confirm" value="yes" required> I'm sure</label><button class="danger">Remove</button></form></td></tr>
+{{end}}
+</tbody>
+</table>
+{{else}}<p>No regions: phones show only the world map built into the app.</p>{{end}}
+<form method="post" action="/regions" class="stack">{{template "csrf" $}}
+<label>ID <input name="id" required pattern="[a-z0-9-]{1,40}" placeholder="ontario"></label>
+<label>Name, as apps show it <input name="name" placeholder="Ontario"></label>
+<label>File on the server <input name="file" required size="50" placeholder="/srv/maps/ontario.pmtiles"></label>
+<button>Add or replace the region</button>
+</form>
+<h2>Coarse map</h2>
+<p>The share viewer's map: zoom 13 at most, read by browsers piece by piece.</p>
+{{if .Coarse}}
+<p>{{size .Coarse.Size}}, zoom {{.Coarse.MinZoom}} to {{.Coarse.MaxZoom}}, updated {{when .Coarse.UpdatedAt}}.</p>
+<form method="post" action="/coarse/remove">{{template "csrf" $}}<label><input type="checkbox" name="confirm" value="yes" required> I'm sure</label><button class="danger">Remove the coarse map</button></form>
+{{else}}<p>None: shared links show positions as text.</p>{{end}}
+<form method="post" action="/coarse">{{template "csrf" $}}
+<label>File on the server <input name="file" required size="50" placeholder="/srv/maps/coarse.pmtiles"></label>
+<button>Set the coarse map</button>
+</form>
+{{end}}
+{{end}}{{end}}
+
+{{define "settings"}}{{with .Data}}
+<form method="post" action="/settings" class="stack">{{template "csrf" $}}
+<fieldset><legend>Registration tokens with invites</legend>
+<p>Whether a family's admins can make a registration token along with an invite, so that a new person can join without asking you.</p>
+<label><input type="radio" name="member_tokens" value="on"{{if .Settings.MemberTokens}} checked{{end}}> On</label>
+<label><input type="radio" name="member_tokens" value="off"{{if not .Settings.MemberTokens}} checked{{end}}> Off</label>
+</fieldset>
+<fieldset><legend>Web devices</legend>
+<p>Whether browsers and Home Assistant can be registered as devices on this server at all. Each family's admins must switch them on for their circle too.</p>
+<label><input type="radio" name="web_devices" value="on"{{if .Settings.WebDevices}} checked{{end}}> On</label>
+<label><input type="radio" name="web_devices" value="off"{{if not .Settings.WebDevices}} checked{{end}}> Off</label>
+</fieldset>
+<fieldset><legend>Map regions in parts for web devices</legend>
+<p>Whether a web device may read a region piece by piece instead of whole. It loads faster, but shows the server roughly where it looks.</p>
+<label><input type="radio" name="web_tile_ranges" value="on"{{if .Settings.WebTileRanges}} checked{{end}}> On</label>
+<label><input type="radio" name="web_tile_ranges" value="off"{{if not .Settings.WebTileRanges}} checked{{end}}> Off</label>
+</fieldset>
+<button>Save settings</button>
+</form>
+
+<h2>Repair mode</h2>
+{{if .Settings.RepairUntil}}
+<p>On until {{when .Settings.RepairUntil}}. Phones are putting back what the server lost in a restore.</p>
+<form method="post" action="/repair/end">{{template "csrf" $}}<input type="hidden" name="back" value="/settings"><button>End repair mode</button></form>
+{{else}}
+<p>Off. A restore with <code>kinfold restore</code> turns it on by itself. Turn it on here only if the server lost data some other way.</p>
+<form method="post" action="/repair/start">{{template "csrf" $}}<input type="hidden" name="back" value="/settings">
+<label>For <input name="hours" type="number" min="1" max="72" value="72"> hours</label><button>Start repair mode</button></form>
+{{end}}
+
+<h2>Rate limits</h2>
+<p>What each phone, account or address may do in a minute or an hour. A change holds at once and after restarts.</p>
+<table>
+<thead><tr><th scope="col">Limit</th><th scope="col">In force</th><th scope="col">Change</th></tr></thead>
+<tbody>
+{{range .Limits}}<tr><td><code>{{.Name}}</code></td><td>{{.Value}}{{if .Set}} (yours){{else}} (default){{end}}</td>
+<td><form method="post" action="/limits" class="inline">{{template "csrf" $}}<input type="hidden" name="name" value="{{.Name}}">
+<input name="value" type="number" min="1" max="1000000" aria-label="New value for {{.Name}}"><button>Set</button>
+{{if .Set}}<button name="reset" value="yes">Back to default</button>{{end}}</form></td></tr>
+{{end}}
+</tbody>
+</table>
+{{end}}{{end}}

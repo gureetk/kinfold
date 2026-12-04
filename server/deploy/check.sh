@@ -4,7 +4,8 @@
 # Installs the server as the files beside this script describe, on a throwaway Linux machine with
 # systemd and sudo (CI's), then makes the install checks through Caddy and through nginx:
 # health, the discovery document, a WebSocket upgrade that reaches the server, TLS 1.2 refused,
-# no access log, the server's status, and the nightly backup run as the cron file runs it.
+# no access log, the server's status, the nightly backup run as the cron file runs it, and the web
+# console under its own unit.
 #
 # usage: deploy/check.sh CADDY    (CADDY: the caddy binary; nginx comes from the system)
 set -eu
@@ -110,6 +111,40 @@ cmd=$(echo "$line" | cut -d ' ' -f 7- | sed 's#\\%#%#g')
 sudo -u kinfold sh -c "$cmd"
 sudo sh -c "ls /var/backups/kinfold/kinfold-*.tar" > /dev/null 2>&1 || fail "the backup wasn't written"
 echo "backup: $(sudo ls /var/backups/kinfold)"
+
+# 6. The web console, under its own unit: a link from the command line opens it, it turns away
+#    another Host and another origin, and a backup asked for from it is written by the server.
+(cd "$here/.." && CGO_ENABLED=0 go build -trimpath -o "$work/kinfold-web" ./cmd/kinfold-web)
+sudo install -m 0755 "$work/kinfold-web" /usr/local/bin/kinfold-web
+sudo cp "$here/kinfold-web.service" /etc/systemd/system/kinfold-web.service
+sudo systemd-analyze verify /etc/systemd/system/kinfold-web.service
+sudo systemctl daemon-reload
+sudo systemctl start kinfold-web
+console=http://127.0.0.1:8090
+code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+for _ in $(seq 1 30); do
+    [ "$(code "$console/console.css")" = 200 ] && break
+    sleep 1
+done
+[ "$(code -H 'Host: attacker.test:8090' "$console/")" = 421 ] || fail "console: it answered another Host"
+link=$(sudo -u kinfold kinfold admin login | grep -o "$console/login?code=[A-Za-z0-9_-]*")
+[ -n "$link" ] || fail "console: no link from kinfold admin login"
+jar="$work/console.cookies"
+curl -fsS -c "$jar" -o /dev/null "$link" || fail "console: the link didn't open a session"
+[ "$(code "$link")" = 403 ] || fail "console: the link worked twice"
+page=$(curl -fsS -b "$jar" "$console/")
+fp=$(sudo -u kinfold kinfold status | sed -n 's/^server key fingerprint: //p')
+echo "$page" | grep -q "$fp" || { sudo journalctl -u kinfold-web --no-pager | tail -20; fail "console: the overview lacks the fingerprint"; }
+csrf=$(echo "$page" | sed -n 's/.*name="csrf" value="\([^"]*\)".*/\1/p' | head -n 1)
+post() { code -b "$jar" -H "Origin: $1" --data-urlencode "csrf=$csrf" --data-urlencode "file=$2" "$console/backup"; }
+[ "$(post http://attacker.test /var/backups/kinfold/forged.tar)" = 403 ] || fail "console: it took another origin's form"
+[ "$(post "$console" /var/backups/kinfold/from-console.tar)" = 303 ] || fail "console: the backup form failed"
+sudo test -s /var/backups/kinfold/from-console.tar || fail "console: the backup wasn't written"
+sudo test ! -e /var/backups/kinfold/forged.tar || fail "console: the forged backup was written"
+curl -fsS -b "$jar" "$console/" | grep -q 'Backed up to /var/backups/kinfold/from-console.tar' || fail "console: no word of the backup"
+echo "console: opened once by its link, another Host and origin turned away, a backup made through the server"
+sudo systemd-analyze security kinfold-web --no-pager | tail -1
+sudo systemctl stop kinfold-web
 
 sudo systemctl stop kinfold
 echo "PASSED"
