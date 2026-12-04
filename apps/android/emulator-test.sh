@@ -15,7 +15,8 @@
 # in, keeps an SOS on for a while as it walks, then ends it, and shares approximately, then exactly
 # again; it makes a share link that a viewer opens, then ends it; and it answers a live-view
 # request in deep Doze. The harness's log must show all of it, and
-# the phone's own log must hold no coordinate.
+# the phone's own log must hold no coordinate. Last, the joiner deletes its account, which erases
+# the app's data.
 #
 # Run it through core/test-with-server.sh, which builds and starts the server, from apps/android/:
 #
@@ -216,6 +217,31 @@ fi
 if applog | sed -n 's/^.* kinfold *: //p' | grep -E '"(lat|lon|latitude|longitude)"|49\.[0-9]{3}|-123\.[0-9]{3}|[:,[]49[0-9]{7}[],}]|[:,[]-123[0-9]{7}[],}]' > "$work/leak" 2>&1; then
     cat "$work/leak" >&2
     fail "the phone's log holds a coordinate"
+fi
+
+# Deleting the account (API.md §5), as Settings does, on the joiner, whom the harness's admin
+# needn't hand anything over: the phone saves its export, leaves the family, the server deletes
+# the account, and the phone erases everything Kinfold kept and closes. Opened again, it is a phone
+# that was never set up.
+if [ "$role" = joiner ]; then
+    adb shell dumpsys deviceidle unforce > /dev/null
+    adb shell dumpsys battery reset
+    adb shell input keyevent KEYCODE_WAKEUP
+    adb shell wm dismiss-keyguard
+    adb shell am start -n "$pkg/.ui.MainActivity" --ez delete true
+    await applog '"e":"export"' 60
+    await applog '"e":"circle","state":"left"' 120
+    await applog '"e":"account","state":"deleted"' 60
+    await applog '"e":"account","state":"erasing"' 30
+    waited=0
+    while adb shell pidof "$pkg" > /dev/null 2>&1; do
+        waited=$((waited + 2))
+        [ "$waited" -gt 60 ] && fail "the app didn't close after erasing"
+        sleep 2
+    done
+    fresh=$(applog | grep -c '"e":"process","state":"start".*"set_up":false' || true)
+    adb shell am start -n "$pkg/.ui.MainActivity"
+    await applog '"e":"process","state":"start".*"set_up":false' 60 $((fresh + 1))
 fi
 
 if adb logcat -d -b crash | grep -q "$pkg"; then

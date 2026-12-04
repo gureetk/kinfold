@@ -35,6 +35,16 @@ final class Driving {
         })
     }
 
+    /** Stops listening, as when the account is deleted: [start] begins again with a new core. */
+    func stop() {
+        observers.forEach { NotificationCenter.default.removeObserver($0) }
+        observers = []
+        if feeling {
+            motion.stopDeviceMotionUpdates()
+            feeling = false
+        }
+    }
+
     /** As the family's state changes: Core Motion runs only while a drive is under way. */
     func driving(_ on: Bool, _ app: IosApp) {
         if on == feeling { return }

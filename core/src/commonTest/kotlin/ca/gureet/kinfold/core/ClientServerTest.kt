@@ -20,6 +20,7 @@ import ca.gureet.kinfold.core.client.admit
 import ca.gureet.kinfold.core.client.apnsRegistration
 import ca.gureet.kinfold.core.client.createCircle
 import ca.gureet.kinfold.core.client.decline
+import ca.gureet.kinfold.core.client.deleteAccount
 import ca.gureet.kinfold.core.client.downloadRegion
 import ca.gureet.kinfold.core.client.endWatch
 import ca.gureet.kinfold.core.client.grantOf
@@ -568,6 +569,11 @@ class ClientServerTest {
         assertNull(d.state(circle)!!.device(d.keys.deviceId))
         assertNull(d.secrets(circle)[epoch + 1])
         assertFailsWith<ClientException> { d.send(circle, Payloads.loc(d.clock.now(), 1, 2, 3)) }
+        // D, in no circle now, deletes its account (API.md §5). The server forgets it, so D can't
+        // log in again; deleting it again, as another of its devices would, counts as done.
+        d.deleteAccount()
+        assertEquals(401, assertFailsWith<ApiException> { d.login() }.status)
+        d.deleteAccount()
         // Removing someone who has gone changes nothing.
         a.removeMember(circle, d.keys.accountId)
         assertEquals(removed.seq, a.state(circle)!!.seq)
@@ -577,6 +583,8 @@ class ClientServerTest {
         a.setAdmin(circle, b2.keys.accountId, true)
         b2Saw.logAt(removed.seq + 1)
         assertEquals(true, b2.state(circle)!!.members[b2.keys.accountId]?.admin)
+        // An account in a circle can't be deleted: it leaves first.
+        assertFailsWith<ClientException> { b2.deleteAccount() }
         b2.leave(circle)
         assertEquals(emptyList(), b2.circles())
         a.sync(circle)

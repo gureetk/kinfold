@@ -107,7 +107,7 @@ object Kinfold {
         prefs = app.getSharedPreferences("kinfold", Context.MODE_PRIVATE)
         log = EventLog(File(app.filesDir, "logs"), if (isTestBuild) { line -> Log.i("kinfold", line) } else null) { now() }
         Notifications.channels(app)
-        log.write("process", "state" to "start", "sdk" to Build.VERSION.SDK_INT)
+        log.write("process", "state" to "start", "sdk" to Build.VERSION.SDK_INT, "set_up" to storage.hasDevice())
         Probes.logExits(app)
         Deadlines.watch(app)
     }

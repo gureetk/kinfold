@@ -51,6 +51,20 @@ final class EventLog {
         }
     }
 
+    /** Forgets every line, as after the account is deleted: the files go, and the log starts again. */
+    func erase() {
+        queue.sync {
+            try? handle?.close()
+            handle = nil
+            day = nil
+            recentLines = []
+            for url in (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [] {
+                try? FileManager.default.removeItem(at: url)
+            }
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+        }
+    }
+
     /** Returns once every line written so far is in its file: before an extension tells iOS it is done. */
     func flush() {
         queue.sync { try? handle?.synchronize() }

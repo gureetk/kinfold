@@ -99,6 +99,16 @@ class Home(val p: Primitives, val transport: Transport, val storage: Storage, pr
      */
     suspend fun forget() = lock.withLock { client = null }
 
+    /**
+     * Deletes this person's account ([Family.deleteAccount]) and lets go of the client, which is of
+     * no use after it. The app stops sharing first, and afterwards erases everything it keeps, keys
+     * and files, to start again as a phone that was never set up.
+     */
+    suspend fun deleteAccount() {
+        family.deleteAccount()
+        lock.withLock { client = null }
+    }
+
     /** Sets the phone up as a new account from the server's setup code (`kinfold setup`, PROTOCOL.md §13.1). */
     suspend fun setUp(code: String): Client = lock.withLock {
         check(client == null && !platform.hasDevice()) { "this phone is set up already" }

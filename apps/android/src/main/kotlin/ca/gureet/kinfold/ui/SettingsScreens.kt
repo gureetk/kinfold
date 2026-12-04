@@ -97,7 +97,7 @@ fun HealthScreen(resumed: Int, onBack: () -> Unit, onFix: (Health.Fix) -> Unit, 
 }
 
 @Composable
-fun SettingsScreen(family: FamilyState, onBack: () -> Unit, onLiveAsks: () -> Unit, onServer: () -> Unit, onExport: () -> Unit) {
+fun SettingsScreen(family: FamilyState, onBack: () -> Unit, onLiveAsks: () -> Unit, onServer: () -> Unit, onExport: () -> Unit, onSaveData: () -> Unit) {
     var name by rememberSaveable(family.myName) { mutableStateOf(family.myName ?: "") }
     val scope = rememberCoroutineScope()
     var watch by remember { mutableStateOf(Kinfold.watchConsent == true) }
@@ -153,6 +153,8 @@ fun SettingsScreen(family: FamilyState, onBack: () -> Unit, onLiveAsks: () -> Un
         OutlinedButton(onClick = onExport, modifier = Modifier.fillMaxWidth()) { Text("Export the log") }
         OutlinedButton(onClick = onServer, modifier = Modifier.fillMaxWidth()) { Text("Your server") }
         if (Kinfold.isTestBuild) Text("TEST BUILD: trusts a test server's certificate only.", color = MaterialTheme.colorScheme.error)
+        HorizontalDivider()
+        YourDataSection(family, onSaveData)
     }
 }
 

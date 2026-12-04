@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -27,6 +28,7 @@ import ca.gureet.kinfold.share.Connection
 import ca.gureet.kinfold.share.Health
 import ca.gureet.kinfold.share.Notifications
 import ca.gureet.kinfold.share.SharingService
+import java.time.LocalDate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -118,6 +120,26 @@ class MainActivity : ComponentActivity() {
     /** Bumped when the person comes back from a settings screen, so the health checks are read again. */
     var resumed by mutableStateOf(0)
         private set
+
+    // The person's data (Family.export), saved where they choose in Android's own file picker.
+    private val saveData = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri == null) return@registerForActivityResult
+        Kinfold.scope.launch {
+            val saved = try {
+                val text = Kinfold.family.export()
+                withContext(Dispatchers.IO) {
+                    contentResolver.openOutputStream(uri, "wt")?.use { it.write(text.encodeToByteArray()) } ?: error("no file to write")
+                }
+                true
+            } catch (e: Exception) {
+                Kinfold.log.write("failed", "what" to "saving the data", "error" to Kinfold.describe(e))
+                false
+            }
+            withContext(Dispatchers.Main) {
+                Toast.makeText(this@MainActivity, if (saved) "Saved your data" else "Couldn't save the file", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
         Kinfold.log.write("permission", *result.map { (k, v) -> k.substringAfterLast('.').lowercase() to v }.toTypedArray())
@@ -277,6 +299,7 @@ class MainActivity : ComponentActivity() {
                 onLiveAsks = { go(Screen.LiveAsks) },
                 onServer = { go(Screen.Server) },
                 onExport = ::export,
+                onSaveData = { saveData.launch("kinfold-data-${LocalDate.now()}.json") },
             )
             Screen.LiveAsks -> LiveAsksScreen(family, onBack = ::back)
             Screen.Server -> ServerScreen(onBack = ::back)

@@ -146,6 +146,11 @@ class ServerApi(private val transport: Transport, val url: String, private val c
         call("POST", "/v1/accounts/me/identity", link.encode(), OCTETS)
     }
 
+    /** Deletes the account (API.md §5), with its devices; 409 `still_member` while it is in any circle. */
+    suspend fun deleteAccount() {
+        call("DELETE", "/v1/accounts/me")
+    }
+
     /** The account's registered devices. */
     suspend fun devices(): List<RegisteredDevice> = array(call("GET", "/v1/devices")).map {
         val o = it as? Json.Obj ?: malformedAnswer("devices")

@@ -28,7 +28,10 @@
      *   hour and write its address to Documents/test-link.txt; once it writes Documents/run-endlinks,
      *   end every open link;
      * - `-KinfoldTestHistory YES`: once the test writes Documents/run-history, read the phone's own
-     *   history of the last hour and log how many points and segments it holds.
+     *   history of the last hour and log how many points and segments it holds;
+     * - `-KinfoldTestDelete YES`: once the test writes Documents/run-delete, make the export Settings
+     *   saves and log its size, then delete the account as Settings does, which erases what the app
+     *   keeps; the log after it is a new one.
      *
      * Once in, the home screen shows, as for a person, so the map is drawn.
      */
@@ -77,6 +80,17 @@
                 waitFor("run-endlinks") { endLinks(model) }
             }
             if d.bool(forKey: "KinfoldTestHistory") { waitFor("run-history") { history(model) } }
+            if d.bool(forKey: "KinfoldTestDelete") { waitFor("run-delete") { delete(model) } }
+        }
+
+        /** The export Settings saves, then the account deleted as Settings does it. */
+        private static func delete(_ model: Model) {
+            model.exportData { text in
+                model.app.log(event: "test", keys: ["state", "chars"], values: ["export", KotlinInt(value: Int32(text?.count ?? -1))])
+                model.deleteAccount { error in
+                    model.app.log(event: "test", keys: ["state", "error"], values: ["deleted", error ?? ""])
+                }
+            }
         }
 
         private static var documents: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }

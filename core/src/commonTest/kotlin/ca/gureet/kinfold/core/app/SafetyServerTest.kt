@@ -43,6 +43,8 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.TimeSource
 
@@ -669,10 +671,13 @@ class SafetyServerTest {
         m.family.rekeyWithinMs = 1_000
         val circle = ac.circles().single()
         val epoch = ac.state(circle)!!.epoch
-        j.family.leave()
+        // Jo deletes the account, which leaves the family first, as leaving does.
+        j.deleteAccount()
         assertEquals(null, j.family.ui.value.circleId)
         assertEquals(emptyList(), j.family.ui.value.people)
         assertEquals(emptyList(), jc.circles())
+        assertNull(j.client)
+        assertEquals(401, assertFailsWith<ApiException> { jc.login() }.status)
         while (ac.state(circle)!!.epoch != epoch + 1 || mc.state(circle)!!.epoch != epoch + 1) delay(100)
         assertTrue(!ac.state(circle)!!.rekeyPending)
         assertEquals(3, a.family.ui.value.people.size)
@@ -692,6 +697,17 @@ class SafetyServerTest {
         assertEquals(AlertKind.OUT_OF_FAMILY, alex.notified.last().kind)
         assertTrue(alex.notified.none { it.title == "Alex is no longer in the family" })
         assertEquals(emptyList(), ac.circles())
+
+        // Alex's phone still keeps Alex's own positions, which an export holds, and no one else's.
+        val kept = assertNotNull(Json.parseObject(a.family.export().encodeToByteArray(), Json.Limits.DEGREES))
+        assertEquals(Json.Null, kept["family"])
+        val positions = (kept["positions"] as Json.Arr).items.map { it as Json.Obj }
+        assertEquals(listOf(Json.Bool(true)), positions.map { it["you"] })
+        assertTrue((positions.single()["points"] as Json.Arr).items.isNotEmpty())
+        // Then Alex, out of the family already, deletes the account.
+        a.deleteAccount()
+        assertNull(a.client)
+        assertEquals(401, assertFailsWith<ApiException> { ac.login() }.status)
     }
 
     private fun alexOn(m: Home): Person = m.family.ui.value.people.first { it.name == "Alex" }

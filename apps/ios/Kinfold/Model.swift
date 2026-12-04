@@ -8,6 +8,7 @@ import CoreLocation
 import Foundation
 import KinfoldCore
 import Network
+import Security
 import SwiftUI
 import UIKit
 import UserNotifications
@@ -373,6 +374,102 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
             charging: charging,
             mock: location.sourceInformation?.isSimulatedBySoftware ?? false
         )
+    }
+
+    // ---- the person's data ----
+
+    /** Everything the phone keeps about the person and their family (the core's `Export`), or nil. */
+    func exportData(done: @escaping (String?) -> Void) {
+        app.exportData(done: done)
+    }
+
+    /**
+     * Deletes the person's account (API.md §5): sharing stops, the core leaves the family and
+     * deletes the account, then the phone erases everything Kinfold keeps and starts again as a
+     * phone never set up. [done] gets what went wrong, with sharing back on if it was, or nil.
+     *
+     * It all runs as a background task: with sharing stopped, nothing else keeps the app running
+     * once the person leaves it, and iOS would suspend it with the account gone from the server
+     * and the phone half erased.
+     */
+    func deleteAccount(done: @escaping (String?) -> Void) {
+        let wasSharing = sharingOn
+        var task = UIBackgroundTaskIdentifier.invalid
+        let finish = {
+            if task != .invalid { UIApplication.shared.endBackgroundTask(task) }
+            task = .invalid
+        }
+        task = UIApplication.shared.beginBackgroundTask(withName: "delete account", expirationHandler: finish)
+        stopSharing()
+        app.deleteAccount { [weak self] error in
+            defer { finish() }
+            guard let self else { return }
+            if let error {
+                if wasSharing, self.family?.circleId != nil { self.startSharing(why: "account not deleted") }
+                return done(error)
+            }
+            self.erase()
+            done(nil)
+        }
+    }
+
+    /**
+     * Erases everything Kinfold keeps on this phone, once the account is gone: what the app does,
+     * its notifications, its keys in the Keychain, its files in its own container and the app
+     * group's, and its settings. Then a new core on the empty files, for the start screens.
+     */
+    private func erase() {
+        app.log(event: "account", keys: ["state"], values: ["erasing"])
+        app.close()
+        locator.stop()
+        driving.stop()
+        maps.remove()
+        locationPushes?.stopMonitoringLocationPushes()
+        locationPushes = nil
+        notifyToken = nil
+        locateToken = nil
+        UIApplication.shared.unregisterForRemoteNotifications()
+        let center = UNUserNotificationCenter.current()
+        center.removeAllPendingNotificationRequests()
+        center.removeAllDeliveredNotifications()
+        center.setBadgeCount(0)
+        // Every item of this app's, in each access group it has: the files' key and the identity key's vault.
+        for kind in [kSecClassGenericPassword, kSecClassInternetPassword, kSecClassKey, kSecClassCertificate, kSecClassIdentity] {
+            SecItemDelete([kSecClass as String: kind] as CFDictionary)
+        }
+        let fm = FileManager.default
+        var dirs = [.applicationSupportDirectory, .cachesDirectory, .documentDirectory].map { fm.urls(for: $0, in: .userDomainMask)[0] }
+        dirs.append(fm.temporaryDirectory)
+        if let group = fm.containerURL(forSecurityApplicationGroupIdentifier: Shared.group) {
+            dirs += [group.appendingPathComponent("Library/Application Support"), group.appendingPathComponent("Library/Caches")]
+        }
+        for dir in dirs {
+            for item in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [] {
+                try? fm.removeItem(at: item)
+            }
+        }
+        log.erase()
+        defaults.removePersistentDomain(forName: Shared.group)
+        if let id = Bundle.main.bundleIdentifier { UserDefaults.standard.removePersistentDomain(forName: id) }
+
+        deadlineKeys = nil
+        family = nil
+        streamUp = false
+        waiting = nil
+        flow = nil
+        flowError = nil
+        linkDigits = nil
+        recoverNote = nil
+        offerNewKey = false
+        showAlerts = false
+        showChat = false
+        showDrives = false
+        showWalk = false
+        let sealer = KeychainSealer()
+        app = IosApp(dir: Shared.storageDirectory.path, sealer: sealer, vault: EnclaveVault(), ios: self, hooks: self)
+        driving.start(app)
+        let left = (try? fm.contentsOfDirectory(atPath: Shared.storageDirectory.path))?.count ?? 0
+        app.log(event: "account", keys: ["state", "files_left", "keychain"], values: ["erased", KotlinInt(value: Int32(left)), KotlinInt(value: sealer.failure)])
     }
 
     // ---- IosPlatform ----

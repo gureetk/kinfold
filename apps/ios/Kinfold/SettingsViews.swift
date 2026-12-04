@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 //
-// What the person chooses, what notifications show, who asked for live updates, the log to send when sharing misbehaves, and
-// the family's server: whether this phone reaches it, and its health for the server's operators.
+// What the person chooses, what notifications show, who asked for live updates, the log to send when sharing misbehaves,
+// the family's server: whether this phone reaches it, and its health for the server's operators; and the person's data,
+// saved as a file, and their account, deleted.
 
 import KinfoldCore
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct SettingsView: View {
     let state: FamilyState
@@ -82,6 +84,7 @@ struct SettingsView: View {
                 LabeledContent("Location", value: Model.describe(model.authorization))
                 LabeledContent("Sharing mode", value: model.app.mode)
             }
+            YourDataSection(state: current)
         }
         .navigationTitle("Settings")
         .onAppear { name = current.myName ?? "" }
@@ -96,6 +99,107 @@ struct SettingsView: View {
         f.dateStyle = .medium
         f.timeStyle = .short
         return f.string(from: Date(timeIntervalSince1970: Double(ms) / 1000))
+    }
+}
+
+/**
+ * The person's data: saving everything this phone keeps as a file (the core's `Export`), and
+ * deleting their account (API.md §5), after which the phone erases what Kinfold keeps and starts
+ * again as a phone never set up. A teen's guardians remove them from the family first, as for
+ * leaving (PROTOCOL.md §6.4), and the only admin hands that on first.
+ */
+private struct YourDataSection: View {
+    let state: FamilyState
+    @EnvironmentObject private var model: Model
+    @State private var file: ExportFile?
+    @State private var saving = false
+    @State private var asking = false
+    @State private var busy = false
+    @State private var failed: String?
+
+    var body: some View {
+        let inFamily = state.circleId != nil
+        Section {
+            Button("Save your data") {
+                failed = nil
+                model.exportData { text in
+                    guard let text else { return failed = "Couldn't read what the phone keeps. Try again." }
+                    file = ExportFile(text: text)
+                    saving = true
+                }
+            }
+            if inFamily && state.teen != nil {
+                Text("To delete your account, ask your guardians to remove you from the family first.")
+            } else if inFamily && !state.canLeave {
+                Text("You're the only admin. Make someone else an admin before you delete your account.")
+            } else {
+                Button(busy ? "Deleting your account…" : "Delete your account", role: .destructive) { asking = true }
+                    .disabled(busy)
+            }
+            if let failed {
+                Text(failed).foregroundStyle(.red)
+            }
+        } header: {
+            Text("Your data")
+        } footer: {
+            Text("Save what Kinfold keeps on this phone as a file: your family, places, the positions it keeps, drives, chat and settings. Your family's server keeps nothing it can read, so that's everything. The file shows where everyone has been: keep it somewhere safe.")
+        }
+        .fileExporter(isPresented: $saving, document: file, contentType: .json, defaultFilename: "kinfold-data-\(Self.today()).json") { result in
+            if case .failure = result { failed = "Couldn't save the file." }
+            file = nil
+        }
+        .alert("Delete your account?", isPresented: $asking) {
+            Button("Delete", role: .destructive) { delete() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(Self.deleteText(inFamily: inFamily))
+        }
+    }
+
+    /** Someone else holding the unlocked phone shouldn't be able to do this. */
+    private func delete() {
+        Presence.check("Delete your account") { result in
+            if result == .cancelled { return }
+            busy = true
+            failed = nil
+            model.deleteAccount { error in
+                busy = false
+                failed = error
+            }
+        }
+    }
+
+    /** What deleting does, said before the person confirms. */
+    static func deleteText(inFamily: Bool) -> String {
+        (inFamily ? "You leave the family, and your family's server deletes your account" : "Your family's server deletes your account")
+            + " with every device on it: this phone, your other phones and tablets, and any browser. Your recovery kit stops working. "
+            + "Then this phone erases everything Kinfold keeps on it, and Kinfold starts again as if new.\n\n"
+            + "This can't be undone. To keep a copy of your data, save it first."
+    }
+
+    private static func today() -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: Date())
+    }
+}
+
+/** The person's data as a file, for the save sheet. */
+struct ExportFile: FileDocument {
+    static var readableContentTypes: [UTType] { [.json] }
+    let text: String
+
+    init(text: String) {
+        self.text = text
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        text = String(decoding: configuration.file.regularFileContents ?? Data(), as: UTF8.self)
+    }
+
+    func fileWrapper(configuration _: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: Data(text.utf8))
     }
 }
 

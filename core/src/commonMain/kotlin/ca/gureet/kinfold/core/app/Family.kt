@@ -21,6 +21,7 @@ import ca.gureet.kinfold.core.client.confirmLink
 import ca.gureet.kinfold.core.client.createCircle
 import ca.gureet.kinfold.core.client.createShare
 import ca.gureet.kinfold.core.client.decline
+import ca.gureet.kinfold.core.client.deleteAccount
 import ca.gureet.kinfold.core.client.endInvite
 import ca.gureet.kinfold.core.client.endShare
 import ca.gureet.kinfold.core.client.endWatch
@@ -603,6 +604,41 @@ class Family(internal val host: FamilyHost) {
         log("circle", "state" to "left", "circle" to b64(id))
         forgetFamily(c)
         refresh()
+    }
+
+    /**
+     * Deletes this person's account: they leave the family first, as [leave] does and under its
+     * rules, then the server deletes the account with every device on it (API.md §5), and this
+     * phone forgets the family. [ClientException] or [ApiException] when it can't; what was done
+     * stays done, so the person can try again. The app then erases everything else it keeps.
+     */
+    suspend fun deleteAccount() {
+        val c = client() ?: return
+        c.circles().firstOrNull()?.let { id ->
+            // A phone removed from the family keeps its log, which ends at the removal.
+            if (c.state(id)?.members?.containsKey(c.keys.accountId) == true) {
+                c.leave(id)
+                log("circle", "state" to "left", "circle" to b64(id))
+            }
+            forgetFamily(c)
+        }
+        c.deleteAccount()
+        log("account", "state" to "deleted")
+        refresh()
+    }
+
+    /**
+     * Everything this phone keeps about the person and their family, as JSON for them to keep
+     * ([Export]). It holds where everyone has been, so the app hands it to the person alone.
+     */
+    suspend fun export(): String {
+        val st = state.value
+        val me = client()?.keys?.accountId
+        val everyone = st.people.map { Export.Positions(it.accountId, it.name, it.isMe, history(it.accountId, 0, Long.MAX_VALUE)) }
+        // Outside a family, the phone still keeps its own positions.
+        val mine = if (me == null || everyone.any { it.isMe }) emptyList() else listOf(Export.Positions(me, st.myName, true, history(me, 0, Long.MAX_VALUE)))
+        log("export", "people" to everyone.size)
+        return Export.write(st, everyone + mine, host.now().toLong())
     }
 
     /**
