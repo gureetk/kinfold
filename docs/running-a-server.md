@@ -45,7 +45,7 @@ To install without Docker, with systemd and Caddy or nginx, follow "Installing i
    kinfold settings --member-tokens on
    ```
 
-   Without it, invites are made but nobody can join with them. You can instead give each new phone a token yourself (`kinfold token create`), but the apps don't take one typed in yet.
+   Without it, invites are made but nobody new can join with them: the inviting phone says so under the code, and `kinfold setup` reminds you. You can instead give each new phone a token yourself (`kinfold token create`), but the apps don't take one typed in yet.
 
 2. **Set up the first phone.** `kinfold setup` prints a setup code as a QR code, good for 24 hours. On the first phone, choose **Set up a new family** and scan it. That phone founds the family and can invite everyone else. Run `kinfold setup` again if the code runs out.
 

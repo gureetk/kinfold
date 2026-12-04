@@ -412,6 +412,14 @@ fun InviteScreen(family: FamilyState, onBack: () -> Unit) {
                     Image(BitmapPainter(bitmap, filterQuality = FilterQuality.None), contentDescription = "The invite as a QR code", modifier = Modifier.fillMaxWidth())
                 }
                 Text("It works once, for the next 24 hours. When they scan it, you'll compare safety codes before letting them in.", style = MaterialTheme.typography.bodySmall)
+                if (!invite.canRegister) {
+                    // The server minted no registration token with it, so a new phone can't register.
+                    Text(
+                        "This invite won't work on a new phone yet: your server doesn't let new phones register with an invite. " +
+                            "Ask whoever runs it to run \"kinfold settings --member-tokens on\", then cancel this invite and make a new one.",
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
                 OutlinedButton(onClick = {
                     Kinfold.scope.launch { Kinfold.family.endInvite(invite) }
                     onBack()

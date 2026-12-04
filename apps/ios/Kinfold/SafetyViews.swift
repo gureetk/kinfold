@@ -330,7 +330,12 @@ struct CheckInView: View {
                             if now.count > Safety.maxNote { note = String(now.prefix(Safety.maxNote)) }
                         }
                 } footer: {
-                    Text("Everyone in your family gets a notification with where you are now.")
+                    // A check-in has no precision (PROTOCOL.md §8.2): it carries the exact position whatever the phone shares.
+                    if let state = model.family, state.precision != Precision.exact {
+                        Text("Everyone in your family gets a notification with where you are now. You share \(state.precision == Precision.paused ? "nothing" : "approximately") now, but a check-in shows exactly where you are.")
+                    } else {
+                        Text("Everyone in your family gets a notification with where you are now.")
+                    }
                 }
                 if busy {
                     HStack {

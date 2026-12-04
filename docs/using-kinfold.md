@@ -20,7 +20,7 @@ An admin invites each person:
 2. On the new phone, open Kinfold, choose **Join a family**, and scan the code. Before anything is sent, the phone shows what you are agreeing to: the family's name, who invited you, and whether you join as an adult or as a teen with guardians and rules.
 3. Both phones then show the same long safety code. The admin checks that the two match, and taps **Let them in**. If they don't match, they tap **Decline**: someone other than the person they invited is trying to get in.
 
-If the new phone says the invite carries no registration token, the server isn't set up to let people in with invites yet. Ask whoever runs it.
+If the admin's phone says under the code that the invite won't work on a new phone yet, or the new phone says the invite carries no registration token, the server isn't set up to let people in with invites yet. Ask whoever runs it to turn on member tokens, then end the invite and make a new one.
 
 Kinfold takes codes only from its own camera scanner or the keyboard, never from a link or another app.
 

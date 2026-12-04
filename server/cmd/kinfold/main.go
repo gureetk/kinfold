@@ -599,6 +599,11 @@ func adminCommand(cmd string, args []string) error {
 		fmt.Printf("Server:       %v\nFingerprint:  %v\nExpires at:   %v\n", out["server_url"], out["fingerprint"], when(out["expires_at"]))
 		fmt.Println("\nA phone set up from this code knows the server's key. One set up by typing the address shows the\n" +
 			"fingerprint instead: compare it with the one above before you trust it.")
+		// Invites only bring new phones in when the server mints them a registration token.
+		if settings, _, err := call("GET", "/settings", nil); err == nil && settings["member_tokens"] == false {
+			fmt.Println("\nInvites from the family's phones won't work for new phones until you turn on member tokens:\n\n" +
+				"  kinfold settings --member-tokens on")
+		}
 	case cmd == "token" && len(sub) == 1 && sub[0] == "create":
 		out, _, err := call("POST", "/tokens", map[string]any{"expires_in_ms": ms})
 		if err != nil {

@@ -32,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -221,12 +222,20 @@ fun CheckInDialog(onDismiss: () -> Unit) {
     var note by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
+    val family by Kinfold.family.ui.collectAsState()
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         title = { Text("Check in") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Everyone in your family gets a notification with where you are now.")
+                // A check-in has no precision (PROTOCOL.md §8.2): it carries the exact position whatever the phone shares.
+                if (family.precision != Precision.EXACT) {
+                    Text(
+                        "You share ${if (family.precision == Precision.PAUSED) "nothing" else "approximately"} now, but a check-in shows exactly where you are.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
                 OutlinedTextField(
                     value = note,
                     onValueChange = { note = it.take(Family.MAX_NOTE) },

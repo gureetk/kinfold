@@ -29,6 +29,13 @@ import kotlinx.coroutines.sync.withLock
 class PendingInvite(val invite: Invite, val inviteId: Bytes) {
     /** What the invitee scans or pastes: `KFI0` and the invite. */
     val code: String get() = invite.code
+
+    /**
+     * Whether a new phone can register with the server through this invite: false when the
+     * server minted no registration token with it, as when its operator hasn't turned on member
+     * tokens (API.md §9). Only a phone already on the server could join with it then.
+     */
+    val canRegister: Boolean get() = invite.regToken.size > 0
 }
 
 /** Someone admitted to a circle through an invite. [name] is what they typed; nothing verifies it. */
