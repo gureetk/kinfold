@@ -58,6 +58,11 @@ sealed interface Screen {
     /** On the person's phone: adding another phone or tablet to their account. */
     data object AddDevice : Screen
 
+    /** Scanning the code a web browser shows to be added to this person's account (§10, direction 2). */
+    data object WebScan : Screen
+
+    data class AddWeb(val code: String) : Screen
+
     /** A recovery kit just made, shown once to print. */
     class RecoveryKit(val kit: String) : Screen
 
@@ -286,8 +291,26 @@ class MainActivity : ComponentActivity() {
             is Screen.History -> HistoryScreen(family, screen.account, onBack = ::back)
             Screen.AskPause -> AskPauseScreen(family, onBack = ::back)
             is Screen.TeenRules -> TeenRulesScreen(family, screen.account, onBack = ::back)
-            Screen.Family -> FamilyScreen(family, onBack = ::back, onAddDevice = { go(Screen.AddDevice) }, onKit = { go(Screen.RecoveryKit(it)) })
+            Screen.Family -> FamilyScreen(
+                family,
+                onBack = ::back,
+                onAddDevice = { go(Screen.AddDevice) },
+                onAddWeb = { go(Screen.WebScan) },
+                onKit = { go(Screen.RecoveryKit(it)) },
+            )
             Screen.AddDevice -> AddDeviceScreen(onBack = ::back)
+            Screen.WebScan -> ScanScreen(
+                title = "Scan the browser's code",
+                hint = "In the web browser, open your family's web map and choose Add this browser. Scan the code it shows.",
+                prefix = "KFL0",
+                resumed = resumed,
+                camera = ::cameraAllowed,
+                askCamera = { ask(Manifest.permission.CAMERA) },
+                onBack = ::back,
+                typing = false,
+                onCode = { code -> replace(Screen.AddWeb(code)) },
+            )
+            is Screen.AddWeb -> AddWebScreen(screen.code, onBack = ::back)
             is Screen.RecoveryKit -> RecoveryKitScreen(screen.kit, onDone = ::back)
         }
         // A possible crash's countdown shows over any screen.

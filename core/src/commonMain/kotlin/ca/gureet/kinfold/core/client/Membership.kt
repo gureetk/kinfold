@@ -14,6 +14,7 @@ import ca.gureet.kinfold.core.log.Device
 import ca.gureet.kinfold.core.log.EntryHeader
 import ca.gureet.kinfold.core.log.EntryType
 import ca.gureet.kinfold.core.log.LogEntry
+import ca.gureet.kinfold.core.log.Options
 import ca.gureet.kinfold.core.wire.Bytes
 import ca.gureet.kinfold.core.wire.encode
 
@@ -180,6 +181,23 @@ suspend fun Client.rekey(circleId: Bytes): Boolean = try {
     true
 } catch (_: AlreadyDone) {
     false
+}
+
+/**
+ * Sets the circle's options (§16.7): which kinds of device it allows besides phones and tablets.
+ * Only an admin may; everyone in the circle is told. Turning a kind off adds no more such devices,
+ * and leaves those already in.
+ */
+suspend fun Client.setOptions(circleId: Bytes, options: Long) {
+    require(options and Options.DEFINED.inv() == 0L) { "unknown option bits" }
+    try {
+        appendEntry(circleId) { st, _ ->
+            if (st.options == options) throw AlreadyDone()
+            if (st.members[keys.accountId]?.admin != true) throw ClientException("only the family's admins can change that")
+            LogEntry.build(p, keys.signing, nextHeader(st, EntryType.SET_OPTIONS), Body.SetOptions(options).encode())
+        }
+    } catch (_: AlreadyDone) {
+    }
 }
 
 /** Makes [account] an admin of [circleId], or not (§6.4). The last admin can't stop being one. */
