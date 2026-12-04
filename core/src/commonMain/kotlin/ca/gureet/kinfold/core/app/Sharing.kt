@@ -16,6 +16,20 @@ class Battery(val pct: Int, val charging: Boolean)
 class FixDetails(val headingDeg: Long?, val battery: Battery?, val activity: String?, val mock: Boolean)
 
 /**
+ * Gives [fix] to drive detection ([Drives]): every fix the engine takes, whether it goes up or not.
+ * [mode] is the engine's mode after it; [Fix.atMs] is measured on the phone's elapsed clock, which
+ * reads [elapsedNowMs] now.
+ */
+suspend fun Home.driveFix(fix: Fix, mode: Mode, elapsedNowMs: Long) {
+    val c = loadClient() ?: return
+    val ts = c.clock.now().toLong() - (elapsedNowMs - fix.atMs).coerceAtLeast(0)
+    // A live view during a drive keeps the engine out of its driving mode; the speed still tells.
+    val fast = mode == Mode.DRIVING || (mode == Mode.LIVE && (fix.spdCms ?: 0) >= Motion.DRIVING_CMS)
+    family.drives.fix(ts, fix.latE7, fix.lonE7, fix.accM, fix.spdCms, fast)
+    if (family.drives.driving) family.crashes.fix(ts, fix.latE7, fix.lonE7, fix.accM, fix.spdCms)
+}
+
+/**
  * Sends [fix] to the family's circle as a `loc` (§8.2), with the fixes held back since the last
  * upload as its `prev`, and keeps it as this phone's own position. Open share links get it too
  * ([Family.linkFix]). [Fix.atMs] is measured on the phone's elapsed clock, which reads

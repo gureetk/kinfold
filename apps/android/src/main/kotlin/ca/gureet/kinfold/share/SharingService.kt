@@ -16,15 +16,21 @@ import ca.gureet.kinfold.core.app.Fix
 import ca.gureet.kinfold.core.app.FixDetails
 import ca.gureet.kinfold.core.app.Step
 import ca.gureet.kinfold.core.app.activityOf
+import ca.gureet.kinfold.core.app.driveFix
 import ca.gureet.kinfold.core.app.sendFix
 import ca.gureet.kinfold.core.app.sendHeartbeat
+import kotlin.math.roundToLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlin.math.roundToLong
 
 /**
  * Sharing: a foreground service of type `location` that keeps the connection to the server open
@@ -39,6 +45,7 @@ class SharingService : Service() {
     private var started = false
     private var locator: Locator? = null
     private var watcher: Probes.Watcher? = null
+    private var driving: Driving? = null
 
     /** When the phone last uploaded anything, in elapsed time. */
     @Volatile
@@ -77,6 +84,7 @@ class SharingService : Service() {
         instance = null
         locator?.stop()
         watcher?.close()
+        driving?.stop()
         Connection.release(OWNER)
         runBlocking { Kinfold.family.flush() }
         scope.cancel()
@@ -104,6 +112,8 @@ class SharingService : Service() {
         }
         Connection.acquire(OWNER)
         watcher = Probes.Watcher(this)
+        driving = Driving(this, scope).also { it.start() }
+        walks()
         locator = Locator(this, ::onFix).also {
             it.start()
             if (Kinfold.sosActive) it.liveUntilEnded(Family.SOS_LASTS_MS)
@@ -128,8 +138,36 @@ class SharingService : Service() {
             "upload" to step.upload,
         )
         if (step.upload) upload(fix, step, location)
+        // Every fix, uploaded or not, goes to drive detection.
+        scope.launch {
+            Kinfold.home.driveFix(fix, step.mode, SystemClock.elapsedRealtime())
+            driving?.changed()
+        }
         update()
     }
+
+    /**
+     * During the person's own safe walk: the engine never stops, and the core checks each minute,
+     * so that a walk past its end asks the person and goes live (core `Walks`).
+     */
+    private fun walks() {
+        scope.launch {
+            Kinfold.family.ui.map { it.myWalk != null }.distinctUntilChanged().collect { on ->
+                locator?.walking(on)
+                walkTicks?.cancel()
+                if (on) {
+                    walkTicks = scope.launch {
+                        while (isActive) {
+                            delay(60_000)
+                            Kinfold.family.walks.tick()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var walkTicks: Job? = null
 
     private fun upload(fix: Fix, step: Step, location: Location) {
         val wake = Wakelocks.hold(this, "upload", 30_000)

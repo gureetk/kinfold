@@ -139,6 +139,14 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault, private va
             scope.launch { hooks.joinRequest(name) }
         }
 
+        override fun crashSos() {
+            // As for an SOS the person started: live until it ends.
+            scope.launch {
+                sosLive()
+                connect()
+            }
+        }
+
         override fun stream(change: StreamChange) {
             scope.launch { streamChanged(change) }
         }
@@ -150,7 +158,14 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault, private va
     val family: Family get() = home.family
 
     init {
-        scope.launch { family.ui.collect { hooks.familyChanged(it) } }
+        scope.launch {
+            family.ui.collect {
+                // During the person's own safe walk the engine never stops (§8.2).
+                val walking = it.myWalk != null
+                if (walking != motion.walking && motion.walk(walking)) log("engine", "mode" to motion.mode.name.lowercase(), "why" to "walk")
+                hooks.familyChanged(it)
+            }
+        }
         scope.launch { family.refresh() }
         log("process", "state" to "start")
     }
@@ -662,6 +677,38 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault, private va
     }
 
     /**
+     * Starts adding the web browser whose code this phone's camera read (§10, direction 2), once the
+     * person has been told what that means: posts the offer and waits for the browser's request.
+     * [asked] gets it once it checks out, for [confirmLink]; [failed] gets what went wrong in words.
+     * [stopOffer] ends it, as when the screen closes.
+     */
+    fun scanWebLink(code: String, asked: (DeviceAsk) -> Unit, failed: (String) -> Unit) {
+        offer?.cancel()
+        asking = null
+        offer = scope.launch {
+            try {
+                val o = family.scanWebLink(code)
+                val ask = family.awaitLinkAsk(o)
+                if (ask == null) {
+                    failed("The browser didn't answer in time. Show a new code in the browser and scan it again.")
+                    return@launch
+                }
+                asking = ask
+                asked(DeviceAsk(ask.kind.name, ask.name.replace('\n', ' ').trim().take(60), ask.code, ask.expiresAt.toLong()))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("add_device", "state" to "failed", "error" to describe(e))
+                failed(explain(e))
+            }
+        }
+    }
+
+    /** Lets people in the family add web browsers, or stops new ones (§16.7); admins only. */
+    fun allowWebDevices(allow: Boolean, done: (String?) -> Unit) =
+        act(if (allow) "allowing web browsers" else "stopping web browsers", done) { family.allowWebDevices(allow) }
+
+    /**
      * Adds the device that asked, once the person has seen the same six digits on both screens and
      * passed the phone's passcode, Face ID or Touch ID, since the identity key goes to it. [done]
      * gets null, or what went wrong.
@@ -894,6 +941,77 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault, private va
         scope.launch { done(family.addresses.find(text, lang, regionId)) }
     }
 
+    // ---- drives ----
+
+    private val jolts = JoltDetector()
+
+    /**
+     * One reading of Core Motion's device motion while a drive is under way ([FamilyState.driving]):
+     * the person's acceleration and gravity, both in g, at [atMs] by the sensor's clock. Hard
+     * braking and quick starts are found in them ([JoltDetector]), and with crash detection on,
+     * impacts ([CrashDetection]). Called from one queue at a time.
+     */
+    fun motionReading(atMs: Long, ax: Double, ay: Double, az: Double, gx: Double, gy: Double, gz: Double) {
+        if (CrashDetection.magnitudeMg(ax, ay, az) >= CrashDetection.IMPACT_MG && family.crashes.enabled) scope.launch { family.crashes.impact() }
+        val mg = JoltDetector.horizontalMg(ax * 1_000, ay * 1_000, az * 1_000, gx * 1_000, gy * 1_000, gz * 1_000)
+        if (jolts.sample(atMs, mg)) scope.launch { family.drives.jolt() }
+    }
+
+    /** Turns crash detection on or off: the person's own choice, off by default ([CrashDetection]). */
+    fun setCrashDetection(on: Boolean) {
+        scope.launch { attempt("changing crash detection") { family.crashes.setEnabled(on); true } }
+    }
+
+    /** The person is OK after a possible crash: the countdown stops. */
+    fun crashOk() {
+        scope.launch { attempt("calling off the crash SOS") { family.crashes.ok(); true } }
+    }
+
+    /** The person wants help now after a possible crash: the SOS starts at once. */
+    fun crashHelpNow() {
+        scope.launch { attempt("starting the crash SOS") { family.crashes.helpNow(); true } }
+    }
+
+    /** The phone was unlocked, or locked: phone use while moving counts from it ([Drives.screen]). */
+    fun screen(unlocked: Boolean) {
+        scope.launch { family.drives.screen(unlocked) }
+    }
+
+    /** An adult's choice: drive reports to the family, and with them phone use ([Drives.setSharing]). */
+    fun setDriveSharing(share: Boolean, phone: Boolean) {
+        scope.launch { attempt("changing drive sharing") { family.drives.setSharing(share, phone); true } }
+    }
+
+    /** Marks one of this phone's drives as ridden as a passenger, or not; [done] gets whether that went. */
+    fun setPassenger(startMs: Long, passenger: Boolean, done: (Boolean) -> Unit) {
+        scope.launch { done(attempt("marking a drive") { family.drives.setPassenger(startMs, passenger) }) }
+    }
+
+    // ---- safe walks ----
+
+    /** Starts a safe walk of [forMin] minutes to the place [place], if any, with [note]; [done] gets whether the family was told. */
+    fun startWalk(forMin: Int, place: Bytes?, note: String?, done: (Boolean) -> Unit) {
+        scope.launch { done(attempt("starting a walk") { family.walks.start(forMin, place, note) }) }
+    }
+
+    /** Gives the person's walk [byMin] more minutes; [done] gets whether the family was told. */
+    fun extendWalk(byMin: Int, done: (Boolean) -> Unit) {
+        scope.launch { done(attempt("giving a walk more time") { family.walks.extend(byMin) }) }
+    }
+
+    /** The person is there; [done] gets whether the family was told yet (it is told later otherwise). */
+    fun endWalk(done: (Boolean) -> Unit) {
+        scope.launch { done(attempt("ending a walk") { family.walks.end() }) }
+    }
+
+    /** Takes one of this phone's drives off it. */
+    fun deleteDrive(startMs: Long) {
+        scope.launch { attempt("deleting a drive") { family.drives.delete(startMs); true } }
+    }
+
+    /** "Last 7 days: …" for [account]'s drives among [cards] ([DriveWords.week]). */
+    fun driveWeek(cards: List<DriveCard>, account: Bytes): String? = DriveWords.week(cards, account, wallMillis(), family.unitsNow())
+
     // ---- places ----
 
     /** Makes a place; [done] gets it, or null if its name or radius doesn't do or the server can't be reached. */
@@ -920,6 +1038,33 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault, private va
     fun setPlaceSharing(arrivals: Boolean, whileApprox: Boolean) {
         scope.launch { attempt("changing place sharing") { family.places.setSharing(arrivals, whileApprox); true } }
     }
+
+    /**
+     * Adds a "not there by" check on [account] at the family's place [place], by [atMin] on [days]
+     * (bit 0 Monday), read in the zone [tz]; [done] gets whether it was added.
+     */
+    fun addArrivalCheck(account: Bytes, place: Bytes, days: Int, atMin: Int, tz: String, done: (Boolean) -> Unit) {
+        scope.launch { done(attempt("adding a check") { family.arrivalChecks.add(account, place, days, atMin, tz) }) }
+    }
+
+    /** Removes the "not there by" check [id]. */
+    fun removeArrivalCheck(id: String) {
+        scope.launch { attempt("removing a check") { family.arrivalChecks.remove(id); true } }
+    }
+
+    /** Adds an emergency contact; [done] gets whether it was added (a name and number that do, not already there, not past five). */
+    fun addEmergencyContact(name: String, number: String, done: (Boolean) -> Unit) {
+        scope.launch { done(attempt("adding an emergency contact") { family.contacts.add(name, number) }) }
+    }
+
+    /** Removes an emergency contact. */
+    fun removeEmergencyContact(contact: EmergencyContact) {
+        scope.launch { attempt("removing an emergency contact") { family.contacts.remove(contact); true } }
+    }
+
+    /** Whether [name] and [number] would do as an emergency contact, for the screen to enable its button. */
+    fun emergencyContactValid(name: String, number: String): Boolean =
+        EmergencyContacts.cleanName(name) != null && EmergencyContacts.cleanNumber(number) != null
 
     // ---- teens and guardians ----
 
@@ -1053,6 +1198,8 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault, private va
             "mode" to step.mode.name.lowercase(),
             "upload" to step.upload,
         )
+        // Every fix, uploaded or not, goes to drive detection; [atMs] is on the wall clock here.
+        scope.launch { home.driveFix(f, step.mode, now) }
         if (!step.upload) return
         val details = FixDetails(headingDeg.takeIf { it >= 0 }, if (batPct >= 0) Battery(batPct, charging) else null, activityOf(step.mode, f.spdCms), mock)
         scope.launch {

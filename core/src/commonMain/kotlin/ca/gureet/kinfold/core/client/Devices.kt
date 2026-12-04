@@ -16,6 +16,7 @@ import ca.gureet.kinfold.core.log.EntryHeader
 import ca.gureet.kinfold.core.log.EntryType
 import ca.gureet.kinfold.core.log.LogEntry
 import ca.gureet.kinfold.core.log.MemberLog
+import ca.gureet.kinfold.core.log.Options
 import ca.gureet.kinfold.core.log.Outcome
 import ca.gureet.kinfold.core.payload.EpochSecrets
 import ca.gureet.kinfold.core.payload.Json
@@ -33,9 +34,10 @@ import ca.gureet.kinfold.core.log.Result as LogResult
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.sync.withLock
 
-// Adding a phone or tablet to its person's account (PROTOCOL.md §10, direction 1), and recovery
-// kits (§10.4). Both move the identity key, so the app asks for the phone's passcode or biometrics
-// before [confirmLink] and [makeRecoveryKit].
+// Adding a phone or tablet to its person's account (PROTOCOL.md §10, direction 1), a web browser
+// or Home Assistant install from the code it shows (direction 2), and recovery kits (§10.4). Each
+// signs with the identity key, and direction 1 and kits move it, so the app asks for the phone's
+// passcode or biometrics before [confirmLink] and [makeRecoveryKit].
 
 /** The limits of linking a device. */
 object DeviceLinks {
@@ -55,7 +57,11 @@ object DeviceLinks {
     internal const val WAIT_S = 25
 }
 
-/** This phone's offer to add a phone or tablet to its person's account: the code it shows (§10.1). */
+/**
+ * This phone's side of adding a device to its person's account: the code it shows for a phone or
+ * tablet (§10.1, direction 1), or the code it scanned from a web browser or Home Assistant install
+ * (direction 2).
+ */
 class LinkOffer internal constructor(internal val link: LinkCode, internal val linkId: Bytes) {
     /** What the QR code holds, for this phone's own screen and nowhere else (§10.1). */
     val qr: String get() = link.code
@@ -64,7 +70,7 @@ class LinkOffer internal constructor(internal val link: LinkCode, internal val l
     val expiresAt: ULong get() = link.expiresAt
 }
 
-/** A new phone or tablet asking to be added, once its request checks out (§10.2 step 5). */
+/** A new device asking to be added, once its request checks out (§10.2 step 5). */
 class LinkAsk internal constructor(internal val offer: LinkOffer, internal val request: LinkRequest) {
     val kind: DeviceKind get() = request.kind
 
@@ -95,9 +101,51 @@ suspend fun Client.offerLink(): LinkOffer {
 }
 
 /**
+ * Starts adding the web browser or Home Assistant install that shows [code] (§10.1, direction 2):
+ * checks that the code is one for this server and still good, and that a family this account is in
+ * allows such devices (§16.7), then posts this phone's offer, which names the account and its
+ * identity key. The app calls this only with a code from its own scanner, after saying in plain
+ * words that the device will see where everyone in the family is (§10.1).
+ */
+suspend fun Client.scanWebLink(code: String): LinkOffer {
+    if (!keys.kind.isPhoneOrTablet) throw ClientException("only a phone or tablet adds a device")
+    val link = try {
+        LinkCode.fromCode(code)
+    } catch (_: ProtocolException) {
+        throw ClientException("that isn't a code for adding a device")
+    }
+    if (link.direction != Linking.FROM_NEW) throw ClientException("that code adds a phone or tablet: scan it with the new phone instead")
+    if (link.serverUrl != serverUrl || link.serverKey != serverKey) throw ClientException("that code is for another Kinfold server")
+    if (link.expiresAt <= clock.now()) throw ClientException("the code ran out: show a new one in the browser")
+    if (webCircles(DeviceKind.WEB).isEmpty() && webCircles(DeviceKind.HOME_ASSISTANT).isEmpty()) {
+        throw ClientException("no family you're in allows web browsers or Home Assistant yet: an admin turns them on in the family's settings")
+    }
+    val linkId = Linking.linkId(p, link.secret)
+    val offer = Linking.seal(p, link.secret, Linking.OFFER, keys.accountId.toByteArray() + keys.identityPub)
+    try {
+        authed { api.putLinkSlot(linkId, "offer", offer) }
+    } catch (e: ApiException) {
+        if (e.status == 404 || e.status == 410) throw ClientException("the code ran out or was used: show a new one in the browser")
+        if (e.error == "slot_taken") throw ClientException("another phone answered that code first: show a new one in the browser")
+        throw e
+    }
+    return LinkOffer(link, linkId)
+}
+
+/** The circles this account is in whose options allow a device of [kind] (§16.7). */
+internal suspend fun Client.webCircles(kind: DeviceKind): List<Bytes> = circles().filter { id ->
+    val options = state(id)?.options ?: 0L
+    when (kind) {
+        DeviceKind.WEB -> options and Options.WEB != 0L
+        DeviceKind.HOME_ASSISTANT -> options and Options.HOME_ASSISTANT != 0L
+        else -> true
+    }
+}
+
+/**
  * Waits for the new device to answer [offer] (§10.2 steps 2 to 5): its commitment, then this
- * phone's random value, then its request, which must be the one committed to, from a phone or
- * tablet, with a bundle valid in this account. Null if the code ran out first.
+ * phone's random value, then its request, which must be the one committed to, of a kind the
+ * code's direction allows, with a bundle valid in this account. Null if the code ran out first.
  */
 suspend fun Client.awaitLinkAsk(offer: LinkOffer): LinkAsk? {
     val secret = offer.link.secret
@@ -106,7 +154,7 @@ suspend fun Client.awaitLinkAsk(offer: LinkOffer): LinkAsk? {
     authed { api.putLinkSlot(offer.linkId, "nonce", Linking.seal(p, secret, Linking.NONCE, rOld)) }
     val request = waitLinkSlot(offer, "request") ?: return null
     val req = try {
-        Linking.openRequest(p, secret, Linking.FROM_EXISTING, keys.accountId, commit, rOld, request, clock.now())
+        Linking.openRequest(p, secret, offer.link.direction, keys.accountId, commit, rOld, request, clock.now())
     } catch (e: RendezvousException) {
         throw ClientException("the new device's request doesn't check out (${e.message})")
     }
@@ -131,8 +179,10 @@ private suspend fun Client.waitLinkSlot(offer: LinkOffer, slot: String): ByteArr
  * Adds the device that [ask] is from (§10.2 step 6, §10.3), once the person has seen the same six
  * digits on both screens and passed the phone's passcode or biometric check: registers it with the
  * server, appends `ADD_DEVICE` to every circle, and answers with its certificate, the identity key
- * and each circle's epoch secrets. Refused with too little of the code's time left to finish; if
- * the answer can't be posted, the device is taken out again, since it would never get its keys.
+ * and each circle's epoch secrets. A web browser or Home Assistant install (direction 2) is added
+ * only to the circles that allow its kind, and gets neither the identity key nor the chain. Refused
+ * with too little of the code's time left to finish; if the answer can't be posted, the device is
+ * taken out again, since it would never get its keys.
  */
 suspend fun Client.confirmLink(ask: LinkAsk) {
     if (clock.now() > ask.expiresAt) throw ClientException("the code ran out: start again")
@@ -144,13 +194,16 @@ private suspend fun Client.confirmLink(ask: LinkAsk, seed: ByteArray, ik: Signin
     // A circle still on an earlier identity key would refuse a certificate under the current one.
     finishRotation(seed)
     val req = ask.request
+    val fromNew = offer.link.direction == Linking.FROM_NEW
+    val targets = if (fromNew) webCircles(req.kind) else circles()
+    if (targets.isEmpty()) throw ClientException("no family you're in allows ${if (req.kind == DeviceKind.WEB) "web browsers" else "Home Assistant"}")
     val cert = DeviceCert.issue(p, ik, keys.accountId, req.dskPub.toByteArray(), req.kind, clock.now())
     val newId = cert.deviceId(p)
     registerDevice(cert, req.bundle)
     val added = ArrayList<Bytes>()
     try {
         val answers = ArrayList<Json>()
-        for (id in circles()) {
+        for (id in targets) {
             appendDevice(id, cert, req.bundle)
             added.add(id)
             val st = state(id) ?: continue
@@ -159,15 +212,14 @@ private suspend fun Client.confirmLink(ask: LinkAsk, seed: ByteArray, ik: Signin
             val epochs = (0..st.epoch).map { e -> Json.Str(held[e]?.let { Base64Url.encode(it) } ?: "") }
             answers.add(Json.Obj(linkedMapOf("id" to Json.Str(Base64Url.encode(id.toByteArray())), "epochs" to Json.Arr(epochs))))
         }
-        val payload = Json.Obj(
-            linkedMapOf(
-                "cert" to Json.Str(Base64Url.encode(cert.encode())),
-                "ik" to Json.Str(Base64Url.encode(seed)),
-                "chain" to Json.Str(Base64Url.encode(keys.chain.encode())),
-                "confirm" to Json.Str(Base64Url.encode(Linking.linkConfirm(p, offer.link.secret))),
-                "circles" to Json.Arr(answers),
-            ),
-        )
+        val fields = linkedMapOf<String, Json>("cert" to Json.Str(Base64Url.encode(cert.encode())))
+        if (!fromNew) {
+            fields["ik"] = Json.Str(Base64Url.encode(seed))
+            fields["chain"] = Json.Str(Base64Url.encode(keys.chain.encode()))
+        }
+        fields["confirm"] = Json.Str(Base64Url.encode(Linking.linkConfirm(p, offer.link.secret)))
+        fields["circles"] = Json.Arr(answers)
+        val payload = Json.Obj(fields)
         val response = Linking.response(p, offer.link.secret, keys.signing, keys.cert, req.bundle.dekPub.toByteArray(), newId, payload.encode())
         authed { api.putLinkSlot(offer.linkId, "response", response) }
     } catch (e: Exception) {

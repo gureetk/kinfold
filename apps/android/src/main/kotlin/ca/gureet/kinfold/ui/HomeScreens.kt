@@ -89,6 +89,8 @@ fun HomeScreen(
     onFamily: () -> Unit,
     onPlaces: () -> Unit,
     onChat: () -> Unit,
+    onDrives: () -> Unit,
+    onWalk: () -> Unit,
 ) {
     val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
@@ -122,6 +124,8 @@ fun HomeScreen(
                         TextButton(onClick = { menu = true }) { Text("More") }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                             if (family.circleId != null) DropdownMenuItem(text = { Text("Places") }, onClick = { menu = false; onPlaces() })
+                            if (family.circleId != null) DropdownMenuItem(text = { Text("Safe walk") }, onClick = { menu = false; onWalk() })
+                            if (family.circleId != null) DropdownMenuItem(text = { Text("Drives") }, onClick = { menu = false; onDrives() })
                             if (family.circleId != null) DropdownMenuItem(text = { Text("Share by link") }, onClick = { menu = false; onLinks() })
                             if (family.circleId != null) DropdownMenuItem(text = { Text("Your family") }, onClick = { menu = false; onFamily() })
                             DropdownMenuItem(text = { Text("Sharing health") }, onClick = { menu = false; onHealth() })
@@ -159,6 +163,7 @@ fun HomeScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 SosBanners(family, now, onMine = onSos)
+                WalkBanners(family, onWalk)
                 remember(now) { Kinfold.home.reach.warning() }?.let { ReachBanner(it, onServer) }
                 PauseAsksCards(family)
                 me?.let { TeenCard(family, onAsk = onAskPause, onRules = { onTeenRules(it.accountId) }) }

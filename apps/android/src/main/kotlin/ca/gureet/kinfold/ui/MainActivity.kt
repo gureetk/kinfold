@@ -58,6 +58,11 @@ sealed interface Screen {
     /** On the person's phone: adding another phone or tablet to their account. */
     data object AddDevice : Screen
 
+    /** Scanning the code a web browser shows to be added to this person's account (§10, direction 2). */
+    data object WebScan : Screen
+
+    data class AddWeb(val code: String) : Screen
+
     /** A recovery kit just made, shown once to print. */
     class RecoveryKit(val kit: String) : Screen
 
@@ -95,6 +100,12 @@ sealed interface Screen {
 
     /** The family's chat. */
     data object Chat : Screen
+
+    /** Drives: this person's own and those shared with them. */
+    data object Drives : Screen
+
+    /** Safe walks: starting one, the person's own, and the family's. */
+    data object Walk : Screen
 }
 
 /**
@@ -133,11 +144,13 @@ class MainActivity : ComponentActivity() {
         TestDriver.run(this, intent)
     }
 
-    /** A notification of an alert opens the alerts list; one of a message, the chat. */
+    /** A notification of an alert opens the alerts list; one of a message, the chat; one about driving, the drives. */
     private fun opened(intent: Intent?) {
         val to = when (intent?.getStringExtra(Notifications.OPEN)) {
             Notifications.OPEN_ALERTS -> Screen.Alerts
             Notifications.OPEN_CHAT -> Screen.Chat
+            Notifications.OPEN_DRIVES -> Screen.Drives
+            Notifications.OPEN_WALK -> Screen.Walk
             else -> return
         }
         if (stack.lastOrNull() == Screen.Home) go(to)
@@ -253,6 +266,8 @@ class MainActivity : ComponentActivity() {
                 onFamily = { go(Screen.Family) },
                 onPlaces = { go(Screen.Places) },
                 onChat = { go(Screen.Chat) },
+                onDrives = { go(Screen.Drives) },
+                onWalk = { go(Screen.Walk) },
             )
             Screen.ShowInvite -> InviteScreen(family, onBack = ::back)
             Screen.Health -> HealthScreen(resumed, onBack = ::back, onFix = ::fix, onSharing = ::toggleSharing)
@@ -271,13 +286,35 @@ class MainActivity : ComponentActivity() {
             Screen.Links -> LinksScreen(family, onBack = ::back)
             Screen.Places -> PlacesScreen(family, onBack = ::back)
             Screen.Chat -> ChatScreen(family, onBack = ::back)
+            Screen.Drives -> DrivesScreen(family, onBack = ::back)
+            Screen.Walk -> WalkScreen(family, onBack = ::back, onHealth = { go(Screen.Health) })
             is Screen.History -> HistoryScreen(family, screen.account, onBack = ::back)
             Screen.AskPause -> AskPauseScreen(family, onBack = ::back)
             is Screen.TeenRules -> TeenRulesScreen(family, screen.account, onBack = ::back)
-            Screen.Family -> FamilyScreen(family, onBack = ::back, onAddDevice = { go(Screen.AddDevice) }, onKit = { go(Screen.RecoveryKit(it)) })
+            Screen.Family -> FamilyScreen(
+                family,
+                onBack = ::back,
+                onAddDevice = { go(Screen.AddDevice) },
+                onAddWeb = { go(Screen.WebScan) },
+                onKit = { go(Screen.RecoveryKit(it)) },
+            )
             Screen.AddDevice -> AddDeviceScreen(onBack = ::back)
+            Screen.WebScan -> ScanScreen(
+                title = "Scan the browser's code",
+                hint = "In the web browser, open your family's web map and choose Add this browser. Scan the code it shows.",
+                prefix = "KFL0",
+                resumed = resumed,
+                camera = ::cameraAllowed,
+                askCamera = { ask(Manifest.permission.CAMERA) },
+                onBack = ::back,
+                typing = false,
+                onCode = { code -> replace(Screen.AddWeb(code)) },
+            )
+            is Screen.AddWeb -> AddWebScreen(screen.code, onBack = ::back)
             is Screen.RecoveryKit -> RecoveryKitScreen(screen.kit, onDone = ::back)
         }
+        // A possible crash's countdown shows over any screen.
+        family.crashUntil?.let { CrashCountdown(it) }
     }
 
     private fun go(s: Screen) {

@@ -48,6 +48,16 @@ class Motion(mode: Mode = Mode.MOVING) {
     private var slowSinceMs: Long? = null
     private var anchor: Fix? = null
 
+    /** During a safe walk: the engine never stops, so fixes go up at a moving phone's rate (§8.2). */
+    var walking = false
+        private set
+
+    /** A safe walk started or ended. True if that changed the mode: a walk wakes a still phone. */
+    fun walk(on: Boolean): Boolean {
+        walking = on
+        return on && mode == Mode.STILL && leave(Mode.MOVING)
+    }
+
     /** Live updates until [nowMs] + [forMs]. True if that changed the mode. */
     fun live(nowMs: Long, forMs: Long): Boolean {
         liveUntilMs = max(liveUntilMs, nowMs + forMs)
@@ -86,7 +96,7 @@ class Motion(mode: Mode = Mode.MOVING) {
                 fast = if (speed != null && speed >= DRIVING_CMS) fast + 1 else 0
                 if (fast >= 2) {
                     set(Mode.DRIVING)
-                } else if (stillFor(STILL_AFTER_MS)) {
+                } else if (!walking && stillFor(STILL_AFTER_MS)) {
                     set(Mode.STILL)
                     anchor = fix
                 }

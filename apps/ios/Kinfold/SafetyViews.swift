@@ -3,6 +3,7 @@
 // Check-in, SOS, the alerts list and how precisely the phone shares (plan §17, Phase 2).
 
 import KinfoldCore
+import MessageUI
 import SwiftUI
 import UIKit
 
@@ -11,14 +12,17 @@ private let holdSeconds = 3
 
 /**
  * The SOS screen ("press-and-hold with countdown"). Before an SOS: a button held for three
- * seconds, counting down, that starts nothing if let go. During one: whether the family has been
- * told, ways to reach people without the server, and ending it.
+ * seconds, counting down, that starts nothing if let go, and the person's emergency contacts.
+ * During one: whether the family has been told, ways to reach people without the server (the
+ * emergency number, and texting and calling the emergency contacts), and ending it.
  */
 struct SosView: View {
     @EnvironmentObject private var model: Model
     @State private var starting = false
     @State private var noPosition = false
     @State private var confirmEnd = false
+    @State private var composing: [String]?
+    @State private var addingContact = false
 
     var body: some View {
         let state = model.family
@@ -64,28 +68,71 @@ struct SosView: View {
                     }
                 }
             }
+            let contacts = state?.emergencyContacts ?? []
             Section {
                 Button(role: .destructive) {
                     open(Safety.dialUrl())
                 } label: {
                     Label("Call \(Safety.emergencyNumber())", systemImage: "phone.fill")
                 }
+                if !contacts.isEmpty {
+                    Button {
+                        text(contacts.map { $0.number })
+                    } label: {
+                        Label(contacts.count == 1 ? "Text \(contacts[0].name) Where You Are" : "Text Your Emergency Contacts Where You Are", systemImage: "message.fill")
+                    }
+                    ForEach(contacts, id: \.number) { k in
+                        Button {
+                            open(Safety.callUrl(k.number))
+                        } label: {
+                            Label("Call \(k.name)", systemImage: "phone")
+                        }
+                    }
+                }
                 Button {
-                    open(Safety.textUrl(state?.myPosition, units: state?.units ?? Units.metric))
+                    text([])
                 } label: {
-                    Label("Text Someone Where You Are", systemImage: "message.fill")
+                    Label(contacts.isEmpty ? "Text Someone Where You Are" : "Text Someone Else Where You Are", systemImage: "message")
                 }
             } header: {
                 Text("Reach People Another Way")
             } footer: {
-                Text("The call opens the Phone app with the number filled in, and the text opens Messages with where you were last. Neither goes through your family's server.")
+                Text("Calls open the Phone app with the number filled in, and texts open Messages with where you were last, for you to send. None of it goes through your family's server.")
             }
             if started != nil {
                 Section {
                     Button("End the SOS", role: .destructive) { confirmEnd = true }
                 }
+            } else {
+                Section {
+                    ForEach(contacts, id: \.number) { k in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(k.name)
+                                Text(k.number).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("Remove", role: .destructive) { model.app.removeEmergencyContact(contact: k) }
+                                .buttonStyle(.borderless)
+                        }
+                    }
+                    if contacts.count < Safety.maxContacts {
+                        Button("Add a Contact") { addingContact = true }
+                    } else {
+                        Text("That's the most this phone keeps: \(Safety.maxContacts).").font(.footnote).foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("Emergency Contacts")
+                } footer: {
+                    Text("People outside your family, such as a neighbour. During an SOS this screen offers to text them all where you are, and to call each. Kinfold never sends them anything itself, and the list stays on this phone.")
+                }
             }
         }
+        .sheet(isPresented: Binding(get: { composing != nil }, set: { if !$0 { composing = nil } })) {
+            MessageComposer(recipients: composing ?? [], body: Safety.textBody(state?.myPosition, units: state?.units ?? Units.metric)) { composing = nil }
+                .ignoresSafeArea()
+        }
+        .sheet(isPresented: $addingContact) { ContactSheet() }
         .navigationTitle(started != nil ? "SOS Is On" : "SOS")
         .confirmationDialog("End the SOS?", isPresented: $confirmEnd, titleVisibility: .visible) {
             Button("End It", role: .destructive) { model.endSos { _ in } }
@@ -98,6 +145,124 @@ struct SosView: View {
     private func open(_ url: URL?) {
         guard let url else { return }
         UIApplication.shared.open(url)
+    }
+
+    /** Messages' compose sheet to [numbers], where the phone can send texts; otherwise Messages itself, choosing recipients there. */
+    private func text(_ numbers: [String]) {
+        if MFMessageComposeViewController.canSendText() {
+            composing = numbers
+        } else {
+            open(Safety.textUrl(model.family?.myPosition, units: model.family?.units ?? Units.metric))
+        }
+    }
+}
+
+/**
+ * The countdown after a possible crash (CrashDetection): "I'm OK" stops it, and "Get help now"
+ * starts the SOS at once. It goes when the core says the countdown is over.
+ */
+struct CrashCountdownView: View {
+    let until: Int64
+    @EnvironmentObject private var model: Model
+    private let tick = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
+    @State private var now = Date()
+
+    var body: some View {
+        let left = max(0, Int64((Double(until) - now.timeIntervalSince1970 * 1000 + 999) / 1000))
+        VStack(spacing: 24) {
+            Spacer()
+            Text("Did you crash?").font(.largeTitle.bold())
+            Text(left > 0 ? "Your phone felt a hard impact, and the car stopped. Your family gets an SOS in \(left) seconds unless you say you're OK." : "Sending your family an SOS…")
+                .font(.title3)
+                .multilineTextAlignment(.center)
+            Button {
+                model.app.crashOk()
+            } label: {
+                Text("I'm OK").font(.title2.bold()).frame(maxWidth: .infinity).padding()
+            }
+            .buttonStyle(.borderedProminent)
+            Button(role: .destructive) {
+                model.app.crashHelpNow()
+            } label: {
+                Text("Get help now").frame(maxWidth: .infinity).padding()
+            }
+            .buttonStyle(.bordered)
+            Spacer()
+        }
+        .padding(24)
+        .onReceive(tick) { now = $0 }
+        .interactiveDismissDisabled()
+    }
+}
+
+/** Messages' compose sheet, addressed and filled in, for the person to send or cancel. */
+struct MessageComposer: UIViewControllerRepresentable {
+    let recipients: [String]
+    let body: String
+    let done: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(done: done) }
+
+    func makeUIViewController(context: Context) -> MFMessageComposeViewController {
+        let vc = MFMessageComposeViewController()
+        vc.recipients = recipients
+        vc.body = body
+        vc.messageComposeDelegate = context.coordinator
+        return vc
+    }
+
+    func updateUIViewController(_ controller: MFMessageComposeViewController, context: Context) {}
+
+    final class Coordinator: NSObject, MFMessageComposeViewControllerDelegate {
+        let done: () -> Void
+
+        init(done: @escaping () -> Void) { self.done = done }
+
+        func messageComposeViewController(_ controller: MFMessageComposeViewController, didFinishWith result: MessageComposeResult) {
+            done()
+        }
+    }
+}
+
+/** A new emergency contact, typed in: a name and a phone number, which iOS can suggest from the person's contacts. */
+private struct ContactSheet: View {
+    @EnvironmentObject private var model: Model
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var number = ""
+    @State private var failed = false
+    @State private var saving = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Name", text: $name)
+                    .textContentType(.name)
+                TextField("Phone number", text: $number)
+                    .textContentType(.telephoneNumber)
+                    .keyboardType(.phonePad)
+                if failed {
+                    Text("That number is on the list already.").foregroundStyle(.red)
+                }
+            }
+            .navigationTitle("Emergency Contact")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Add") {
+                        saving = true
+                        model.app.addEmergencyContact(name: name, number: number) { ok in
+                            saving = false
+                            if ok.boolValue { dismiss() } else { failed = true }
+                        }
+                    }
+                    .disabled(saving || !model.app.emergencyContactValid(name: name, number: number))
+                }
+            }
+        }
     }
 }
 
@@ -227,8 +392,8 @@ struct SosBanners: View {
         ForEach(state.people.filter { !$0.isMe && $0.sos != nil }, id: \.self) { p in
             if let sos = p.sos {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("\(p.name ?? "Someone") needs help").font(.headline)
-                    Text("SOS since \(Shared.timeOfDay(sos.startedAt)) · last position \(Safety.ago(sos.ts)), \(state.units.accuracy(m: sos.accM))")
+                    Text("\(p.name ?? "Someone") " + (sos.crash ? "may have been in a crash" : "needs help")).font(.headline)
+                    Text((sos.crash ? "Their phone started an SOS at \(Shared.timeOfDay(sos.startedAt))" : "SOS since \(Shared.timeOfDay(sos.startedAt))") + " · last position \(Safety.ago(sos.ts)), \(state.units.accuracy(m: sos.accM))")
                         .font(.subheadline)
                     if let note = sos.note { Text(note).font(.subheadline) }
                 }
@@ -350,16 +515,23 @@ enum Safety {
 
     static func dialUrl() -> URL? { URL(string: "tel:" + emergencyNumber()) }
 
+    /** The most emergency contacts a phone keeps (the core's EmergencyContacts.MAX). */
+    static let maxContacts = 5
+
+    /** A text saying where the phone was last, as of when, with a map link. */
+    static func textBody(_ seen: Seen?, units: Units) -> String {
+        guard let seen else { return "I need help. (Sent from Kinfold, which couldn't tell where I am.)" }
+        let lat = String(format: "%.5f", locale: Locale(identifier: "en_US_POSIX"), Double(seen.latE7) / 1e7)
+        let lon = String(format: "%.5f", locale: Locale(identifier: "en_US_POSIX"), Double(seen.lonE7) / 1e7)
+        return "I need help. I'm near \(lat), \(lon) (within \(units.distance(m: seen.accM))) as of \(Shared.timeOfDay(seen.ts)): https://www.openstreetmap.org/?mlat=\(lat)&mlon=\(lon)#map=17/\(lat)/\(lon)"
+    }
+
+    /** The Phone app with [number] filled in; numbers are only `+` and digits (EmergencyContacts.cleanNumber). */
+    static func callUrl(_ number: String) -> URL? { URL(string: "tel:" + number) }
+
     /** Messages with a text to choose recipients for, and where the phone was last. Nothing is sent until the person sends it. */
     static func textUrl(_ seen: Seen?, units: Units) -> URL? {
-        let body: String
-        if let seen {
-            let lat = String(format: "%.5f", locale: Locale(identifier: "en_US_POSIX"), Double(seen.latE7) / 1e7)
-            let lon = String(format: "%.5f", locale: Locale(identifier: "en_US_POSIX"), Double(seen.lonE7) / 1e7)
-            body = "I need help. I'm near \(lat), \(lon) (within \(units.distance(m: seen.accM))) as of \(Shared.timeOfDay(seen.ts)): https://www.openstreetmap.org/?mlat=\(lat)&mlon=\(lon)#map=17/\(lat)/\(lon)"
-        } else {
-            body = "I need help. (Sent from Kinfold, which couldn't tell where I am.)"
-        }
+        let body = textBody(seen, units: units)
         var c = URLComponents()
         c.scheme = "sms"
         c.path = ""

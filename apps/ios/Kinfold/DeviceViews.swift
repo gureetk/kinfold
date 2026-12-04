@@ -416,6 +416,120 @@ struct AddDeviceView: View {
     }
 }
 
+/**
+ * On the person's phone, adding a web browser to their account from the code it shows (§10,
+ * direction 2): what that means first, since the browser will see where everyone is; then the
+ * camera, the browser's request with the six digits to compare, and the passcode, Face ID or Touch
+ * ID before the identity key signs for it.
+ */
+struct AddWebView: View {
+    @EnvironmentObject private var model: Model
+    @Environment(\.dismiss) private var dismiss
+    @State private var step: Step = .explaining
+    @State private var now = Date()
+    private let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+
+    enum Step {
+        case explaining
+        case scanning
+        case waiting
+        case asked(DeviceAsk)
+        case confirming
+        case added
+        case stopped(String)
+    }
+
+    var body: some View {
+        let _ = now
+        Form {
+            switch step {
+            case .explaining:
+                Section {
+                    Text("Adding a web browser to your account").font(.headline)
+                    Text("Once added, it sees where everyone in your family is, with their places and drives, until you remove it.")
+                    Text("It can't invite or remove anyone or change the family's settings. Everyone in the family is told it was added.")
+                    Text("Add it only if it's your own computer. In its browser, open your family's web map and choose Add this browser, then scan the code it shows.")
+                }
+                Section {
+                    Button("Scan the browser's code") { step = .scanning }
+                    Button("Cancel", role: .cancel) { dismiss() }
+                }
+            case .scanning:
+                Section {
+                    ScanOnly(prefix: "KFL0") { code in
+                        step = .waiting
+                        model.app.scanWebLink(code: code, asked: { ask in
+                            DispatchQueue.main.async { step = .asked(ask) }
+                        }, failed: { message in
+                            DispatchQueue.main.async { step = .stopped(message) }
+                        })
+                    }
+                }
+            case .waiting:
+                HStack {
+                    ProgressView()
+                    Text("Waiting for the browser")
+                }
+            case let .asked(ask):
+                Section {
+                    Text("A \(deviceWord(ask.kind)) is asking to be added to your account").font(.headline)
+                    Text("It calls itself “\(ask.name.isEmpty ? "No name" : ask.name)”.")
+                }
+                Section("Check that the browser shows the same six digits") {
+                    DigitsText(digits: ask.digits)
+                }
+                Section {
+                    Button("They match: add it") { confirm(ask) }
+                    Button("They don't match", role: .cancel) { dismiss() }
+                } footer: {
+                    Text("If they differ, someone else may be answering the code. Nothing is added unless you confirm, within \(left(ask.confirmByMs)).")
+                }
+            case .confirming:
+                HStack {
+                    ProgressView()
+                    Text("Adding it to your family")
+                }
+            case .added:
+                Section {
+                    Text("Added.").font(.headline)
+                    Text("The browser shows the family's map now, and your family is told. You can remove it at any time in Your family.")
+                    Button("Done") { dismiss() }
+                }
+            case let .stopped(message):
+                Text(message).foregroundStyle(.red)
+                Button("Back") { dismiss() }
+            }
+        }
+        .navigationTitle("Add a web browser")
+        .onDisappear { model.app.stopOffer() }
+        .onReceive(tick) { now = $0 }
+        .modifier(HiddenInSwitcher())
+    }
+
+    private func confirm(_ ask: DeviceAsk) {
+        guard Presence.hasLock() else {
+            step = .stopped(Presence.noLockText)
+            return
+        }
+        step = .confirming
+        model.app.confirmLink { error in
+            DispatchQueue.main.async {
+                switch error {
+                case nil: step = .added
+                case "": step = .asked(ask)
+                case let error?: step = .stopped(error)
+                }
+            }
+        }
+    }
+
+    private func left(_ ms: Int64) -> String {
+        let s = max(0, (ms - model.app.now()) / 1000)
+        let r = s % 60
+        return "\(s / 60):" + (r < 10 ? "0\(r)" : "\(r)")
+    }
+}
+
 /** A recovery kit just made, shown this once, to print. Closing it forgets the kit. */
 struct RecoveryKitView: View {
     let kit: String

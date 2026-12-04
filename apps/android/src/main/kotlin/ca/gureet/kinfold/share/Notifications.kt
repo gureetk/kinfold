@@ -36,6 +36,9 @@ object Notifications {
     const val OPEN = "open"
     const val OPEN_ALERTS = "alerts"
     const val OPEN_CHAT = "chat"
+    const val OPEN_DRIVES = "drives"
+    const val OPEN_WALK = "walk"
+    const val OPEN_CRASH = "crash"
 
     fun channels(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java)
@@ -93,7 +96,8 @@ object Notifications {
      */
     fun family(context: Context, alert: Alert) {
         if (alert.kind == AlertKind.CHAT) return chat(context, alert)
-        val sos = alert.kind == AlertKind.SOS
+        // A safe walk running late is as pressing as an SOS: it comes on the same channel.
+        val sos = alert.kind == AlertKind.SOS || alert.kind == AlertKind.WALK_LATE || alert.kind == AlertKind.WALK_CHECK || alert.kind == AlertKind.CRASH_CHECK
         val n = Notification.Builder(context, if (sos) SOS else UPDATES)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(alert.title)
@@ -103,7 +107,15 @@ object Notifications {
             .setWhen(alert.at)
             .setShowWhen(true)
             .setAutoCancel(true)
-            .setContentIntent(openAlerts(context))
+            .setContentIntent(
+                when (alert.kind) {
+                    in DRIVING -> open(context, OPEN_DRIVES, 3)
+                    in WALKS -> open(context, OPEN_WALK, 4)
+                    // The countdown shows over whatever screen the app opens on.
+                    AlertKind.CRASH_CHECK -> open(context, OPEN_CRASH, 5)
+                    else -> openAlerts(context)
+                },
+            )
             .lockScreen(context, if (sos) SOS else UPDATES, alert.kind.plainTitle, alert.kind.plainText)
             .build()
         context.getSystemService(NotificationManager::class.java).notify(alert.tag, FAMILY_ID, n)
@@ -180,6 +192,12 @@ object Notifications {
         )
 
     private fun openAlerts(context: Context): PendingIntent = open(context, OPEN_ALERTS, 1)
+
+    /** Alerts about driving, which open the drives. */
+    private val DRIVING = setOf(AlertKind.SPEED, AlertKind.PHONE_USE, AlertKind.DRIVE_TOLD)
+
+    /** Alerts about safe walks, which open the walk screen. */
+    private val WALKS = setOf(AlertKind.WALK, AlertKind.WALK_END, AlertKind.WALK_LATE, AlertKind.WALK_CHECK)
 
     private fun open(context: Context, what: String, code: Int): PendingIntent =
         PendingIntent.getActivity(

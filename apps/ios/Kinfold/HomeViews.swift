@@ -60,6 +60,7 @@ struct HomeView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         SosBanners(state: current) { showSos = true }
+                        WalkBanners(state: current) { model.showWalk = true }
                         ReachBanner { showServer = true }
                         PauseAsksCards(state: current)
                         TeenCard(state: current, onAsk: { askingPause = true }, onRules: { rulesOf = current.people.first { $0.isMe } })
@@ -109,7 +110,9 @@ struct HomeView: View {
                         if current.circleId != nil {
                             Button("Share by link") { showLinks = true }
                             Button("Your family") { showFamily = true }
+                            Button("Safe walk") { model.showWalk = true }
                             Button("Places") { showPlaces = true }
+                            Button("Drives") { model.showDrives = true }
                         }
                         Button("Map of your area") { showMaps = true }
                         Button("Settings") { showSettings = true }
@@ -130,6 +133,8 @@ struct HomeView: View {
             .navigationDestination(item: $rulesOf) { TeenRulesView(account: $0.accountId) }
             .navigationDestination(isPresented: $model.showAlerts) { AlertsView() }
             .navigationDestination(isPresented: $model.showChat) { ChatView() }
+            .navigationDestination(isPresented: $model.showDrives) { DrivesView() }
+            .navigationDestination(isPresented: $model.showWalk) { SafeWalkView() }
             .sheet(isPresented: $inviting) {
                 InviteView()
             }

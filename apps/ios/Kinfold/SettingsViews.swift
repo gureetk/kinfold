@@ -310,12 +310,35 @@ struct FamilyView: View {
                 }
                 NavigationLink("Add a phone or tablet") { AddDeviceView() }
                     .disabled(busy)
+                if state?.webDevices == true {
+                    NavigationLink("Add a web browser") { AddWebView() }
+                        .disabled(busy)
+                }
                 Button("Replace your account's key") { offerNewKey = true }
                     .disabled(busy)
             } header: {
                 Text("Your devices")
             } footer: {
                 Text("Lost a phone? Remove it here from another of your devices, so it can no longer see the family. Then replace your account's key, which the lost phone still knows.")
+            }
+            Section {
+                if admin {
+                    Toggle("Let people add a web browser as one of their devices", isOn: Binding(
+                        get: { state?.webDevices == true },
+                        set: { on in go { model.app.allowWebDevices(allow: on, done: $0) } }
+                    ))
+                    .disabled(busy)
+                } else {
+                    Text(state?.webDevices == true
+                        ? "The family's admins allow web browsers: you can add one in Your devices, above."
+                        : "The family's admins haven't allowed web browsers.")
+                }
+            } header: {
+                Text("Web browsers")
+            } footer: {
+                if admin {
+                    Text("A browser added to someone's account sees the family's map, places and drives on a computer, through your server's web companion. It can't change the family. Everyone is told when this changes and whenever someone adds a browser. Turning it off adds no more, and leaves those already added.")
+                }
             }
             Section {
                 Button(hasKit ? "Make a new recovery kit" : "Make a recovery kit") { makeKit() }

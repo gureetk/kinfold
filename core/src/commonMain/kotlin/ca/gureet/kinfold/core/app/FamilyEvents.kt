@@ -16,6 +16,8 @@ import ca.gureet.kinfold.core.wire.Bytes
 class FamilyEvents(private val family: Family, private val host: FamilyHost, private val hooks: FamilyHooks, private val reach: Reach) : ClientListener {
     init {
         family.onAlert = { hooks.alert(it) }
+        family.onLive = { hooks.live(it) }
+        family.onCrash = { hooks.crashSos() }
     }
 
     override suspend fun delivered(delivery: Delivery) {

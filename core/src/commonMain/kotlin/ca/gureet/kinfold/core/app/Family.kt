@@ -31,6 +31,8 @@ import ca.gureet.kinfold.core.client.joinAsks
 import ca.gureet.kinfold.core.client.leave
 import ca.gureet.kinfold.core.client.makeRecoveryKit
 import ca.gureet.kinfold.core.client.offerLink
+import ca.gureet.kinfold.core.client.scanWebLink
+import ca.gureet.kinfold.core.client.setOptions
 import ca.gureet.kinfold.core.client.pendingInvites
 import ca.gureet.kinfold.core.client.postShare
 import ca.gureet.kinfold.core.client.registerWatch
@@ -44,6 +46,7 @@ import ca.gureet.kinfold.core.client.setAdmin
 import ca.gureet.kinfold.core.client.shareInfo
 import ca.gureet.kinfold.core.client.shares
 import ca.gureet.kinfold.core.client.watches
+import ca.gureet.kinfold.core.log.Options
 import ca.gureet.kinfold.core.log.MemberTerms
 import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.core.identity.SafetyCode
@@ -136,7 +139,7 @@ data class PersonDevice(
 data class Pin(val seen: Seen, val device: PersonDevice?)
 
 /** Someone's SOS: when it started, and the latest position it carried, always exact. */
-data class Sos(val startedAt: Long, val ts: Long, val latE7: Long, val lonE7: Long, val accM: Long, val note: String?)
+data class Sos(val startedAt: Long, val ts: Long, val latE7: Long, val lonE7: Long, val accM: Long, val note: String?, val crash: Boolean = false)
 
 /** Someone asking to join, with the safety code both screens show (PROTOCOL.md §11). */
 data class Ask(val pending: PendingInvite, val ask: JoinAsk, val safetyCode: String)
@@ -207,6 +210,8 @@ data class FamilyState(
     val myPosition: Seen? = null,
     /** Whether this person may leave now: not while they are the only admin and others stay (§6.4 `last_admin`). */
     val canLeave: Boolean = true,
+    /** Whether the family allows web browsers as devices (§16.7), which its admins choose. */
+    val webDevices: Boolean = false,
     /** The family's places, by name (§8.2 `place`). */
     val places: List<Place> = emptyList(),
     /** Whether this phone tells the family when its person arrives at a place or leaves, and whether the person may choose: a teen's always does. */
@@ -219,6 +224,27 @@ data class FamilyState(
     val chatUnread: Int = 0,
     /** Whether the family's server offers address search (API.md §13). */
     val canSearch: Boolean = false,
+    /** This phone's drives and those shared with it, newest first. */
+    val drives: List<DriveCard> = emptyList(),
+    /** How this phone shares its drives. */
+    val driveSharing: DriveSharing = DriveSharing(),
+    /** A drive is under way on this phone: the apps listen to the motion sensor and the screen while it is. */
+    val driving: Boolean = false,
+    /** This person's own safe walk while it is under way: the phone shares exactly, and the engine never stops. */
+    val myWalk: WalkView? = null,
+    /** The family's safe walks this phone follows, the soonest due first. */
+    val walks: List<WalkView> = emptyList(),
+    /** Those in the family whose phones don't follow safe walks, so won't alert if a walker is late (§8.2). */
+    val walkUnfollowed: List<String> = emptyList(),
+    /** This phone's "not there by" checks ([ArrivalChecks]), by person and time. */
+    val arrivalChecks: List<ArrivalCheck> = emptyList(),
+    /** The person's emergency contacts outside the family ([EmergencyContacts]), in the order they were added. */
+    val emergencyContacts: List<EmergencyContact> = emptyList(),
+    /** Whether the person turned crash detection on ([CrashDetection]), and while it counts down to an SOS, when that starts. */
+    val crashDetection: Boolean = false,
+    val crashUntil: Long? = null,
+    /** What this phone means to check, and when ([Deadline]), the soonest first. */
+    val deadlines: List<Deadline> = emptyList(),
 )
 
 /**
@@ -270,12 +296,35 @@ class Family(internal val host: FamilyHost) {
     /** Address search, where the server offers it. */
     val addresses = AddressSearch(this)
 
+    /** This phone's drives, and those the family shares with it. */
+    val drives = Drives(this)
+
+    /** Safe walks: this person's own and the family's. */
+    val walks = Walks(this)
+
+    /** "Not there by" checks this phone keeps on others. */
+    val arrivalChecks = ArrivalChecks(this)
+
+    /** The person's emergency contacts outside the family, for the SOS screen. */
+    val contacts = EmergencyContacts(this)
+
+    /** Crash detection, the person's own choice, during drives. */
+    val crashes = CrashDetection(this)
+
+    /** Called once crash detection started an SOS, for the app to go into its SOS mode as for one the person started. */
+    @Volatile
+    var onCrash: (() -> Unit)? = null
+
     /** Tells the person of each change to the circle (§6.8). */
     private val changes = CircleAlerts(this)
 
     /** Called with each new alert worth a notification; the alerts list gets every one ([FamilyState.alerts]). */
     @Volatile
     var onAlert: ((Alert) -> Unit)? = null
+
+    /** Called to make the phone send frequent updates for a while, as for a safe walk running late. */
+    @Volatile
+    var onLive: ((Long) -> Unit)? = null
 
     init {
         rec = host.storage.read(FILE)?.let { Records.decode(it) } ?: Records()
@@ -366,7 +415,14 @@ class Family(internal val host: FamilyHost) {
                         "devices" to Json.Obj(mapOf(b64(c.keys.deviceId) to Json.Str(host.deviceName()))),
                     ),
                 )
-                c.send(id, p)
+                try {
+                    c.send(id, p)
+                } catch (e: ApiException) {
+                    // Refused for rate: tried again as soon as the server allows, so that someone
+                    // new doesn't wait for the next keepalive to see this person's name.
+                    if (e.status == 429) maintainAgain(e.retryAfterS)
+                    throw e
+                }
                 lock.withLock {
                     rec.profileAt = nowMs
                     rec.profileFor = devices.toSet()
@@ -377,7 +433,15 @@ class Family(internal val host: FamilyHost) {
         }
         teens.keepWatches(c, id, st, host.watchConsent == true)
         teens.maintain()
+        drives.tick()
+        checkDeadlines()
         refresh()
+    }
+
+    /** Checks what falls due about now ([FamilyState.deadlines]): safe walks and "not there by" checks. */
+    suspend fun checkDeadlines() {
+        walks.tick()
+        arrivalChecks.tick()
     }
 
     /**
@@ -564,6 +628,30 @@ class Family(internal val host: FamilyHost) {
         return c.offerLink().also { log("add_device", "state" to "offered") }
     }
 
+    /**
+     * Starts adding the web browser or Home Assistant install showing [code], read by this phone's
+     * own scanner (PROTOCOL.md §10.1, direction 2), once the person has been told that it will see
+     * where everyone in the family is. Then [awaitLinkAsk] and [confirmLink], as for a phone.
+     */
+    suspend fun scanWebLink(code: String): LinkOffer {
+        val c = client() ?: throw ClientException("this phone isn't set up")
+        return c.scanWebLink(code).also { log("add_device", "state" to "scanned") }
+    }
+
+    /**
+     * Lets people in the family add a web browser as one of their devices, or stops new ones being
+     * added (PROTOCOL.md §16.7). Only an admin may; everyone is told. Browsers already added stay
+     * until their person or an admin removes them.
+     */
+    suspend fun allowWebDevices(allow: Boolean) {
+        val c = client() ?: return
+        val id = c.circles().firstOrNull() ?: return
+        val st = c.state(id) ?: return
+        c.setOptions(id, if (allow) st.options or Options.WEB else st.options and Options.WEB.inv())
+        log("add_device", "state" to if (allow) "web_allowed" else "web_stopped")
+        refresh()
+    }
+
     /** The new device's request once it has scanned the code, or null if none came in time. */
     suspend fun awaitLinkAsk(offer: LinkOffer): LinkAsk? {
         val c = client() ?: throw ClientException("this phone isn't set up")
@@ -572,8 +660,8 @@ class Family(internal val host: FamilyHost) {
 
     /**
      * Adds the asking device to the account, once the person has seen that both screens show the
-     * same six digits and passed the phone's passcode or biometric check, since the identity key
-     * goes to it.
+     * same six digits and passed the phone's passcode or biometric check: the identity key goes to
+     * a phone or tablet, and signs a web browser's certificate.
      */
     suspend fun confirmLink(ask: LinkAsk) {
         val c = client() ?: throw ClientException("this phone isn't set up")
@@ -627,10 +715,23 @@ class Family(internal val host: FamilyHost) {
     }
 
     /** Runs a phone's own rekey after a random wait, off the caller's coroutine. */
-    private val background = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    internal val background = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     @Volatile
     private var rekeying: Job? = null
+
+    @Volatile
+    private var maintainingAgain: Job? = null
+
+    /** Runs [maintain] once more after the server's wait, which is held to [RETRY_MAX_S]. */
+    private fun maintainAgain(afterS: Long?) {
+        if (maintainingAgain?.isActive == true) return
+        val waitMs = (afterS ?: RETRY_MAX_S).coerceIn(1L, RETRY_MAX_S) * 1000
+        maintainingAgain = background.launch {
+            delay(waitMs)
+            maintain("retry")
+        }
+    }
 
     /** The longest an admin's phone waits before it hands out a new key, so that two admins' phones seldom both try (§6.4). */
     internal var rekeyWithinMs = REKEY_WITHIN_MS
@@ -704,6 +805,9 @@ class Family(internal val host: FamilyHost) {
         val days = lock.withLock { rec.historyDays }
         history.prune { if (it == me) days else 0 }
         chat.forget()
+        drives.forget()
+        walks.forget()
+        arrivalChecks.forget()
     }
 
     // ---- check-in, SOS and how precisely the phone shares ----
@@ -736,12 +840,12 @@ class Family(internal val host: FamilyHost) {
      * whatever the phone's precision ([sosFix]). True once the server has the start; if it hasn't,
      * the next fix tries again, and the app offers the person another way to reach their family.
      */
-    suspend fun startSos(at: Seen): Boolean {
+    suspend fun startSos(at: Seen, cause: String? = null): Boolean {
         lock.withLock {
-            rec.mySos = MySos(host.now().toLong(), delivered = false, sentAt = 0, at)
+            rec.mySos = MySos(host.now().toLong(), delivered = false, sentAt = 0, at, cause)
             save()
         }
-        log("sos", "state" to "started_here")
+        log("sos", "state" to "started_here", "crash" to (cause == CrashDetection.CAUSE))
         refresh()
         return sendSos(at)
     }
@@ -778,7 +882,7 @@ class Family(internal val host: FamilyHost) {
         val c = client() ?: return false
         val id = c.circles().firstOrNull() ?: return false
         return attemptSend("updating the SOS") {
-            c.send(id, Payloads.sos(at.ts.toULong(), "update", at.latE7, at.lonE7, at.accM))
+            c.send(id, Payloads.sos(at.ts.toULong(), "update", at.latE7, at.lonE7, at.accM, mine.cause))
             lock.withLock {
                 mine.sentAt = host.now().toLong()
                 saveSoon()
@@ -789,8 +893,9 @@ class Family(internal val host: FamilyHost) {
     private suspend fun sendSos(at: Seen): Boolean {
         val c = client() ?: return false
         val id = c.circles().firstOrNull() ?: return false
+        val cause = lock.withLock { rec.mySos?.cause }
         return attemptSend("starting an SOS") {
-            c.send(id, Payloads.sos(at.ts.toULong(), "start", at.latE7, at.lonE7, at.accM), wake = Wake.NOTIFY)
+            c.send(id, Payloads.sos(at.ts.toULong(), "start", at.latE7, at.lonE7, at.accM, cause), wake = Wake.NOTIFY)
             lock.withLock {
                 rec.mySos?.let {
                     it.delivered = true
@@ -1166,8 +1271,12 @@ class Family(internal val host: FamilyHost) {
                     refresh()
                 }
             }
-            "evt" -> places.event(d)
+            "evt" -> {
+                places.event(d)
+                drives.event(d)
+            }
             "chat" -> chat.received(d)
+            "walk" -> walks.event(d)
             "sig" -> if (p.string("k") == "live_req") return live(d, sharing)
             "pause_req" -> teens.asked(d)
             "pause_deny" -> teens.declined(d)
@@ -1355,13 +1464,15 @@ class Family(internal val host: FamilyHost) {
         val from = d.sender.accountId
         val key = b64(from)
         val note = cleanText(p.string("note"))
+        // A cause this phone doesn't know makes an ordinary SOS (§8.1).
+        val crash = state != "cancel" && p.string("cause") == CrashDetection.CAUSE
         val change = lock.withLock {
             val old = rec.sos[key]
             if (old != null && old.ts >= pos.ts) return@withLock null
             val active = old?.takeIf { it.active && pos.ts - it.ts < SOS_LASTS_MS }
             val next = when (state) {
                 "cancel" -> SosRec(false, active?.startedAt ?: pos.ts, pos.ts, pos.latE7, pos.lonE7, pos.accM, null)
-                else -> SosRec(true, if (state == "start" || active == null) pos.ts else active.startedAt, pos.ts, pos.latE7, pos.lonE7, pos.accM, note ?: active?.note)
+                else -> SosRec(true, if (state == "start" || active == null) pos.ts else active.startedAt, pos.ts, pos.latE7, pos.lonE7, pos.accM, note ?: active?.note, crash || (state != "start" && active?.crash == true))
             }
             rec.sos[key] = next
             save()
@@ -1375,12 +1486,22 @@ class Family(internal val host: FamilyHost) {
         log("sos", "state" to state, "from" to b64(d.sender.id), "age_ms" to d.openedAt.toLong() - pos.ts, "change" to change)
         val name = nameOrSomeone(from)
         when (change) {
-            "started" -> addAlert(
-                AlertKind.SOS,
-                from,
-                "SOS from $name",
-                "$name started an SOS at ${host.timeOfDay(pos.ts)}. Open Kinfold to see where they are." + (note?.let { "\n$it" } ?: ""),
-            )
+            "started" -> if (crash) {
+                addAlert(
+                    AlertKind.SOS,
+                    from,
+                    "$name may have been in a crash",
+                    "$name's phone felt what may have been a crash at ${host.timeOfDay(pos.ts)}, and they didn't say they were OK. " +
+                        "Open Kinfold to see where they are, and call them." + (note?.let { "\n$it" } ?: ""),
+                )
+            } else {
+                addAlert(
+                    AlertKind.SOS,
+                    from,
+                    "SOS from $name",
+                    "$name started an SOS at ${host.timeOfDay(pos.ts)}. Open Kinfold to see where they are." + (note?.let { "\n$it" } ?: ""),
+                )
+            }
             "ended" -> addAlert(AlertKind.SOS_ENDED, from, "$name ended the SOS", "At ${host.timeOfDay(pos.ts)}.")
         }
         refresh()
@@ -1438,6 +1559,29 @@ class Family(internal val host: FamilyHost) {
     internal suspend fun notify(kind: AlertKind, account: Bytes?, title: String, text: String) {
         val a = Alert(0, kind, account, host.now().toLong(), title, text)
         onAlert?.invoke(if (hidesNames()) a.plain() else a)
+    }
+
+    /** The units the person chose, read without waiting for the lock. */
+    internal fun unitsNow(): Units = rec.units
+
+    /**
+     * A teen's driving alerts go once they are older than the teen's `history_days` (§5.5): on a
+     * guardian's phone those about the teen, on the teen's own phone what it told.
+     */
+    private suspend fun trimDrivingAlerts(st: CircleState, me: Bytes) {
+        val now = host.now().toLong()
+        val myDays = st.members[me]?.takeIf { it.role == Role.TEEN }?.rules?.historyDays
+        lock.withLock {
+            val gone = rec.alerts.removeAll { a ->
+                val days = when (a.kind) {
+                    AlertKind.SPEED, AlertKind.PHONE_USE -> a.account?.let { st.members[it] }?.rules?.historyDays
+                    AlertKind.DRIVE_TOLD -> myDays
+                    else -> null
+                } ?: return@removeAll false
+                now - a.at > days * 86_400_000L
+            }
+            if (gone) save()
+        }
     }
 
     /** Keeps the newest [Alert.KEEP] alerts of the last 30 days. */
@@ -1655,8 +1799,12 @@ class Family(internal val host: FamilyHost) {
         val nowMs = host.now().toLong()
         val mine = st?.members?.get(me)
         // A teen's phone shares as their rules allow, which can change with the clock alone.
-        val precision = lock.withLock {
-            if (mine?.role == Role.TEEN) TeenRules.effective(mine, rec.precision, rec.teens.choiceAt, nowMs).precision else adultSharing(nowMs).precision
+        val precision = if (walks.sharingExactly(nowMs)) {
+            Precision.EXACT
+        } else {
+            lock.withLock {
+                if (mine?.role == Role.TEEN) TeenRules.effective(mine, rec.precision, rec.teens.choiceAt, nowMs).precision else adultSharing(nowMs).precision
+            }
         }
         val (teen, pauseAsks) = lock.withLock {
             (if (st != null && mine != null) teens.view(st, mine, nowMs) else null) to teens.waiting(me)
@@ -1686,7 +1834,7 @@ class Family(internal val host: FamilyHost) {
                     bat?.pct ?: rec.seen[key]?.bat?.toInt(),
                     bat?.charging ?: rec.seen[key]?.charging,
                     if (m.accountId == me) precision.flag else rec.sharing[key]?.how,
-                    rec.sos[key]?.takeIf { it.active && nowMs - it.ts < SOS_LASTS_MS }?.let { Sos(it.startedAt, it.ts, it.latE7, it.lonE7, it.accM, it.note) },
+                    rec.sos[key]?.takeIf { it.active && nowMs - it.ts < SOS_LASTS_MS }?.let { Sos(it.startedAt, it.ts, it.latE7, it.lonE7, it.accM, it.note, it.crash) },
                     teens.info(m, me, nowMs),
                     byDevice,
                     from,
@@ -1700,6 +1848,13 @@ class Family(internal val host: FamilyHost) {
         val (arrivals, whileApprox) = places.sharing()
         val (names, myName) = lock.withLock { rec.names.toMap() to rec.myName }
         val (messages, unread) = chat.shown(me) { a -> if (a == me) myName ?: "You" else names[b64(a)] ?: "Someone" }
+        val (driveCards, driveSharing) = drives.shown(c, st, placeList) { a -> if (a == me) myName ?: "You" else names[b64(a)] ?: "Someone" }
+        if (st != null) trimDrivingAlerts(st, me)
+        val nameOf = { a: Bytes -> if (a == me) myName ?: "You" else names[b64(a)] ?: "Someone" }
+        val (myWalk, walkList, unfollowed) = walks.shown(c, st, placeList, nameOf)
+        val checks = arrivalChecks.shown(st, placeList, nameOf)
+        val hide = lock.withLock { rec.hideNames }
+        val deadlines = (walks.deadlines(hide, nameOf) + arrivalChecks.deadlines(c, hide, nameOf)).sortedBy { it.atMs }
         state.value = state.value.copy(
             setUp = true,
             circleId = id,
@@ -1733,6 +1888,7 @@ class Family(internal val host: FamilyHost) {
             }
                 ?.sortedBy { !it.thisPhone } ?: emptyList(),
             canLeave = st == null || mine?.admin != true || st.members.size == 1 || st.members.values.count { it.admin } > 1,
+            webDevices = st != null && st.options and Options.WEB != 0L,
             places = placeList,
             placeArrivals = arrivals || mine?.role == Role.TEEN,
             canChoosePlaceArrivals = mine?.role != Role.TEEN,
@@ -1740,11 +1896,36 @@ class Family(internal val host: FamilyHost) {
             chat = messages,
             chatUnread = unread,
             canSearch = "search" in c.features,
+            drives = driveCards,
+            driveSharing = driveSharing,
+            driving = drives.driving,
+            myWalk = myWalk,
+            walks = walkList,
+            walkUnfollowed = unfollowed,
+            arrivalChecks = checks,
+            emergencyContacts = contacts.shown(),
+            crashDetection = crashes.enabled,
+            crashUntil = crashes.countdownUntil,
+            deadlines = deadlines,
         )
     }
 
     /** The name this phone knows for [account], or null. */
     suspend fun nameOf(account: Bytes): String? = lock.withLock { rec.names[b64(account)] }
+
+    /** What this phone means to check, and when ([FamilyState.deadlines]), without the rest of [refresh]: for an iPhone's extension. */
+    suspend fun deadlines(): List<Deadline> {
+        val (names, hide) = lock.withLock { rec.names.toMap() to rec.hideNames }
+        val nameOf = { a: Bytes -> names[b64(a)] ?: "Someone" }
+        val checks = client()?.let { arrivalChecks.deadlines(it, hide, nameOf) } ?: emptyList()
+        return (walks.deadlines(hide, nameOf) + checks).sortedBy { it.atMs }
+    }
+
+    /** [account]'s newest position as this phone keeps it, from whichever of their devices sent it. */
+    internal suspend fun seenOf(account: Bytes): Seen? = lock.withLock { rec.seen[b64(account)] }
+
+    /** How [account]'s phone last said it shares: `sharing`, `approx` or `paused`; null until it says. */
+    internal suspend fun sharingOf(account: Bytes): String? = lock.withLock { rec.sharing[b64(account)]?.how }
 
     /** The latest position [device] sent, as this phone keeps it. */
     internal suspend fun latestFrom(device: Bytes): Seen? = lock.withLock { rec.seenBy[b64(device)] }
@@ -1802,6 +1983,9 @@ class Family(internal val host: FamilyHost) {
         const val FILE = "app-family"
         const val REKEY_WITHIN_MS = 60_000L
         const val PROFILE_EVERY_MS = 6 * 86_400_000L
+
+        /** The longest wait before a profile the server refused for rate is tried again. */
+        const val RETRY_MAX_S = 300L
         const val WATCH_AFTER_MIN = 60
         const val GRANT_VALID_MS = 7 * 86_400_000L
         const val GRANT_RENEW_MS = 5 * 86_400_000L
@@ -2018,7 +2202,12 @@ internal class Records {
         o["retired_keys"] = Json.Arr(retiredKeys.sorted().map { Json.Str(it) })
         o["differs_at"] = Json.Obj(differsAt.mapValues { Json.Num(it.value) })
         mySos?.let { m ->
-            o["my_sos"] = Json.Arr(listOf(Json.Num(m.startedAt), Json.Bool(m.delivered), Json.Num(m.sentAt), Json.Num(m.last.latE7), Json.Num(m.last.lonE7), Json.Num(m.last.accM), Json.Num(m.last.ts)))
+            o["my_sos"] = Json.Arr(
+                listOf(
+                    Json.Num(m.startedAt), Json.Bool(m.delivered), Json.Num(m.sentAt), Json.Num(m.last.latE7), Json.Num(m.last.lonE7), Json.Num(m.last.accM), Json.Num(m.last.ts),
+                    m.cause?.let { Json.Str(it) } ?: Json.Null,
+                ),
+            )
         }
         return Json.Obj(o).encode()
     }
@@ -2093,7 +2282,7 @@ internal class Records {
                 val n = a.map { (it as? Json.Num)?.value }
                 val delivered = (a.getOrNull(1) as? Json.Bool)?.value ?: false
                 if (n.size >= 7 && n[0] != null && n[2] != null && n[3] != null && n[4] != null && n[5] != null && n[6] != null) {
-                    r.mySos = MySos(n[0]!!, delivered, n[2]!!, Seen(n[6]!!, n[3]!!, n[4]!!, n[5]!!, null, null, null))
+                    r.mySos = MySos(n[0]!!, delivered, n[2]!!, Seen(n[6]!!, n[3]!!, n[4]!!, n[5]!!, null, null, null), (a.getOrNull(7) as? Json.Str)?.value)
                 }
             }
             return r
@@ -2146,9 +2335,9 @@ internal class Bat(val pct: Int, val charging: Boolean?, val ts: Long, val devic
 internal class Shared(val how: String, val ts: Long, val device: String?)
 
 /** Someone's latest SOS message: going on or ended, when it started, and its position. */
-internal class SosRec(val active: Boolean, val startedAt: Long, val ts: Long, val latE7: Long, val lonE7: Long, val accM: Long, val note: String?) {
+internal class SosRec(val active: Boolean, val startedAt: Long, val ts: Long, val latE7: Long, val lonE7: Long, val accM: Long, val note: String?, val crash: Boolean = false) {
     fun encode(): Json = Json.Arr(
-        listOf(Json.Bool(active), Json.Num(startedAt), Json.Num(ts), Json.Num(latE7), Json.Num(lonE7), Json.Num(accM), note?.let { Json.Str(it) } ?: Json.Null),
+        listOf(Json.Bool(active), Json.Num(startedAt), Json.Num(ts), Json.Num(latE7), Json.Num(lonE7), Json.Num(accM), note?.let { Json.Str(it) } ?: Json.Null, Json.Bool(crash)),
     )
 
     companion object {
@@ -2156,10 +2345,10 @@ internal class SosRec(val active: Boolean, val startedAt: Long, val ts: Long, va
             val a = (j as? Json.Arr)?.items ?: return null
             if (a.size < 7) return null
             val n = a.subList(1, 6).map { (it as? Json.Num)?.value ?: return null }
-            return SosRec((a[0] as? Json.Bool)?.value ?: return null, n[0], n[1], n[2], n[3], n[4], (a[6] as? Json.Str)?.value)
+            return SosRec((a[0] as? Json.Bool)?.value ?: return null, n[0], n[1], n[2], n[3], n[4], (a[6] as? Json.Str)?.value, (a.getOrNull(7) as? Json.Bool)?.value == true)
         }
     }
 }
 
 /** This phone's own SOS: when it started, whether the start reached the server, when the last update went, and the latest position. */
-internal class MySos(val startedAt: Long, var delivered: Boolean, var sentAt: Long, var last: Seen)
+internal class MySos(val startedAt: Long, var delivered: Boolean, var sentAt: Long, var last: Seen, val cause: String? = null)

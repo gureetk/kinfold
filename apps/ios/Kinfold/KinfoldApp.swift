@@ -43,11 +43,16 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         completionHandler([.banner, .list, .sound])
     }
 
-    /** Tapping a notification about the family opens the alerts list; one of a message, the chat. */
+    /** Tapping a notification about the family opens the alerts list; one of a message, the chat; one about driving, the drives. */
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
         let request = response.notification.request
-        if request.content.threadIdentifier.hasPrefix("chat:") {
+        let thread = request.content.threadIdentifier
+        if thread.hasPrefix("chat:") {
             Model.shared.showChat = true
+        } else if ["speed:", "phone_use:", "drive_told:"].contains(where: { thread.hasPrefix($0) }) {
+            Model.shared.showDrives = true
+        } else if thread.hasPrefix("walk:") || request.identifier.hasPrefix("deadline-walk-") {
+            Model.shared.showWalk = true
         } else if request.identifier != "join-request" {
             Model.shared.showAlerts = true
         }
@@ -82,6 +87,12 @@ struct RootView: View {
             }
         }
         .tint(Brand.tangerine)
+        // A possible crash's countdown shows over everything.
+        .fullScreenCover(isPresented: Binding(get: { model.family?.crashUntil != nil }, set: { _ in })) {
+            if let until = model.family?.crashUntil?.int64Value {
+                CrashCountdownView(until: until)
+            }
+        }
     }
 }
 

@@ -25,6 +25,9 @@
 		4B1F0E000000000000000035 /* TeenViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B1F0E000000000000000015 /* TeenViews.swift */; };
 		4B1F0E000000000000000083 /* PlacesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B1F0E000000000000000082 /* PlacesView.swift */; };
 		4B1F0E000000000000000087 /* ChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B1F0E000000000000000086 /* ChatView.swift */; };
+		4B1F0E000000000000000089 /* Driving.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B1F0E000000000000000088 /* Driving.swift */; };
+		4B1F0E00000000000000008B /* DrivesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B1F0E00000000000000008A /* DrivesView.swift */; };
+		4B1F0E00000000000000008D /* SafeWalkView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B1F0E00000000000000008C /* SafeWalkView.swift */; };
 		4B1F0E000000000000000085 /* DeviceViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B1F0E000000000000000084 /* DeviceViews.swift */; };
 		4B1F0E00000000000000002D /* KinfoldCore.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 4B1F0E00000000000000000F /* KinfoldCore.xcframework */; };
 		4B1F0E00000000000000002E /* KinfoldCore.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 4B1F0E00000000000000000F /* KinfoldCore.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
@@ -109,6 +112,9 @@
 		4B1F0E000000000000000015 /* TeenViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TeenViews.swift; sourceTree = "<group>"; };
 		4B1F0E000000000000000082 /* PlacesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlacesView.swift; sourceTree = "<group>"; };
 		4B1F0E000000000000000086 /* ChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatView.swift; sourceTree = "<group>"; };
+		4B1F0E000000000000000088 /* Driving.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Driving.swift; sourceTree = "<group>"; };
+		4B1F0E00000000000000008A /* DrivesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DrivesView.swift; sourceTree = "<group>"; };
+		4B1F0E00000000000000008C /* SafeWalkView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafeWalkView.swift; sourceTree = "<group>"; };
 		4B1F0E000000000000000084 /* DeviceViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceViews.swift; sourceTree = "<group>"; };
 		4B1F0E00000000000000000D /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		4B1F0E00000000000000000E /* Kinfold.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Kinfold.xcconfig; sourceTree = "<group>"; };
@@ -175,6 +181,9 @@
 				4B1F0E000000000000000015 /* TeenViews.swift */,
 				4B1F0E000000000000000082 /* PlacesView.swift */,
 				4B1F0E000000000000000086 /* ChatView.swift */,
+				4B1F0E000000000000000088 /* Driving.swift */,
+				4B1F0E00000000000000008A /* DrivesView.swift */,
+				4B1F0E00000000000000008C /* SafeWalkView.swift */,
 				4B1F0E000000000000000084 /* DeviceViews.swift */,
 				4B1F0E00000000000000000C /* TestDriver.swift */,
 				4B1F0E00000000000000000D /* Info.plist */,
@@ -397,6 +406,9 @@
 				4B1F0E000000000000000035 /* TeenViews.swift in Sources */,
 				4B1F0E000000000000000083 /* PlacesView.swift in Sources */,
 				4B1F0E000000000000000087 /* ChatView.swift in Sources */,
+				4B1F0E000000000000000089 /* Driving.swift in Sources */,
+				4B1F0E00000000000000008B /* DrivesView.swift in Sources */,
+				4B1F0E00000000000000008D /* SafeWalkView.swift in Sources */,
 				4B1F0E000000000000000085 /* DeviceViews.swift in Sources */,
 				4B1F0E00000000000000002C /* TestDriver.swift in Sources */,
 				4B1F0E000000000000000111 /* Shared.swift in Sources */,

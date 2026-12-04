@@ -18,7 +18,7 @@ object SenderRules {
 
     /** Types that travel only in circle envelopes. */
     val CIRCLE_TYPES: Set<String> = setOf(
-        "loc", "hb", "evt", "checkin", "sos", "profile", "chat", "pause_req", "pause_deny", "watch_grant",
+        "loc", "hb", "evt", "checkin", "sos", "profile", "chat", "walk", "pause_req", "pause_deny", "watch_grant",
         "refresh_req", "refresh",
     )
 

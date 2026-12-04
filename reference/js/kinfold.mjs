@@ -1514,7 +1514,7 @@ export function parsePayloadJSON(bytes) {
 }
 
 // §8.2 who may send what
-const CIRCLE_TYPES = new Set(['loc', 'hb', 'evt', 'checkin', 'sos', 'profile', 'chat', 'pause_req', 'pause_deny',
+const CIRCLE_TYPES = new Set(['loc', 'hb', 'evt', 'checkin', 'sos', 'profile', 'chat', 'walk', 'pause_req', 'pause_deny',
   'watch_grant', 'refresh_req', 'refresh']);
 const DIRECT_TYPES = new Set(['sig', 'welcome', 'ik']);
 // Stored objects only (§8.7): type -> its identity field and that field's size in bytes.

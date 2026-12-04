@@ -39,7 +39,12 @@ final class NotificationService: UNNotificationServiceExtension {
                 // through; one person's SOS and its end group together.
                 if outcome.urgent { self.content.interruptionLevel = .timeSensitive }
                 if let group = outcome.group { self.content.threadIdentifier = group }
-                self.finish(outcome.kind)
+                // A safe walk that ended takes back the app's notification for when it was due.
+                if let deadlines = outcome.deadlines {
+                    Shared.syncDeadlines(deadlines) { self.finish(outcome.kind) }
+                } else {
+                    self.finish(outcome.kind)
+                }
             }
         }
     }

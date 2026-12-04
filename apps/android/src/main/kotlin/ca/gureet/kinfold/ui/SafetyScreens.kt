@@ -71,8 +71,9 @@ private const val HOLD_SECONDS = 3
 
 /**
  * The SOS screen (plan §17, "press-and-hold with countdown"). Before an SOS: a button held for
- * three seconds, counting down, that starts nothing if let go. During one: whether the family has
- * been told, ways to reach people without the server, and ending it.
+ * three seconds, counting down, that starts nothing if let go, and the person's emergency contacts.
+ * During one: whether the family has been told, ways to reach people without the server (the
+ * emergency number, and texting and calling the emergency contacts), and ending it.
  */
 @Composable
 fun SosScreen(family: FamilyState, onBack: () -> Unit) {
@@ -135,16 +136,28 @@ fun SosScreen(family: FamilyState, onBack: () -> Unit) {
             modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
         ) { Text("Call ${Safety.emergencyNumber(context)}") }
+        val contacts = family.emergencyContacts
+        if (contacts.isNotEmpty()) {
+            Button(onClick = { startOther(context, Safety.textIntent(family.myPosition, contacts.map { it.number })) }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (contacts.size == 1) "Text ${contacts[0].name} where you are" else "Text your emergency contacts where you are")
+            }
+            for (k in contacts) {
+                OutlinedButton(onClick = { startOther(context, Safety.callIntent(k.number)) }, modifier = Modifier.fillMaxWidth()) { Text("Call ${k.name}") }
+            }
+        }
         OutlinedButton(onClick = { startOther(context, Safety.textIntent(family.myPosition)) }, modifier = Modifier.fillMaxWidth()) {
-            Text("Text someone where you are")
+            Text(if (contacts.isEmpty()) "Text someone where you are" else "Text someone else where you are")
         }
         Text(
-            "The call opens your phone's dialer with the number filled in, and the text opens your messaging app with where you were last. Neither goes through your family's server.",
+            "Calls open your phone's dialer with the number filled in, and texts open your messaging app with where you were last, for you to send. None of it goes through your family's server.",
             style = MaterialTheme.typography.bodySmall,
         )
         if (started != null) {
             HorizontalDivider()
             OutlinedButton(onClick = { confirmEnd = true }, modifier = Modifier.fillMaxWidth()) { Text("End the SOS") }
+        } else {
+            HorizontalDivider()
+            EmergencyContactsSection(family)
         }
     }
     if (confirmEnd) {
@@ -279,8 +292,11 @@ fun SosBanners(family: FamilyState, nowMs: Long, onMine: () -> Unit) {
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer),
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("${p.name ?: "Someone"} needs help", style = MaterialTheme.typography.titleMedium)
-                Text("SOS since ${Kinfold.timeOfDay(sos.startedAt)} · last position ${ago(nowMs, sos.ts)}, ${family.units.accuracy(sos.accM)}")
+                Text("${p.name ?: "Someone"} " + if (sos.crash) "may have been in a crash" else "needs help", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    (if (sos.crash) "Their phone started an SOS at ${Kinfold.timeOfDay(sos.startedAt)}" else "SOS since ${Kinfold.timeOfDay(sos.startedAt)}") +
+                        " · last position ${ago(nowMs, sos.ts)}, ${family.units.accuracy(sos.accM)}",
+                )
                 sos.note?.let { Text(it) }
             }
         }
@@ -399,7 +415,7 @@ fun PrecisionChoice(family: FamilyState) {
 }
 
 /** Starts [intent] in another app; a phone without one says so instead of crashing. */
-private fun startOther(context: Context, intent: Intent) {
+internal fun startOther(context: Context, intent: Intent) {
     try {
         context.startActivity(intent)
     } catch (_: ActivityNotFoundException) {
