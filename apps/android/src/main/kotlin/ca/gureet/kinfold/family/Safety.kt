@@ -65,10 +65,11 @@ object Safety {
     private fun myLatest(): Seen? = Kinfold.family.ui.value.myPosition
 
     /**
-     * A text message to choose recipients for, with where the phone was last: for when the family's
-     * server can't be reached. Nothing is sent until the person sends it in their messaging app.
+     * A text message with where the phone was last, to [numbers] (the person's emergency contacts)
+     * or to recipients they choose: for people outside the family, and for when the family's server
+     * can't be reached. Nothing is sent until the person sends it in their messaging app.
      */
-    fun textIntent(seen: Seen?): Intent {
+    fun textIntent(seen: Seen?, numbers: List<String> = emptyList()): Intent {
         val body = if (seen == null) {
             "I need help. (Sent from Kinfold, which couldn't tell where I am.)"
         } else {
@@ -77,8 +78,12 @@ object Safety {
             "I need help. I'm near $lat, $lon (within ${Kinfold.family.ui.value.units.distance(seen.accM)}) as of ${Kinfold.timeOfDay(seen.ts)}: " +
                 "https://www.openstreetmap.org/?mlat=$lat&mlon=$lon#map=17/$lat/$lon"
         }
-        return Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:")).putExtra("sms_body", body)
+        // Numbers are only `+` and digits (EmergencyContacts.cleanNumber); messaging apps split recipients at `;`.
+        return Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + numbers.joinToString(";"))).putExtra("sms_body", body)
     }
+
+    /** The phone's dialer with [number] filled in, for the person to call. */
+    fun callIntent(number: String): Intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(number)))
 
     /**
      * The phone's dialer with an emergency number filled in, for the person to call: 911 in Canada

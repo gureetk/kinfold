@@ -248,6 +248,7 @@ class SafetyServerTest {
 
         places(a, alex, m, maya)
         arrivalChecks(a, alex, m, maya)
+        contacts(a, alex)
         chat(a, alex, m, maya)
         search(a, alex)
 
@@ -707,6 +708,25 @@ class SafetyServerTest {
         assertTrue(a.family.ui.value.arrivalChecks.isEmpty())
         assertTrue(a.family.places.delete(a.family.ui.value.places.single { it.id == school.id }))
         until { m.family.ui.value.places.none { it.id == school.id } }
+    }
+
+    /**
+     * Emergency contacts, which stay on the phone: added once each, at most five, removed, and
+     * never in the log.
+     */
+    private suspend fun contacts(a: Home, alex: Phone) {
+        assertTrue(a.family.contacts.add(" Sam ", "+1 (604) 555-0123"))
+        assertFalse(a.family.contacts.add("Sam again", "1-604-555-0123"), "the same number")
+        assertFalse(a.family.contacts.add("Nobody", "call me"))
+        for (i in 1..4) assertTrue(a.family.contacts.add("Friend $i", "60455501$i$i"))
+        assertFalse(a.family.contacts.add("One too many", "6045550199"))
+        val sam = a.family.ui.value.emergencyContacts.first()
+        assertEquals(EmergencyContact("Sam", "+16045550123"), sam)
+        assertEquals(5, a.family.ui.value.emergencyContacts.size)
+        a.family.contacts.remove(sam)
+        assertEquals(listOf("Friend 1", "Friend 2", "Friend 3", "Friend 4"), a.family.ui.value.emergencyContacts.map { it.name })
+        for (k in a.family.ui.value.emergencyContacts) a.family.contacts.remove(k)
+        assertTrue(alex.lines.none { "16045550123" in it || "Friend" in it })
     }
 
     /**

@@ -995,6 +995,20 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault, private va
         scope.launch { attempt("removing a check") { family.arrivalChecks.remove(id); true } }
     }
 
+    /** Adds an emergency contact; [done] gets whether it was added (a name and number that do, not already there, not past five). */
+    fun addEmergencyContact(name: String, number: String, done: (Boolean) -> Unit) {
+        scope.launch { done(attempt("adding an emergency contact") { family.contacts.add(name, number) }) }
+    }
+
+    /** Removes an emergency contact. */
+    fun removeEmergencyContact(contact: EmergencyContact) {
+        scope.launch { attempt("removing an emergency contact") { family.contacts.remove(contact); true } }
+    }
+
+    /** Whether [name] and [number] would do as an emergency contact, for the screen to enable its button. */
+    fun emergencyContactValid(name: String, number: String): Boolean =
+        EmergencyContacts.cleanName(name) != null && EmergencyContacts.cleanNumber(number) != null
+
     // ---- teens and guardians ----
 
     /**
