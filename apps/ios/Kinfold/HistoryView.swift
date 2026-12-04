@@ -22,7 +22,16 @@ struct HistoryView: View {
         let days = Int(model.family?.historyDays ?? 7)
         // Read again when the day changes, and when a new position arrives today.
         let latest = model.family?.people.first { $0.accountId == person.accountId }?.seen?.ts ?? 0
+        let current = model.family?.people.first { $0.accountId == person.accountId }
         List {
+            // Directions to where they are now, in Maps.
+            if let p = current, !p.isMe, p.sharing != "approx", let seen = p.seen {
+                Section {
+                    DirectionsButton(latE7: seen.latE7, lonE7: seen.lonE7, label: "Directions to \(p.name ?? "them")")
+                } footer: {
+                    Text("Apple Maps gets this position, and nothing else from Kinfold.")
+                }
+            }
             Section {
                 Picker("Day", selection: $back) {
                     ForEach(0 ..< max(days, 1), id: \.self) { i in
@@ -276,6 +285,36 @@ struct TrailMap: UIViewRepresentable {
             }
             mapView.setVisibleCoordinateBounds(MLNCoordinateBounds(sw: sw, ne: ne), edgePadding: UIEdgeInsets(top: 40, left: 40, bottom: 40, right: 40), animated: animated, completionHandler: nil)
             if mapView.zoomLevel > 16 { mapView.setZoomLevel(16, animated: animated) }
+        }
+    }
+}
+
+/**
+ * Directions to a position in Apple Maps (plan Phase 5, directions hand-off). Maps gets the
+ * position and nothing else: no name, no label.
+ */
+enum Directions {
+    /** `https://maps.apple.com/?daddr=LAT,LON`, in degrees to six places (about 10 cm). */
+    static func url(latE7: Int64, lonE7: Int64) -> URL? {
+        let posix = Locale(identifier: "en_US_POSIX")
+        let lat = String(format: "%.6f", locale: posix, Double(latE7) / 1e7)
+        let lon = String(format: "%.6f", locale: posix, Double(lonE7) / 1e7)
+        return URL(string: "https://maps.apple.com/?daddr=\(lat),\(lon)")
+    }
+}
+
+/** A button for directions to a position, for a Section whose footer says what Maps learns. */
+struct DirectionsButton: View {
+    let latE7: Int64
+    let lonE7: Int64
+    let label: String
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        Button {
+            if let url = Directions.url(latE7: latE7, lonE7: lonE7) { openURL(url) }
+        } label: {
+            Label(label, systemImage: "arrow.triangle.turn.up.right.diamond")
         }
     }
 }

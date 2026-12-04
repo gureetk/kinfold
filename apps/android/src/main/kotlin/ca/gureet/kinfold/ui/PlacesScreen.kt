@@ -202,6 +202,7 @@ fun PlaceDialog(place: Place?, latE7: Long, lonE7: Long, startName: String = "",
                 } else {
                     Text("${radiusText(readOnly.radiusM)}. Only an adult, or the teen who made it, can change it.")
                 }
+                if (place != null) DirectionsButton(place.latE7, place.lonE7, "Directions to ${place.name}")
             }
         },
         confirmButton = {
