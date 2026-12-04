@@ -982,6 +982,19 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault, private va
         scope.launch { attempt("changing place sharing") { family.places.setSharing(arrivals, whileApprox); true } }
     }
 
+    /**
+     * Adds a "not there by" check on [account] at the family's place [place], by [atMin] on [days]
+     * (bit 0 Monday), read in the zone [tz]; [done] gets whether it was added.
+     */
+    fun addArrivalCheck(account: Bytes, place: Bytes, days: Int, atMin: Int, tz: String, done: (Boolean) -> Unit) {
+        scope.launch { done(attempt("adding a check") { family.arrivalChecks.add(account, place, days, atMin, tz) }) }
+    }
+
+    /** Removes the "not there by" check [id]. */
+    fun removeArrivalCheck(id: String) {
+        scope.launch { attempt("removing a check") { family.arrivalChecks.remove(id); true } }
+    }
+
     // ---- teens and guardians ----
 
     /**

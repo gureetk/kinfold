@@ -14,7 +14,8 @@ import kotlinx.coroutines.launch
 
 /**
  * An alarm at the soonest of the core's deadlines (`FamilyState.deadlines`), such as a safe walk
- * that should have ended by then: the phone wakes, even in Doze, and the core checks. Android may
+ * that should have ended by then, or someone due at a place: the phone wakes, even in Doze, and
+ * the core checks. Android may
  * hold such an alarm back in Doze, by up to several minutes; the watchdog's next round checks too.
  */
 class Deadlines : BroadcastReceiver() {
@@ -24,7 +25,7 @@ class Deadlines : BroadcastReceiver() {
         Kinfold.scope.launch {
             try {
                 Kinfold.log.write("deadline", "late_ms" to SystemClock.elapsedRealtime() - intent.getLongExtra(AT, 0L))
-                Kinfold.family.walks.tick()
+                Kinfold.family.checkDeadlines()
             } finally {
                 Wakelocks.release(wake)
                 done.finish()

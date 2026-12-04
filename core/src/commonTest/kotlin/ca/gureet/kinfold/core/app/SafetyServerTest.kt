@@ -247,6 +247,7 @@ class SafetyServerTest {
         assertTrue(a.family.setPrecision(Precision.EXACT))
 
         places(a, alex, m, maya)
+        arrivalChecks(a, alex, m, maya)
         chat(a, alex, m, maya)
         search(a, alex)
 
@@ -653,6 +654,59 @@ class SafetyServerTest {
         assertTrue(a.family.places.delete(a.family.ui.value.places.single()))
         assertTrue(a.family.ui.value.places.isEmpty())
         until { m.family.ui.value.places.isEmpty() }
+    }
+
+    /**
+     * "Not there by" checks, which Alex's phone keeps to itself. Alex checks that Maya is at School
+     * by this very minute; nothing puts her there, so once it falls due Alex is alerted, once. Her
+     * phone then arrives at School and says so, Alex's check shows her there and drops its deadline,
+     * and the next time the check falls due passes without a word. A check on Alex himself, at a
+     * place that isn't the family's or in a zone nobody knows doesn't do.
+     */
+    private suspend fun arrivalChecks(a: Home, alex: Phone, m: Home, maya: Phone) {
+        fun notThere() = alex.notified.filter { it.kind == AlertKind.NOT_THERE }
+        fun here(lat: Long) = Seen(m.now().toLong(), lat, -1_231_207_000, 12, null, null, null)
+        assertEquals(Precision.EXACT, m.family.ui.value.precision, "Maya's arrivals go out")
+        val school = a.family.places.add("School", 493_000_000, -1_231_207_000, 150) ?: error("no place")
+        until { m.family.ui.value.places.any { it.id == school.id } }
+        val mayaId = m.family.ui.value.people.first { it.isMe }.accountId
+        val alexId = alexOn(m).accountId
+        val minute = ((a.now().toLong() / 60_000L) % 1440).toInt()
+        assertFalse(a.family.arrivalChecks.add(alexId, school.id, 127, minute, "UTC"), "not on himself")
+        assertFalse(a.family.arrivalChecks.add(mayaId, Bytes.zero(8), 127, minute, "UTC"), "not one of the family's places")
+        assertFalse(a.family.arrivalChecks.add(mayaId, school.id, 127, minute, "Nowhere/Atlantis"))
+        assertFalse(a.family.arrivalChecks.add(mayaId, school.id, 0, minute, "UTC"), "no day")
+        assertTrue(a.family.arrivalChecks.add(mayaId, school.id, 127, minute, "UTC"))
+        val check = a.family.ui.value.arrivalChecks.single()
+        assertEquals("Maya", check.name)
+        assertEquals("School", check.placeName)
+        assertEquals("Every day by " + TeenWords.clock(minute), check.text)
+        assertFalse(check.there)
+        assertTrue(a.family.ui.value.deadlines.any { it.id == "arrive-" + check.id && it.atMs == check.nextMs })
+
+        a.family.arrivalChecks.tick()
+        assertEquals(0, notThere().size, "set after this minute's time, so it waits for tomorrow")
+        a.family.arrivalChecks.backdate(60_000)
+        a.family.arrivalChecks.tick()
+        val alert = notThere().single()
+        assertTrue(alert.title == "Maya isn't at School" || alert.title == "Maya may not be at School", alert.title)
+        a.family.arrivalChecks.tick()
+        assertEquals(1, notThere().size, "once")
+
+        m.family.mine(here(492_900_000))
+        m.family.mine(here(493_000_000))
+        until { a.family.ui.value.arrivalChecks.single().there }
+        assertTrue(a.family.ui.value.deadlines.none { it.id.startsWith("arrive-") }, "nothing to check while she's there")
+        a.family.arrivalChecks.backdate(86_400_000)
+        a.family.arrivalChecks.tick()
+        assertEquals(1, notThere().size)
+        assertTrue(alex.lines.any { "\"e\":\"arrival_check\"" in it && "\"where\":\"there\"" in it })
+        assertTrue(alex.lines.none { "School" in it })
+
+        a.family.arrivalChecks.remove(check.id)
+        assertTrue(a.family.ui.value.arrivalChecks.isEmpty())
+        assertTrue(a.family.places.delete(a.family.ui.value.places.single { it.id == school.id }))
+        until { m.family.ui.value.places.none { it.id == school.id } }
     }
 
     /**
