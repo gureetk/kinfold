@@ -57,6 +57,8 @@ It has no password. `kinfold admin login` asks the admin socket for a one-time c
 
 `kinfold-web map` serves a page that makes a browser one of a person's devices, of kind web (PROTOCOL.md §6.3, §10): a phone adds it by scanning the code it shows, in a family whose admins allow browsers, and from then on the browser shows that family's map, the people in it with their last positions and seven days of paths, places, drive reports and what happened. Everything is decrypted in the browser, with keys it makes itself as non-extractable WebCrypto keys and keeps in IndexedDB; it never gets the account's identity key, and it can change nothing in a family but its own key and its own removal. Its protocol code is the JavaScript reference (`reference/js/kinfold.mjs`), copied unchanged and kept identical by a test. The server must allow web devices first: `kinfold settings --web-devices on`.
 
+A Home Assistant install is a presence device, of kind 6 (PROTOCOL.md §1.3, §8.2): a phone adds it the same way, in a family whose admins allow Home Assistant, and from then on it may read the family's log, its own inbox and its stream, and remove itself; nothing else. It gets no family key. Phones send it a `presence` only, one envelope at a time, naming it alone, with a lifetime of exactly a day and no wake-up; the server refuses any other envelope to it and counts these against `presence_per_hour`. The server must allow installs first: `kinfold settings --presence-devices on`.
+
 ```sh
 kinfold-web map --server http://127.0.0.1:8080 --listen 127.0.0.1:8091 --host map.kinfold.example.org
 ```

@@ -47,6 +47,7 @@ import ca.gureet.kinfold.core.client.ClientException
 import ca.gureet.kinfold.core.client.IdentityLockedException
 import ca.gureet.kinfold.core.client.LinkAsk
 import ca.gureet.kinfold.core.client.LinkOffer
+import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.qr.Qr
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -371,13 +372,16 @@ fun AddDeviceScreen(onBack: () -> Unit) {
 }
 
 /**
- * On the person's phone, adding a web browser to their account from the code it shows (PROTOCOL.md
- * §10, direction 2): first what that means, since the browser will see where everyone is; then the
- * phone's offer, the browser's request with the six digits to compare, and the passcode or
- * biometric check before the identity key signs for it.
+ * On the person's phone, adding a web browser or Home Assistant install to their account from the
+ * code it shows (PROTOCOL.md §10, direction 2), of the [kind] they chose before scanning: first
+ * what that means, since a browser will see where everyone is and an install only whether each
+ * person who says yes is at one place; then the phone's offer, the request with the six digits to
+ * compare, and the passcode or biometric check before the identity key signs for it.
  */
 @Composable
-fun AddWebScreen(code: String, onBack: () -> Unit) {
+fun AddWebScreen(code: String, kind: DeviceKind, onBack: () -> Unit) {
+    val web = kind == DeviceKind.WEB
+    val what = if (web) "The browser" else "Home Assistant"
     NoScreenshots()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -389,9 +393,9 @@ fun AddWebScreen(code: String, onBack: () -> Unit) {
         if (!go) return@LaunchedEffect
         step = Adding.Starting
         step = try {
-            val offer = Kinfold.family.scanWebLink(code)
+            val offer = Kinfold.family.scanWebLink(code, kind)
             val ask = Kinfold.family.awaitLinkAsk(offer)
-            if (ask == null) Adding.Stopped("The browser didn't answer in time. Show a new code in the browser and scan it again.") else Adding.Asked(ask)
+            if (ask == null) Adding.Stopped("$what didn't answer in time. Show a new code there and scan it again.") else Adding.Asked(ask)
         } catch (e: CancellationException) {
             throw e
         } catch (e: ClientException) {
@@ -440,14 +444,21 @@ fun AddWebScreen(code: String, onBack: () -> Unit) {
         }
     }
 
-    Page("Add a web browser", onBack) {
+    Page(if (web) "Add a web browser" else "Add Home Assistant", onBack) {
         if (!go) {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("A web browser is asking to be added to your account", style = MaterialTheme.typography.titleMedium)
-                    Text("Once added, it sees where everyone in your family is, with their places and drives, until you remove it.")
-                    Text("It can't invite or remove anyone or change the family's settings. Everyone in the family is told it was added.")
-                    Text("Add it only if it's your own computer, and you scanned its code yourself, from its screen.")
+                    if (web) {
+                        Text("A web browser is asking to be added to your account", style = MaterialTheme.typography.titleMedium)
+                        Text("Once added, it sees where everyone in your family is, with their places and drives, until you remove it.")
+                        Text("It can't invite or remove anyone or change the family's settings. Everyone in the family is told it was added.")
+                        Text("Add it only if it's your own computer, and you scanned its code yourself, from its screen.")
+                    } else {
+                        Text("Home Assistant is asking to be added to your account", style = MaterialTheme.typography.titleMedium)
+                        Text("Once added, it hears whether each person who says yes is at the place you choose for it, such as Home, and their name.")
+                        Text("It never sees where anyone is, the family's messages or anything else. It can't change the family. Everyone in the family is told it was added.")
+                        Text("Add it only if it's your own Home Assistant, and you scanned its code yourself, from its screen.")
+                    }
                 }
             }
             Button(onClick = { go = true }, modifier = Modifier.fillMaxWidth()) { Text("Continue") }
@@ -455,8 +466,8 @@ fun AddWebScreen(code: String, onBack: () -> Unit) {
             return@Page
         }
         when (val s = step) {
-            Adding.Starting -> Waiting("Waiting for the browser")
-            is Adding.Showing -> Waiting("Waiting for the browser")
+            Adding.Starting -> Waiting(if (web) "Waiting for the browser" else "Waiting for Home Assistant")
+            is Adding.Showing -> Waiting(if (web) "Waiting for the browser" else "Waiting for Home Assistant")
             is Adding.Asked -> {
                 val name = s.ask.name.replace('\n', ' ').trim().take(60).ifEmpty { "No name" }
                 Card(Modifier.fillMaxWidth()) {
@@ -465,7 +476,7 @@ fun AddWebScreen(code: String, onBack: () -> Unit) {
                         Text("It calls itself “$name”.")
                     }
                 }
-                Text("Check that the browser shows the same six digits:")
+                Text(if (web) "Check that the browser shows the same six digits:" else "Check that Home Assistant shows the same six digits:")
                 Digits(s.ask.code)
                 Button(onClick = { confirm(s.ask) }, modifier = Modifier.fillMaxWidth()) { Text("They match: add it") }
                 OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("They don't match") }
@@ -477,7 +488,13 @@ fun AddWebScreen(code: String, onBack: () -> Unit) {
             Adding.Confirming -> Waiting("Adding it to your family")
             Adding.Added -> {
                 Text("Added.", style = MaterialTheme.typography.titleMedium)
-                Text("The browser shows the family's map now, and your family is told. You can remove it at any time in Your family.")
+                Text(
+                    if (web) {
+                        "The browser shows the family's map now, and your family is told. You can remove it at any time in Your family."
+                    } else {
+                        "Your family is told. Now choose where it is, in Your family, so that everyone can be asked whether it may hear when they're there."
+                    },
+                )
                 Button(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("Done") }
             }
             is Adding.Stopped -> {

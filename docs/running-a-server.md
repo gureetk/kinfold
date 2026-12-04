@@ -121,6 +121,7 @@ Android phones keep their own connection to the server. iPhones need Apple's pus
 ## Optional parts
 
 - **The family web map** lets people see the family in a browser on a computer, added from their phone. It runs as `kinfold-web map`, on a host name of its own. With Docker Compose, set `KINFOLD_MAP_DOMAIN` and `COMPOSE_PROFILES=map` in `.env`, run `docker compose up -d` again, then `kinfold settings --web-devices on`. Each family's admins then choose whether to allow browsers. See "The family web map" in `server/README.md`.
+- **Home Assistant** lets a family's Home Assistant hear whether each person who allows it is at one place, such as home, and nothing more. Turn it on with `kinfold settings --presence-devices on`; each family's admins then choose whether to allow it. An install connects from the family's home network, so the server learns that address, and it learns which arrivals and departures are at that place (PROTOCOL.md §1.2). Messages to an install count against `presence_per_hour`, 60 by default.
 - **Address search** lets people find a place by its address. It is a [Photon](https://github.com/komoot/photon) instance you run beside the server, with its request log off; name it in `KINFOLD_SEARCH` (Docker Compose) or `--search`. See "Search" in `server/README.md`.
 - **The web console** shows the server's health, accounts and devices, operators, maps, settings and backups in a browser, over an SSH tunnel. See "The web console" in `server/README.md`.
 

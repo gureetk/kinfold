@@ -21,6 +21,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import ca.gureet.kinfold.Kinfold
+import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.core.rendezvous.Invite
 import ca.gureet.kinfold.core.wire.Bytes
 import ca.gureet.kinfold.log.Export
@@ -60,10 +61,13 @@ sealed interface Screen {
     /** On the person's phone: adding another phone or tablet to their account. */
     data object AddDevice : Screen
 
-    /** Scanning the code a web browser shows to be added to this person's account (§10, direction 2). */
-    data object WebScan : Screen
+    /**
+     * Scanning the code a web browser or Home Assistant install shows to be added to this person's
+     * account (§10, direction 2): the person chose which before scanning.
+     */
+    data class WebScan(val kind: DeviceKind) : Screen
 
-    data class AddWeb(val code: String) : Screen
+    data class AddWeb(val code: String, val kind: DeviceKind) : Screen
 
     /** A recovery kit just made, shown once to print. */
     class RecoveryKit(val kit: String) : Screen
@@ -329,22 +333,27 @@ class MainActivity : ComponentActivity() {
                 family,
                 onBack = ::back,
                 onAddDevice = { go(Screen.AddDevice) },
-                onAddWeb = { go(Screen.WebScan) },
+                onAddWeb = { go(Screen.WebScan(DeviceKind.WEB)) },
+                onAddHomeAssistant = { go(Screen.WebScan(DeviceKind.HOME_ASSISTANT)) },
                 onKit = { go(Screen.RecoveryKit(it)) },
             )
             Screen.AddDevice -> AddDeviceScreen(onBack = ::back)
-            Screen.WebScan -> ScanScreen(
-                title = "Scan the browser's code",
-                hint = "In the web browser, open your family's web map and choose Add this browser. Scan the code it shows.",
+            is Screen.WebScan -> ScanScreen(
+                title = if (screen.kind == DeviceKind.WEB) "Scan the browser's code" else "Scan Home Assistant's code",
+                hint = if (screen.kind == DeviceKind.WEB) {
+                    "In the web browser, open your family's web map and choose Add this browser. Scan the code it shows."
+                } else {
+                    "In Home Assistant, add the Kinfold integration. Scan the code it shows."
+                },
                 prefix = "KFL0",
                 resumed = resumed,
                 camera = ::cameraAllowed,
                 askCamera = { ask(Manifest.permission.CAMERA) },
                 onBack = ::back,
                 typing = false,
-                onCode = { code -> replace(Screen.AddWeb(code)) },
+                onCode = { code -> replace(Screen.AddWeb(code, screen.kind)) },
             )
-            is Screen.AddWeb -> AddWebScreen(screen.code, onBack = ::back)
+            is Screen.AddWeb -> AddWebScreen(screen.code, screen.kind, onBack = ::back)
             is Screen.RecoveryKit -> RecoveryKitScreen(screen.kit, onDone = ::back)
         }
         // A possible crash's countdown shows over any screen, and so does checking in from the widget.

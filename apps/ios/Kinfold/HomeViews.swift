@@ -23,6 +23,7 @@ struct HomeView: View {
     @State private var rulesOf: Person?
     @State private var showPlaces = false
     @State private var placing: PlaceEdit?
+    @State private var presenceWithName = true
 
     private var current: FamilyState { model.family ?? state }
 
@@ -177,6 +178,23 @@ struct HomeView: View {
                 Text("Sharing stops when Kinfold is closed").font(.headline)
                 Text("For the family to see you all day, allow Kinfold your location Always, in Settings › Kinfold › Location.")
                     .font(.subheadline)
+            }
+        }
+        // A Home Assistant install whose owner chose a place (§8.2): each person decides, a teen too.
+        if let ask = current.presence.ask {
+            Card {
+                Text("Let Home Assistant know when you're at \(ask.place)?").font(.headline)
+                Text("\(ask.ownerIsMe ? "Your Home Assistant" : "\(ask.owner)'s Home Assistant") would hear whether you're at \(ask.place) or away, and when that changed. It's for things like turning the lights on when you get home. It never sees where you are, or anything else you share. You can stop it at any time in Settings.")
+                    .font(.subheadline)
+                Toggle("Include my name", isOn: $presenceWithName)
+                HStack {
+                    Button("Allow") { model.app.answerPresence(ask: ask, allow: true, withName: presenceWithName) { _ in } }
+                        .prominentButton()
+                    Button("Don't allow") { model.app.answerPresence(ask: ask, allow: false, withName: false) { _ in } }
+                        .buttonStyle(.bordered)
+                    Button("Not now") { model.app.presenceLater(ask: ask) { _ in } }
+                        .buttonStyle(.borderless)
+                }
             }
         }
         // A teen's phone lets their guardians know without asking (§14.1); the question is an adult's.

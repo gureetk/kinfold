@@ -86,6 +86,20 @@ For each place, choose whether your phone tells you when people arrive and leave
 
 **Add a check** ("not there by") alerts you if someone isn't at a place by a time, such as a child at school by 9:00 on weekdays. The check stays on your phone. Nobody else knows about it, and it sends nothing.
 
+## Home Assistant
+
+If your family uses [Home Assistant](https://www.home-assistant.io/) to run the house, it can know who's home, for things like turning the lights on when someone arrives. It never sees where anyone is.
+
+The Kinfold integration for Home Assistant isn't out yet. The apps and the server are ready for it, and this is how it will work.
+
+1. A family admin turns it on in Your family › **Home Assistant**. Everyone's phones, tablets and browsers need an up-to-date Kinfold first; the screen names anyone who still has to update. Whoever runs your server has to allow it too.
+2. Whoever owns the Home Assistant adds it from their phone with Your family › **Add Home Assistant**, scans the code Home Assistant shows, and checks that both show the same six digits.
+3. Under Your devices, they choose where it is, such as Home, from the family's places.
+
+Then each person's phone asks them, once: may Home Assistant know when you're at Home? Nobody can say yes for someone else, a teen's guardians included. If you say yes, it hears only whether you're at that place or away, when that changed and, unless you untick it, your name. Your phone tells it right away when you arrive or leave, and otherwise every 15 minutes or so. While you're paused, sharing approximately, or with location off, it hears "unknown".
+
+If the place is moved or made bigger or smaller, or the owner picks another place, your phone asks again. Settings › **Home Assistant** lists every Home Assistant that hears about you, each with **Stop**. Removing a Home Assistant from the family needs no new family key, since it never had one.
+
 ## Staying safe
 
 ### Check in
@@ -164,4 +178,4 @@ Kinfold works with TalkBack and VoiceOver, and its text follows your phone's tex
 
 ## What the server learns
 
-The server can't read anything your family shares. It does see that your phone sends something, how big it is and when, and which accounts are in a family together. It can tell when one person's phone wakes another person's phone with a notification, as an ask to check in does, but not what the notification says. When it's asked for map tiles for a share link or the web map, it learns roughly where that map is looking. A search for an address sends your words to it. Settings › **Your server** shows which server your phone uses. Whoever runs that server can see the same, and no more.
+The server can't read anything your family shares. It does see that your phone sends something, how big it is and when, and which accounts are in a family together. It can tell when one person's phone wakes another person's phone with a notification, as an ask to check in does, but not what the notification says. With a Home Assistant in the family, it can tell who lets it know when they're home, and since a phone tells Home Assistant right after it tells the family of an arrival or a departure at that place, it can tell which arrivals and departures those were. When it's asked for map tiles for a share link or the web map, it learns roughly where that map is looking. A search for an address sends your words to it. Settings › **Your server** shows which server your phone uses. Whoever runs that server can see the same, and no more.

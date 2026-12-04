@@ -62,7 +62,12 @@ object DeviceLinks {
  * tablet (§10.1, direction 1), or the code it scanned from a web browser or Home Assistant install
  * (direction 2).
  */
-class LinkOffer internal constructor(internal val link: LinkCode, internal val linkId: Bytes) {
+class LinkOffer internal constructor(
+    internal val link: LinkCode,
+    internal val linkId: Bytes,
+    /** In direction 2, the kind of device the person said they are adding; a request of another kind is refused (§10.1). */
+    internal val wanted: DeviceKind? = null,
+) {
     /** What the QR code holds, for this phone's own screen and nowhere else (§10.1). */
     val qr: String get() = link.code
 
@@ -101,14 +106,16 @@ suspend fun Client.offerLink(): LinkOffer {
 }
 
 /**
- * Starts adding the web browser or Home Assistant install that shows [code] (§10.1, direction 2):
- * checks that the code is one for this server and still good, and that a family this account is in
- * allows such devices (§16.7), then posts this phone's offer, which names the account and its
- * identity key. The app calls this only with a code from its own scanner, after saying in plain
- * words that the device will see where everyone in the family is (§10.1).
+ * Starts adding the web browser or Home Assistant install that shows [code] (§10.1, direction 2),
+ * of the [kind] the person chose before scanning: checks that the code is one for this server and
+ * still good, and that a family this account is in, and the server, allow such devices (§16.7),
+ * then posts this phone's offer, which names the account and its identity key. The app calls this
+ * only with a code from its own scanner, after saying in plain words what the device will see
+ * (§10.1). [awaitLinkAsk] then refuses a request of another kind.
  */
-suspend fun Client.scanWebLink(code: String): LinkOffer {
+suspend fun Client.scanWebLink(code: String, kind: DeviceKind = DeviceKind.WEB): LinkOffer {
     if (!keys.kind.isPhoneOrTablet) throw ClientException("only a phone or tablet adds a device")
+    require(kind == DeviceKind.WEB || kind == DeviceKind.HOME_ASSISTANT) { "direction 2 adds a browser or Home Assistant" }
     val link = try {
         LinkCode.fromCode(code)
     } catch (_: ProtocolException) {
@@ -116,20 +123,23 @@ suspend fun Client.scanWebLink(code: String): LinkOffer {
     }
     if (link.direction != Linking.FROM_NEW) throw ClientException("that code adds a phone or tablet: scan it with the new phone instead")
     if (link.serverUrl != serverUrl || link.serverKey != serverKey) throw ClientException("that code is for another Kinfold server")
-    if (link.expiresAt <= clock.now()) throw ClientException("the code ran out: show a new one in the browser")
-    if (webCircles(DeviceKind.WEB).isEmpty() && webCircles(DeviceKind.HOME_ASSISTANT).isEmpty()) {
-        throw ClientException("no family you're in allows web browsers or Home Assistant yet: an admin turns them on in the family's settings")
+    if (link.expiresAt <= clock.now()) throw ClientException("the code ran out: show a new one")
+    if (kind == DeviceKind.HOME_ASSISTANT) {
+        if ("presence_devices" !in features) throw ClientException("your server doesn't take Home Assistant: whoever runs it can turn that on")
+        if (webCircles(kind).isEmpty()) throw ClientException("your family doesn't allow Home Assistant yet: an admin turns it on in the family's settings")
+    } else if (webCircles(kind).isEmpty()) {
+        throw ClientException("no family you're in allows web browsers yet: an admin turns them on in the family's settings")
     }
     val linkId = Linking.linkId(p, link.secret)
     val offer = Linking.seal(p, link.secret, Linking.OFFER, keys.accountId.toByteArray() + keys.identityPub)
     try {
         authed { api.putLinkSlot(linkId, "offer", offer) }
     } catch (e: ApiException) {
-        if (e.status == 404 || e.status == 410) throw ClientException("the code ran out or was used: show a new one in the browser")
-        if (e.error == "slot_taken") throw ClientException("another phone answered that code first: show a new one in the browser")
+        if (e.status == 404 || e.status == 410) throw ClientException("the code ran out or was used: show a new one")
+        if (e.error == "slot_taken") throw ClientException("another phone answered that code first: show a new one")
         throw e
     }
-    return LinkOffer(link, linkId)
+    return LinkOffer(link, linkId, kind)
 }
 
 /** The circles this account is in whose options allow a device of [kind] (§16.7). */
@@ -157,6 +167,10 @@ suspend fun Client.awaitLinkAsk(offer: LinkOffer): LinkAsk? {
         Linking.openRequest(p, secret, offer.link.direction, keys.accountId, commit, rOld, request, clock.now())
     } catch (e: RendezvousException) {
         throw ClientException("the new device's request doesn't check out (${e.message})")
+    }
+    // The person chose what they are adding before scanning (§10.1).
+    if (offer.wanted != null && req.kind != offer.wanted) {
+        throw ClientException(if (req.kind == DeviceKind.WEB) "that's a web browser, not Home Assistant: start again and choose a browser" else "that's Home Assistant, not a web browser: start again and choose Home Assistant")
     }
     return LinkAsk(offer, req)
 }
