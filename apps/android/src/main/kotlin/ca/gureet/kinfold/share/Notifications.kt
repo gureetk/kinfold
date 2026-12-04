@@ -38,6 +38,7 @@ object Notifications {
     const val OPEN_CHAT = "chat"
     const val OPEN_DRIVES = "drives"
     const val OPEN_WALK = "walk"
+    const val OPEN_CRASH = "crash"
 
     fun channels(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java)
@@ -96,7 +97,7 @@ object Notifications {
     fun family(context: Context, alert: Alert) {
         if (alert.kind == AlertKind.CHAT) return chat(context, alert)
         // A safe walk running late is as pressing as an SOS: it comes on the same channel.
-        val sos = alert.kind == AlertKind.SOS || alert.kind == AlertKind.WALK_LATE || alert.kind == AlertKind.WALK_CHECK
+        val sos = alert.kind == AlertKind.SOS || alert.kind == AlertKind.WALK_LATE || alert.kind == AlertKind.WALK_CHECK || alert.kind == AlertKind.CRASH_CHECK
         val n = Notification.Builder(context, if (sos) SOS else UPDATES)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(alert.title)
@@ -110,6 +111,8 @@ object Notifications {
                 when (alert.kind) {
                     in DRIVING -> open(context, OPEN_DRIVES, 3)
                     in WALKS -> open(context, OPEN_WALK, 4)
+                    // The countdown shows over whatever screen the app opens on.
+                    AlertKind.CRASH_CHECK -> open(context, OPEN_CRASH, 5)
                     else -> openAlerts(context)
                 },
             )

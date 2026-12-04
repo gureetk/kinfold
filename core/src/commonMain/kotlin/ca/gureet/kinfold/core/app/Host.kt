@@ -60,6 +60,12 @@ interface FamilyHooks {
     /** Someone is waiting on this phone's invite: [name] is the name they gave. */
     fun joinRequest(name: String)
 
+    /**
+     * Crash detection started an SOS ([CrashDetection]): the app goes into its SOS mode, as for one
+     * the person started, keeping the location engine live until the SOS ends.
+     */
+    fun crashSos() {}
+
     /** The stream to the server opened, closed or failed (API.md §7). */
     fun stream(change: StreamChange)
 }

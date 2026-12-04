@@ -17,6 +17,7 @@ class FamilyEvents(private val family: Family, private val host: FamilyHost, pri
     init {
         family.onAlert = { hooks.alert(it) }
         family.onLive = { hooks.live(it) }
+        family.onCrash = { hooks.crashSos() }
     }
 
     override suspend fun delivered(delivery: Delivery) {

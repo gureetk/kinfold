@@ -136,7 +136,7 @@ data class PersonDevice(
 data class Pin(val seen: Seen, val device: PersonDevice?)
 
 /** Someone's SOS: when it started, and the latest position it carried, always exact. */
-data class Sos(val startedAt: Long, val ts: Long, val latE7: Long, val lonE7: Long, val accM: Long, val note: String?)
+data class Sos(val startedAt: Long, val ts: Long, val latE7: Long, val lonE7: Long, val accM: Long, val note: String?, val crash: Boolean = false)
 
 /** Someone asking to join, with the safety code both screens show (PROTOCOL.md §11). */
 data class Ask(val pending: PendingInvite, val ask: JoinAsk, val safetyCode: String)
@@ -235,6 +235,9 @@ data class FamilyState(
     val arrivalChecks: List<ArrivalCheck> = emptyList(),
     /** The person's emergency contacts outside the family ([EmergencyContacts]), in the order they were added. */
     val emergencyContacts: List<EmergencyContact> = emptyList(),
+    /** Whether the person turned crash detection on ([CrashDetection]), and while it counts down to an SOS, when that starts. */
+    val crashDetection: Boolean = false,
+    val crashUntil: Long? = null,
     /** What this phone means to check, and when ([Deadline]), the soonest first. */
     val deadlines: List<Deadline> = emptyList(),
 )
@@ -299,6 +302,13 @@ class Family(internal val host: FamilyHost) {
 
     /** The person's emergency contacts outside the family, for the SOS screen. */
     val contacts = EmergencyContacts(this)
+
+    /** Crash detection, the person's own choice, during drives. */
+    val crashes = CrashDetection(this)
+
+    /** Called once crash detection started an SOS, for the app to go into its SOS mode as for one the person started. */
+    @Volatile
+    var onCrash: (() -> Unit)? = null
 
     /** Tells the person of each change to the circle (§6.8). */
     private val changes = CircleAlerts(this)
@@ -676,7 +686,7 @@ class Family(internal val host: FamilyHost) {
     }
 
     /** Runs a phone's own rekey after a random wait, off the caller's coroutine. */
-    private val background = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    internal val background = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     @Volatile
     private var rekeying: Job? = null
@@ -801,12 +811,12 @@ class Family(internal val host: FamilyHost) {
      * whatever the phone's precision ([sosFix]). True once the server has the start; if it hasn't,
      * the next fix tries again, and the app offers the person another way to reach their family.
      */
-    suspend fun startSos(at: Seen): Boolean {
+    suspend fun startSos(at: Seen, cause: String? = null): Boolean {
         lock.withLock {
-            rec.mySos = MySos(host.now().toLong(), delivered = false, sentAt = 0, at)
+            rec.mySos = MySos(host.now().toLong(), delivered = false, sentAt = 0, at, cause)
             save()
         }
-        log("sos", "state" to "started_here")
+        log("sos", "state" to "started_here", "crash" to (cause == CrashDetection.CAUSE))
         refresh()
         return sendSos(at)
     }
@@ -843,7 +853,7 @@ class Family(internal val host: FamilyHost) {
         val c = client() ?: return false
         val id = c.circles().firstOrNull() ?: return false
         return attemptSend("updating the SOS") {
-            c.send(id, Payloads.sos(at.ts.toULong(), "update", at.latE7, at.lonE7, at.accM))
+            c.send(id, Payloads.sos(at.ts.toULong(), "update", at.latE7, at.lonE7, at.accM, mine.cause))
             lock.withLock {
                 mine.sentAt = host.now().toLong()
                 saveSoon()
@@ -854,8 +864,9 @@ class Family(internal val host: FamilyHost) {
     private suspend fun sendSos(at: Seen): Boolean {
         val c = client() ?: return false
         val id = c.circles().firstOrNull() ?: return false
+        val cause = lock.withLock { rec.mySos?.cause }
         return attemptSend("starting an SOS") {
-            c.send(id, Payloads.sos(at.ts.toULong(), "start", at.latE7, at.lonE7, at.accM), wake = Wake.NOTIFY)
+            c.send(id, Payloads.sos(at.ts.toULong(), "start", at.latE7, at.lonE7, at.accM, cause), wake = Wake.NOTIFY)
             lock.withLock {
                 rec.mySos?.let {
                     it.delivered = true
@@ -1424,13 +1435,15 @@ class Family(internal val host: FamilyHost) {
         val from = d.sender.accountId
         val key = b64(from)
         val note = cleanText(p.string("note"))
+        // A cause this phone doesn't know makes an ordinary SOS (§8.1).
+        val crash = state != "cancel" && p.string("cause") == CrashDetection.CAUSE
         val change = lock.withLock {
             val old = rec.sos[key]
             if (old != null && old.ts >= pos.ts) return@withLock null
             val active = old?.takeIf { it.active && pos.ts - it.ts < SOS_LASTS_MS }
             val next = when (state) {
                 "cancel" -> SosRec(false, active?.startedAt ?: pos.ts, pos.ts, pos.latE7, pos.lonE7, pos.accM, null)
-                else -> SosRec(true, if (state == "start" || active == null) pos.ts else active.startedAt, pos.ts, pos.latE7, pos.lonE7, pos.accM, note ?: active?.note)
+                else -> SosRec(true, if (state == "start" || active == null) pos.ts else active.startedAt, pos.ts, pos.latE7, pos.lonE7, pos.accM, note ?: active?.note, crash || (state != "start" && active?.crash == true))
             }
             rec.sos[key] = next
             save()
@@ -1444,12 +1457,22 @@ class Family(internal val host: FamilyHost) {
         log("sos", "state" to state, "from" to b64(d.sender.id), "age_ms" to d.openedAt.toLong() - pos.ts, "change" to change)
         val name = nameOrSomeone(from)
         when (change) {
-            "started" -> addAlert(
-                AlertKind.SOS,
-                from,
-                "SOS from $name",
-                "$name started an SOS at ${host.timeOfDay(pos.ts)}. Open Kinfold to see where they are." + (note?.let { "\n$it" } ?: ""),
-            )
+            "started" -> if (crash) {
+                addAlert(
+                    AlertKind.SOS,
+                    from,
+                    "$name may have been in a crash",
+                    "$name's phone felt what may have been a crash at ${host.timeOfDay(pos.ts)}, and they didn't say they were OK. " +
+                        "Open Kinfold to see where they are, and call them." + (note?.let { "\n$it" } ?: ""),
+                )
+            } else {
+                addAlert(
+                    AlertKind.SOS,
+                    from,
+                    "SOS from $name",
+                    "$name started an SOS at ${host.timeOfDay(pos.ts)}. Open Kinfold to see where they are." + (note?.let { "\n$it" } ?: ""),
+                )
+            }
             "ended" -> addAlert(AlertKind.SOS_ENDED, from, "$name ended the SOS", "At ${host.timeOfDay(pos.ts)}.")
         }
         refresh()
@@ -1782,7 +1805,7 @@ class Family(internal val host: FamilyHost) {
                     bat?.pct ?: rec.seen[key]?.bat?.toInt(),
                     bat?.charging ?: rec.seen[key]?.charging,
                     if (m.accountId == me) precision.flag else rec.sharing[key]?.how,
-                    rec.sos[key]?.takeIf { it.active && nowMs - it.ts < SOS_LASTS_MS }?.let { Sos(it.startedAt, it.ts, it.latE7, it.lonE7, it.accM, it.note) },
+                    rec.sos[key]?.takeIf { it.active && nowMs - it.ts < SOS_LASTS_MS }?.let { Sos(it.startedAt, it.ts, it.latE7, it.lonE7, it.accM, it.note, it.crash) },
                     teens.info(m, me, nowMs),
                     byDevice,
                     from,
@@ -1851,6 +1874,8 @@ class Family(internal val host: FamilyHost) {
             walkUnfollowed = unfollowed,
             arrivalChecks = checks,
             emergencyContacts = contacts.shown(),
+            crashDetection = crashes.enabled,
+            crashUntil = crashes.countdownUntil,
             deadlines = deadlines,
         )
     }
@@ -2147,7 +2172,12 @@ internal class Records {
         o["retired_keys"] = Json.Arr(retiredKeys.sorted().map { Json.Str(it) })
         o["differs_at"] = Json.Obj(differsAt.mapValues { Json.Num(it.value) })
         mySos?.let { m ->
-            o["my_sos"] = Json.Arr(listOf(Json.Num(m.startedAt), Json.Bool(m.delivered), Json.Num(m.sentAt), Json.Num(m.last.latE7), Json.Num(m.last.lonE7), Json.Num(m.last.accM), Json.Num(m.last.ts)))
+            o["my_sos"] = Json.Arr(
+                listOf(
+                    Json.Num(m.startedAt), Json.Bool(m.delivered), Json.Num(m.sentAt), Json.Num(m.last.latE7), Json.Num(m.last.lonE7), Json.Num(m.last.accM), Json.Num(m.last.ts),
+                    m.cause?.let { Json.Str(it) } ?: Json.Null,
+                ),
+            )
         }
         return Json.Obj(o).encode()
     }
@@ -2222,7 +2252,7 @@ internal class Records {
                 val n = a.map { (it as? Json.Num)?.value }
                 val delivered = (a.getOrNull(1) as? Json.Bool)?.value ?: false
                 if (n.size >= 7 && n[0] != null && n[2] != null && n[3] != null && n[4] != null && n[5] != null && n[6] != null) {
-                    r.mySos = MySos(n[0]!!, delivered, n[2]!!, Seen(n[6]!!, n[3]!!, n[4]!!, n[5]!!, null, null, null))
+                    r.mySos = MySos(n[0]!!, delivered, n[2]!!, Seen(n[6]!!, n[3]!!, n[4]!!, n[5]!!, null, null, null), (a.getOrNull(7) as? Json.Str)?.value)
                 }
             }
             return r
@@ -2275,9 +2305,9 @@ internal class Bat(val pct: Int, val charging: Boolean?, val ts: Long, val devic
 internal class Shared(val how: String, val ts: Long, val device: String?)
 
 /** Someone's latest SOS message: going on or ended, when it started, and its position. */
-internal class SosRec(val active: Boolean, val startedAt: Long, val ts: Long, val latE7: Long, val lonE7: Long, val accM: Long, val note: String?) {
+internal class SosRec(val active: Boolean, val startedAt: Long, val ts: Long, val latE7: Long, val lonE7: Long, val accM: Long, val note: String?, val crash: Boolean = false) {
     fun encode(): Json = Json.Arr(
-        listOf(Json.Bool(active), Json.Num(startedAt), Json.Num(ts), Json.Num(latE7), Json.Num(lonE7), Json.Num(accM), note?.let { Json.Str(it) } ?: Json.Null),
+        listOf(Json.Bool(active), Json.Num(startedAt), Json.Num(ts), Json.Num(latE7), Json.Num(lonE7), Json.Num(accM), note?.let { Json.Str(it) } ?: Json.Null, Json.Bool(crash)),
     )
 
     companion object {
@@ -2285,10 +2315,10 @@ internal class SosRec(val active: Boolean, val startedAt: Long, val ts: Long, va
             val a = (j as? Json.Arr)?.items ?: return null
             if (a.size < 7) return null
             val n = a.subList(1, 6).map { (it as? Json.Num)?.value ?: return null }
-            return SosRec((a[0] as? Json.Bool)?.value ?: return null, n[0], n[1], n[2], n[3], n[4], (a[6] as? Json.Str)?.value)
+            return SosRec((a[0] as? Json.Bool)?.value ?: return null, n[0], n[1], n[2], n[3], n[4], (a[6] as? Json.Str)?.value, (a.getOrNull(7) as? Json.Bool)?.value == true)
         }
     }
 }
 
 /** This phone's own SOS: when it started, whether the start reached the server, when the last update went, and the latest position. */
-internal class MySos(val startedAt: Long, var delivered: Boolean, var sentAt: Long, var last: Seen)
+internal class MySos(val startedAt: Long, var delivered: Boolean, var sentAt: Long, var last: Seen, val cause: String? = null)

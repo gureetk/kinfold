@@ -290,6 +290,8 @@ class MainActivity : ComponentActivity() {
             Screen.AddDevice -> AddDeviceScreen(onBack = ::back)
             is Screen.RecoveryKit -> RecoveryKitScreen(screen.kit, onDone = ::back)
         }
+        // A possible crash's countdown shows over any screen.
+        family.crashUntil?.let { CrashCountdown(it) }
     }
 
     private fun go(s: Screen) {

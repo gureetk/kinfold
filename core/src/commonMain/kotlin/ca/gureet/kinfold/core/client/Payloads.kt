@@ -27,8 +27,11 @@ object Payloads {
         obj("t" to str("sig"), "k" to str("live_req"), extra = until?.let { mapOf("until" to num(it)) } ?: emptyMap())
 
     /** `sos` (`state` is `start`, `update` or `cancel`), always with an exact position. */
-    fun sos(ts: ULong, state: String, latE7: Long, lonE7: Long, accM: Long): Json.Obj =
-        obj("t" to str("sos"), "ts" to num(ts), "state" to str(state), "lat" to Json.Num(latE7), "lon" to Json.Num(lonE7), "acc" to Json.Num(accM))
+    fun sos(ts: ULong, state: String, latE7: Long, lonE7: Long, accM: Long, cause: String? = null): Json.Obj =
+        obj(
+            "t" to str("sos"), "ts" to num(ts), "state" to str(state), "lat" to Json.Num(latE7), "lon" to Json.Num(lonE7), "acc" to Json.Num(accM),
+            extra = cause?.let { mapOf("cause" to str(it)) } ?: emptyMap(),
+        )
 
     /** `checkin`: a position the person chose to send, with an optional [note]. */
     fun checkIn(ts: ULong, latE7: Long, lonE7: Long, accM: Long, note: String? = null): Json.Obj =

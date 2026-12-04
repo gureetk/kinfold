@@ -139,6 +139,14 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault, private va
             scope.launch { hooks.joinRequest(name) }
         }
 
+        override fun crashSos() {
+            // As for an SOS the person started: live until it ends.
+            scope.launch {
+                sosLive()
+                connect()
+            }
+        }
+
         override fun stream(change: StreamChange) {
             scope.launch { streamChanged(change) }
         }
@@ -908,11 +916,28 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault, private va
     /**
      * One reading of Core Motion's device motion while a drive is under way ([FamilyState.driving]):
      * the person's acceleration and gravity, both in g, at [atMs] by the sensor's clock. Hard
-     * braking and quick starts are found in them ([JoltDetector]). Called from one queue at a time.
+     * braking and quick starts are found in them ([JoltDetector]), and with crash detection on,
+     * impacts ([CrashDetection]). Called from one queue at a time.
      */
     fun motionReading(atMs: Long, ax: Double, ay: Double, az: Double, gx: Double, gy: Double, gz: Double) {
+        if (CrashDetection.magnitudeMg(ax, ay, az) >= CrashDetection.IMPACT_MG && family.crashes.enabled) scope.launch { family.crashes.impact() }
         val mg = JoltDetector.horizontalMg(ax * 1_000, ay * 1_000, az * 1_000, gx * 1_000, gy * 1_000, gz * 1_000)
         if (jolts.sample(atMs, mg)) scope.launch { family.drives.jolt() }
+    }
+
+    /** Turns crash detection on or off: the person's own choice, off by default ([CrashDetection]). */
+    fun setCrashDetection(on: Boolean) {
+        scope.launch { attempt("changing crash detection") { family.crashes.setEnabled(on); true } }
+    }
+
+    /** The person is OK after a possible crash: the countdown stops. */
+    fun crashOk() {
+        scope.launch { attempt("calling off the crash SOS") { family.crashes.ok(); true } }
+    }
+
+    /** The person wants help now after a possible crash: the SOS starts at once. */
+    fun crashHelpNow() {
+        scope.launch { attempt("starting the crash SOS") { family.crashes.helpNow(); true } }
     }
 
     /** The phone was unlocked, or locked: phone use while moving counts from it ([Drives.screen]). */

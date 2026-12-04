@@ -292,8 +292,11 @@ fun SosBanners(family: FamilyState, nowMs: Long, onMine: () -> Unit) {
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer),
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("${p.name ?: "Someone"} needs help", style = MaterialTheme.typography.titleMedium)
-                Text("SOS since ${Kinfold.timeOfDay(sos.startedAt)} · last position ${ago(nowMs, sos.ts)}, ${family.units.accuracy(sos.accM)}")
+                Text("${p.name ?: "Someone"} " + if (sos.crash) "may have been in a crash" else "needs help", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    (if (sos.crash) "Their phone started an SOS at ${Kinfold.timeOfDay(sos.startedAt)}" else "SOS since ${Kinfold.timeOfDay(sos.startedAt)}") +
+                        " · last position ${ago(nowMs, sos.ts)}, ${family.units.accuracy(sos.accM)}",
+                )
                 sos.note?.let { Text(it) }
             }
         }

@@ -26,6 +26,7 @@ suspend fun Home.driveFix(fix: Fix, mode: Mode, elapsedNowMs: Long) {
     // A live view during a drive keeps the engine out of its driving mode; the speed still tells.
     val fast = mode == Mode.DRIVING || (mode == Mode.LIVE && (fix.spdCms ?: 0) >= Motion.DRIVING_CMS)
     family.drives.fix(ts, fix.latE7, fix.lonE7, fix.accM, fix.spdCms, fast)
+    if (family.drives.driving) family.crashes.fix(ts, fix.latE7, fix.lonE7, fix.accM, fix.spdCms)
 }
 
 /**
