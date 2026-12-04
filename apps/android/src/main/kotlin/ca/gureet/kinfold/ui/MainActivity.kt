@@ -117,6 +117,9 @@ sealed interface Screen {
 class MainActivity : ComponentActivity() {
     private val stack = mutableStateListOf<Screen>()
 
+    /** The widget's Check in was tapped: the dialog shows over whatever screen is open, while the app is in front. */
+    private var askCheckIn by mutableStateOf(false)
+
     /** Bumped when the person comes back from a settings screen, so the health checks are read again. */
     var resumed by mutableStateOf(0)
         private set
@@ -166,9 +169,16 @@ class MainActivity : ComponentActivity() {
         TestDriver.run(this, intent)
     }
 
-    /** A notification of an alert opens the alerts list; one of a message, the chat; one about driving, the drives. */
+    /**
+     * A notification of an alert opens the alerts list; one of a message, the chat; one about
+     * driving, the drives. The widget's Check in opens the dialog, once the phone is set up.
+     */
     private fun opened(intent: Intent?) {
         val to = when (intent?.getStringExtra(Notifications.OPEN)) {
+            Notifications.OPEN_CHECKIN -> {
+                askCheckIn = stack.firstOrNull() == Screen.Home
+                return
+            }
             Notifications.OPEN_ALERTS -> Screen.Alerts
             Notifications.OPEN_CHAT -> Screen.Chat
             Notifications.OPEN_DRIVES -> Screen.Drives
@@ -191,6 +201,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         visible = false
+        askCheckIn = false
         Connection.release(OWNER)
         super.onStop()
     }
@@ -336,8 +347,9 @@ class MainActivity : ComponentActivity() {
             is Screen.AddWeb -> AddWebScreen(screen.code, onBack = ::back)
             is Screen.RecoveryKit -> RecoveryKitScreen(screen.kit, onDone = ::back)
         }
-        // A possible crash's countdown shows over any screen.
+        // A possible crash's countdown shows over any screen, and so does checking in from the widget.
         family.crashUntil?.let { CrashCountdown(it) }
+        if (askCheckIn && family.circleId != null) CheckInDialog(onDismiss = { askCheckIn = false })
     }
 
     private fun go(s: Screen) {

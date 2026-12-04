@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception -->
+<resources>
+    <color name="widget_background">#221C17</color>
+    <color name="widget_text">#F3ECE6</color>
+    <color name="widget_muted">#B8ADA5</color>
+    <color name="widget_badge">#E8701F</color>
+    <color name="widget_sos">#EF5350</color>
+</resources>

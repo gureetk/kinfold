@@ -40,6 +40,10 @@ object Notifications {
     const val OPEN_WALK = "walk"
     const val OPEN_CRASH = "crash"
 
+    /** The home-screen widget's own taps: the app as it was, and the check-in dialog. */
+    const val OPEN_HOME = "home"
+    const val OPEN_CHECKIN = "checkin"
+
     fun channels(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(SHARING, "Sharing your location", NotificationManager.IMPORTANCE_LOW))

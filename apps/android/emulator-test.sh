@@ -165,6 +165,10 @@ await journal '"e":"hb".*"flags":\["sharing"\]' 60 $((exact + 1))
 adb shell am start -n "$pkg/.ui.MainActivity" --ez history true
 await applog '"e":"history".*"points":[1-9][0-9]*' 60
 
+# The home-screen widget, inflated as a launcher would: both people, and Check in.
+adb shell am start -n "$pkg/.ui.MainActivity" --ez widget true
+await applog '"e":"widget","rows":[2-4],"check_in":true' 60
+
 # A share link (spec §12): the server gets an update for it, a load of its page shows up on the
 # phone as a view, and once the phone ends it the viewer's call answers 410. Only the test build
 # prints the link's address, on its own logcat tag.

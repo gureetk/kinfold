@@ -13,6 +13,7 @@ import ca.gureet.kinfold.core.rendezvous.Invite
 import ca.gureet.kinfold.map.Maps
 import ca.gureet.kinfold.share.Probes
 import ca.gureet.kinfold.share.SharingService
+import ca.gureet.kinfold.widget.FamilyWidget
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -37,10 +38,11 @@ import kotlinx.coroutines.withContext
  * - `--es precision exact|approx|paused`: share that precisely;
  * - `--ez link true`: make a share link lasting an hour, and print its address to logcat;
  * - `--ez endlinks true`: end every open share link;
+ * - `--ez widget true`: draw the home-screen widget here, as a launcher would, and log what it shows;
  * - `--ez delete true`: make the export Settings saves, print its size to logcat, then delete the
  *   account as Settings does, which erases the app's data and closes it.
  *
- * The last six work on a phone already in, sent to the running app (`am start` again).
+ * The last seven work on a phone already in, sent to the running app (`am start` again).
  *
  * Once in, it shows the home screen, so that the map is drawn.
  *
@@ -63,10 +65,11 @@ object TestDriver {
         val link = intent.getBooleanExtra("link", false)
         val endLinks = intent.getBooleanExtra("endlinks", false)
         val history = intent.getBooleanExtra("history", false)
+        val widget = intent.getBooleanExtra("widget", false)
         val delete = intent.getBooleanExtra("delete", false)
         // Read once: an intent handed to the activity again must not repeat its steps.
         intent.replaceExtras(android.os.Bundle())
-        if (setup == null && invite == null && !share && !checkIn && !sos && precision == null && !link && !endLinks && !history && !delete) return
+        if (setup == null && invite == null && !share && !checkIn && !sos && precision == null && !link && !endLinks && !history && !widget && !delete) return
         Kinfold.scope.launch {
             try {
                 if (setup != null) {
@@ -138,6 +141,10 @@ object TestDriver {
                     delay(5_000)
                     Kinfold.log.write("history", "points" to points.size, "segments" to Timeline.of(points).size)
                     home(activity)
+                }
+                if (widget) {
+                    val (rows, checkIn) = withContext(Dispatchers.Main) { FamilyWidget.drawnHere(activity) }
+                    Kinfold.log.write("widget", "rows" to rows, "check_in" to checkIn)
                 }
                 if (delete) {
                     Log.i(TAG, "export ${Kinfold.family.export().length} characters")
