@@ -216,7 +216,7 @@ private struct CheckEditor: View {
                     Text(Self.letters[d])
                         .frame(width: 32, height: 32)
                         .foregroundStyle(on ? Color.white : Color.primary)
-                        .background(on ? Brand.tangerine : Color.secondary.opacity(0.15), in: Circle())
+                        .background(on ? Brand.ember : Color.secondary.opacity(0.15), in: Circle())
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel(Self.names[d])

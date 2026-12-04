@@ -71,7 +71,7 @@ fun PlacesScreen(family: FamilyState, onBack: () -> Unit) {
             Text("No places yet.", style = MaterialTheme.typography.titleMedium)
         }
         for (place in family.places) {
-            Card(Modifier.fillMaxWidth().clickable { editing = place }) {
+            Card(Modifier.fillMaxWidth().clickable(onClickLabel = "Change or delete the place") { editing = place }) {
                 Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(place.name, style = MaterialTheme.typography.titleMedium)
@@ -280,7 +280,7 @@ fun AddressSearchDialog(onDismiss: () -> Unit, onPick: (FoundAddress) -> Unit) {
                 Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
                     for (found in answer?.results ?: emptyList()) {
                         Column(
-                            Modifier.fillMaxWidth().clickable { onPick(found) }.padding(vertical = 8.dp),
+                            Modifier.fillMaxWidth().clickable(onClickLabel = "Choose this") { onPick(found) }.padding(vertical = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             Text(found.name, style = MaterialTheme.typography.titleSmall)

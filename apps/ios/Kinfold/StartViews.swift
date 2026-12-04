@@ -23,7 +23,7 @@ struct StartView: View {
                         Label("Join your family with an invite", systemImage: "qrcode.viewfinder")
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .prominentButton()
                     NavigationLink {
                         SetUpView()
                     } label: {

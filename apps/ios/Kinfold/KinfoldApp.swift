@@ -92,7 +92,7 @@ struct RootView: View {
                 StartView()
             }
         }
-        .tint(Brand.tangerine)
+        .tint(Brand.accent)
         .onOpenURL { model.opened($0) }
         // A possible crash's countdown shows over everything.
         .fullScreenCover(isPresented: Binding(get: { model.family?.crashUntil != nil }, set: { _ in })) {
@@ -103,9 +103,28 @@ struct RootView: View {
     }
 }
 
-/** The brand's colours (plan §16). */
+/**
+ * The brand's colours (plan §16). Text in a colour keeps a contrast of at least 4.5:1 with what it
+ * sits on (WCAG 2.2 AA) in both modes, so tinted text and filled buttons use [accent] and
+ * [onAccent], not tangerine itself, which is too light for text on white or under white text.
+ */
 enum Brand {
     static let night = Color(red: 0x1E / 255, green: 0x21 / 255, blue: 0x30 / 255)
     static let tangerine = Color(red: 0xE8 / 255, green: 0x70 / 255, blue: 0x1F / 255)
     static let cream = Color(red: 0xFF / 255, green: 0xF6 / 255, blue: 0xEC / 255)
+    /** Burnt orange dark enough for text on white (5.5:1) and for white text on it. */
+    static let ember = Color(red: 0xB0 / 255, green: 0x4A / 255, blue: 0x0A / 255)
+    /** Tinted text and filled buttons: ember in light mode, tangerine in dark. */
+    static let accent = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(Brand.tangerine) : UIColor(Brand.ember) })
+    /** The person's own chat bubbles: cream in light mode, a dark brown in dark, under the primary text colour. */
+    static let ownBubble = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 0x4A / 255, green: 0x2A / 255, blue: 0x14 / 255, alpha: 1) : UIColor(Brand.cream) })
+    /** Text on [accent]: white in light mode, a dark brown in dark (5.5:1 on tangerine). */
+    static let onAccent = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 0x33 / 255, green: 0x12 / 255, blue: 0, alpha: 1) : .white })
+}
+
+extension View {
+    /** A filled button in the accent colour whose label keeps its contrast in both modes. */
+    func prominentButton() -> some View {
+        buttonStyle(.borderedProminent).foregroundStyle(Brand.onAccent)
+    }
 }

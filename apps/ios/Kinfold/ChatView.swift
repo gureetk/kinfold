@@ -62,7 +62,7 @@ struct ChatView: View {
                     replyTo = nil
                     model.app.sendChat(text: sending, replyTo: answering) { _ in }
                 }
-                .buttonStyle(.borderedProminent)
+                .prominentButton()
                 .disabled(model.app.chatText(text: text) == nil || model.family?.circleId == nil)
             }
             .padding(12)
@@ -85,7 +85,7 @@ private struct Bubble: View {
             if m.mine { Spacer(minLength: 40) }
             VStack(alignment: .leading, spacing: 2) {
                 if !m.mine {
-                    Text(m.name).font(.caption.weight(.semibold)).foregroundStyle(Brand.tangerine)
+                    Text(m.name).font(.caption.weight(.semibold)).foregroundStyle(Brand.accent)
                 }
                 if m.replyTo != nil {
                     Text(m.replyText.map { "\(m.replyName ?? "Someone"): \($0)" } ?? "Answering a message this phone doesn't have")
@@ -108,7 +108,7 @@ private struct Bubble: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(m.mine ? Brand.cream : Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 16))
+            .background(m.mine ? Brand.ownBubble : Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 16))
             .contextMenu { Button("Answer", action: onReply) }
             .accessibilityElement(children: .combine)
             .accessibilityAction(named: "Answer", onReply)

@@ -166,7 +166,7 @@ struct TeenCard: View {
                 }
                 HStack {
                     if now != "exact" {
-                        Button("Share exactly") { model.setPrecision("exact") }.buttonStyle(.borderedProminent)
+                        Button("Share exactly") { model.setPrecision("exact") }.prominentButton()
                     }
                     if teen.canPause && now != "paused" {
                         Button("Pause") { model.setPrecision("paused") }.buttonStyle(.bordered)
@@ -218,7 +218,7 @@ struct PauseAsksCards: View {
                             busy = true
                             model.app.allowPause(ask: ask) { _ in busy = false }
                         }
-                        .buttonStyle(.borderedProminent)
+                        .prominentButton()
                         Button("Decline") {
                             note = ""
                             declining = ask
@@ -513,7 +513,7 @@ struct WindowEditor: View {
                     Text(Self.letters[d])
                         .frame(width: 32, height: 32)
                         .foregroundStyle(on ? Color.white : Color.primary)
-                        .background(on ? Brand.tangerine : Color.secondary.opacity(0.15), in: Circle())
+                        .background(on ? Brand.ember : Color.secondary.opacity(0.15), in: Circle())
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel(Self.names[d])

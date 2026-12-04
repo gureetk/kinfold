@@ -74,7 +74,7 @@ fun TrailMap(points: List<Point>, segments: List<Segment>, selected: Segment?, l
         }
     }
     Box(modifier) {
-        AndroidView(factory = { view })
+        AndroidView(factory = { view.apply { contentDescription = "Map of the trail. Each stay and move is also listed below the map." } })
         MapCredit()
     }
 }

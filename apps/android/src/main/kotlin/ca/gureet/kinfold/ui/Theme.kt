@@ -8,19 +8,32 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
-/** The brand's colours (plan §16): tangerine on cream, night blue in the dark. */
+/**
+ * The brand's colours (plan §16): tangerine on cream, night blue in the dark. Text in a colour
+ * keeps a contrast of at least 4.5:1 with the background it sits on (WCAG 2.2 AA), in both themes:
+ * that is why light mode's primary is [ember], a darker burnt orange, and why the status colours
+ * are lighter in the dark.
+ */
 object Brand {
     val tangerine = Color(0xFFE8701F)
     val burnt = Color(0xFFC2550E)
+    /** Burnt orange dark enough for text on cream (5.1:1), and for white text on it (5.5:1). */
+    val ember = Color(0xFFB04A0A)
     val night = Color(0xFF1E2130)
     val cream = Color(0xFFFFF6EC)
-    val ok = Color(0xFF2E7D32)
-    val warn = Color(0xFFB26A00)
-    val bad = Color(0xFFC62828)
+
+    /** Something that works: green. */
+    val ok: Color @Composable get() = if (isSystemInDarkTheme()) Color(0xFF81C784) else Color(0xFF2E7D32)
+
+    /** Something to look at: amber, dark enough on cream for text. */
+    val warn: Color @Composable get() = if (isSystemInDarkTheme()) Color(0xFFFFB74D) else Color(0xFF8A5300)
+
+    /** Something broken: red. */
+    val bad: Color @Composable get() = if (isSystemInDarkTheme()) Color(0xFFEF9A9A) else Color(0xFFC62828)
 }
 
 private val light = lightColorScheme(
-    primary = Brand.burnt,
+    primary = Brand.ember,
     onPrimary = Color.White,
     primaryContainer = Color(0xFFFFDBC8),
     onPrimaryContainer = Color(0xFF331200),

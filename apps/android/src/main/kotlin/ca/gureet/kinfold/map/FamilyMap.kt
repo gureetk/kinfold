@@ -120,7 +120,8 @@ fun FamilyMap(
         if (!fitted) fitted = fit(m, people)
     }
     Box(modifier) {
-        AndroidView(factory = { view })
+        // TalkBack can't read the map's dots, so the map says where the same is in words.
+        AndroidView(factory = { view.apply { contentDescription = "Map of your family. Everyone on it is also listed below the map." } })
         MapCredit()
     }
 }

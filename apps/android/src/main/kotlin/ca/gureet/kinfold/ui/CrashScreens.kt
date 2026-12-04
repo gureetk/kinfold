@@ -19,6 +19,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.window.DialogProperties
 import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.app.FamilyState
@@ -70,6 +74,11 @@ fun CrashCountdown(untilMs: Long) {
             Text(
                 if (left > 0) "Your phone felt a hard impact, and the car stopped. Your family gets an SOS in $left seconds unless you say you're OK."
                 else "Sending your family an SOS…",
+                // TalkBack reads the countdown every 10 seconds and each of the last 5, not every second.
+                Modifier.semantics {
+                    contentDescription = spoken(left)
+                    liveRegion = LiveRegionMode.Assertive
+                },
                 style = MaterialTheme.typography.titleMedium,
             )
         },
@@ -83,6 +92,13 @@ fun CrashCountdown(untilMs: Long) {
             ) { Text("Get help now") }
         },
     )
+}
+
+/** The countdown as a screen reader says it: in steps of 10 seconds, then each of the last 5. */
+internal fun spoken(left: Long): String = when {
+    left <= 0 -> "Sending your family an SOS."
+    left <= 5 -> "SOS in $left. Tap I'm OK to stop it."
+    else -> "Did you crash? Your family gets an SOS in about ${(left + 9) / 10 * 10} seconds unless you tap I'm OK."
 }
 
 private fun secondsLeft(untilMs: Long): Long = ((untilMs - Kinfold.now().toLong() + 999) / 1000).coerceAtLeast(0)

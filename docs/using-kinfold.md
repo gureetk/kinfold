@@ -147,6 +147,15 @@ Settings › **Your data**:
 - **Save your data** writes everything Kinfold keeps on your phone into one file, where you choose: your family, places, the positions your phone keeps, drives, chat and settings.
 - **Delete your account** leaves the family, deletes your account on the server and erases everything Kinfold kept on your phone. It can't be undone. A teen asks their guardians to remove them instead. The family's only admin first makes someone else an admin.
 
+## With a screen reader
+
+Kinfold works with TalkBack and VoiceOver, and its text follows your phone's text size.
+
+- **The map** is read as one item. Everyone on it is also in the list below it, with where they are and when, and so is each stay and move on a history.
+- **SOS** is held for three seconds, as on screen: with TalkBack or VoiceOver on, double-tap and hold. The count is read out while you hold.
+- **After a possible crash**, the countdown is read out every 10 seconds, then each of the last 5.
+- **Sharing health** says in words what its coloured dots mean, so nothing depends on telling red from green.
+
 ## When something's wrong
 
 - **A card says your phone can't reach your server.** It says why: no answer (check the phone's connection and any VPN), the server isn't serving, the server refused this phone, or the app is too old for the server.

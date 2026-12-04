@@ -42,11 +42,11 @@ struct HomeView: View {
                         // Plan §17: small rounded Check In and SOS buttons on the map.
                         HStack(spacing: 8) {
                             Button("Check In") { checkingIn = true }
-                                .tint(Brand.tangerine)
+                                .tint(Brand.accent)
                             Button("SOS") { showSos = true }
                                 .tint(.red)
                         }
-                        .buttonStyle(.borderedProminent)
+                        .prominentButton()
                         .buttonBorderShape(.capsule)
                         .fontWeight(.semibold)
                         .padding(.horizontal, 12)
@@ -70,6 +70,8 @@ struct HomeView: View {
                             PersonRow(person: p) { rulesOf = p }
                                 .contentShape(Rectangle())
                                 .onTapGesture { historyOf = p }
+                                .accessibilityAddTraits(.isButton)
+                                .accessibilityHint("Shows their history.")
                                 .accessibilityAction(named: "Show the history") { historyOf = p }
                         }
                     }
@@ -159,7 +161,7 @@ struct HomeView: View {
             Card {
                 Text("\(ask.ask.name) asks to join").font(.headline)
                 Button("Compare the safety code") { inviting = true }
-                    .buttonStyle(.borderedProminent)
+                    .prominentButton()
             }
         }
         if !model.sharing() {
@@ -168,7 +170,7 @@ struct HomeView: View {
                 Text("Your family sees you only while Kinfold shares. Choose \"Allow While Using\", then \"Change to Always Allow\" when iOS asks, so it shares in the background too.")
                     .font(.subheadline)
                 Button("Share my location") { model.startSharing(why: "turned on in the app") }
-                    .buttonStyle(.borderedProminent)
+                    .prominentButton()
             }
         } else if model.authorization != .authorizedAlways && model.authorization != .notDetermined {
             Card {
@@ -184,7 +186,7 @@ struct HomeView: View {
                 Text("After an hour without an update from this phone, your server tells the family's other adults, so someone checks. Your server learns only that the phone went quiet.")
                     .font(.subheadline)
                 HStack {
-                    Button("Yes") { model.app.setWatchConsent(on: true) }.buttonStyle(.borderedProminent)
+                    Button("Yes") { model.app.setWatchConsent(on: true) }.prominentButton()
                     Button("No") { model.app.setWatchConsent(on: false) }.buttonStyle(.bordered)
                 }
             }
@@ -223,7 +225,8 @@ struct PersonRow: View {
                 .font(.headline)
                 .foregroundStyle(.white)
                 .frame(width: 40, height: 40)
-                .background(person.isMe ? Brand.night : Brand.tangerine, in: Circle())
+                .background(person.isMe ? Brand.night : Brand.ember, in: Circle())
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text((person.name ?? "Someone") + (person.isMe ? " (you)" : "")).font(.headline)
                 Text(detail).font(.subheadline).foregroundStyle(.secondary)
@@ -240,7 +243,7 @@ struct PersonRow: View {
                         .foregroundStyle(low ? Color.red : Color.secondary)
                 }
                 if let status {
-                    Text(status).font(.caption).foregroundStyle(person.sos != nil ? Color.red : Brand.tangerine)
+                    Text(status).font(.caption).foregroundStyle(person.sos != nil ? Color.red : Brand.accent)
                 }
                 if person.watchedByMe {
                     Text("You'll hear if their phone goes quiet.").font(.caption)
@@ -375,7 +378,7 @@ struct InviteView: View {
                     Button("Allow") {
                         model.app.allow(ask: ask) { _ in dismiss() }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .prominentButton()
                     Button("Decline", role: .destructive) {
                         model.app.decline(ask: ask) { _ in dismiss() }
                     }
@@ -427,7 +430,7 @@ struct InviteView: View {
                 } label: {
                     Text("An adult").frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
+                .prominentButton()
                 Text("Adults choose how they share, and see everyone.").font(.footnote).foregroundStyle(.secondary)
                 Button {
                     who = .teen
