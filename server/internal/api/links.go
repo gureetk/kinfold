@@ -125,7 +125,7 @@ func (s *Server) createLink(q *request) error {
 		if err := s.cfg.Store.View(func(tx store.Tx) (err error) { st, err = tx.Settings(); return }); err != nil {
 			return err
 		}
-		if !st.WebDevices {
+		if !st.WebDevices && !st.PresenceDevices {
 			return &apiError{status: http.StatusForbidden, code: "forbidden", msg: "this server doesn't take web or Home Assistant devices"}
 		}
 	}

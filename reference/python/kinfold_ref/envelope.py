@@ -5,7 +5,7 @@ import json
 
 from .crypto import SUITE, VERSION, H, aead_open, aead_seal, ed25519_public, kdf, sign, verify
 from .encoding import BUCKETS, MAX_PAYLOAD, DecodeError, Reader, pad, u8, u16, u32, u64, unb64u, unpad, vec32
-from .identity import HOME_ASSISTANT, RECEIVING_KINDS, WEB, make_wraps, open_wrap, parse_wraps, strictly_ascending
+from .identity import PHONE, PRESENCE_KINDS, RECEIVING_KINDS, TABLET, WEB, make_wraps, open_wrap, parse_wraps, strictly_ascending
 from .log import TEEN, epoch_commit
 from .push import GRANT_LEN, parse_watch_grant
 
@@ -150,8 +150,16 @@ def server_check(raw: bytes, state, now: int, seen: dict) -> str:
                 return "duplicate"                # posting is idempotent
         raise
     receiving = {d.device_id for d in state.receiving_devices()}
+    presence = {d.device_id for d in state.presence_devices()}
     named = [w[0] for w in env["wraps"]]
-    if any(rid not in receiving for rid in named):
+    if any(rid in presence for rid in named):
+        # A presence device gets one thing: a direct envelope, to it alone, from a phone or tablet,
+        # with a fixed lifetime that says nothing about what it carries (7.5).
+        if env["kind"] != DIRECT or len(named) != 1 or env["sender_device"].kind not in (PHONE, TABLET):
+            raise EnvelopeError("bad_wraps")
+        if env["ttl_s"] != PRESENCE_TTL_S:
+            raise EnvelopeError("bad_ttl")
+    elif any(rid not in receiving for rid in named):
         raise EnvelopeError("bad_wraps")
     if not TTL_MIN <= env["ttl_s"] <= TTL_MAX:
         raise EnvelopeError("bad_ttl")
@@ -171,7 +179,9 @@ CIRCLE_TYPES = frozenset(("loc", "hb", "evt", "checkin", "sos", "profile", "chat
                           "watch_grant", "refresh_req", "refresh"))
 DIRECT_TYPES = frozenset(("sig", "welcome", "ik"))
 OBJECT_TYPES = {"place": ("id", 8)}        # stored objects only (8.7): type -> identity field and its size in bytes
-KIND_MAY_SEND = {WEB: frozenset(("sig", "refresh_req")), HOME_ASSISTANT: frozenset(("refresh_req",))}
+KIND_MAY_SEND = {WEB: frozenset(("sig", "refresh_req"))}      # a Home Assistant device sends nothing (step 5)
+PRESENCE_TTL_S = 86_400                    # every envelope to a presence device lives exactly a day (7.5)
+PRESENCE_STATES = ("home", "away", "unknown")
 ROLE_RULES = frozenset(("pause_req", "pause_deny"))        # types whose sender rule needs roles
 
 
@@ -274,6 +284,11 @@ def sender_may_send(obj: dict, kind: int, sender, state, me: bytes) -> bool:
     sender: the sending Device; me: the receiving device's ID. Raises Held when the rule
     needs roles and this device's private state is frozen."""
     t = obj["t"]
+    mine = state.device(me)
+    if mine is not None and mine.kind in PRESENCE_KINDS:
+        return _presence_ok(obj, kind, sender)
+    # On a receiving device `presence` is a type this document doesn't define here: it passes from
+    # a phone or tablet, in either kind of envelope, and the app ignores it (8.2).
     if sender.kind in KIND_MAY_SEND and t not in KIND_MAY_SEND[sender.kind]:
         return False
     if (t in CIRCLE_TYPES and kind != CIRCLE) or (t in DIRECT_TYPES and kind != DIRECT) or t in OBJECT_TYPES:
@@ -297,6 +312,19 @@ def sender_may_send(obj: dict, kind: int, sender, state, me: bytes) -> bool:
         return (mine is not None and seed is not None and mine.account_id == sender.account_id
                 and ed25519_public(seed) == member.ik_pub)
     return True
+
+
+def _presence_ok(obj: dict, kind: int, sender) -> bool:
+    """Step 15 on a presence device: only `presence`, direct, from a phone or tablet, with a
+    `state` it knows; with `home` or `away` a whole-number `ts`; a `name`, if any, a string."""
+    if obj["t"] != "presence" or kind != DIRECT or sender.kind not in (PHONE, TABLET):
+        return False
+    state = obj.get("state")
+    if state not in PRESENCE_STATES:
+        return False
+    if state != "unknown" and (type(obj.get("ts")) is not int or obj["ts"] < 0):
+        return False
+    return "name" not in obj or isinstance(obj["name"], str)
 
 
 def place_id(creator: bytes, n: bytes) -> bytes:

@@ -29,6 +29,9 @@ const (
 	MaxAheadMS = identity.DayMS      // and at most a day after it
 	MinTTL     = 60
 	MaxTTL     = 2_592_000
+
+	// PresenceTTL is the one lifetime an envelope to a presence device may have (§7.5).
+	PresenceTTL = 86_400
 )
 
 // Refused is an envelope the server refuses, with its reason code (§16.5).
@@ -147,9 +150,20 @@ func Check(s *memberlog.State, heads Heads, seen Seen, raw []byte, now uint64) (
 	}
 
 	// What only a server checks (§7.5).
-	for id := range named {
-		if rd := s.Device([]byte(id)); rd == nil || !identity.Receiving(rd.Kind) {
+	if ToPresence(s, e) {
+		// A presence device gets one thing: a direct envelope, to it alone, from a phone or tablet,
+		// with a lifetime that says nothing about what it carries.
+		if e.Kind != Direct || len(named) != 1 || !identity.PhoneOrTablet(d.Kind) {
 			return nil, 0, refuse("bad_wraps")
+		}
+		if e.TTL != PresenceTTL {
+			return nil, 0, refuse("bad_ttl")
+		}
+	} else {
+		for id := range named {
+			if rd := s.Device([]byte(id)); rd == nil || !identity.Receiving(rd.Kind) {
+				return nil, 0, refuse("bad_wraps")
+			}
 		}
 	}
 	if e.TTL < MinTTL || e.TTL > MaxTTL {
@@ -170,6 +184,17 @@ func Check(s *memberlog.State, heads Heads, seen Seen, raw []byte, now uint64) (
 		}
 	}
 	return e, Store, nil
+}
+
+// ToPresence reports whether any of the envelope's wraps names a presence device of the circle:
+// a Home Assistant install, which receives only `presence` (§7.5).
+func ToPresence(s *memberlog.State, e *Envelope) bool {
+	for _, w := range e.Wraps {
+		if rd := s.Device(w[:16]); rd != nil && identity.Presence(rd.Kind) {
+			return true
+		}
+	}
+	return false
 }
 
 // Recipients lists the device IDs an envelope's wraps name, in order.

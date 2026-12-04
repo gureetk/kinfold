@@ -157,14 +157,14 @@ func TestLinkRefusals(t *testing.T) {
 	expect(t, e.link("GET", lc, "request", nil, phone), http.StatusNotFound, "not_found")
 }
 
-// Direction 2 needs a server that takes web devices, and is limited per address.
+// Direction 2 needs a server that takes web devices or Home Assistant, and is limited per address.
 func TestLinkDirection2(t *testing.T) {
 	e := newEnv(t, generous)
 	devs := devices(t)
 	lc := linkCaseOf(t, devs, "from_new")
-	e.admin("PATCH", "/settings", `{"web_devices": false}`)
+	e.admin("PATCH", "/settings", `{"web_devices": false, "presence_devices": false}`)
 	expect(t, e.createLink(lc, api.LinkLife2, nil), http.StatusForbidden, "forbidden")
-	e.admin("PATCH", "/settings", `{"web_devices": true}`)
+	e.admin("PATCH", "/settings", `{"presence_devices": true}`)
 	expect(t, e.createLink(lc, api.LinkLife2+1, nil), http.StatusBadRequest, "bad_request")
 	for i := range 4 { // the two refusals above count too
 		lc.id = bytes.Repeat([]byte{byte(i)}, 16)

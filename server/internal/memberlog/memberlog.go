@@ -40,7 +40,11 @@ const (
 	WrapLen        = 104
 	MaxMembers     = 32
 	MaxDevices     = 8
-	OptionsDefined = 0x3 // bit 0: web devices; bit 1: Home Assistant devices (§16.7)
+	OptionsDefined = OptWeb | OptHomeAssistant
+
+	// Circle options (§16.7). Bit 1, which allowed the retired kind 4, is no longer defined.
+	OptWeb           = 0x1 // web devices may be added
+	OptHomeAssistant = 0x4 // Home Assistant installs may be added, once every receiving device knows them (§4.7)
 
 	// ClockSkewMS is how far created_at may be from the server's clock (§6.7).
 	ClockSkewMS = 600_000
@@ -248,7 +252,7 @@ func (s *State) Device(id []byte) *Device {
 // Member returns the current member with this account ID, or nil.
 func (s *State) Member(account []byte) *Member { return s.Members[string(account)] }
 
-// ReceivingDevices lists the active devices of kind 1 to 4 in ascending order of ID,
+// ReceivingDevices lists the active devices of kind 1 to 3 in ascending order of ID,
 // leaving out those skip selects.
 func (s *State) ReceivingDevices(skip func(*Device) bool) []*Device {
 	var out []*Device
@@ -491,7 +495,8 @@ func Apply(s0 *State, raw []byte) (*State, *Entry, error) {
 		}
 		k := b.cert.Kind
 		switch {
-		case !identity.Receiving(k) || (k == identity.Web && s.Options&1 == 0) || (k == identity.HomeAssistant && s.Options&2 == 0):
+		case !(identity.Receiving(k) || identity.Presence(k)) || (k == identity.Web && s.Options&OptWeb == 0) ||
+			(identity.Presence(k) && s.Options&OptHomeAssistant == 0):
 			return nil, nil, fatal("kind_not_allowed")
 		case len(am.Devices) >= MaxDevices:
 			return nil, nil, fatal("too_many_devices")
@@ -512,7 +517,7 @@ func Apply(s0 *State, raw []byte) (*State, *Entry, error) {
 		case len(s.Members[string(td.Account)].Devices) == 1:
 			return nil, nil, fatal("last_device")
 		}
-		if td.Kind == identity.Recovery { // it never held an epoch secret, so nothing else changes
+		if td.Kind == identity.Recovery || identity.Presence(td.Kind) { // it never held an epoch secret, so nothing else changes
 			if !noEpoch(b) {
 				return nil, nil, fatal("bad_wraps")
 			}

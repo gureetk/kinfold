@@ -211,9 +211,14 @@
 <label><input type="radio" name="member_tokens" value="off"{{if not .Settings.MemberTokens}} checked{{end}}> Off</label>
 </fieldset>
 <fieldset><legend>Web devices</legend>
-<p>Whether browsers and Home Assistant can be registered as devices on this server at all. Each family's admins must switch them on for their circle too.</p>
+<p>Whether browsers can be registered as devices on this server at all. A browser sees everything its family shares. Each family's admins must switch them on for their circle too.</p>
 <label><input type="radio" name="web_devices" value="on"{{if .Settings.WebDevices}} checked{{end}}> On</label>
 <label><input type="radio" name="web_devices" value="off"{{if not .Settings.WebDevices}} checked{{end}}> Off</label>
+</fieldset>
+<fieldset><legend>Home Assistant</legend>
+<p>Whether Home Assistant can be registered as a device on this server at all. It sees only whether each person who allows it is home. Each family's admins must switch it on for their circle too.</p>
+<label><input type="radio" name="presence_devices" value="on"{{if .Settings.PresenceDevices}} checked{{end}}> On</label>
+<label><input type="radio" name="presence_devices" value="off"{{if not .Settings.PresenceDevices}} checked{{end}}> Off</label>
 </fieldset>
 <fieldset><legend>Map regions in parts for web devices</legend>
 <p>Whether a web device may read a region piece by piece instead of whole. It loads faster, but shows the server roughly where it looks.</p>

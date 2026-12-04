@@ -172,8 +172,8 @@ func TestWebPush(t *testing.T) {
 	origin := "https://example.com:" + host.port()
 	l.registerWebPush(maya, origin+"/maya", sub)
 
-	f3 := envelopeNamed(t, "f3") // jordan/ha, a circle envelope to maya and others
-	expect(t, l.postWake(f3, "notify"), http.StatusCreated, "")
+	chat := envelopeNamed(t, "f17") // alex/phone, a circle envelope to maya and others
+	expect(t, l.postWake(chat, "notify"), http.StatusCreated, "")
 	c := host.next(t, "/maya")
 	for k, v := range map[string]string{"TTL": "3600", "Urgency": "high", "Content-Encoding": "aes128gcm",
 		"Content-Type": "application/octet-stream"} {
@@ -187,7 +187,7 @@ func TestWebPush(t *testing.T) {
 		t.Fatalf("the subscription can't open the push: %v", err)
 	}
 	ptype, body := openSealed(t, l.srv.ServerKey(), maya, sealed, l.clk.Now())
-	if ptype != push.Records || !bytes.Equal(body, push.RecordsBody([][]byte{push.Record(l.clk.Now(), f3)})) {
+	if ptype != push.Records || !bytes.Equal(body, push.RecordsBody([][]byte{push.Record(l.clk.Now(), chat)})) {
 		t.Fatalf("a records push with the record: type %d", ptype)
 	}
 
@@ -268,9 +268,9 @@ func TestPushDiscovery(t *testing.T) {
 		features   []string
 		relay, key any
 	}{
-		{"neither", func(*api.Config) {}, []string{"member_tokens", "stream_post", "web_devices"}, nil, nil},
+		{"neither", func(*api.Config) {}, []string{"member_tokens", "presence_devices", "stream_post", "web_devices"}, nil, nil},
 		{"both", func(c *api.Config) { c.Push.Relay, c.Push.VAPID = "https://relay.example", vapid },
-			[]string{"member_tokens", "relay", "stream_post", "web_devices", "webpush"}, "https://relay.example", b64(pub)},
+			[]string{"member_tokens", "presence_devices", "relay", "stream_post", "web_devices", "webpush"}, "https://relay.example", b64(pub)},
 	} {
 		e := newEnv(t, generous, tc.opt)
 		d := decode(t, e.do(call{method: "GET", path: "/.well-known/kinfold"}))

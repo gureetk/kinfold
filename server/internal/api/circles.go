@@ -337,7 +337,8 @@ func (s *Server) revokeInviteTokens(tx store.Tx, invite []byte) error {
 	return nil
 }
 
-// activeCircles lists the circles in which device is an active receiving device.
+// activeCircles lists the circles in which device is an active receiving or presence device: the
+// circles whose envelopes it gets (API.md §7).
 func activeCircles(tx store.Tx, dev store.Device) ([][]byte, error) {
 	circles, err := tx.CirclesOf(dev.Account)
 	if err != nil {
@@ -345,7 +346,7 @@ func activeCircles(tx store.Tx, dev store.Device) ([][]byte, error) {
 	}
 	var out [][]byte
 	for _, c := range circles {
-		if d := c.State.Device(dev.ID); d != nil && identity.Receiving(d.Kind) {
+		if d := c.State.Device(dev.ID); d != nil && (identity.Receiving(d.Kind) || identity.Presence(d.Kind)) {
 			out = append(out, c.ID)
 		}
 	}

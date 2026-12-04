@@ -16,17 +16,25 @@ import (
 	"github.com/gureetk/kinfold/server/internal/wire"
 )
 
-// Device kinds (§16.3).
+// Device kinds (§16.3). Kind 4, a Home Assistant device that would have received everything, is
+// retired and outside the registry.
 const (
 	Phone         = 1
 	Tablet        = 2
 	Web           = 3
-	HomeAssistant = 4
 	Recovery      = 5
+	HomeAssistant = 6
 )
 
-// Receiving reports whether a device of this kind receives envelopes and epoch wraps.
-func Receiving(kind uint8) bool { return kind >= Phone && kind <= HomeAssistant }
+// Receiving reports whether a device of this kind receives circle envelopes and epoch wraps.
+func Receiving(kind uint8) bool { return kind >= Phone && kind <= Web }
+
+// Presence reports whether a device of this kind is a presence device: a Home Assistant install,
+// which has an encryption key but receives only `presence`, alone in a direct envelope (§1.3, §7.5).
+func Presence(kind uint8) bool { return kind == HomeAssistant }
+
+// InRegistry reports whether §16.3 lists the kind.
+func InRegistry(kind uint8) bool { return Receiving(kind) || kind == Recovery || Presence(kind) }
 
 // PhoneOrTablet reports whether a device of this kind holds the identity key.
 func PhoneOrTablet(kind uint8) bool { return kind == Phone || kind == Tablet }
@@ -92,7 +100,7 @@ func (c Cert) DeviceID() []byte { return DeviceID(c.DSK) }
 // and a signature under ik_pub. It says nothing about whether the account belongs to the
 // key; see ChainProves.
 func (c Cert) WellFormed() bool {
-	return c.Raw != nil && c.Version == Version && c.Suite == Suite && c.Kind >= Phone && c.Kind <= Recovery &&
+	return c.Raw != nil && c.Version == Version && c.Suite == Suite && InRegistry(c.Kind) &&
 		!kcrypto.EdKeyInvalid(c.IK) && !kcrypto.EdKeyInvalid(c.DSK) &&
 		kcrypto.Verify(c.IK, "device-cert", c.Raw[:60], c.Sig)
 }

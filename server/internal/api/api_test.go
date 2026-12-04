@@ -68,7 +68,7 @@ func newEnv(t *testing.T, limits api.Limits, opts ...func(*api.Config)) *env {
 	e := &env{t: t, clk: clk, srv: api.New(cfg), st: st}
 	e.adm = (&admin.Admin{Store: st, Clock: clk, Key: key, URL: url, Notify: e.srv.Notice, API: e.srv}).Handler()
 	t.Cleanup(func() { e.srv.CloseStreams(5 * time.Second) })
-	e.admin("PATCH", "/settings", `{"member_tokens": true, "web_devices": true}`)
+	e.admin("PATCH", "/settings", `{"member_tokens": true, "web_devices": true, "presence_devices": true}`)
 	return e
 }
 
@@ -339,6 +339,10 @@ func TestMainLogThroughTheAPI(t *testing.T) {
 			want, _ := cc["server_error"].(string)
 			if tv.Int(cc["log_seq"]) != 20 || want == "" || len(raw) < 36 || devs[string(raw[20:36])] == nil ||
 				devs[string(raw[20:36])].kind == identity.Recovery {
+				continue
+			}
+			if devs[string(raw[20:36])].kind == identity.HomeAssistant { // it may not upload at all (API.md §7)
+				expect(t, post(raw), http.StatusForbidden, "forbidden")
 				continue
 			}
 			rec := post(raw)

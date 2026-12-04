@@ -6,6 +6,8 @@ import ca.gureet.kinfold.core.ProtocolException
 import ca.gureet.kinfold.core.crypto.HpkeKey
 import ca.gureet.kinfold.core.crypto.Label
 import ca.gureet.kinfold.core.crypto.Primitives
+import ca.gureet.kinfold.core.identity.DeviceKind
+import ca.gureet.kinfold.core.identity.KeyBundle
 import ca.gureet.kinfold.core.identity.Wrap
 import ca.gureet.kinfold.core.log.Body
 import ca.gureet.kinfold.core.log.CircleState
@@ -206,7 +208,8 @@ suspend fun Client.rekey(circleId: Bytes): Boolean = try {
 /**
  * Sets the circle's options (§16.7): which kinds of device it allows besides phones and tablets.
  * Only an admin may; everyone in the circle is told. Turning a kind off adds no more such devices,
- * and leaves those already in.
+ * and leaves those already in. Home Assistant can be turned on only once every receiving device
+ * knows presence devices (§4.7); [withoutPresence] names whose don't.
  */
 suspend fun Client.setOptions(circleId: Bytes, options: Long) {
     require(options and Options.DEFINED.inv() == 0L) { "unknown option bits" }
@@ -214,11 +217,28 @@ suspend fun Client.setOptions(circleId: Bytes, options: Long) {
         appendEntry(circleId) { st, _ ->
             if (st.options == options) throw AlreadyDone()
             if (st.members[keys.accountId]?.admin != true) throw ClientException("only the family's admins can change that")
+            if (options and Options.HOME_ASSISTANT != 0L && st.options and Options.HOME_ASSISTANT == 0L && withoutPresence(st).isNotEmpty()) {
+                throw ClientException("someone's device needs a newer version of the app before Home Assistant can be turned on")
+            }
             LogEntry.build(p, keys.signing, nextHeader(st, EntryType.SET_OPTIONS), Body.SetOptions(options).encode())
         }
     } catch (_: AlreadyDone) {
     }
 }
+
+/**
+ * The accounts with a receiving device whose current bundle lacks the `presence` feature (§4.7):
+ * until each has updated, a circle can't let Home Assistant in.
+ */
+fun withoutPresence(st: CircleState): Set<Bytes> =
+    st.receivingDevices().filter { (it.bundle?.features ?: 0L) and KeyBundle.FEATURE_PRESENCE == 0L }.mapTo(LinkedHashSet()) { it.accountId }
+
+/**
+ * Whether a receiving device with [bundle] may join [st] (§4.7): while the circle lets Home
+ * Assistant in, only one that knows presence devices.
+ */
+internal fun presenceGateAllows(st: CircleState, kind: DeviceKind, bundle: KeyBundle): Boolean =
+    !kind.receives || st.options and Options.HOME_ASSISTANT == 0L || bundle.features and KeyBundle.FEATURE_PRESENCE != 0L
 
 /** Makes [account] an admin of [circleId], or not (§6.4). The last admin can't stop being one. */
 suspend fun Client.setAdmin(circleId: Bytes, account: Bytes, admin: Boolean) {

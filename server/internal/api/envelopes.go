@@ -130,6 +130,7 @@ func (s *Server) storeEnvelope(q *request, id []byte, wake string, raw []byte) (
 		if err != nil {
 			return err
 		}
+		toPresence := false
 		if e, err := envelope.Parse(raw); err == nil {
 			if !bytes.Equal(e.Sender, q.dev.ID) {
 				return errForbidden
@@ -137,14 +138,27 @@ func (s *Server) storeEnvelope(q *request, id []byte, wake string, raw []byte) (
 			if wake == "locate" && e.Kind != envelope.Direct {
 				return badRequest("locate is for direct envelopes")
 			}
+			// A `presence` for Home Assistant never wakes anyone, so that its timing tells the
+			// server no more than the upload it goes with (spec §7.5).
+			if toPresence = envelope.ToPresence(c.State, e); toPresence && wake != "" {
+				return badRequest("no Kinfold-Wake on an envelope to a presence device")
+			}
 		}
 		// Every upload counts, refused or not: checking one costs signature verifications.
+		// Envelopes to presence devices count apart, so that telling Home Assistant never holds
+		// back an SOS (API.md §3).
 		l := s.limits()
-		if ok, wait := s.limiter.allow("envelope/minute/"+string(q.dev.ID), l.EnvelopesPerMinute, minute, q.now); !ok {
-			return rateLimited(wait)
-		}
-		if ok, wait := s.limiter.allow("envelope/hour/"+string(q.dev.ID), l.EnvelopesPerHour, hour, q.now); !ok {
-			return rateLimited(wait)
+		if toPresence {
+			if ok, wait := s.limiter.allow("presence/hour/"+string(q.dev.ID), l.PresencePerHour, hour, q.now); !ok {
+				return rateLimited(wait)
+			}
+		} else {
+			if ok, wait := s.limiter.allow("envelope/minute/"+string(q.dev.ID), l.EnvelopesPerMinute, minute, q.now); !ok {
+				return rateLimited(wait)
+			}
+			if ok, wait := s.limiter.allow("envelope/hour/"+string(q.dev.ID), l.EnvelopesPerHour, hour, q.now); !ok {
+				return rateLimited(wait)
+			}
 		}
 		h, sn := &heads{tx: tx, circle: id}, &seen{tx: tx, circle: id}
 		env, out, err := envelope.Check(c.State, h, sn, raw, q.now)
@@ -210,7 +224,7 @@ func (s *Server) inbox(q *request) error {
 	var envs []store.Envelope
 	var more bool
 	err = s.cfg.Store.View(func(tx store.Tx) error {
-		if err := s.session(q, tx, receiving); err != nil {
+		if err := s.session(q, tx, receivingOrHA); err != nil {
 			return err
 		}
 		circles, err := activeCircles(tx, q.dev)

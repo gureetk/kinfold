@@ -234,8 +234,8 @@ func (a *Admin) revokeToken(r *http.Request) (int, any, error) {
 }
 
 func settingsJSON(st store.Settings) map[string]any {
-	return map[string]any{"member_tokens": st.MemberTokens, "web_devices": st.WebDevices, "web_tile_ranges": st.WebTileRanges,
-		"repair_until": st.RepairUntil}
+	return map[string]any{"member_tokens": st.MemberTokens, "web_devices": st.WebDevices, "presence_devices": st.PresenceDevices,
+		"web_tile_ranges": st.WebTileRanges, "repair_until": st.RepairUntil}
 }
 
 func (a *Admin) getSettings(*http.Request) (int, any, error) {
@@ -246,9 +246,10 @@ func (a *Admin) getSettings(*http.Request) (int, any, error) {
 
 func (a *Admin) patchSettings(r *http.Request) (int, any, error) {
 	var in struct {
-		MemberTokens  *bool `json:"member_tokens"`
-		WebDevices    *bool `json:"web_devices"`
-		WebTileRanges *bool `json:"web_tile_ranges"`
+		MemberTokens    *bool `json:"member_tokens"`
+		WebDevices      *bool `json:"web_devices"`
+		PresenceDevices *bool `json:"presence_devices"`
+		WebTileRanges   *bool `json:"web_tile_ranges"`
 	}
 	if err := decode(r, &in); err != nil {
 		return 0, nil, err
@@ -264,6 +265,9 @@ func (a *Admin) patchSettings(r *http.Request) (int, any, error) {
 		}
 		if in.WebDevices != nil {
 			st.WebDevices = *in.WebDevices
+		}
+		if in.PresenceDevices != nil {
+			st.PresenceDevices = *in.PresenceDevices
 		}
 		if in.WebTileRanges != nil {
 			st.WebTileRanges = *in.WebTileRanges

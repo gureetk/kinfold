@@ -162,10 +162,10 @@ func TestPushApple(t *testing.T) {
 	maya, alex := byLabel(l.devs, "maya/phone"), byLabel(l.devs, "alex/phone")
 	l.registerApple(maya, "sandbox", "maya-notify", "maya-locate")
 
-	f3 := envelopeNamed(t, "f3") // jordan/ha, a circle envelope to maya and others
-	expect(t, l.postWake(f3, "notify"), http.StatusCreated, "")
+	chat := envelopeNamed(t, "f17") // alex/phone, a circle envelope to maya and others
+	expect(t, l.postWake(chat, "notify"), http.StatusCreated, "")
 	pushType, ptype, body := appleOpened(t, l.srv.ServerKey(), maya, key, l.clk.Now(), apple.next(t, "maya-notify"))
-	if pushType != "alert" || ptype != push.Records || !bytes.Equal(body, push.RecordsBody([][]byte{push.Record(l.clk.Now(), f3)})) {
+	if pushType != "alert" || ptype != push.Records || !bytes.Equal(body, push.RecordsBody([][]byte{push.Record(l.clk.Now(), chat)})) {
 		t.Fatalf("notify: a %s push of type %d", pushType, ptype)
 	}
 
@@ -224,7 +224,7 @@ func TestPushAppleBackground(t *testing.T) {
 	}
 
 	l.registerApple(maya, "production", "badkey", "")
-	expect(t, l.postWake(envelopeNamed(t, "f3"), "notify"), http.StatusCreated, "")
+	expect(t, l.postWake(envelopeNamed(t, "f17"), "notify"), http.StatusCreated, "")
 	apple.next(t, "badkey")
 	if !l.srv.FlushPushes(5 * time.Second) {
 		t.Fatal("pushes still in flight")

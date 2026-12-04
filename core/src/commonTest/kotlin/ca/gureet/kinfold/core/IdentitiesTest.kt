@@ -121,7 +121,8 @@ class IdentitiesTest {
         assertFalse(withBytes(0, 1), "version 1")
         assertFalse(withBytes(2, 2), "suite 2")
         assertFalse(withBytes(51, 0), "kind 0")
-        assertFalse(withBytes(51, 6), "kind 6")
+        assertFalse(withBytes(51, 4), "kind 4, retired")
+        assertFalse(withBytes(51, 7), "kind 7")
         assertFalse(withBytes(100, good.encode()[100].toInt() xor 1), "a flipped signature bit")
         assertFalse(withBytes(10, good.encode()[10].toInt() xor 1), "a changed account ID")
         val small = hexBytes("0100000000000000000000000000000000000000000000000000000000000000")
@@ -142,8 +143,8 @@ class IdentitiesTest {
         assertTrue(signed().isWellFormed(p))
         assertFalse(signed(version = 1).isWellFormed(p), "version 1, signed")
         assertFalse(signed(suite = 2).isWellFormed(p), "suite 2, signed")
-        for (kind in listOf(0, 6, 255)) assertFalse(signed(kind = kind).isWellFormed(p), "kind $kind, signed")
-        for (kind in 1..5) assertTrue(signed(kind = kind).isWellFormed(p), "kind $kind")
+        for (kind in listOf(0, 4, 7, 255)) assertFalse(signed(kind = kind).isWellFormed(p), "kind $kind, signed")
+        for (kind in listOf(1, 2, 3, 5, 6)) assertTrue(signed(kind = kind).isWellFormed(p), "kind $kind")
         assertFailsWith<ProtocolException> { DeviceCert.parse(good.encode().copyOf(155)) }
         assertFailsWith<ProtocolException> { DeviceCert.parse(good.encode() + byteArrayOf(0)) }
     }

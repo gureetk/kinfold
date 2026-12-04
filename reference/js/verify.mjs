@@ -442,9 +442,9 @@ for (const c of L.cases) {
     check(`case ${c.name}: its last entry shows the state it leaves, unless that entry is fatal`, ('state_after' in last) === (last.result !== 'fatal'));
   });
 }
-checkEq('case counts by the outcome of the last entry (spec/vectors/README.md)', caseCounts, { fatal: 104, rejected: 45, accepted: 54, deferred: 3 });
+checkEq('case counts by the outcome of the last entry (spec/vectors/README.md)', caseCounts, { fatal: 110, rejected: 45, accepted: 56, deferred: 3 });
 checkEq('case counts by starting point: empty log, base log, whole log',
-  [caseBases[-1], caseBases[L.base_seq], caseBases[L.final_seq]], [11, 146, 49]);
+  [caseBases[-1], caseBases[L.base_seq], caseBases[L.final_seq]], [12, 148, 54]);
 
 // ---------------------------------------------------------------------------
 // Epoch wraps: every recipient opens its wrap and checks the commitment
@@ -708,7 +708,7 @@ await attempt('payload limits', async () => {
 });
 checkEq('the valid envelopes carry every payload type of §8.2, a type nobody knows and the limits test',
   [...typesSeen].sort(),
-  ['chat', 'checkin', 'evt', 'future_thing', 'hb', 'ik', 'loc', 'pause_deny', 'pause_req', 'profile', 'refresh',
+  ['chat', 'checkin', 'evt', 'future_thing', 'hb', 'ik', 'loc', 'pause_deny', 'pause_req', 'presence', 'profile', 'refresh',
     'refresh_req', 'sig', 'sos', 'test_limits', 'walk', 'watch_grant', 'welcome']);
 
 // ---------------------------------------------------------------------------
@@ -965,7 +965,7 @@ await attempt('invite', async () => {
 // ---------------------------------------------------------------------------
 
 group('device_link');
-for (const vname of ['from_existing', 'from_new', 'from_existing_rotated']) {
+for (const vname of ['from_existing', 'from_new', 'from_new_home_assistant', 'from_existing_rotated']) {
   await attempt(`device_link.${vname}`, async () => {
     const D = V.device_link[vname];
     const T = s => `${vname}: ${s}`;
@@ -1026,7 +1026,7 @@ for (const vname of ['from_existing', 'from_new', 'from_existing_rotated']) {
       { dsk_pub: fresh.dsk_pub, kind: fresh.kind, name: D.device_name });
     check(T('request bundle is one of the new device\'s bundles'), fresh.bundles.includes(toHex(rq.bundle)));
     check(T('the kind fits the direction: phones and tablets scan, browsers and Home Assistant show'),
-      link.direction === 1 ? K.isPhoneOrTablet(rq.device_kind) : rq.device_kind === K.KIND.WEB || rq.device_kind === K.KIND.HOME_ASSISTANT);
+      link.direction === 1 ? K.isPhoneOrTablet(rq.device_kind) : rq.device_kind === K.KIND.WEB || K.isPresenceKind(rq.device_kind));
 
     const dekPub = await K.x25519PublicFromPrivate(X(D.new_device_dek_sk));
     checkEq(T('new_device_dek_sk is the key in the request bundle'), toHex(dekPub), toHex(K.parseKeyBundle(rq.bundle).dek_pub));
@@ -1057,7 +1057,9 @@ for (const vname of ['from_existing', 'from_new', 'from_existing_rotated']) {
         for (const [ep, s] of c.epochs.entries()) {
           checkEq(T(`epoch ${ep} secret from the response matches the log`), toHex(await K.epochCommit(ep, K.b64uDecode(s))), at.commits.get(ep) ? toHex(at.commits.get(ep)) : null);
         }
-        checkEq(T('response has every epoch up to the ADD_DEVICE entry'), c.epochs.length, at.epoch + 1);
+        // §10.3: a Home Assistant install gets the circle's ID and no epoch secret.
+        checkEq(T('response has every epoch up to the ADD_DEVICE entry, or none for a presence device'), c.epochs.length,
+          K.isPresenceKind(rq.device_kind) ? 0 : at.epoch + 1);
       }
     }
     const rebuilt = await K.sealLinkResponse({

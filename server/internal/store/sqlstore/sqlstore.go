@@ -34,7 +34,7 @@ import (
 var schema embed.FS
 
 // schemaVersion is the version this server's code reads and writes.
-const schemaVersion = 10
+const schemaVersion = 11
 
 // readers is how many connections may read at once.
 const readers = 4
@@ -246,16 +246,17 @@ func unframes(b []byte) ([][]byte, error) {
 func (t *tx) Settings() (store.Settings, error) {
 	var s store.Settings
 	var until, backup int64
-	err := t.q.QueryRow(`SELECT member_tokens, web_devices, repair_until, last_backup_at, web_tile_ranges, limits
-		FROM settings WHERE id = 1`).Scan(&s.MemberTokens, &s.WebDevices, &until, &backup, &s.WebTileRanges, &s.Limits)
+	err := t.q.QueryRow(`SELECT member_tokens, web_devices, repair_until, last_backup_at, web_tile_ranges, limits,
+		presence_devices FROM settings WHERE id = 1`).Scan(&s.MemberTokens, &s.WebDevices, &until, &backup, &s.WebTileRanges,
+		&s.Limits, &s.PresenceDevices)
 	s.RepairUntil, s.LastBackupAt = uint64(until), uint64(backup)
 	return s, err
 }
 
 func (t *tx) PutSettings(s store.Settings) error {
 	_, err := t.q.Exec(`UPDATE settings SET member_tokens = ?, web_devices = ?, repair_until = ?, last_backup_at = ?,
-		web_tile_ranges = ?, limits = ? WHERE id = 1`,
-		s.MemberTokens, s.WebDevices, i64(s.RepairUntil), i64(s.LastBackupAt), s.WebTileRanges, s.Limits)
+		web_tile_ranges = ?, limits = ?, presence_devices = ? WHERE id = 1`,
+		s.MemberTokens, s.WebDevices, i64(s.RepairUntil), i64(s.LastBackupAt), s.WebTileRanges, s.Limits, s.PresenceDevices)
 	return err
 }
 

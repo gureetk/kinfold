@@ -46,6 +46,9 @@ func (s *Server) discovery(q *request) error {
 	if st.WebDevices {
 		features = append(features, "web_devices")
 	}
+	if st.PresenceDevices {
+		features = append(features, "presence_devices")
+	}
 	if st.WebTileRanges {
 		features = append(features, "web_tile_ranges")
 	}
@@ -336,7 +339,7 @@ func (s *Server) rotateIdentity(q *request) error {
 func (s *Server) listDevices(q *request) error {
 	var devs []store.Device
 	err := s.cfg.Store.View(func(tx store.Tx) error {
-		if err := s.session(q, tx, anyDevice); err != nil {
+		if err := s.session(q, tx, receivingOrKit); err != nil {
 			return err
 		}
 		var err error
@@ -397,7 +400,7 @@ func (s *Server) addDevice(q *request) error {
 		if err != nil {
 			return err
 		}
-		if (cert.Kind == identity.Web || cert.Kind == identity.HomeAssistant) && !st.WebDevices {
+		if (cert.Kind == identity.Web && !st.WebDevices) || (identity.Presence(cert.Kind) && !st.PresenceDevices) {
 			return errForbidden
 		}
 		devs, err := tx.DevicesOf(acc.ID)

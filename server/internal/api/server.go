@@ -436,11 +436,13 @@ func (q *request) pathID(name string) ([]byte, error) {
 
 // Who may call (API.md §1).
 const (
-	anyDevice  = iota // any
-	phone             // P: a phone or tablet
-	receiving         // R: phone, tablet, web or Home Assistant
-	phoneOrKit        // P+K: a phone or tablet, or the account's recovery device
-	phoneOrWeb        // a phone or tablet, or a web device
+	anyDevice      = iota // any
+	phone                 // P: a phone or tablet
+	receiving             // R: phone, tablet or web
+	receivingOrHA         // R+H: a receiving device, or a Home Assistant install (a presence device)
+	receivingOrKit        // R+K: a receiving device, or the account's recovery device
+	phoneOrKit            // P+K: a phone or tablet, or the account's recovery device
+	phoneOrWeb            // a phone or tablet, or a web device
 )
 
 func allowed(kind uint8, who int) bool {
@@ -449,6 +451,10 @@ func allowed(kind uint8, who int) bool {
 		return identity.PhoneOrTablet(kind)
 	case receiving:
 		return identity.Receiving(kind)
+	case receivingOrHA:
+		return identity.Receiving(kind) || identity.Presence(kind)
+	case receivingOrKit:
+		return identity.Receiving(kind) || kind == identity.Recovery
 	case phoneOrKit:
 		return identity.PhoneOrTablet(kind) || kind == identity.Recovery
 	case phoneOrWeb:
@@ -503,6 +509,7 @@ type Limits struct {
 	AppendsPerCircle     int `json:"appends_per_circle,omitempty"`     // a day
 	EnvelopesPerMinute   int `json:"envelopes_per_minute,omitempty"`   // per device
 	EnvelopesPerHour     int `json:"envelopes_per_hour,omitempty"`     // per device
+	PresencePerHour      int `json:"presence_per_hour,omitempty"`      // envelopes to presence devices, per device, apart from the above
 	ObjectsPerDevice     int `json:"objects_per_device,omitempty"`     // object writes an hour
 	ObjectsPerCircle     int `json:"objects_per_circle,omitempty"`     // object writes a day
 	StreamsPerMinute     int `json:"streams_per_minute,omitempty"`     // connections, per device
@@ -530,6 +537,7 @@ func (l Limits) withDefaults() Limits {
 	def(&l.AppendsPerCircle, 500)
 	def(&l.EnvelopesPerMinute, 20)
 	def(&l.EnvelopesPerHour, 600)
+	def(&l.PresencePerHour, 60)
 	def(&l.ObjectsPerDevice, 600)
 	def(&l.ObjectsPerCircle, 10_000)
 	def(&l.StreamsPerMinute, 10)

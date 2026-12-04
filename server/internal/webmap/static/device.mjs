@@ -16,6 +16,11 @@ const DAY = 86_400_000;
 /** §4.5: a new bundle every 7 days, each valid for 14. */
 export const RENEW_EVERY = 7 * DAY;
 export const BUNDLE_LIFE = 14 * DAY;
+/**
+ * The features this browser's bundle advertises (§16.7): `presence`, since kinfold.mjs knows
+ * presence devices. A family can let Home Assistant in only once every device says so (§4.7).
+ */
+export const FEATURES = 0x00000004;
 /** A bundle starts an hour back, so that a server whose clock is a little behind still takes it. */
 const BUNDLE_BACKDATE = 3_600_000;
 /** §4.5: an old private key is kept until every envelope wrapped to it has expired. */
@@ -233,7 +238,7 @@ export class Linking {
     this.notBefore = Math.max(0, now - BUNDLE_BACKDATE);
     this.bundle = await K.buildKeyBundle(this.dsk, {
       account_id: this.account.account_id, dek_pub: this.dek.pub,
-      not_before: BigInt(this.notBefore), not_after: BigInt(this.notBefore + BUNDLE_LIFE),
+      not_before: BigInt(this.notBefore), not_after: BigInt(this.notBefore + BUNDLE_LIFE), features: FEATURES,
     });
     this.name = name;
     const body = K.concat(this.dsk.pub, K.u8(K.KIND.WEB), this.bundle, K.vec16(enc.encode(name)));
@@ -759,18 +764,20 @@ export class WebDevice {
   /**
    * §4.5: a new key every 7 days, published in every family with an UPDATE_KEY entry, the one
    * kind of entry a web device may write besides its own removal. The old private key is kept
-   * until whatever was wrapped to it has expired.
+   * until whatever was wrapped to it has expired. A browser linked before this page advertised
+   * its features replaces its bundle at once, so that its family can let Home Assistant in.
    */
   renewKey(force = false) {
     return this.queue.run(async () => {
       const now = this.api.clock.now();
       if (!this.api.clock.heard) return false;
       let renewed = false;
-      if (force || now - this.rec.notBefore >= RENEW_EVERY) {
+      if (force || now - this.rec.notBefore >= RENEW_EVERY || K.parseKeyBundle(this.rec.bundle).features !== FEATURES) {
         const dek = await K.generateDecryptionKey();
         const notBefore = Math.max(0, now - BUNDLE_BACKDATE);
         const bundle = await K.buildKeyBundle(this.rec.dsk, {
           account_id: this.accountId, dek_pub: dek.pub, not_before: BigInt(notBefore), not_after: BigInt(notBefore + BUNDLE_LIFE),
+          features: FEATURES,
         });
         for (const k of this.rec.deks) k.retiredAt ??= now;
         this.rec.deks.push({ keyId: hex(await K.keyIdOf(dek.pub)), key: dek.key, pub: dek.pub, retiredAt: null });

@@ -209,7 +209,8 @@ private suspend fun Client.confirmLink(ask: LinkAsk, seed: ByteArray, ik: Signin
             val st = state(id) ?: continue
             val held = secrets(id)
             // Every epoch from 0 to the current one, in order (§10.3); one this phone lacks is left empty and dropped there.
-            val epochs = (0..st.epoch).map { e -> Json.Str(held[e]?.let { Base64Url.encode(it) } ?: "") }
+            // A Home Assistant install gets none: it follows the log as a server does, and sees only `presence`.
+            val epochs = if (req.kind.isPresence) emptyList() else (0..st.epoch).map { e -> Json.Str(held[e]?.let { Base64Url.encode(it) } ?: "") }
             answers.add(Json.Obj(linkedMapOf("id" to Json.Str(Base64Url.encode(id.toByteArray())), "epochs" to Json.Arr(epochs))))
         }
         val fields = linkedMapOf<String, Json>("cert" to Json.Str(Base64Url.encode(cert.encode())))
@@ -243,6 +244,9 @@ private suspend fun Client.appendDevice(circleId: Bytes, cert: DeviceCert, bundl
     try {
         appendEntry(circleId) { st, _ ->
             if (st.device(id) != null) throw AlreadyDone()
+            if (!presenceGateAllows(st, cert.kind ?: DeviceKind.PHONE, bundle)) {
+                throw ClientException("that device needs a newer version of its app, since this family lets Home Assistant in")
+            }
             LogEntry.build(p, keys.signing, nextHeader(st, EntryType.ADD_DEVICE), Body.AddDevice(cert, bundle).encode())
         }
     } catch (_: AlreadyDone) {
