@@ -103,6 +103,9 @@ enum class AlertKind(val wire: String, val notifies: Boolean, val urgent: Boolea
     /** On the walker's own phone: their walk passed its end; are they there? */
     WALK_CHECK("walk_check", notifies = true, urgent = true),
 
+    /** Someone this phone checks on wasn't at a place by the time its person set ([ArrivalChecks]). */
+    NOT_THERE("not_there", notifies = true, urgent = false),
+
     /** A message in the family's chat (§8.2 `chat`). Notified only: the chat itself lists it. */
     CHAT("chat", notifies = true, urgent = false),
     ;
@@ -146,6 +149,7 @@ enum class AlertKind(val wire: String, val notifies: Boolean, val urgent: Boolea
             WALK_END -> "A safe walk ended"
             WALK_LATE -> "A safe walk is running late"
             WALK_CHECK -> "Are you there?"
+            NOT_THERE -> "Someone isn't where you expected"
             CHAT -> "A message from your family"
         }
 

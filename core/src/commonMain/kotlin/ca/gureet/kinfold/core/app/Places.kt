@@ -266,10 +266,11 @@ class Places internal constructor(private val f: Family) {
             f.attempt("listing the family's places") { c.syncObjects(id) }
             place = named(c, id, placeId)
         }
+        if (placeId != null) f.arrivalChecks.heard(d.sender.accountId, placeId, k == "arrive", ts)
         val key = placeId?.let { Family.b64(it) }
         val quiet = key != null && lock.withLock { key in rec.quiet }
         f.log("place", "state" to "heard", "kind" to k, "from" to Family.b64(d.sender.id), "known" to (place != null), "quiet" to quiet)
-        if (quiet) return
+        if (quiet) return f.refresh()
         val who = f.nameOrSomeone(d.sender.accountId)
         val where = place?.second ?: "a place"
         val title = if (k == "arrive") "$who arrived at $where" else "$who left $where"

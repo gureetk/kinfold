@@ -18,6 +18,9 @@ enum PlaceLimits {
 
     /** "150 m", "1.2 km", or "490 ft", "0.7 mi" (plan §11). */
     static func radius(_ m: Int64, _ units: Units) -> String { units.distance(m: m) }
+
+    /** The core's ArrivalChecks.MAX_CHECKS. */
+    static let maxChecks = 20
 }
 
 /** A place being made at a point, or one being changed. */
@@ -84,6 +87,7 @@ struct PlacesView: View {
                 } footer: {
                     Text("Places are circles on the map, such as home or school. The family's phones say when someone arrives or leaves. Each phone works this out for itself, so your server never learns where your places are. You can also press and hold the map where a place is.")
                 }
+                ArrivalChecksSection(state: state)
                 Section {
                     if state.canChoosePlaceArrivals {
                         Toggle(isOn: Binding(
@@ -127,6 +131,121 @@ struct PlacesView: View {
                 picked = PlaceEdit(place: nil, latE7: found.latE7, lonE7: found.lonE7, name: String(found.name.prefix(PlaceLimits.maxName)))
                 searching = false
             }
+        }
+    }
+}
+
+/**
+ * "Not there by" checks, as on Android: this phone alerts its person if someone isn't at one of the
+ * family's places by a time, such as school by 8:45 on weekdays. The phone works it out from what
+ * the family already sends it, and keeps the checks to itself.
+ */
+struct ArrivalChecksSection: View {
+    let state: FamilyState
+    @EnvironmentObject private var model: Model
+    @State private var adding = false
+    @State private var failed = false
+
+    var body: some View {
+        let others = state.people.filter { !$0.isMe }
+        Section {
+            ForEach(state.arrivalChecks, id: \.id) { k in
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(k.name + " at " + (k.placeName ?? "a place that was deleted"))
+                        Text(k.text + (k.there ? " · there now" : ""))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Remove", role: .destructive) { model.app.removeArrivalCheck(id: k.id) }
+                        .buttonStyle(.borderless)
+                }
+            }
+            if others.isEmpty || state.places.isEmpty {
+                Text("A check needs a place and someone else in the family.").font(.footnote).foregroundStyle(.secondary)
+            } else if adding {
+                CheckEditor(people: others, places: state.places) { saved in
+                    failed = !saved
+                    if saved { adding = false }
+                }
+            } else if state.arrivalChecks.count < PlaceLimits.maxChecks {
+                Button("Add a check") {
+                    failed = false
+                    adding = true
+                }
+            }
+            if failed { Text("That didn't save. Try again.").foregroundStyle(.red) }
+        } header: {
+            Text("Not there by")
+        } footer: {
+            Text("Get an alert if someone isn't at a place by a time, such as school by 8:45 on weekdays. This phone checks from their arrivals and positions, which it gets anyway, and tells nobody else about the check.")
+        }
+    }
+}
+
+/** A new check: who, where, which days and by when, on the quarter hour, in the phone's own zone. [onDone] says whether it saved, or true for cancel. */
+private struct CheckEditor: View {
+    let people: [Person]
+    let places: [Place]
+    let onDone: (Bool) -> Void
+    @EnvironmentObject private var model: Model
+    @State private var who: Person?
+    @State private var place: Place?
+    @State private var days: Int32 = 31
+    @State private var at: Int32 = 8 * 60 + 45
+    @State private var saving = false
+
+    private static let letters = ["M", "T", "W", "T", "F", "S", "S"]
+    private static let names = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+    private static let quarters: [Int32] = (0..<96).map { Int32($0 * 15) }
+
+    var body: some View {
+        Picker("Who", selection: $who) {
+            ForEach(people, id: \.accountId) { p in Text(p.name ?? "Someone").tag(Optional(p)) }
+        }
+        Picker("Where", selection: $place) {
+            ForEach(places, id: \.id) { p in Text(p.name).tag(Optional(p)) }
+        }
+        HStack {
+            ForEach(0..<7, id: \.self) { d in
+                let on = (days >> d) & 1 == 1
+                Button {
+                    days ^= Int32(1) << d
+                } label: {
+                    Text(Self.letters[d])
+                        .frame(width: 32, height: 32)
+                        .foregroundStyle(on ? Color.white : Color.primary)
+                        .background(on ? Brand.tangerine : Color.secondary.opacity(0.15), in: Circle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(Self.names[d])
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        Picker("By", selection: $at) {
+            ForEach(Self.quarters, id: \.self) { m in Text(TeenWords.shared.clock(min: m)).tag(m) }
+        }
+        if days == 0 { Text("Choose at least one day.").font(.footnote) }
+        HStack {
+            Button("Add") { save() }
+                .buttonStyle(.borderless)
+                .disabled(days == 0 || saving)
+            Spacer()
+            Button("Cancel") { onDone(true) }.buttonStyle(.borderless)
+        }
+        .onAppear {
+            if who == nil { who = people.first }
+            if place == nil { place = places.first }
+        }
+    }
+
+    private func save() {
+        guard let who, let place else { return }
+        saving = true
+        model.app.addArrivalCheck(account: who.accountId, place: place.id, days: days, atMin: at, tz: TimeZone.current.identifier) { ok in
+            saving = false
+            onDone(ok.boolValue)
         }
     }
 }

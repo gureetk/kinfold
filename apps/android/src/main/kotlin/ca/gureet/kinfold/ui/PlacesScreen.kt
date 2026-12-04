@@ -52,7 +52,8 @@ private val RADII = longArrayOf(50, 75, 100, 150, 200, 250, 300, 400, 500, 750, 
  * The family's places (plan §8): each with its radius, whether this phone is there, and whether
  * this phone tells its person of arrivals and departures. A place is made here at the phone's own
  * position, or anywhere by a long press on the map. What the family is told of this person's own
- * arrivals is chosen at the bottom: an adult's choice; a teen's phone always tells.
+ * arrivals is chosen at the bottom: an adult's choice; a teen's phone always tells. In between,
+ * "not there by" checks ([ArrivalChecksSection]).
  */
 @Composable
 fun PlacesScreen(family: FamilyState, onBack: () -> Unit) {
@@ -98,6 +99,8 @@ fun PlacesScreen(family: FamilyState, onBack: () -> Unit) {
             OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = { searching = true }) { Text("Find an address") }
         }
         Text("Or press and hold the map where the place is.", style = MaterialTheme.typography.bodySmall)
+        HorizontalDivider()
+        ArrivalChecksSection(family)
         HorizontalDivider()
         Text("Your arrivals", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
         if (family.canChoosePlaceArrivals) {

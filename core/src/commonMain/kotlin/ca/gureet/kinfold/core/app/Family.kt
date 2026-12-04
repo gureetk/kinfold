@@ -231,6 +231,8 @@ data class FamilyState(
     val walks: List<WalkView> = emptyList(),
     /** Those in the family whose phones don't follow safe walks, so won't alert if a walker is late (§8.2). */
     val walkUnfollowed: List<String> = emptyList(),
+    /** This phone's "not there by" checks ([ArrivalChecks]), by person and time. */
+    val arrivalChecks: List<ArrivalCheck> = emptyList(),
     /** What this phone means to check, and when ([Deadline]), the soonest first. */
     val deadlines: List<Deadline> = emptyList(),
 )
@@ -289,6 +291,9 @@ class Family(internal val host: FamilyHost) {
 
     /** Safe walks: this person's own and the family's. */
     val walks = Walks(this)
+
+    /** "Not there by" checks this phone keeps on others. */
+    val arrivalChecks = ArrivalChecks(this)
 
     /** Tells the person of each change to the circle (§6.8). */
     private val changes = CircleAlerts(this)
@@ -409,8 +414,14 @@ class Family(internal val host: FamilyHost) {
         teens.keepWatches(c, id, st, host.watchConsent == true)
         teens.maintain()
         drives.tick()
-        walks.tick()
+        checkDeadlines()
         refresh()
+    }
+
+    /** Checks what falls due about now ([FamilyState.deadlines]): safe walks and "not there by" checks. */
+    suspend fun checkDeadlines() {
+        walks.tick()
+        arrivalChecks.tick()
     }
 
     /**
@@ -752,6 +763,7 @@ class Family(internal val host: FamilyHost) {
         chat.forget()
         drives.forget()
         walks.forget()
+        arrivalChecks.forget()
     }
 
     // ---- check-in, SOS and how precisely the phone shares ----
@@ -1783,7 +1795,9 @@ class Family(internal val host: FamilyHost) {
         if (st != null) trimDrivingAlerts(st, me)
         val nameOf = { a: Bytes -> if (a == me) myName ?: "You" else names[b64(a)] ?: "Someone" }
         val (myWalk, walkList, unfollowed) = walks.shown(c, st, placeList, nameOf)
-        val deadlines = walks.deadlines(lock.withLock { rec.hideNames }, nameOf)
+        val checks = arrivalChecks.shown(st, placeList, nameOf)
+        val hide = lock.withLock { rec.hideNames }
+        val deadlines = (walks.deadlines(hide, nameOf) + arrivalChecks.deadlines(c, hide, nameOf)).sortedBy { it.atMs }
         state.value = state.value.copy(
             setUp = true,
             circleId = id,
@@ -1830,6 +1844,7 @@ class Family(internal val host: FamilyHost) {
             myWalk = myWalk,
             walks = walkList,
             walkUnfollowed = unfollowed,
+            arrivalChecks = checks,
             deadlines = deadlines,
         )
     }
@@ -1840,8 +1855,16 @@ class Family(internal val host: FamilyHost) {
     /** What this phone means to check, and when ([FamilyState.deadlines]), without the rest of [refresh]: for an iPhone's extension. */
     suspend fun deadlines(): List<Deadline> {
         val (names, hide) = lock.withLock { rec.names.toMap() to rec.hideNames }
-        return walks.deadlines(hide) { a -> names[b64(a)] ?: "Someone" }
+        val nameOf = { a: Bytes -> names[b64(a)] ?: "Someone" }
+        val checks = client()?.let { arrivalChecks.deadlines(it, hide, nameOf) } ?: emptyList()
+        return (walks.deadlines(hide, nameOf) + checks).sortedBy { it.atMs }
     }
+
+    /** [account]'s newest position as this phone keeps it, from whichever of their devices sent it. */
+    internal suspend fun seenOf(account: Bytes): Seen? = lock.withLock { rec.seen[b64(account)] }
+
+    /** How [account]'s phone last said it shares: `sharing`, `approx` or `paused`; null until it says. */
+    internal suspend fun sharingOf(account: Bytes): String? = lock.withLock { rec.sharing[b64(account)]?.how }
 
     /** The latest position [device] sent, as this phone keeps it. */
     internal suspend fun latestFrom(device: Bytes): Seen? = lock.withLock { rec.seenBy[b64(device)] }
