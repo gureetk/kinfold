@@ -115,7 +115,7 @@ class DeviceAsk(val kind: String, val name: String, val digits: String, val conf
  * ways in, the location engine's decisions, and the heartbeat. The rules are the core's ([Home],
  * [Family], [Motion], [sendFix]).
  */
-class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault, private val ios: IosPlatform, private val hooks: IosHooks) {
+class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private val ios: IosPlatform, private val hooks: IosHooks) {
     private val scope = MainScope()
     private val storage = FileStorage(dir, sealer, vault)
 

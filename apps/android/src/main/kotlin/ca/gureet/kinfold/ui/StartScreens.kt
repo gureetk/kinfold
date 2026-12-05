@@ -36,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -69,22 +70,38 @@ fun Page(title: String, onBack: (() -> Unit)?, actions: @Composable () -> Unit =
     }
 }
 
+/**
+ * The ways in. Each needs a screen lock, which keeps the account's key (PROTOCOL.md §4.1), so
+ * without one the screen asks for it instead; [resumed] changes when the person comes back from
+ * Settings, and the screen looks again.
+ */
 @Composable
-fun StartScreen(onSetUp: () -> Unit, onJoin: () -> Unit, onLink: () -> Unit, onRecover: () -> Unit) {
+fun StartScreen(resumed: Int, onSetUp: () -> Unit, onJoin: () -> Unit, onLink: () -> Unit, onRecover: () -> Unit) {
+    val context = LocalContext.current
+    val hasLock = remember(resumed) { Kinfold.isTestBuild || Guard.hasLock(context) }
     Page("Kinfold", onBack = null) {
         Text("Your family's locations, end-to-end encrypted, on your family's own server.", style = MaterialTheme.typography.titleMedium)
         Text("Your server sees only sealed envelopes it can't open. Only the people in your family can read where you are.")
         Spacer(Modifier.height(8.dp))
-        Button(onClick = onJoin, modifier = Modifier.fillMaxWidth()) { Text("Join a family") }
-        Text("Someone in your family invites you: scan the code their phone shows.", style = MaterialTheme.typography.bodySmall)
-        OutlinedButton(onClick = onSetUp, modifier = Modifier.fillMaxWidth()) { Text("Set up a new family") }
-        Text("For the first phone on a new server: scan the setup code the server prints.", style = MaterialTheme.typography.bodySmall)
-        HorizontalDivider()
-        Text("Already in a family?", style = MaterialTheme.typography.titleSmall)
-        OutlinedButton(onClick = onLink, modifier = Modifier.fillMaxWidth()) { Text("Add this ${Kinfold.deviceKind.word} to my account") }
-        Text("You use Kinfold on another phone or tablet: it shows a code to scan.", style = MaterialTheme.typography.bodySmall)
-        TextButton(onClick = onRecover, modifier = Modifier.fillMaxWidth()) { Text("Use a recovery kit") }
-        Text("Your phone is lost, and you printed a recovery kit.", style = MaterialTheme.typography.bodySmall)
+        if (!hasLock) {
+            Text("First, set a screen lock", style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })
+            Text(
+                "Kinfold keeps your account's key behind this ${Kinfold.deviceKind.word}'s screen lock, so that only you can add a phone, " +
+                    "make a recovery kit or agree to join a family. Set a PIN, pattern or password in the ${Kinfold.deviceKind.word}'s " +
+                    "Settings under Security, then come back here.",
+            )
+        } else {
+            Button(onClick = onJoin, modifier = Modifier.fillMaxWidth()) { Text("Join a family") }
+            Text("Someone in your family invites you: scan the code their phone shows.", style = MaterialTheme.typography.bodySmall)
+            OutlinedButton(onClick = onSetUp, modifier = Modifier.fillMaxWidth()) { Text("Set up a new family") }
+            Text("For the first phone on a new server: scan the setup code the server prints.", style = MaterialTheme.typography.bodySmall)
+            HorizontalDivider()
+            Text("Already in a family?", style = MaterialTheme.typography.titleSmall)
+            OutlinedButton(onClick = onLink, modifier = Modifier.fillMaxWidth()) { Text("Add this ${Kinfold.deviceKind.word} to my account") }
+            Text("You use Kinfold on another phone or tablet: it shows a code to scan.", style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = onRecover, modifier = Modifier.fillMaxWidth()) { Text("Use a recovery kit") }
+            Text("Your phone is lost, and you printed a recovery kit.", style = MaterialTheme.typography.bodySmall)
+        }
     }
 }
 

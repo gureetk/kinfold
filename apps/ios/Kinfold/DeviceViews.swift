@@ -35,6 +35,19 @@ enum Presence {
     static func hasLock() -> Bool {
         LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: nil)
     }
+
+    /**
+     * Whether this phone may set up, join, be added or recover: each needs a passcode, which keeps
+     * the account's key (PROTOCOL.md §4.1). The simulator has no Secure Enclave to keep it in
+     * ([EnclaveVault.forThisDevice]), so the rule can't apply there.
+     */
+    static func canStart() -> Bool {
+        #if targetEnvironment(simulator)
+        return true
+        #else
+        return hasLock()
+        #endif
+    }
 }
 
 /** Why a new identity key, wherever it is offered (PROTOCOL.md §4.1 and §10.4); [hasKit] if the account has a recovery kit. */

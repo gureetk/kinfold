@@ -232,6 +232,7 @@ The first device creates the IK when the account is created. Linking a phone or 
 **Storage.** Private keys are stored sealed by the device's security hardware where it has any (the Secure Enclave on iPhone; StrongBox or the TEE on Android) and are excluded from backups. This document requires that they never leave the device except as stated here, and two things more:
 
 - The DSK and DEK have to work while the phone is locked in a pocket. The IK does not: it is needed only to link a device, join a circle, make a recovery kit or rotate the identity. A phone or tablet MUST seal the IK under a hardware key that asks for the device passcode or biometrics on every use.
+- So a phone or tablet without a passcode or screen lock MUST NOT set up an account, join a circle with a new account, be linked to an account (§10, direction 1) or recover one with a kit (§10.4). The app asks for a lock first, and checks before it reads a code or asks the server anything, so that nothing is left half done. A lock turned off during one of those steps leaves the IK kept like the device's other keys, and the device seals it as soon as there is a lock again. A lock removed later makes the platform delete the hardware key, and the sealed IK with it: the device goes on seeing and sharing with its circles, and the steps that need the IK tell the person to use another of their phones, or to replace the key (§6.4, `ROTATE_IDENTITY`), which gives this device the new one.
 - A device whose security hardware can hold an Ed25519 key without exporting it MAY keep its DSK there instead of sealing it.
 
 **After a loss.** Removing a lost or stolen phone from a circle removes its device key, not its knowledge of the IK. Apps MUST offer to rotate the identity key (§6.4, `ROTATE_IDENTITY`) whenever a phone or tablet is removed as lost.
@@ -1629,7 +1630,7 @@ Draft 0.3 applies the design review of November 2026. Nothing from draft 0.2 can
 | --- | --- | --- |
 | Signatures | Strict Ed25519 verification, the same on every platform; invalid keys defined; signatures needn't repeat, as CryptoKit's don't | 3.3, 17 |
 | HPKE | Low-order X25519 keys refused in key bundles | 3.5, 4.4 |
-| Keys | Identity key sealed behind the passcode or biometrics; server key also signs pushes and moves | 4.1 |
+| Keys | Identity key sealed behind the passcode or biometrics, and no setup, join, link or recovery on a phone without a lock; server key also signs pushes and moves | 4.1 |
 | Identity | Account IDs permanent; identity keys rotate (`IdentityLink`, chains, `ROTATE_IDENTITY`) | 4.2, 4.3, 6.4 |
 | Key bundle | 152 bytes: adds `proto_max` and `features`; must be current when it enters the log | 4.4 |
 | Upgrades | Devices advertise what they support; authors don't write what some device can't read; "needs a newer app" is not tampering | 4.7, 6.2 |

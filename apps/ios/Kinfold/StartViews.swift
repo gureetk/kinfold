@@ -6,8 +6,14 @@
 import KinfoldCore
 import SwiftUI
 
+/**
+ * The ways in. Each needs a passcode, which keeps the account's key (PROTOCOL.md §4.1), so without
+ * one the view asks for it instead, and looks again when the person comes back from Settings.
+ */
 struct StartView: View {
     @EnvironmentObject private var model: Model
+    @Environment(\.scenePhase) private var phase
+    @State private var hasLock = Presence.canStart()
 
     var body: some View {
         NavigationStack {
@@ -16,6 +22,9 @@ struct StartView: View {
                     .foregroundStyle(.secondary)
                 if model.waiting != nil || model.joining {
                     JoinWaitingView()
+                } else if !hasLock {
+                    Text("First, set a passcode").font(.headline)
+                    Text("Kinfold keeps your account's key behind this \(thisDeviceWord)'s passcode, so that only you can add a phone, make a recovery kit or agree to join a family. Set one in Settings › Face ID & Passcode, then come back here.")
                 } else {
                     NavigationLink {
                         JoinView()
@@ -60,6 +69,9 @@ struct StartView: View {
             }
             .padding()
             .navigationTitle("Kinfold")
+        }
+        .onChange(of: phase) { _, now in
+            if now == .active { hasLock = Presence.canStart() }
         }
     }
 }

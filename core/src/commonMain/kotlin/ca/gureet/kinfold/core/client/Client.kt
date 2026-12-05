@@ -1576,6 +1576,7 @@ class Client private constructor(
 
         private suspend fun create(p: Primitives, transport: Transport, storage: Storage, url: String, key: Bytes, token: Bytes, kind: DeviceKind, ikSeed: ByteArray): Client {
             check(storage.read(Names.DEVICE) == null) { "this storage already holds a device" }
+            storage.identityVault.requireLock()
             if (!url.startsWith("https://") || url.endsWith("/")) throw ClientException("a server's address is https, without a trailing slash")
             val clock = TrustedClock()
             // The server's identity first, and its time with it: the new bundle must be current by the server's clock.

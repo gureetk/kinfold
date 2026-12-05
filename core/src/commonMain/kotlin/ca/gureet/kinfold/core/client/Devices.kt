@@ -358,6 +358,7 @@ class DeviceLink private constructor(
          */
         suspend fun start(p: Primitives, transport: Transport, storage: Storage, code: String, name: String, kind: DeviceKind = DeviceKind.PHONE): DeviceLink {
             check(storage.read(Names.DEVICE) == null) { "this storage already holds a device" }
+            storage.identityVault.requireLock()
             val link = try {
                 LinkCode.fromCode(code.trim())
             } catch (_: ProtocolException) {
@@ -536,6 +537,7 @@ suspend fun Client.Companion.recover(
 ): Recovered {
     check(storage.read(Names.DEVICE) == null) { "this storage already holds a device" }
     if (!kind.isPhoneOrTablet) throw ClientException("only a phone or tablet recovers an account")
+    storage.identityVault.requireLock()
     val kit = try {
         RecoveryKit.fromCode(kitCode.trim())
     } catch (_: ProtocolException) {
