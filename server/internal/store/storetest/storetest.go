@@ -316,7 +316,33 @@ func closedCircle(t *testing.T, s store.Store) {
 	raws := entries(t, "accepted_last_member_leaves")
 	sts := states(t, raws)
 	before := sts[13]
-	load(t, s, raws, 1000)
+	last := len(raws) - 1
+	load(t, s, raws[:last], 1000)
+	// What the circle holds goes when its last member leaves; another circle's stays.
+	cid, other := sts[0].CircleID, id(9)
+	update(t, s, func(tx store.Tx) error {
+		for _, c := range [][]byte{cid, other} {
+			if _, err := tx.PutEnvelope(store.Envelope{Circle: c, Sender: id(4), Recipients: [][]byte{id(4)}, ExpiresAt: 1 << 40, Raw: []byte{1}}); err != nil {
+				return err
+			}
+			if _, err := tx.PutObject(store.Object{Circle: c, ID: id(5), Rev: 1, Raw: []byte{2}, Owner: id(6), Author: id(4)}, 1000); err != nil {
+				return err
+			}
+		}
+		return tx.AppendEntry(cid, raws[last], sts[last], 1000+uint64(last))
+	})
+	view(t, s, func(tx store.Tx) error {
+		if es, _, _ := tx.Inbox(id(4), [][]byte{cid, other}, 0, 10, 1<<20, 2000); len(es) != 1 || !bytes.Equal(es[0].Circle, other) {
+			t.Errorf("after the last member left, %d envelopes are held", len(es))
+		}
+		if _, err := tx.Object(cid, id(5)); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("the closed circle's object: %v", err)
+		}
+		if _, err := tx.Object(other, id(5)); err != nil {
+			t.Errorf("another circle's object: %v", err)
+		}
+		return nil
+	})
 	view(t, s, func(tx store.Tx) error {
 		c, err := tx.Circle(sts[0].CircleID)
 		must(t, err)
@@ -981,8 +1007,9 @@ func circleBytes(t *testing.T, s store.Store) {
 }
 
 // An account whose envelopes outgrow its share of a circle loses its own oldest first; the
-// other accounts in the circle keep theirs, and an envelope from a device the server no
-// longer holds counts as that device's own.
+// other accounts in the circle keep theirs. An envelope counts as the account its device
+// had when it was stored, after the device has gone too; one from a device the server
+// didn't hold then counts as that device's own.
 func accountShare(t *testing.T, s store.Store) {
 	circle, other := id(1), id(2)
 	loud1, loud2, quiet, gone := id(3), id(4), id(5), id(6)
@@ -1008,7 +1035,9 @@ func accountShare(t *testing.T, s store.Store) {
 		put(circle, gone, 100)
 		put(other, loud1, 100) // another circle: its own share
 		put(other, loud1, 100)
-		return nil
+		// One of the loud account's devices deregisters: what it sent still counts as its
+		// account's.
+		return tx.DeleteDevice(loud2)
 	})
 	var n store.Swept
 	update(t, s, func(tx store.Tx) (err error) { n, err = tx.Sweep(50, store.Retention{AccountShare: 200}); return })

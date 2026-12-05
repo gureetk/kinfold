@@ -255,6 +255,14 @@ func (t *tx) AppendEntry(circle, raw []byte, s *memberlog.State, at uint64) erro
 	if len(s.Members) == 0 && l.closedAt == 0 {
 		l.closedAt = at
 	}
+	// A circle with no members has no one to read its envelopes and objects, which go now
+	// rather than with the circle: leaving must not keep what was stored.
+	if len(s.Members) == 0 {
+		old := t.s.envelopes
+		t.s.envelopes = slices.DeleteFunc(slices.Clone(old), func(e store.Envelope) bool { return bytes.Equal(e.Circle, circle) })
+		t.undo = append(t.undo, func() { t.s.envelopes = old })
+		sweep(t, t.s.objects, func(o store.Object) bool { return bytes.Equal(o.Circle, circle) })
+	}
 	return nil
 }
 
@@ -320,6 +328,13 @@ func (t *tx) PutEnvelope(v store.Envelope) (uint64, error) {
 	t.writing()
 	v.Seq = t.s.nextSeq
 	t.s.nextSeq++
+	if len(v.Account) == 0 {
+		if d, ok := t.s.devices[string(v.Sender)]; ok {
+			v.Account = d.Account
+		} else {
+			v.Account = v.Sender
+		}
+	}
 	t.s.envelopes = append(t.s.envelopes, v)
 	t.undo = append(t.undo, func() {
 		t.s.envelopes = t.s.envelopes[:len(t.s.envelopes)-1]
@@ -580,12 +595,7 @@ func (t *tx) Sweep(now uint64, r store.Retention) (store.Swept, error) {
 	}
 	// An account over its share of a circle loses its oldest envelopes there until it isn't.
 	if r.AccountShare > 0 {
-		who := func(e store.Envelope) string {
-			if d, ok := t.s.devices[string(e.Sender)]; ok {
-				return string(e.Circle) + "/" + string(d.Account)
-			}
-			return string(e.Circle) + "/" + string(e.Sender)
-		}
+		who := func(e store.Envelope) string { return string(e.Circle) + "/" + string(e.Account) }
 		sent := map[string]uint64{}
 		for _, e := range kept {
 			sent[who(e)] += uint64(len(e.Raw))

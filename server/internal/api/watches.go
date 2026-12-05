@@ -178,12 +178,13 @@ func (s *Server) deleteWatch(q *request) error {
 			if bytes.Equal(watcher, q.dev.Account) || !watchedBy(c.State, ended, q.dev.Account) || c.State.Member(watcher) == nil {
 				return errNotFound
 			}
+			// With nothing held at all, the server hasn't seen the grant this ends, which may
+			// be dated up to 10 minutes ahead of its clock: the ending counts from that far
+			// ahead. Ending again moves an ending later, never earlier.
+			end := q.now + watch.SkewMS
 			if err == nil {
-				ended = w
-			} else {
-				ended.Grant = []byte{} // no grant is kept, only the ending
+				ended, end = w, max(q.now, w.RevokedAt)
 			}
-			end := max(q.now, ended.RevokedAt)
 			ended.Revoked, ended.RevokedAt, ended.NotAfter = true, end, end+watch.MaxLifeMS
 			return tx.PutWatch(ended)
 		}

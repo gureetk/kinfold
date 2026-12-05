@@ -43,6 +43,7 @@ var linkSlots = map[string]struct {
 
 type mailbox struct {
 	direction int
+	createdAt uint64
 	expiresAt uint64
 	account   []byte // the creator's account (direction 1), or the offer's writer's (direction 2)
 	creator   []byte // the device that created it, in direction 1
@@ -68,10 +69,12 @@ func (m *mailboxes) count() int {
 	return len(m.boxes)
 }
 
-// open2 counts the direction-2 mailboxes that haven't ended, and says when the first of
-// them will. The caller holds the lock.
-func (m *mailboxes) open2(now uint64) (n int, soonest uint64) {
-	for _, b := range m.boxes {
+// open2 counts the direction-2 mailboxes that haven't ended, says when the first of them
+// will, and names the oldest that no phone has written an offer to, if any. The caller
+// holds the lock.
+func (m *mailboxes) open2(now uint64) (n int, soonest uint64, unclaimed string) {
+	var oldest uint64
+	for id, b := range m.boxes {
 		if b.direction != 2 || b.ended(now) {
 			continue
 		}
@@ -83,8 +86,11 @@ func (m *mailboxes) open2(now uint64) (n int, soonest uint64) {
 			soonest = end
 		}
 		n++
+		if _, offered := b.slots["offer"]; !offered && (unclaimed == "" || b.createdAt < oldest) {
+			unclaimed, oldest = id, b.createdAt
+		}
 	}
-	return n, soonest
+	return n, soonest, unclaimed
 }
 
 // SweepLinks forgets the mailboxes that have ended: they are gone within a minute of it
@@ -121,7 +127,7 @@ func (s *Server) createLink(q *request) error {
 	if len(in.LinkID) != 16 || (in.Direction != 1 && in.Direction != 2) {
 		return badRequest("link_id is 16 bytes and direction 1 or 2")
 	}
-	m := &mailbox{direction: in.Direction, expiresAt: in.ExpiresAt, slots: map[string][]byte{}}
+	m := &mailbox{direction: in.Direction, createdAt: q.now, expiresAt: in.ExpiresAt, slots: map[string][]byte{}}
 	l := s.limits()
 	if in.Direction == 1 {
 		if err := s.cfg.Store.View(func(tx store.Tx) error { return s.session(q, tx, phone) }); err != nil {
@@ -133,8 +139,7 @@ func (s *Server) createLink(q *request) error {
 		m.account, m.creator = q.dev.Account, q.dev.ID
 	} else {
 		// Without a session, every attempt counts against its address, refused or not. The
-		// whole server is bounded by the mailboxes open at once, below, which a few
-		// addresses can't hold for long (API.md §3).
+		// whole server is bounded by the mailboxes open at once, below (API.md §3).
 		if ok, wait := s.limiter.allow("link/address/"+s.clientAddress(q.r), l.LinksPerAddress, hour, q.now); !ok {
 			return rateLimited(wait)
 		}
@@ -159,9 +164,14 @@ func (s *Server) createLink(q *request) error {
 		}
 		return &apiError{status: http.StatusConflict, code: "slot_taken", msg: "that link ID is in use"}
 	}
+	// When the server is full, a new mailbox takes the place of the oldest that no phone has
+	// claimed with an offer: addresses that only make mailboxes can't keep a family out.
 	if m.direction == 2 {
-		if open, soonest := s.links.open2(q.now); open >= l.LinksPerServer {
-			return rateLimited(int((soonest - q.now + 999) / 1000))
+		if open, soonest, unclaimed := s.links.open2(q.now); open >= l.LinksPerServer {
+			if unclaimed == "" {
+				return rateLimited(int((soonest - q.now + 999) / 1000))
+			}
+			delete(s.links.boxes, unclaimed)
 		}
 	}
 	s.links.boxes[string(in.LinkID)] = m

@@ -190,7 +190,7 @@ func (s *Server) storeEnvelope(q *request, id []byte, wake string, raw []byte) (
 		if err != nil {
 			return err
 		}
-		if _, err := tx.PutEnvelope(store.Envelope{Circle: id, Sender: env.Sender, Recipients: recipients,
+		if _, err := tx.PutEnvelope(store.Envelope{Circle: id, Sender: env.Sender, Account: q.dev.Account, Recipients: recipients,
 			ReceivedAt: q.now, ExpiresAt: q.now + uint64(env.TTL)*second, Raw: raw}); err != nil {
 			return err
 		}

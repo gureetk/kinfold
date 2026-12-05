@@ -93,9 +93,11 @@ func (s *Server) createInvite(q *request) error {
 			return err
 		}
 		// Each account mints only so many a day, retries included: otherwise one account
-		// could register any number (API.md §3).
-		if full, wait := s.limiter.full(tokenKey(q.dev.Account), s.limits().TokensPerAccount, day, q.now); full {
-			return rateLimited(wait)
+		// could register any number (API.md §3). Past that the invite is made all the same,
+		// without a token, as on a server whose operator issues them: whoever already has
+		// an account can still join.
+		if full, _ := s.limiter.full(tokenKey(q.dev.Account), s.limits().TokensPerAccount, day, q.now); full {
+			return nil
 		}
 		// A retry gets a new token, and the one before it no longer works.
 		if err := s.revokeInviteTokens(tx, in.InviteID); err != nil {

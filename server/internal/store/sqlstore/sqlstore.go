@@ -34,7 +34,7 @@ import (
 var schema embed.FS
 
 // schemaVersion is the version this server's code reads and writes.
-const schemaVersion = 11
+const schemaVersion = 12
 
 // readers is how many connections may read at once.
 const readers = 4
@@ -470,6 +470,16 @@ func (t *tx) AppendEntry(circle, raw []byte, s *memberlog.State, at uint64) erro
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
 		return errors.Join(err, fmt.Errorf("sqlstore: entry %d doesn't follow the circle's head", s.Seq))
 	}
+	// A circle with no members has no one to read its envelopes and objects, which go now
+	// rather than with the circle: leaving must not keep what was stored.
+	if len(s.Members) == 0 {
+		if _, err := t.q.Exec(`DELETE FROM envelopes WHERE circle = ?`, circle); err != nil {
+			return err
+		}
+		if _, err := t.q.Exec(`DELETE FROM objects WHERE circle = ?`, circle); err != nil {
+			return err
+		}
+	}
 	return t.stored(circle, raw, s, at)
 }
 
@@ -666,8 +676,13 @@ func (t *tx) Removal(circle, device []byte) (store.Removal, error) {
 // ---- envelopes ----
 
 func (t *tx) PutEnvelope(v store.Envelope) (uint64, error) {
-	res, err := t.q.Exec(`INSERT INTO envelopes (circle, sender, received_at, expires_at, raw) VALUES (?, ?, ?, ?, ?)`,
-		v.Circle, v.Sender, i64(v.ReceivedAt), i64(v.ExpiresAt), v.Raw)
+	var account any
+	if len(v.Account) > 0 {
+		account = v.Account
+	}
+	res, err := t.q.Exec(`INSERT INTO envelopes (circle, sender, received_at, expires_at, raw, account, size)
+		VALUES (?, ?, ?, ?, ?, COALESCE(?, (SELECT account FROM devices WHERE id = ?), ?), ?)`,
+		v.Circle, v.Sender, i64(v.ReceivedAt), i64(v.ExpiresAt), v.Raw, account, v.Sender, v.Sender, len(v.Raw))
 	if err != nil {
 		return 0, err
 	}
@@ -864,6 +879,9 @@ func scanWatch(row interface{ Scan(...any) error }) (store.Watch, error) {
 }
 
 func (t *tx) PutWatch(v store.Watch) error {
+	if v.Grant == nil {
+		v.Grant = []byte{} // an ending kept without its grant, which may come back empty as nil
+	}
 	_, err := t.q.Exec(`INSERT OR REPLACE INTO watches (`+watchCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		v.Circle, v.Device, v.Watcher, v.Grant, v.AfterMin, i64(v.IssuedAt), i64(v.NotAfter), i64(v.Since), i64(v.WokeAt),
 		v.Alerted, v.Revoked, i64(v.RevokedAt))
@@ -1041,112 +1059,103 @@ func (t *tx) Sweep(now uint64, r store.Retention) (store.Swept, error) {
 	}
 	count(&n.Envelopes, `DELETE FROM envelopes WHERE expires_at <= ?`, at)
 	count(&n.Cleared, `UPDATE objects SET raw = NULL, orphaned = 0 WHERE orphaned > 0 AND orphaned <= ? - ?`, at, i64(r.Orphans))
-	if err == nil && r.AccountShare > 0 {
-		err = t.trimShares(r.AccountShare, &n.Dropped)
-	}
-	if err == nil && r.CircleBytes > 0 {
-		err = t.trimCircles(r.CircleBytes, &n.Dropped)
+	if err == nil {
+		err = t.trim(r, &n.Dropped)
 	}
 	t.gone = append(t.gone, gone...)
 	return n, err
 }
 
-// sentBy is a circle's envelopes with the account that sent each, or the sender's own ID
-// for a device the server no longer holds.
-const sentBy = `SELECT e.seq, e.raw, COALESCE(d.account, e.sender) AS who FROM envelopes e
-	LEFT JOIN devices d ON d.id = e.sender WHERE e.circle = ?`
-
-// trimShares drops, in each circle, the oldest envelopes of every account whose envelopes
-// there hold more than limit bytes, until they hold no more.
-func (t *tx) trimShares(limit uint64, dropped *int) error {
-	rows, err := t.q.Query(`SELECT e.circle, COALESCE(d.account, e.sender) AS who, SUM(LENGTH(e.raw)) FROM envelopes e
-		LEFT JOIN devices d ON d.id = e.sender GROUP BY e.circle, who HAVING SUM(LENGTH(e.raw)) > ?`, i64(limit))
+// trim drops, in each circle, the oldest envelopes of every account whose envelopes there
+// hold more than r.AccountShare bytes, until they hold no more; then the circle's oldest,
+// while it holds more than r.CircleBytes. Only a circle holding more than the smaller of
+// the two can need either, so the others are passed over.
+func (t *tx) trim(r store.Retention, dropped *int) error {
+	least := r.CircleBytes
+	if r.AccountShare > 0 && (least == 0 || r.AccountShare < least) {
+		least = r.AccountShare
+	}
+	if least == 0 {
+		return nil
+	}
+	circles, err := t.over(`SELECT circle, SUM(size) FROM envelopes GROUP BY circle HAVING SUM(size) > ?`, i64(least))
 	if err != nil {
 		return err
 	}
-	type over struct {
-		circle, who []byte
-		excess      int64
-	}
-	var overs []over
-	for rows.Next() {
-		var o over
-		var total int64
-		if err := rows.Scan(&o.circle, &o.who, &total); err != nil {
-			rows.Close()
-			return err
+	for _, c := range circles {
+		held := c.total
+		if r.AccountShare > 0 && held > i64(r.AccountShare) {
+			accounts, err := t.over(`SELECT account, SUM(size) FROM envelopes WHERE circle = ? GROUP BY account HAVING SUM(size) > ?`,
+				c.key, i64(r.AccountShare))
+			if err != nil {
+				return err
+			}
+			for _, a := range accounts {
+				freed, err := t.dropOldest(a.total-i64(r.AccountShare), dropped, `circle = ? AND account = ?`, c.key, a.key)
+				if err != nil {
+					return err
+				}
+				held -= freed
+			}
 		}
-		o.excess = total - i64(limit)
-		overs = append(overs, o)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	for _, o := range overs {
-		var upto int64
-		err := t.q.QueryRow(`SELECT seq FROM (SELECT seq, SUM(LENGTH(raw)) OVER (ORDER BY seq) AS run FROM (`+sentBy+`)
-			WHERE who = ?) WHERE run >= ? ORDER BY seq LIMIT 1`, o.circle, o.who, o.excess).Scan(&upto)
-		if err != nil {
-			return err
+		if r.CircleBytes > 0 && held > i64(r.CircleBytes) {
+			if _, err := t.dropOldest(held-i64(r.CircleBytes), dropped, `circle = ?`, c.key); err != nil {
+				return err
+			}
 		}
-		res, err := t.q.Exec(`DELETE FROM envelopes WHERE seq IN (SELECT seq FROM (`+sentBy+`) WHERE who = ? AND seq <= ?)`,
-			o.circle, o.who, upto)
-		if err != nil {
-			return err
-		}
-		k, err := res.RowsAffected()
-		if err != nil {
-			return err
-		}
-		*dropped += int(k)
 	}
 	return nil
 }
 
-// trimCircles drops the oldest envelopes of each circle whose stored envelopes hold more
-// than limit bytes, until it holds no more.
-func (t *tx) trimCircles(limit uint64, dropped *int) error {
-	rows, err := t.q.Query(`SELECT circle, SUM(LENGTH(raw)) FROM envelopes GROUP BY circle HAVING SUM(LENGTH(raw)) > ?`, i64(limit))
+// dropOldest drops the oldest envelopes that match where until at least excess bytes have
+// gone, and says how many bytes did. It reads only as far as it drops.
+func (t *tx) dropOldest(excess int64, dropped *int, where string, args ...any) (int64, error) {
+	rows, err := t.q.Query(`SELECT seq, size FROM envelopes WHERE `+where+` ORDER BY seq`, args...)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	type over struct {
-		circle []byte
-		excess int64
-	}
-	var overs []over
-	for rows.Next() {
-		var o over
-		var total int64
-		if err := rows.Scan(&o.circle, &total); err != nil {
+	var freed, upto int64
+	for freed < excess && rows.Next() {
+		var size int64
+		if err := rows.Scan(&upto, &size); err != nil {
 			rows.Close()
-			return err
+			return 0, err
 		}
-		o.excess = total - i64(limit)
-		overs = append(overs, o)
+		freed += size
 	}
 	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
+	if err := rows.Err(); err != nil || freed == 0 {
+		return 0, err
 	}
-	for _, o := range overs {
-		// The last envelope to drop is the one at which the oldest add up to the excess.
-		var upto int64
-		err := t.q.QueryRow(`SELECT seq FROM (SELECT seq, SUM(LENGTH(raw)) OVER (ORDER BY seq) AS run FROM envelopes
-			WHERE circle = ?) WHERE run >= ? ORDER BY seq LIMIT 1`, o.circle, o.excess).Scan(&upto)
-		if err != nil {
-			return err
-		}
-		res, err := t.q.Exec(`DELETE FROM envelopes WHERE circle = ? AND seq <= ?`, o.circle, upto)
-		if err != nil {
-			return err
-		}
-		k, err := res.RowsAffected()
-		if err != nil {
-			return err
-		}
-		*dropped += int(k)
+	res, err := t.q.Exec(`DELETE FROM envelopes WHERE `+where+` AND seq <= ?`, append(args, upto)...)
+	if err != nil {
+		return 0, err
 	}
-	return nil
+	k, err := res.RowsAffected()
+	*dropped += int(k)
+	return freed, err
+}
+
+// total is a key and the bytes it holds.
+type total struct {
+	key   []byte
+	total int64
+}
+
+// over runs a query for keys and their totals.
+func (t *tx) over(query string, args ...any) ([]total, error) {
+	rows, err := t.q.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []total
+	for rows.Next() {
+		var o total
+		if err := rows.Scan(&o.key, &o.total); err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
 }

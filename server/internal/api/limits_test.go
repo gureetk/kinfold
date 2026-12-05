@@ -114,33 +114,59 @@ func TestAnAccountFoundsAtMostEightCircles(t *testing.T) {
 	}
 }
 
-// Linking mailboxes without a session are bounded by how many are open at once, so a few
-// addresses can't keep everyone else from linking a browser for the hour.
+// The server holds links_per_server direction-2 mailboxes open at once. When it is full, a
+// new one takes the place of the oldest that no phone has written an offer to, so addresses
+// that only make mailboxes can't keep a family out; with every one claimed, the next waits.
 func TestLinkMailboxesOpenAtOnce(t *testing.T) {
 	l := generous
 	l.LinksPerServer = 2
 	e := newEnv(t, l)
+	devs := devices(t)
+	e.register(devs)
+	phone := e.login(byLabel(devs, "jordan/phone"))
+	link := func(n byte) []byte { return bytes.Repeat([]byte{n}, 16) }
 	create := func(n byte, remote string) int {
 		return e.do(call{method: "POST", path: "/v1/links", ctype: "application/json", remote: remote,
-			body: []byte(`{"link_id":"` + b64(bytes.Repeat([]byte{n}, 16)) + `","direction":2,"expires_at":` +
+			body: []byte(`{"link_id":"` + b64(link(n)) + `","direction":2,"expires_at":` +
 				strconv.FormatUint(e.clk.Now()+api.LinkLife2, 10) + `}`)}).Code
 	}
-	if create(1, "203.0.113.1:1") != http.StatusCreated || create(2, "203.0.113.2:1") != http.StatusCreated {
-		t.Fatal("the first two mailboxes")
+	offer := func(n byte) int {
+		msg := wire.Concat([]byte{0}, link(n), []byte{1}, make([]byte, 12), wire.Vec32([]byte("sealed offer")))
+		return e.octets("PUT", "/v1/links/"+b64(link(n))+"/offer", msg, phone).Code
 	}
-	if code := create(3, "203.0.113.3:1"); code != http.StatusTooManyRequests {
-		t.Fatalf("a third open at once: %d", code)
+	if create(1, "203.0.113.1:1") != http.StatusCreated {
+		t.Fatal("the first mailbox")
+	}
+	e.clk.Advance(1000)
+	if create(2, "203.0.113.2:1") != http.StatusCreated {
+		t.Fatal("the second mailbox")
+	}
+	e.clk.Advance(1000)
+	// Full, and neither is claimed: the third replaces the first.
+	if code := create(3, "203.0.113.3:1"); code != http.StatusCreated {
+		t.Fatalf("a third with none claimed: %d", code)
+	}
+	if code := offer(1); code != http.StatusNotFound {
+		t.Fatalf("an offer to the mailbox it replaced: %d", code)
+	}
+	if offer(2) != http.StatusNoContent || offer(3) != http.StatusNoContent {
+		t.Fatal("the offers")
+	}
+	// Every one claimed: the next waits for one to end.
+	if code := create(4, "203.0.113.4:1"); code != http.StatusTooManyRequests {
+		t.Fatalf("a third with both claimed: %d", code)
 	}
 	e.clk.Advance(api.LinkLife2)
-	if code := create(3, "203.0.113.3:1"); code != http.StatusCreated {
-		t.Fatalf("once the first two have ended: %d", code)
+	if code := create(4, "203.0.113.4:1"); code != http.StatusCreated {
+		t.Fatalf("once the two have ended: %d", code)
 	}
 	// Each address still has its own budget of attempts an hour, refused ones included.
-	for i := 0; i < 5; i++ {
-		create(byte(10+i), "203.0.113.3:1")
+	for i := 0; i < 4; i++ { // the third to sixth
+		if code := create(byte(10+i), "203.0.113.4:1"); code != http.StatusCreated {
+			t.Fatalf("attempt %d from one address: %d", i+3, code)
+		}
 	}
-	e.clk.Advance(api.LinkLife2)
-	if code := create(20, "203.0.113.3:1"); code != http.StatusTooManyRequests {
+	if code := create(20, "203.0.113.4:1"); code != http.StatusTooManyRequests {
 		t.Fatalf("a seventh attempt from one address in the hour: %d", code)
 	}
 }
@@ -169,7 +195,7 @@ func TestOwnAccountSpendsHalfTheLocateBudget(t *testing.T) {
 }
 
 // Each account mints only so many registration tokens a day with its invites, retries
-// included; an invite without one is made all the same.
+// included; past that an invite is made without one.
 func TestTokensPerAccount(t *testing.T) {
 	l := generous
 	l.TokensPerAccount = 2
@@ -191,10 +217,26 @@ func TestTokensPerAccount(t *testing.T) {
 			t.Fatalf("token %d", i+1)
 		}
 	}
-	if out := invite(2, true); out["code"] != float64(http.StatusTooManyRequests) {
+	// Past the cap the invite is made, without a token, and a retry leaves the last token
+	// working.
+	if out := invite(2, true); out["code"] != nil || out["reg_token"] != nil {
 		t.Fatalf("a third token in the day: %v", out)
 	}
-	if out := invite(2, false); out["code"] != nil || out["reg_token"] != nil {
+	if out := invite(1, true); out["code"] != nil || out["reg_token"] != nil {
+		t.Fatalf("a retry past the cap: %v", out)
+	}
+	var tokens []store.Token
+	e.st.View(func(tx store.Tx) (err error) { tokens, err = tx.Tokens(); return })
+	held := 0
+	for _, tk := range tokens {
+		if bytes.Equal(tk.Invite, bytes.Repeat([]byte{1}, 16)) {
+			held++
+		}
+	}
+	if held != 1 {
+		t.Fatalf("the first invite has %d tokens, want the second", held)
+	}
+	if out := invite(4, false); out["code"] != nil || out["reg_token"] != nil {
 		t.Fatalf("an invite without a token: %v", out)
 	}
 	e.clk.Advance(86_400_000)

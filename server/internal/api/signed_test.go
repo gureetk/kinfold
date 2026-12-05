@@ -11,6 +11,7 @@ import (
 
 	"github.com/gureetk/kinfold/server/internal/identity"
 	"github.com/gureetk/kinfold/server/internal/kcrypto"
+	"github.com/gureetk/kinfold/server/internal/store"
 	tv "github.com/gureetk/kinfold/server/internal/testvec"
 	"github.com/gureetk/kinfold/server/internal/wire"
 )
@@ -22,6 +23,13 @@ import (
 func signedEntry(d *device, typ uint8, cid []byte, seq uint64, prev []byte, at uint64, epoch uint32, body []byte) []byte {
 	tbs := wire.Concat([]byte{0}, wire.U16(1), []byte{typ}, cid, wire.U64(seq), prev, wire.U64(at), d.id, wire.U32(epoch), wire.Vec32(body))
 	return append(tbs, kcrypto.Sign(d.dsk, "log-entry", tbs)...)
+}
+
+// redated gives an entry another created_at and signs it again as d.
+func redated(d *device, raw []byte, at uint64) []byte {
+	out := append([]byte(nil), raw[:len(raw)-64]...)
+	copy(out[60:68], wire.U64(at))
+	return append(out, kcrypto.Sign(d.dsk, "log-entry", out)...)
 }
 
 // signedEnvelope signs an envelope (§7.1) from d to the recipients, with a ciphertext of
@@ -54,4 +62,18 @@ func newDeviceOf(t *testing.T, like *device, kind uint8, label string, now uint6
 	bundle := append(btbs, kcrypto.Sign(dsk, "key-bundle", btbs)...)
 	return &device{label: label, id: identity.DeviceID(pub), kind: kind, dsk: dsk, cert: cert, bundle: bundle, person: like.person,
 		chain: like.chain, account: like.account}
+}
+
+// held lists what the store holds for a device in the circles.
+func held(t *testing.T, st store.Store, dev []byte, circles [][]byte, now uint64) []store.Envelope {
+	t.Helper()
+	var out []store.Envelope
+	err := st.View(func(tx store.Tx) (err error) {
+		out, _, err = tx.Inbox(dev, circles, 0, 1<<20, 1<<40, now)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }

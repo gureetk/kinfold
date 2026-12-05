@@ -104,9 +104,14 @@ type Removal struct {
 
 // Envelope is a stored envelope with its delivery details.
 type Envelope struct {
-	Seq        uint64 // store-wide order of arrival; set by PutEnvelope
-	Circle     []byte
-	Sender     []byte
+	Seq    uint64 // store-wide order of arrival; set by PutEnvelope
+	Circle []byte
+	Sender []byte
+	// Account is the sending device's account, which PutEnvelope fills in from the devices
+	// it holds if it is left out, or the sender's own ID for a device it doesn't hold. Each
+	// account's share of a circle (Retention.AccountShare) is counted by it, so it stays
+	// when the device deregisters. Not read back.
+	Account    []byte
 	Recipients [][]byte
 	ReceivedAt uint64
 	ExpiresAt  uint64 // received_at + ttl_s
