@@ -51,7 +51,7 @@ func (s *Server) createInvite(q *request) error {
 		return badRequest("expires_at must be in the future and at most 7 days away")
 	}
 	var token []byte
-	err := s.cfg.Store.Update(func(tx store.Tx) error {
+	err := s.update(q, func(tx store.Tx) error {
 		if err := s.session(q, tx, phone); err != nil {
 			return err
 		}
@@ -92,10 +92,19 @@ func (s *Server) createInvite(q *request) error {
 		if err != nil || !in.RegToken || !st.MemberTokens {
 			return err
 		}
+		// Each account mints only so many a day, retries included: otherwise one account
+		// could register any number (API.md §3). Past that the invite is made all the same,
+		// without a token, as on a server whose operator issues them: whoever already has
+		// an account can still join.
+		if full, _ := s.limiter.full(tokenKey(q.dev.Account), s.limits().TokensPerAccount, day, q.now); full {
+			return nil
+		}
 		// A retry gets a new token, and the one before it no longer works.
 		if err := s.revokeInviteTokens(tx, in.InviteID); err != nil {
 			return err
 		}
+		account, now := q.dev.Account, q.now
+		q.afterCommit(func() { s.limiter.note(tokenKey(account), day, now) })
 		token = s.random(32)
 		return tx.PutToken(store.Token{Hash: hashToken(token), CreatedAt: q.now, ExpiresAt: inv.ExpiresAt, Invite: in.InviteID})
 	})
@@ -320,3 +329,6 @@ func (s *Server) deleteInvite(q *request) error {
 	q.w.WriteHeader(http.StatusNoContent)
 	return nil
 }
+
+// tokenKey counts the registration tokens an account mints with its invites.
+func tokenKey(account []byte) string { return "token/account/" + string(account) }

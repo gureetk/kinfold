@@ -300,6 +300,54 @@ func TestUpgradeKeepsPushes(t *testing.T) {
 	}))
 }
 
+// Version 12 records the sending account on each envelope already stored: the device's
+// account if the server holds it, otherwise the sender's own ID. The share is then counted
+// by it, including after the device has gone.
+func TestUpgradeRecordsEnvelopeAccounts(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "kinfold.db")
+	db, err := sql.Open("sqlite3", "file:"+path)
+	mustDo(t, err)
+	for v := 1; v <= 11; v++ {
+		script, err := os.ReadFile(fmt.Sprintf("schema/%d.sql", v))
+		mustDo(t, err)
+		_, err = db.Exec(string(script))
+		mustDo(t, err)
+	}
+	for _, q := range []string{`PRAGMA user_version = 11`,
+		`INSERT INTO devices (id, account, kind, dsk, cert, created_at, last_seen_at) VALUES (x'05', x'02', 1, x'06', x'07', 9, 10)`,
+		`INSERT INTO devices (id, account, kind, dsk, cert, created_at, last_seen_at) VALUES (x'15', x'02', 1, x'16', x'17', 9, 10)`,
+		`INSERT INTO envelopes (circle, sender, received_at, expires_at, raw) VALUES (x'0c', x'05', 1, 100, x'0101010101')`,
+		`INSERT INTO envelopes (circle, sender, received_at, expires_at, raw) VALUES (x'0c', x'15', 2, 100, x'0202020202')`,
+		`INSERT INTO envelopes (circle, sender, received_at, expires_at, raw) VALUES (x'0c', x'09', 3, 100, x'0303030303')`} {
+		_, err = db.Exec(q)
+		mustDo(t, err)
+	}
+	db.Close()
+	s := open(t, path)
+	mustDo(t, s.Update(func(tx store.Tx) error {
+		// The second of the account's devices goes, and its envelope still counts as the account's.
+		if err := tx.DeleteDevice([]byte{0x15}); err != nil {
+			return err
+		}
+		n, err := tx.Sweep(50, store.Retention{AccountShare: 5})
+		if err != nil {
+			return err
+		}
+		if n.Dropped != 1 {
+			t.Errorf("the sweep dropped %d envelopes, want the account's oldest", n.Dropped)
+		}
+		return nil
+	}))
+	db, err = sql.Open("sqlite3", "file:"+path)
+	mustDo(t, err)
+	defer db.Close()
+	var left []byte
+	mustDo(t, db.QueryRow(`SELECT group_concat(hex(substr(raw, 1, 1)), ',') FROM (SELECT raw FROM envelopes ORDER BY seq)`).Scan(&left))
+	if string(left) != "02,03" {
+		t.Errorf("envelopes left: %s, want 02,03", left)
+	}
+}
+
 // A database from a newer server is refused, not changed.
 func TestNewerSchema(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "kinfold.db")

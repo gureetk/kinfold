@@ -47,6 +47,8 @@ To install without Docker, with systemd and Caddy or nginx, follow "Installing i
 
    Without it, invites are made but nobody new can join with them: the inviting phone says so under the code, and `kinfold setup` reminds you. You can instead give each new phone a token yourself (`kinfold token create`), but the apps don't take one typed in yet.
 
+   With it on, anyone with an account on your server can found a family and invite people onto it, and each person they bring in can do the same. Each account gets at most 10 tokens a day (`kinfold limits set tokens_per_account N` changes that), so the server can't be filled overnight, but it isn't closed either. If the server is only for your own family, turn member tokens off again once everyone has joined.
+
 2. **Set up the first phone.** `kinfold setup` prints a setup code as a QR code, good for 24 hours. On the first phone, choose **Set up a new family** and scan it. That phone founds the family and can invite everyone else. Run `kinfold setup` again if the code runs out.
 
 3. **Make yourself an operator.** In the app, Settings › **Your server** shows your account ID and the command to run:
@@ -128,7 +130,7 @@ Android phones keep their own connection to the server. iPhones need Apple's pus
 ## Keeping it running
 
 - **Health.** `kinfold status` shows the clock, free disk, open connections, pushes and the last backup. The operators' phones show the same in Settings › **Your server**, in red when something needs you: less than 1 GB free, no backup in 36 hours, or repair mode.
-- **Updating.** Pull the new version and build again: `git pull`, then `docker compose up -d --build`, or build and replace the binary for systemd. The database is upgraded on start; a newer server's database is never opened by an older one. Back up first.
+- **Updating.** Pull the new version and build again: `git pull`, then `docker compose up -d --build`, or build and replace the binary for systemd. The database is upgraded on start; a newer server's database is never opened by an older one. Back up first. An upgrade that rewrites a table runs in one transaction at start: the upgrade to database version 12 rewrites every stored envelope, which takes about 25 seconds for 1 GB of them and needs free disk of about the size of the envelopes held, while the write-ahead log grows; it shrinks again at the next clean restart.
 - **Removing someone.** A family's admins remove people in the app. If a phone is lost and nobody can act in the app, `kinfold accounts` and `kinfold circles` list what the server knows, and `kinfold device remove ID` or `kinfold account remove ID` takes it out. Give devices nicknames only you see with `kinfold device nickname ID NAME`.
 - **Rate limits.** The server limits how often each device and each address may call it. `kinfold limits` shows them; raise one with `kinfold limits set NAME N` if a family hits it.
 

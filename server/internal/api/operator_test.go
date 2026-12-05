@@ -163,7 +163,7 @@ func TestOperatorLimits(t *testing.T) {
 	}
 	out := limits("GET", "", http.StatusOK)
 	inForce := out["in_force"].(map[string]any)
-	if inForce["search_per_minute"] != 30.0 || inForce["envelopes_per_hour"] != 600.0 || inForce["presence_per_hour"] != 60.0 || inForce["push_per_hour"] != 12.0 || len(inForce) != 21 || len(out["set"].(map[string]any)) != 0 {
+	if inForce["search_per_minute"] != 30.0 || inForce["envelopes_per_hour"] != 600.0 || inForce["presence_per_hour"] != 60.0 || inForce["push_per_hour"] != 12.0 || inForce["tokens_per_account"] != 10.0 || len(inForce) != 22 || len(out["set"].(map[string]any)) != 0 {
 		t.Fatalf("the defaults: %v", out)
 	}
 	out = limits("PATCH", `{"search_per_minute": 1}`, http.StatusOK)

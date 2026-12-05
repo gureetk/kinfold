@@ -275,7 +275,7 @@ func (e *env) replayMainLog(devs map[string]*device, upto int) []byte {
 
 // generous are limits for tests that log in many times at one instant of the fake clock.
 var generous = api.Limits{ChallengesPerDevice: 1 << 20, ChallengesPerAddress: 1 << 20, EnvelopesPerMinute: 1 << 20,
-	EnvelopesPerHour: 1 << 20, PushPerHour: 1 << 20}
+	EnvelopesPerHour: 1 << 20, PushPerHour: 1 << 20, TokensPerAccount: 1 << 20}
 
 // logCase returns the entries of a case of the vectors' member log.
 func logCase(t *testing.T, name string) [][]byte {
