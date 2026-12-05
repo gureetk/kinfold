@@ -472,3 +472,28 @@ func TestScripts(t *testing.T) {
 		}
 	}
 }
+
+// A path that an escaped slash or a dot segment would turn into another call on its way to
+// the server isn't forwarded.
+func TestAnEscapedPathIsNotForwarded(t *testing.T) {
+	up := newUpstream(t)
+	srv, _ := page(t, up)
+	origin := srv.URL
+	for _, c := range []struct{ method, path string }{
+		{"PUT", "/api/v1/links/..%2F..%2Fv1/push"},
+		{"PUT", "/api/v1/links/..%2f..%2fv1/push"},
+		{"GET", "/api/v1/circles/x%2F..%2F..%2Fshares%2Fy/objects"},
+		{"DELETE", "/api/v1/devices/..%2Fpush"},
+		{"DELETE", "/api/v1/devices/..%5Cpush"},
+	} {
+		before := up.count()
+		resp := do(t, c.method, origin+c.path, nil, map[string]string{"Origin": origin, "Sec-Fetch-Site": "same-origin"})
+		if up.count() != before {
+			r, _ := up.last()
+			t.Errorf("%s %s was forwarded as %s %s", c.method, c.path, r.Method, r.URL.Path)
+		}
+		if resp.StatusCode != http.StatusNotFound {
+			t.Errorf("%s %s: %d", c.method, c.path, resp.StatusCode)
+		}
+	}
+}

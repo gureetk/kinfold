@@ -7,8 +7,11 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/coder/websocket"
 
@@ -382,4 +385,82 @@ func envelopesFrom(t *testing.T, d *device) [][]byte {
 		}
 	}
 	return out
+}
+
+// A grant dated ahead of the server's clock, as a phone whose clock runs fast signs one,
+// can't bring back the watch it was ended with (API.md §8).
+func TestAWatchEndedStaysEndedWhenItsGrantRanAhead(t *testing.T) {
+	l := newLive(t, generous, api.StreamTimes{})
+	jordan, maya := byLabel(l.devs, "jordan/phone"), byLabel(l.devs, "maya/phone")
+	start := l.clk.Now()
+	g := grant(maya, l.cid, jordan.account, 60, start+9*minute, start+35*1440*minute) // the phone's clock runs 9 minutes fast
+	path := "/v1/circles/" + b64(l.cid) + "/watches/" + b64(maya.id)
+	if r := l.putWatch(jordan, maya, g); r.code != http.StatusNoContent {
+		t.Fatalf("register: %d", r.code)
+	}
+	l.clk.Set(start + 5*minute)
+	expect(t, l.do(call{method: "DELETE", path: path + "?watcher=" + b64(jordan.account), token: l.login(maya)}), http.StatusNoContent, "")
+	l.clk.Set(start + 10*1440*minute)
+	if r := l.putWatch(jordan, maya, g); r.code != http.StatusConflict {
+		t.Errorf("the grant the watch was ended with registered again: %d %s", r.code, r.body)
+	}
+}
+
+// A run of the silence check reports one silence to a watching account; a second that falls
+// due in the same run is reported by the next run, a minute later.
+func TestACheckReportsOneSilenceToAnAccount(t *testing.T) {
+	var mu sync.Mutex
+	var alerts []string
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ Delivery string }
+		json.NewDecoder(r.Body).Decode(&in)
+		mu.Lock()
+		alerts = append(alerts, in.Delivery)
+		mu.Unlock()
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer relay.Close()
+	l := newLive(t, generous, api.StreamTimes{}, func(c *api.Config) { c.Push.Relay = relay.URL })
+	jordan := byLabel(l.devs, "jordan/phone")
+	expect(t, l.json("PUT", "/v1/push", map[string]any{"kind": "relay", "notify": b64([]byte("jordan"))}, l.login(jordan)), http.StatusNoContent, "")
+	watched := []*device{byLabel(l.devs, "maya/phone"), byLabel(l.devs, "alex/phone"), byLabel(l.devs, "alex/tablet")}
+	start := l.clk.Now()
+	for _, d := range watched {
+		if r := l.putWatch(jordan, d, grant(d, l.cid, jordan.account, 15, start, start+1440*minute)); r.code != http.StatusNoContent {
+			t.Fatalf("register: %d %s", r.code, r.body)
+		}
+	}
+	// What a run sent to jordan's phone: the wake-ups go to the watched devices, which
+	// have no push address here.
+	run := func(at uint64) int {
+		t.Helper()
+		l.clk.Set(at)
+		if err := l.srv.CheckSilences(); err != nil {
+			t.Fatal(err)
+		}
+		if !l.srv.FlushPushes(5 * time.Second) {
+			t.Fatal("FlushPushes gave up")
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		n := 0
+		for _, d := range alerts {
+			if d == "alert" {
+				n++
+			}
+		}
+		alerts = nil
+		return n
+	}
+	if n := run(start + 15*minute); n != 0 { // all three woken
+		t.Errorf("%d alerts at the wake-up", n)
+	}
+	for i := range watched {
+		if n := run(start + uint64(17+i)*minute); n != 1 {
+			t.Errorf("run %d sent %d alerts, want 1", i+1, n)
+		}
+	}
+	if n := run(start + 30*minute); n != 0 {
+		t.Errorf("%d alerts once all three were reported", n)
+	}
 }

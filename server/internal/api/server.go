@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/gureetk/kinfold/server/internal/apns"
 	"github.com/gureetk/kinfold/server/internal/clock"
@@ -94,17 +96,20 @@ type Config struct {
 
 // Server is the HTTP API.
 type Server struct {
-	cfg      Config
-	mux      *http.ServeMux
-	limiter  *limiter
-	waits    *hub
-	streams  *streams
-	links    *mailboxes
-	sending  chan struct{} // pushes in flight
-	webPush  *http.Client
-	searcher *http.Client
-	apple    map[string]*apns.Client // by environment
-	start    uint64
+	cfg       Config
+	mux       *http.ServeMux
+	limiter   *limiter
+	waits     *hub
+	streams   *streams
+	links     *mailboxes
+	sending   chan struct{} // pushes in flight
+	pushQuota accountPushes // pushes in flight or waiting, by receiving account
+	silencing chan struct{} // silence alerts in flight, which have slots of their own
+	pending   atomic.Int64  // pushes in flight or waiting for a slot
+	webPush   *http.Client
+	searcher  *http.Client
+	apple     map[string]*apns.Client // by environment
+	start     uint64
 
 	appleMu   sync.Mutex
 	appleLast map[string]appleAnswer // by environment
@@ -122,7 +127,8 @@ func New(cfg Config) *Server {
 	cfg.Stream = cfg.Stream.withDefaults()
 	cfg.Push = cfg.Push.withDefaults()
 	s := &Server{cfg: cfg, mux: http.NewServeMux(), limiter: newLimiter(cfg.Limits.withDefaults()), waits: newHub(),
-		streams: newStreams(), links: newMailboxes(), sending: make(chan struct{}, maxSending), start: cfg.Clock.Now()}
+		streams: newStreams(), links: newMailboxes(), sending: make(chan struct{}, maxSending),
+		silencing: make(chan struct{}, maxSilencing), start: cfg.Clock.Now()}
 	s.webPush, s.searcher = s.webPushClient(), searchClient()
 	s.apple, s.appleLast = appleClients(cfg.Push.Apple, cfg.Clock), map[string]appleAnswer{}
 	s.routes()
@@ -521,6 +527,7 @@ type Limits struct {
 	LinksPerServer       int `json:"links_per_server,omitempty"`       // link mailboxes an hour without a session, for the whole server
 	SharesPerDevice      int `json:"shares_per_device,omitempty"`      // share links open at once, per device
 	SearchPerMinute      int `json:"search_per_minute,omitempty"`      // searches, per device
+	PushPerHour          int `json:"push_per_hour,omitempty"`          // Web Push registrations, per device
 	PendingInvites       int `json:"pending_invites,omitempty"`        // per circle
 	WaitingRequests      int `json:"waiting_requests,omitempty"`       // per invite
 }
@@ -549,6 +556,7 @@ func (l Limits) withDefaults() Limits {
 	def(&l.LinksPerServer, 60)
 	def(&l.SharesPerDevice, 5)
 	def(&l.SearchPerMinute, 30)
+	def(&l.PushPerHour, 12)
 	def(&l.PendingInvites, 16)
 	def(&l.WaitingRequests, 3)
 	return l
@@ -639,30 +647,83 @@ func (l *limiter) note(key string, length, now uint64) {
 
 // ---- waiting for a result (API.md §9) ----
 
-// hub wakes calls that wait for something to be written.
+// hub wakes calls that wait for something to be written. An entry lives only while a call
+// waits on it: the last waiter to leave removes it, so a call for an ID that never exists
+// leaves nothing behind.
 type hub struct {
 	mu sync.Mutex
-	ch map[string]chan struct{}
+	ch map[string]*waiters
 }
 
-func newHub() *hub { return &hub{ch: map[string]chan struct{}{}} }
+type waiters struct {
+	c chan struct{}
+	n int
+}
 
-func (h *hub) wait(key string) <-chan struct{} {
+func newHub() *hub { return &hub{ch: map[string]*waiters{}} }
+
+// wait returns a channel that the next wake of key closes, and release, which the caller
+// calls once it stops waiting.
+func (h *hub) wait(key string) (<-chan struct{}, func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	c, ok := h.ch[key]
+	w, ok := h.ch[key]
 	if !ok {
-		c = make(chan struct{})
-		h.ch[key] = c
+		w = &waiters{c: make(chan struct{})}
+		h.ch[key] = w
 	}
-	return c
+	w.n++
+	var once sync.Once
+	return w.c, func() {
+		once.Do(func() {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			w.n--
+			if w.n == 0 && h.ch[key] == w {
+				delete(h.ch, key)
+			}
+		})
+	}
 }
 
 func (h *hub) wake(key string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if c, ok := h.ch[key]; ok {
-		close(c)
+	if w, ok := h.ch[key]; ok {
+		close(w.c)
 		delete(h.ch, key)
+	}
+}
+
+// longPoll answers a call that may wait up to wait seconds (API.md §9). Each round it waits
+// on key before it reads, so no write between the read and the wait is missed. read answers
+// the call itself and says so, or returns an error; at the deadline the answer is 204.
+func (s *Server) longPoll(q *request, key string, wait int, read func() (answered bool, err error)) error {
+	deadline := time.Now().Add(time.Duration(min(wait, MaxWaitSeconds)) * time.Second)
+	for {
+		woken, release := s.waits.wait(key)
+		answered, err := read()
+		if err != nil || answered {
+			release()
+			return err
+		}
+		left := time.Until(deadline)
+		if left <= 0 {
+			release()
+			s.stampTime(q.w)
+			q.w.WriteHeader(http.StatusNoContent)
+			return nil
+		}
+		timer := time.NewTimer(left)
+		select {
+		case <-woken:
+		case <-timer.C:
+		case <-q.r.Context().Done():
+		}
+		timer.Stop()
+		release()
+		if q.r.Context().Err() != nil {
+			return nil
+		}
 	}
 }

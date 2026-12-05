@@ -177,7 +177,11 @@ func (s *Server) deleteWatch(q *request) error {
 			err = dropWatch(tx, w, q.now)
 		case watchedBy(c.State, w, q.dev.Account):
 			// Kept for 35 days, until every grant issued before now has run out (API.md §8).
-			w.Revoked, w.RevokedAt, w.NotAfter = true, q.now, q.now+watch.MaxLifeMS
+			// A grant may be dated up to 10 minutes ahead of the server's clock, so the ending
+			// counts from the later of now and the grant it ends: the same grant registered
+			// again is stale.
+			end := max(q.now, w.IssuedAt)
+			w.Revoked, w.RevokedAt, w.NotAfter = true, end, end+watch.MaxLifeMS
 			err = tx.PutWatch(w)
 		default:
 			return errForbidden
@@ -255,7 +259,9 @@ func (s *Server) endWatches(q *request, tx store.Tx, circle []byte, ns *memberlo
 
 // CheckSilences is the silence check of API.md §8, which the server runs every minute. It
 // ends watches whose grant has run out, and wakes, then reports, devices that have gone
-// quiet: once per silence.
+// quiet: once per silence. A run reports at most one silence to each watching account, so
+// that its phones have one alert each in flight at most; a second silence that falls due
+// in the same run is reported by the next.
 func (s *Server) CheckSilences() error {
 	now := s.cfg.Clock.Now()
 	q := &request{now: now}
@@ -264,6 +270,7 @@ func (s *Server) CheckSilences() error {
 		if err != nil {
 			return err
 		}
+		told := map[string]bool{}
 		for _, w := range ws {
 			switch {
 			case w.Revoked:
@@ -292,9 +299,10 @@ func (s *Server) CheckSilences() error {
 					s.limiter.note(locateKey(w.Device), hour, now)
 				}
 				q.afterCommit(func() { s.send([]*pushJob{j}) })
-			case now < w.WokeAt || now-w.WokeAt < WakeWait:
+			case now < w.WokeAt || now-w.WokeAt < WakeWait, told[string(w.Watcher)]:
 				continue
 			default:
+				told[string(w.Watcher)] = true
 				w.Alerted = true
 				devs, err := phonesOf(tx, w.Watcher)
 				if err != nil {

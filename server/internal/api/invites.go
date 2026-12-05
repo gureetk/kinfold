@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
-	"time"
 
 	"github.com/gureetk/kinfold/server/internal/identity"
 	"github.com/gureetk/kinfold/server/internal/store"
@@ -248,9 +247,11 @@ func (s *Server) joinResult(q *request) error {
 			return badRequest("bad wait")
 		}
 	}
-	deadline := time.Now().Add(time.Duration(min(wait, MaxWaitSeconds)) * time.Second)
-	for {
-		woken := s.waits.wait("result/" + string(id)) // before reading, so no write is missed
+	// The session first, so that a call without one waits on nothing.
+	if err := s.cfg.Store.View(func(tx store.Tx) error { return s.session(q, tx, phone) }); err != nil {
+		return err
+	}
+	return s.longPoll(q, "result/"+string(id), wait, func() (bool, error) {
 		var result []byte
 		err := s.cfg.Store.View(func(tx store.Tx) error {
 			if err := s.session(q, tx, phone); err != nil {
@@ -271,31 +272,13 @@ func (s *Server) joinResult(q *request) error {
 			result = inv.Result
 			return nil
 		})
-		if err != nil {
-			return err
+		if err != nil || result == nil {
+			return false, err
 		}
-		if result != nil {
-			s.stampTime(q.w)
-			writeBytes(q.w, http.StatusOK, result)
-			return nil
-		}
-		left := time.Until(deadline)
-		if left <= 0 {
-			s.stampTime(q.w)
-			q.w.WriteHeader(http.StatusNoContent)
-			return nil
-		}
-		timer := time.NewTimer(left)
-		select {
-		case <-woken:
-		case <-timer.C:
-		case <-q.r.Context().Done():
-		}
-		timer.Stop()
-		if q.r.Context().Err() != nil {
-			return nil
-		}
-	}
+		s.stampTime(q.w)
+		writeBytes(q.w, http.StatusOK, result)
+		return true, nil
+	})
 }
 
 // deleteInvite is DELETE /v1/invites/{invite_id}: the inviter's account, or any admin of

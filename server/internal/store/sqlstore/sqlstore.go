@@ -404,6 +404,15 @@ func (t *tx) PutChallenge(v store.Challenge) error {
 	return err
 }
 
+func (t *tx) Challenge(c []byte) (store.Challenge, error) {
+	v := store.Challenge{}
+	var expires int64
+	err := t.q.QueryRow(`SELECT challenge, device, expires_at FROM challenges WHERE challenge = ?`, c).
+		Scan(&v.Challenge, &v.Device, &expires)
+	v.ExpiresAt = uint64(expires)
+	return v, notFound(err)
+}
+
 func (t *tx) TakeChallenge(c []byte) (store.Challenge, error) {
 	v := store.Challenge{}
 	var expires int64

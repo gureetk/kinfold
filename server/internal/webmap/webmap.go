@@ -303,6 +303,14 @@ var responseHeaders = []string{"Content-Type", "Content-Length", "Content-Range"
 // is refused here (413), and the server gets it with its length.
 func (m *Map) forward() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The list above is matched segment by segment; the server is sent the decoded path.
+		// So a path whose decoding adds a segment or a dot segment (an escaped slash, say)
+		// would pass the list as one call and reach the server as another.
+		if p, raw := r.URL.Path, strings.ToLower(r.URL.EscapedPath()); p != path.Clean(p) ||
+			strings.Contains(raw, "%2f") || strings.Contains(raw, "%5c") || strings.Contains(p, "\\") {
+			writeError(w, http.StatusNotFound, "not_found", "no such call")
+			return
+		}
 		if r.Body != nil && r.Body != http.NoBody {
 			b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxBody))
 			if err != nil {

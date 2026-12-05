@@ -195,6 +195,8 @@ func (t *tx) PutChallenge(v store.Challenge) error {
 	return nil
 }
 
+func (t *tx) Challenge(c []byte) (store.Challenge, error) { return get(t.s.challenges, c) }
+
 func (t *tx) TakeChallenge(c []byte) (store.Challenge, error) {
 	v, err := get(t.s.challenges, c)
 	if err == nil {

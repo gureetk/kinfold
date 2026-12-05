@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"strconv"
 	"sync"
-	"time"
 
 	"github.com/gureetk/kinfold/server/internal/identity"
 	"github.com/gureetk/kinfold/server/internal/kcrypto"
@@ -267,9 +266,7 @@ func (s *Server) getLinkSlot(q *request) error {
 			return err
 		}
 	}
-	deadline := time.Now().Add(time.Duration(min(wait, MaxWaitSeconds)) * time.Second)
-	for {
-		woken := s.waits.wait("link/" + string(id) + "/" + name) // before reading, so no write is missed
+	return s.longPoll(q, "link/"+string(id)+"/"+name, wait, func() (bool, error) {
 		q.now = s.cfg.Clock.Now()
 		s.links.mu.Lock()
 		m, err := s.linkBox(q, id)
@@ -284,28 +281,11 @@ func (s *Server) getLinkSlot(q *request) error {
 			}
 		}
 		s.links.mu.Unlock()
-		if err != nil {
-			return err
+		if err != nil || got == nil {
+			return false, err
 		}
-		if got != nil {
-			s.stampTime(q.w)
-			writeBytes(q.w, http.StatusOK, got)
-			return nil
-		}
-		left := time.Until(deadline)
-		if left <= 0 {
-			s.stampTime(q.w)
-			q.w.WriteHeader(http.StatusNoContent)
-			return nil
-		}
-		timer := time.NewTimer(left)
-		select {
-		case <-woken:
-		case <-timer.C:
-		case <-q.r.Context().Done():
-			timer.Stop()
-			return nil
-		}
-		timer.Stop()
-	}
+		s.stampTime(q.w)
+		writeBytes(q.w, http.StatusOK, got)
+		return true, nil
+	})
 }

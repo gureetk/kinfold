@@ -51,7 +51,7 @@ ssh -L 8090:127.0.0.1:8090 your-server                # from your computer
 kinfold admin login                                   # on the server: prints a link that works once, for 5 minutes
 ```
 
-It has no password. `kinfold admin login` asks the admin socket for a one-time code and prints the console's link with it (`--console` if the browser reaches the console at another address); the console has the socket redeem the code and opens a session, which ends after 30 minutes idle or 4 hours, or at **Sign out**. Since a console on `localhost` is a known target, it answers only requests whose `Host` names its own address (`--listen`, the loopback interface's other names when it listens there, and any `--host`), takes a form only from its own origin and with the session's anti-forgery token, keeps the session cookie `HttpOnly` and `SameSite=Strict`, and serves pages without script, under a Content-Security-Policy that allows none. It won't listen on every interface at once: to reach it over a VPN instead of SSH, give `--listen` the machine's VPN address and `--host` the name the browser uses for it. Forward the same port over SSH, since the port is part of the address it checks.
+It has no password. `kinfold admin login` asks the admin socket for a one-time code and prints the console's link with it (`--console` if the browser reaches the console at another address); the console has the socket redeem the code and opens a session, which ends after 30 minutes idle or 4 hours, or at **Sign out**. Since a console on `localhost` is a known target, it answers only requests whose `Host` names its own address (`--listen`, the loopback interface's other names when it listens there, and any `--host`), takes a form only from its own origin and with the session's anti-forgery token, keeps the session cookie `HttpOnly` and `SameSite=Strict`, and serves pages without script, under a Content-Security-Policy that allows none. It won't listen on every interface at once: to reach it over a VPN instead of SSH, give `--listen` the machine's VPN address and `--host` the name the browser uses for it. Forward the same port over SSH, since the port is part of the address it checks. The console speaks plain HTTP, so over a VPN the one-time link and the session cookie are protected only by the VPN; and a browser shares cookies for `localhost` between all its ports, so on `localhost` the cookie also reaches any other page the browser opens there.
 
 ### The family web map
 
@@ -102,7 +102,7 @@ pmtiles extract https://build.protomaps.com/YYYYMMDD.pmtiles coarse.pmtiles --bb
 
 ### Search
 
-Address search is an add-on: a [Photon](https://github.com/komoot/photon) instance with a country or region index, run beside the server on the loopback interface with its request log off. `--search http://127.0.0.1:2322` points the server at it. Without it, the server offers no search, and apps drop pins instead.
+Address search is an add-on: a [Photon](https://github.com/komoot/photon) instance with a country or region index, run beside the server on the loopback interface with its request log off. Keep that log off: the server sends the search text in the request's URL, so Photon's log would keep what the family searched for. `--search http://127.0.0.1:2322` points the server at it. Without it, the server offers no search, and apps drop pins instead.
 
 ## HTTP API
 
