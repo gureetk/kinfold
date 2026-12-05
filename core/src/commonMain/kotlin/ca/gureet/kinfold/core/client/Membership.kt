@@ -19,6 +19,7 @@ import ca.gureet.kinfold.core.log.LogEntry
 import ca.gureet.kinfold.core.log.Options
 import ca.gureet.kinfold.core.wire.Bytes
 import ca.gureet.kinfold.core.wire.encode
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Epoch wraps (PROTOCOL.md §5.6): a new epoch's secret, sealed to every receiving device active
@@ -261,16 +262,63 @@ fun requiresPostQuantum(st: CircleState): Boolean = st.options and Options.PQ_ON
 fun withoutPostQuantum(st: CircleState): Set<Bytes> = st.activeDevices().filter { it.bundle != null && !it.pq }.mapTo(LinkedHashSet()) { it.accountId }
 
 /**
+ * How long admins' phones leave a family open to devices without an X-Wing key after an admin
+ * stops it requiring them (§16.7): a day, so that someone who isn't an admin can add one.
+ */
+const val OLDER_DEVICES_FOR_MS: Long = 24 * 60 * 60 * 1000L
+
+/**
+ * The `created_at` of the `SET_OPTIONS` in [entries] that last cleared option bit 3 (§16.7), or
+ * null if none did or the latest one sets it. Every `SET_OPTIONS` in a verified log was accepted:
+ * its rules are public, and breaking them is fatal (§6.4).
+ */
+internal fun postQuantumClearedAt(entries: List<ByteArray>): ULong? {
+    var cleared: ULong? = null
+    for (raw in entries.asReversed()) {
+        // The type code is the header's fourth byte (§5.2): only a SET_OPTIONS is worth parsing.
+        if (raw[3].toInt() and 0xFF != EntryType.SET_OPTIONS.code) continue
+        val e = LogEntry.parse(raw)
+        val options = (Body.parse(EntryType.SET_OPTIONS, e.body) as Body.SetOptions).options
+        if (options and Options.PQ_ONLY != 0L) return cleared
+        cleared = e.header.createdAt
+    }
+    return null
+}
+
+/**
+ * When the day ends that admins' phones leave [st] open to devices without an X-Wing key (§16.7),
+ * counted from the `created_at` of the `SET_OPTIONS` in [entries] that last cleared option bit 3;
+ * null if [st] requires them, no admin ever cleared it, or the day was over at [now]. Times are
+ * compared by subtraction (Appendix C), and one ahead of [now] counts as just made.
+ */
+fun olderDevicesUntil(st: CircleState, entries: List<ByteArray>, now: ULong): ULong? {
+    if (requiresPostQuantum(st)) return null
+    val at = postQuantumClearedAt(entries) ?: return null
+    val day = OLDER_DEVICES_FOR_MS.toULong()
+    if (at <= now && now - at >= day) return null
+    return if (at > ULong.MAX_VALUE - day) ULong.MAX_VALUE else at + day
+}
+
+/** [olderDevicesUntil] for [circleId] at this device's trusted time (§8.4). */
+suspend fun Client.olderDevicesUntil(circleId: Bytes): ULong? = lock.withLock {
+    olderDevicesUntil(liveState(circleId) ?: return null, liveEntries(circleId), clock.now())
+}
+
+/**
  * Makes [circleId] require post-quantum encryption (§16.7, option bit 3), as an admin's phone does
  * by itself once every device with a bundle has an X-Wing key, and then starts the new epoch that
  * setting it calls for (§6.4), so that the next secret has never travelled under X25519 alone.
  * False when there is nothing to do: this person isn't an admin, the family requires it already,
- * or some device can't yet. A rekey that fails stays pending, for an admin's next try.
+ * some device can't yet, or it is less than a day at [now] since an admin let older devices in
+ * ([olderDevicesUntil]). A rekey that fails stays pending, for an admin's next try.
  */
-suspend fun Client.requirePostQuantum(circleId: Bytes): Boolean {
+suspend fun Client.requirePostQuantum(circleId: Bytes): Boolean = requirePostQuantum(circleId, clock.now())
+
+internal suspend fun Client.requirePostQuantum(circleId: Bytes, now: ULong): Boolean {
     try {
         appendEntry(circleId) { st, _ ->
             if (st.members[keys.accountId]?.admin != true || requiresPostQuantum(st) || withoutPostQuantum(st).isNotEmpty()) throw AlreadyDone()
+            if (olderDevicesUntil(st, liveEntries(circleId), now) != null) throw AlreadyDone()
             LogEntry.build(p, keys.signing, nextHeader(st, EntryType.SET_OPTIONS), Body.SetOptions(st.options or Options.PQ_ONLY).encode())
         }
     } catch (_: AlreadyDone) {
@@ -281,9 +329,10 @@ suspend fun Client.requirePostQuantum(circleId: Bytes): Boolean {
 }
 
 /**
- * Stops [circleId] requiring post-quantum encryption (§16.7), as an admin does only to add a
- * device without an X-Wing key, once told what that means. Everyone is told (§6.8). Nothing to do
- * if it doesn't require it.
+ * Stops [circleId] requiring post-quantum encryption (§16.7), as an admin does, once told what
+ * that means, to add a device without an X-Wing key, or to let anyone in the family add one for
+ * the next day ([olderDevicesUntil]). Everyone is told (§6.8). Nothing to do if it doesn't
+ * require it.
  */
 suspend fun Client.allowOlderDevices(circleId: Bytes) {
     try {

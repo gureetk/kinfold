@@ -206,8 +206,8 @@ private fun LinkCard(link: SharedLink, nowMs: Long, onShare: () -> Unit, onEnd: 
     }
 }
 
-/** "6:30 PM" today, "tomorrow, 6:30 PM" after. */
-private fun until(ms: Long): String {
+/** "6:30 PM" today, "tomorrow, 6:30 PM" after: for times less than a day away. */
+internal fun until(ms: Long): String {
     val zone = ZoneId.systemDefault()
     val day = Instant.ofEpochMilli(ms).atZone(zone).toLocalDate()
     return if (day == LocalDate.now(zone)) Kinfold.timeOfDay(ms) else "tomorrow, " + Kinfold.timeOfDay(ms)

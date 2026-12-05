@@ -165,7 +165,7 @@ internal class CircleAlerts(private val f: Family) {
                     (ch.allowed and pq.inv()).takeIf { it != 0L }?.let { "$by allowed ${kinds(it)} in the family." },
                     (ch.stopped and pq.inv()).takeIf { it != 0L }?.let { "$by stopped allowing ${kinds(it)}; any already added stay until removed." },
                     "Every device in the family can use post-quantum encryption, so it's now required (set by $setBy): a device that can't use it is added only if an admin allows it.".takeIf { ch.allowed and pq != 0L },
-                    "$by stopped requiring post-quantum encryption, to let in a device that can't use it. What was sent before stays protected; what's sent to that device from now on uses only today's encryption.".takeIf { ch.stopped and pq != 0L },
+                    "$by stopped requiring post-quantum encryption, to let in devices that can't use it: for a day, anyone in the family can add one. What was sent before stays protected; what's sent to such a device uses only today's encryption.".takeIf { ch.stopped and pq != 0L },
                 ).joinToString(" ")
                 alert(AlertKind.SETTINGS, null, "The family's settings changed", text)
             }

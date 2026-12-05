@@ -807,6 +807,9 @@ class Client private constructor(
     /** [circleId]'s verified state itself, not a copy, for a caller holding [lock]; null if the device isn't a member. */
     internal fun liveState(circleId: Bytes): CircleState? = views[circleId]?.state
 
+    /** The raw entries of [circleId]'s verified log, from `GENESIS`, for a caller holding [lock]; empty if the device isn't a member. */
+    internal fun liveEntries(circleId: Bytes): List<ByteArray> = views[circleId]?.entries ?: emptyList()
+
     /** The epoch secrets this device holds for [circleId], for a caller holding [lock]. */
     internal fun liveSecrets(circleId: Bytes): Map<Long, ByteArray> = views[circleId]?.secrets ?: emptyMap()
 

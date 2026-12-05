@@ -22,6 +22,7 @@ import ca.gureet.kinfold.core.client.SilenceAlert
 import ca.gureet.kinfold.core.client.TermsLapsedException
 import ca.gureet.kinfold.core.client.Wake
 import ca.gureet.kinfold.core.client.admit
+import ca.gureet.kinfold.core.client.allowOlderDevices
 import ca.gureet.kinfold.core.client.awaitLinkAsk
 import ca.gureet.kinfold.core.client.confirmLink
 import ca.gureet.kinfold.core.client.createCircle
@@ -38,6 +39,7 @@ import ca.gureet.kinfold.core.client.joinAsks
 import ca.gureet.kinfold.core.client.leave
 import ca.gureet.kinfold.core.client.makeRecoveryKit
 import ca.gureet.kinfold.core.client.offerLink
+import ca.gureet.kinfold.core.client.olderDevicesUntil
 import ca.gureet.kinfold.core.client.scanWebLink
 import ca.gureet.kinfold.core.client.withoutPresence
 import ca.gureet.kinfold.core.client.setOptions
@@ -253,6 +255,11 @@ data class FamilyState(
     val requiresPostQuantum: Boolean = false,
     /** While it doesn't: those with a device that can't use it yet, by name. */
     val postQuantumWaitsFor: List<String> = emptyList(),
+    /**
+     * While an admin has let in devices that can't use it (§16.7): when that day ends, in ms. Until
+     * then anyone in the family can add one, and admins' phones don't make the family require it.
+     */
+    val olderDevicesUntil: Long? = null,
     /**
      * Whether the family's server mints registration tokens with invites (`member_tokens`, API.md
      * §9). An invite made without one on such a server is past the day's tokens for this account.
@@ -477,8 +484,11 @@ class Family(internal val host: FamilyHost) {
             return
         }
         if (st.rekeyPending && st.members[c.keys.accountId]?.admin == true) rekeySoon(c, id)
-        // Every device can use post-quantum encryption: an admin's phone makes the family require it (§16.7).
-        if (st.members[c.keys.accountId]?.admin == true && !requiresPostQuantum(st) && withoutPostQuantum(st).isEmpty()) requireSoon(c, id)
+        // Every device can use post-quantum encryption: an admin's phone makes the family require it,
+        // unless an admin let older devices in less than a day ago (§16.7).
+        if (st.members[c.keys.accountId]?.admin == true && !requiresPostQuantum(st) && withoutPostQuantum(st).isEmpty() && c.olderDevicesUntil(id) == null) {
+            requireSoon(c, id)
+        }
         attempt("asking for epoch secrets") {
             val asked = c.askForMissingSecrets(id)
             if (asked.isNotEmpty()) log("refresh", "state" to "asked", "epochs" to asked.size)
@@ -822,6 +832,20 @@ class Family(internal val host: FamilyHost) {
     suspend fun scanWebLink(code: String, kind: DeviceKind = DeviceKind.WEB): LinkOffer {
         val c = client() ?: throw ClientException("this phone isn't set up")
         return c.scanWebLink(code, kind).also { log("add_device", "state" to "scanned", "kind" to kind.code) }
+    }
+
+    /**
+     * Stops the family requiring post-quantum encryption (PROTOCOL.md §16.7), once an admin has read
+     * [PostQuantumWords.LET_IN_TEXT], so that for a day anyone in it can add a device that can't use
+     * it ([FamilyState.olderDevicesUntil]). Everyone is told. After the day, an admin's phone makes
+     * the family require it again if every device can use it by then.
+     */
+    suspend fun letOlderDevicesIn() {
+        val c = client() ?: return
+        val id = c.circles().firstOrNull() ?: return
+        olderLock.withLock { c.allowOlderDevices(id) }
+        log("circle", "state" to "older_devices_allowed", "circle" to b64(id))
+        refresh()
     }
 
     /**
@@ -2241,6 +2265,7 @@ class Family(internal val host: FamilyHost) {
             postQuantum = c.postQuantum(),
             requiresPostQuantum = st != null && requiresPostQuantum(st),
             postQuantumWaitsFor = if (st == null || requiresPostQuantum(st)) emptyList() else withoutPostQuantum(st).map { nameOf(it) }.sorted(),
+            olderDevicesUntil = id?.let { c.olderDevicesUntil(it) }?.let { if (it > Long.MAX_VALUE.toULong()) Long.MAX_VALUE else it.toLong() },
             serverMintsTokens = "member_tokens" in c.features,
             presence = if (st != null) homeAssistant.view(c, st, placeList, places.lastFixAt() > 0, nameOf) else HomeAssistantView(),
             places = placeList,

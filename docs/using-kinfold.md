@@ -169,6 +169,8 @@ Kinfold seals what your family shares so that even a future quantum computer cou
 
 Once every device in a family can use it, an admin's phone makes the family require it. After that, a device that can't use it is added only if an admin agrees, after a warning: the family then stops requiring it, everyone is told, and what is sent to that device from then on uses only today's encryption.
 
+If you aren't an admin and need to add such a device, such as an older tablet or the web map in Safari, ask an admin to tap Your family › **Let older devices in for a day**. They see the same warning first, and everyone is told. For the next day anyone in the family can add one, and admins' phones don't make the family require post-quantum encryption again until the day is over. If nobody added one, it is required again after that.
+
 ## With a screen reader
 
 Kinfold works with TalkBack and VoiceOver, and its text follows your phone's text size.
