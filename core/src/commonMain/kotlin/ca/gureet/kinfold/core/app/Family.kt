@@ -11,6 +11,11 @@ import ca.gureet.kinfold.core.client.LinkAsk
 import ca.gureet.kinfold.core.client.LinkOffer
 import ca.gureet.kinfold.core.client.Payloads
 import ca.gureet.kinfold.core.client.PendingInvite
+import ca.gureet.kinfold.core.client.PostQuantum
+import ca.gureet.kinfold.core.client.PostQuantumRequiredException
+import ca.gureet.kinfold.core.client.requirePostQuantum
+import ca.gureet.kinfold.core.client.requiresPostQuantum
+import ca.gureet.kinfold.core.client.withoutPostQuantum
 import ca.gureet.kinfold.core.client.ShareInfo
 import ca.gureet.kinfold.core.client.Shares
 import ca.gureet.kinfold.core.client.SilenceAlert
@@ -154,8 +159,19 @@ data class Pin(val seen: Seen, val device: PersonDevice?)
 /** Someone's SOS: when it started, and the latest position it carried, always exact. */
 data class Sos(val startedAt: Long, val ts: Long, val latE7: Long, val lonE7: Long, val accM: Long, val note: String?, val crash: Boolean = false)
 
-/** Someone asking to join, with the safety code both screens show (PROTOCOL.md §11). */
-data class Ask(val pending: PendingInvite, val ask: JoinAsk, val safetyCode: String)
+/**
+ * Someone asking to join, with the safety code both screens show (PROTOCOL.md §11), and what to
+ * read first if their phone can't use the post-quantum encryption the family requires.
+ */
+data class Ask(val pending: PendingInvite, val ask: JoinAsk, val safetyCode: String, val older: OlderDevice? = null)
+
+/**
+ * A device that can't use post-quantum encryption, asking to join a family that requires it
+ * (PROTOCOL.md §16.7). [canAllow] when this phone's person is an admin: [text] then says what
+ * letting it in means, and the app adds it only if they agree. Otherwise [text] says why it can't
+ * be added.
+ */
+data class OlderDevice(val canAllow: Boolean, val text: String)
 
 /** A live-view request this phone received, kept where its person can see who asked and when (§8.2). */
 data class LiveAsk(val from: Bytes, val at: Long, val honored: Boolean)
@@ -231,6 +247,12 @@ data class FamilyState(
     val homeAssistantWaitsFor: List<String> = emptyList(),
     /** Whether the family's server takes Home Assistant installs at all, which its operator chooses (API.md). */
     val serverTakesHomeAssistant: Boolean = false,
+    /** Where this phone stands with post-quantum encryption (PROTOCOL.md §4.4); null before it is set up. Words for it are in [PostQuantumWords]. */
+    val postQuantum: PostQuantum? = null,
+    /** Whether the family requires post-quantum encryption (§16.7), which an admin's phone sets once every device can use it. */
+    val requiresPostQuantum: Boolean = false,
+    /** While it doesn't: those with a device that can't use it yet, by name. */
+    val postQuantumWaitsFor: List<String> = emptyList(),
     /**
      * Whether the family's server mints registration tokens with invites (`member_tokens`, API.md
      * §9). An invite made without one on such a server is past the day's tokens for this account.
@@ -391,6 +413,7 @@ class Family(internal val host: FamilyHost) {
     /** The client has started: show the circle as it is, and send what the others need from this phone. */
     @Suppress("UNUSED_PARAMETER")
     suspend fun started(c: Client) {
+        log("post_quantum", "state" to c.postQuantum().name.lowercase())
         changes.check()
         refresh()
         maintain("start")
@@ -454,6 +477,8 @@ class Family(internal val host: FamilyHost) {
             return
         }
         if (st.rekeyPending && st.members[c.keys.accountId]?.admin == true) rekeySoon(c, id)
+        // Every device can use post-quantum encryption: an admin's phone makes the family require it (§16.7).
+        if (st.members[c.keys.accountId]?.admin == true && !requiresPostQuantum(st) && withoutPostQuantum(st).isEmpty()) requireSoon(c, id)
         attempt("asking for epoch secrets") {
             val asked = c.askForMissingSecrets(id)
             if (asked.isNotEmpty()) log("refresh", "state" to "asked", "epochs" to asked.size)
@@ -588,20 +613,29 @@ class Family(internal val host: FamilyHost) {
                 log("failed", "what" to "fetching join requests", "error" to describe(e))
                 continue
             }
-            for (a in found) asks.add(Ask(pending, a, SafetyCode.code(c.p, c.keys.identityPub, a.ikPub.toByteArray())))
+            for (a in found) {
+                val who = a.name.replace('\n', ' ').trim()
+                val device = deviceWord(a.contents.cert.kind ?: DeviceKind.PHONE)
+                val older = olderDevice(c, a.postQuantum, if (who.isEmpty()) "their $device" else "$who's $device")
+                asks.add(Ask(pending, a, SafetyCode.code(c.p, c.keys.identityPub, a.ikPub.toByteArray()), older))
+            }
         }
         state.value = state.value.copy(asks = asks)
         if (asks.isNotEmpty()) log("join_request", "waiting" to asks.size)
         return asks
     }
 
-    /** The person compared the safety codes and tapped Allow. */
-    suspend fun allow(ask: Ask) {
+    /**
+     * The person compared the safety codes and tapped Allow. [PostQuantumRequiredException] when
+     * the family requires post-quantum encryption and the phone asking can't use it: the app shows
+     * [PostQuantumWords.older] and, only if the admin agrees, calls this again with [allowOlder].
+     */
+    suspend fun allow(ask: Ask, allowOlder: Boolean = false) {
         val c = client() ?: return
         // The log grows while admitting; the profile waits until the new member has its welcome.
         admitting = true
         val admitted = try {
-            c.admit(ask.pending, ask.ask)
+            olderLock.withLock { c.admit(ask.pending, ask.ask, allowOlder = allowOlder) }
         } catch (e: TermsLapsedException) {
             // The person waiting is told no, rather than left waiting until the invite ends, and the admin what to do.
             attempt("declining a lapsed invite") { c.decline(ask.pending) }
@@ -622,7 +656,7 @@ class Family(internal val host: FamilyHost) {
             rec.profileAt = 0
             save()
         }
-        log("admitted", "account" to b64(admitted.accountId), "device" to b64(admitted.deviceId))
+        log("admitted", "account" to b64(admitted.accountId), "device" to b64(admitted.deviceId), "post_quantum" to ask.ask.postQuantum)
         state.value = state.value.copy(asks = state.value.asks - ask, invite = null)
         refresh()
         maintain("member added")
@@ -819,6 +853,20 @@ class Family(internal val host: FamilyHost) {
         refresh()
     }
 
+    /**
+     * What to read before adding [ask]'s device, if it can't use the post-quantum encryption the
+     * family requires (§16.7); null if nothing needs saying.
+     */
+    suspend fun olderDevice(ask: LinkAsk): OlderDevice? = client()?.let { olderDevice(it, ask.postQuantum, "this ${deviceWord(ask.kind)}") }
+
+    private suspend fun olderDevice(c: Client, postQuantum: Boolean, what: String): OlderDevice? {
+        if (postQuantum) return null
+        val st = c.circles().firstOrNull()?.let { c.state(it) } ?: return null
+        if (!requiresPostQuantum(st)) return null
+        val admin = st.members[c.keys.accountId]?.admin == true
+        return OlderDevice(admin, if (admin) PostQuantumWords.older(what) else PostQuantumWords.NOT_ADMIN)
+    }
+
     /** The new device's request once it has scanned the code, or null if none came in time. */
     suspend fun awaitLinkAsk(offer: LinkOffer): LinkAsk? {
         val c = client() ?: throw ClientException("this phone isn't set up")
@@ -828,12 +876,15 @@ class Family(internal val host: FamilyHost) {
     /**
      * Adds the asking device to the account, once the person has seen that both screens show the
      * same six digits and passed the phone's passcode or biometric check: the identity key goes to
-     * a phone or tablet, and signs a web browser's certificate.
+     * a phone or tablet, and signs a web browser's certificate. [PostQuantumRequiredException],
+     * before the check, when the family requires post-quantum encryption and the device can't use
+     * it: for an admin, the app shows [PostQuantumWords.older] and, only if they agree, calls this
+     * again with [allowOlder]; for anyone else, [PostQuantumWords.NOT_ADMIN].
      */
-    suspend fun confirmLink(ask: LinkAsk) {
+    suspend fun confirmLink(ask: LinkAsk, allowOlder: Boolean = false) {
         val c = client() ?: throw ClientException("this phone isn't set up")
-        c.confirmLink(ask)
-        log("add_device", "state" to "confirmed", "kind" to ask.kind.code)
+        olderLock.withLock { c.confirmLink(ask, allowOlder) }
+        log("add_device", "state" to "confirmed", "kind" to ask.kind.code, "post_quantum" to ask.postQuantum)
         refresh()
         maintain("device added")
     }
@@ -920,6 +971,32 @@ class Family(internal val host: FamilyHost) {
         }
     }
 
+    @Volatile
+    private var requiring: Job? = null
+
+    /** Held while this phone lets in a device without post-quantum encryption, so that it doesn't require it again in between. */
+    private val olderLock = Mutex()
+
+    /**
+     * Every device in the family can use post-quantum encryption, the family doesn't require it
+     * yet, and this phone is an admin's: after a random wait of up to [rekeyWithinMs], so that two
+     * admins' phones seldom both try, it makes the family require it and starts a new epoch
+     * (§16.7). Everyone is told.
+     */
+    private fun requireSoon(c: Client, id: Bytes) {
+        if (requiring?.isActive == true) return
+        val wait = Random.nextLong(rekeyWithinMs + 1)
+        requiring = background.launch {
+            delay(wait)
+            attempt("requiring post-quantum encryption") {
+                if (olderLock.withLock { c.requirePostQuantum(id) }) {
+                    log("circle", "state" to "post_quantum_required", "circle" to b64(id))
+                    refresh()
+                }
+            }
+        }
+    }
+
     /**
      * Whether this phone has found itself out of the family: removed, or its person removed, by
      * someone else or from another of their devices. The log the server still serves it ends with
@@ -956,6 +1033,7 @@ class Family(internal val host: FamilyHost) {
      */
     private suspend fun forgetFamily(c: Client) {
         rekeying?.cancel()
+        requiring?.cancel()
         val me = c.keys.accountId.hex
         lock.withLock {
             val old = rec
@@ -2160,6 +2238,9 @@ class Family(internal val host: FamilyHost) {
                 withoutPresence(st).map { nameOf(it) }.sorted()
             },
             serverTakesHomeAssistant = "presence_devices" in c.features,
+            postQuantum = c.postQuantum(),
+            requiresPostQuantum = st != null && requiresPostQuantum(st),
+            postQuantumWaitsFor = if (st == null || requiresPostQuantum(st)) emptyList() else withoutPostQuantum(st).map { nameOf(it) }.sorted(),
             serverMintsTokens = "member_tokens" in c.features,
             presence = if (st != null) homeAssistant.view(c, st, placeList, places.lastFixAt() > 0, nameOf) else HomeAssistantView(),
             places = placeList,

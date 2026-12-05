@@ -242,7 +242,55 @@ suspend fun Client.setOptions(circleId: Bytes, options: Long) {
             if (options and Options.HOME_ASSISTANT != 0L && st.options and Options.HOME_ASSISTANT == 0L && withoutPresence(st).isNotEmpty()) {
                 throw ClientException("someone's device needs a newer version of the app before Home Assistant can be turned on")
             }
+            if (options and Options.PQ_ONLY != 0L && !requiresPostQuantum(st) && withoutPostQuantum(st).isNotEmpty()) {
+                throw ClientException("someone's device can't use post-quantum encryption yet, so the family can't require it")
+            }
             LogEntry.build(p, keys.signing, nextHeader(st, EntryType.SET_OPTIONS), Body.SetOptions(options).encode())
+        }
+    } catch (_: AlreadyDone) {
+    }
+}
+
+/** Whether [st] requires post-quantum encryption (§16.7, option bit 3): every device added needs an X-Wing key. */
+fun requiresPostQuantum(st: CircleState): Boolean = st.options and Options.PQ_ONLY != 0L
+
+/**
+ * The accounts with a device whose current bundle has no X-Wing key (§4.4): until each has one,
+ * the family can't require post-quantum encryption (§16.7).
+ */
+fun withoutPostQuantum(st: CircleState): Set<Bytes> = st.activeDevices().filter { it.bundle != null && !it.pq }.mapTo(LinkedHashSet()) { it.accountId }
+
+/**
+ * Makes [circleId] require post-quantum encryption (§16.7, option bit 3), as an admin's phone does
+ * by itself once every device with a bundle has an X-Wing key, and then starts the new epoch that
+ * setting it calls for (§6.4), so that the next secret has never travelled under X25519 alone.
+ * False when there is nothing to do: this person isn't an admin, the family requires it already,
+ * or some device can't yet. A rekey that fails stays pending, for an admin's next try.
+ */
+suspend fun Client.requirePostQuantum(circleId: Bytes): Boolean {
+    try {
+        appendEntry(circleId) { st, _ ->
+            if (st.members[keys.accountId]?.admin != true || requiresPostQuantum(st) || withoutPostQuantum(st).isNotEmpty()) throw AlreadyDone()
+            LogEntry.build(p, keys.signing, nextHeader(st, EntryType.SET_OPTIONS), Body.SetOptions(st.options or Options.PQ_ONLY).encode())
+        }
+    } catch (_: AlreadyDone) {
+        return false
+    }
+    rekey(circleId)
+    return true
+}
+
+/**
+ * Stops [circleId] requiring post-quantum encryption (§16.7), as an admin does only to add a
+ * device without an X-Wing key, once told what that means. Everyone is told (§6.8). Nothing to do
+ * if it doesn't require it.
+ */
+suspend fun Client.allowOlderDevices(circleId: Bytes) {
+    try {
+        appendEntry(circleId) { st, _ ->
+            if (!requiresPostQuantum(st)) throw AlreadyDone()
+            if (st.members[keys.accountId]?.admin != true) throw PostQuantumRequiredException(canAllow = false)
+            LogEntry.build(p, keys.signing, nextHeader(st, EntryType.SET_OPTIONS), Body.SetOptions(st.options and Options.PQ_ONLY.inv()).encode())
         }
     } catch (_: AlreadyDone) {
     }

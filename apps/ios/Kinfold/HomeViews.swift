@@ -394,11 +394,19 @@ struct InviteView: View {
                 Text("\(ask.ask.name) asks to join").font(.headline)
                 Text("Check that their phone shows this safety code:")
                 Text(ask.safetyCode).font(.system(.title3, design: .monospaced).weight(.medium))
+                // §16.7: a phone without post-quantum encryption, where the family requires it, is
+                // let in only by an admin who has read what that means.
+                if let older = ask.older {
+                    Text(PostQuantumWords.shared.OLDER_TITLE).font(.subheadline.weight(.semibold))
+                    Text(older.text).font(.subheadline).foregroundStyle(.secondary)
+                }
                 HStack {
-                    Button("Allow") {
-                        model.app.allow(ask: ask) { _ in dismiss() }
+                    if ask.older?.canAllow ?? true {
+                        Button(ask.older == nil ? "Allow" : PostQuantumWords.shared.OLDER_ALLOW) {
+                            model.app.allow(ask: ask, allowOlder: ask.older != nil) { _ in dismiss() }
+                        }
+                        .prominentButton()
                     }
-                    .prominentButton()
                     Button("Decline", role: .destructive) {
                         model.app.decline(ask: ask) { _ in dismiss() }
                     }

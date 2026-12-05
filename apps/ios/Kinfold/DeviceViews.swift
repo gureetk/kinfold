@@ -386,8 +386,11 @@ struct AddDeviceView: View {
                 Section("Check that it shows the same six digits") {
                     DigitsText(digits: ask.digits)
                 }
+                OlderDeviceSection(older: ask.older)
                 Section {
-                    Button("They match: add it") { confirm(ask) }
+                    if ask.older?.canAllow ?? true {
+                        Button(ask.older == nil ? "They match: add it" : "They match: \(PostQuantumWords.shared.OLDER_ALLOW.lowercased())") { confirm(ask) }
+                    }
                     Button("They don't match", role: .cancel) { dismiss() }
                 } footer: {
                     Text("If they differ, someone else may have scanned the code. Nothing is added unless you confirm, within \(left(ask.confirmByMs)).")
@@ -432,7 +435,7 @@ struct AddDeviceView: View {
             return
         }
         step = .confirming
-        model.app.confirmLink { error in
+        model.app.confirmLink(allowOlder: ask.older != nil) { error in
             DispatchQueue.main.async {
                 switch error {
                 case nil: step = .added
@@ -524,8 +527,11 @@ struct AddWebView: View {
                 Section(homeAssistant ? "Check that Home Assistant shows the same six digits" : "Check that the browser shows the same six digits") {
                     DigitsText(digits: ask.digits)
                 }
+                OlderDeviceSection(older: ask.older)
                 Section {
-                    Button("They match: add it") { confirm(ask) }
+                    if ask.older?.canAllow ?? true {
+                        Button(ask.older == nil ? "They match: add it" : "They match: \(PostQuantumWords.shared.OLDER_ALLOW.lowercased())") { confirm(ask) }
+                    }
                     Button("They don't match", role: .cancel) { dismiss() }
                 } footer: {
                     Text("If they differ, someone else may be answering the code. Nothing is added unless you confirm, within \(left(ask.confirmByMs)).")
@@ -560,7 +566,7 @@ struct AddWebView: View {
             return
         }
         step = .confirming
-        model.app.confirmLink { error in
+        model.app.confirmLink(allowOlder: ask.older != nil) { error in
             DispatchQueue.main.async {
                 switch error {
                 case nil: step = .added
@@ -653,5 +659,24 @@ enum KitPrinter {
         controller.printInfo = info
         controller.printingItem = data
         controller.present(animated: true, completionHandler: nil)
+    }
+}
+
+/**
+ * A device that can't use post-quantum encryption, asking to be added where the family requires
+ * it (PROTOCOL.md §16.7): for an admin, what letting it in means, which they read before adding it;
+ * for anyone else, why it can't be added.
+ */
+struct OlderDeviceSection: View {
+    let older: OlderDevice?
+
+    var body: some View {
+        if let older {
+            Section {
+                Text(older.text)
+            } header: {
+                Text(PostQuantumWords.shared.OLDER_TITLE).textCase(nil)
+            }
+        }
     }
 }

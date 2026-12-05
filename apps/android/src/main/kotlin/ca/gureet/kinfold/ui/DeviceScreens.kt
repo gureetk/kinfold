@@ -45,6 +45,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import ca.gureet.kinfold.Kinfold
+import ca.gureet.kinfold.core.app.OlderDevice
+import ca.gureet.kinfold.core.app.PostQuantumWords
 import ca.gureet.kinfold.core.client.ClientException
 import ca.gureet.kinfold.core.client.IdentityLockedException
 import ca.gureet.kinfold.core.client.LinkAsk
@@ -245,13 +247,30 @@ private fun Choice(selected: Boolean, title: String, detail: String, onClick: ()
     }
 }
 
+/**
+ * A device that can't use post-quantum encryption, asking to be added where the family requires
+ * it (PROTOCOL.md §16.7): for an admin, what letting it in means, which they read before adding it;
+ * for anyone else, why it can't be added.
+ */
+@Composable
+private fun OlderDeviceNote(older: OlderDevice?) {
+    older ?: return
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(PostQuantumWords.OLDER_TITLE, style = MaterialTheme.typography.titleMedium)
+            Text(older.text)
+        }
+    }
+}
+
 /** Where adding a device has got to, on the phone that adds it. */
 private sealed interface Adding {
     data object Starting : Adding
 
     data class Showing(val offer: LinkOffer) : Adding
 
-    data class Asked(val ask: LinkAsk) : Adding
+    /** [older] when it can't use the post-quantum encryption the family requires (PROTOCOL.md §16.7). */
+    data class Asked(val ask: LinkAsk, val older: OlderDevice? = null) : Adding
 
     data object Confirming : Adding
 
@@ -281,7 +300,7 @@ fun AddDeviceScreen(onBack: () -> Unit) {
             val offer = Kinfold.family.offerLink()
             step = Adding.Showing(offer)
             val ask = Kinfold.family.awaitLinkAsk(offer)
-            if (ask == null) Adding.Stopped("The code ran out before a phone scanned it.") else Adding.Asked(ask)
+            if (ask == null) Adding.Stopped("The code ran out before a phone scanned it.") else Adding.Asked(ask, Kinfold.family.olderDevice(ask))
         } catch (e: CancellationException) {
             throw e
         } catch (e: ClientException) {
@@ -300,7 +319,8 @@ fun AddDeviceScreen(onBack: () -> Unit) {
         }
     }
 
-    fun confirm(ask: LinkAsk) {
+    fun confirm(asked: Adding.Asked) {
+        val ask = asked.ask
         scope.launch {
             // The key's vault asks for the fingerprint, face or screen lock before the key goes to it.
             if (!Guard.hasLock(context)) {
@@ -313,7 +333,7 @@ fun AddDeviceScreen(onBack: () -> Unit) {
             // In the app's scope, so that leaving the screen doesn't stop it half way.
             Kinfold.scope.launch {
                 try {
-                    Kinfold.family.confirmLink(ask)
+                    Kinfold.family.confirmLink(ask, allowOlder = asked.older != null)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: IdentityLockedException) {
@@ -327,7 +347,7 @@ fun AddDeviceScreen(onBack: () -> Unit) {
                 }
             }.join()
             step = when {
-                cancelled -> Adding.Asked(ask)
+                cancelled -> asked
                 else -> error?.let { Adding.Stopped(it) } ?: Adding.Added
             }
         }
@@ -352,7 +372,12 @@ fun AddDeviceScreen(onBack: () -> Unit) {
                 }
                 Text("Check that it shows the same six digits:")
                 Digits(s.ask.code)
-                Button(onClick = { confirm(s.ask) }, modifier = Modifier.fillMaxWidth()) { Text("They match: add it") }
+                OlderDeviceNote(s.older)
+                if (s.older?.canAllow != false) {
+                    Button(onClick = { confirm(s) }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (s.older == null) "They match: add it" else "They match: ${PostQuantumWords.OLDER_ALLOW.lowercase()}")
+                    }
+                }
                 OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("They don't match") }
                 Text(
                     "If they differ, someone else may have scanned the code. Nothing is added unless you confirm, within ${left(s.ask.expiresAt, now)}.",
@@ -397,7 +422,7 @@ fun AddWebScreen(code: String, kind: DeviceKind, onBack: () -> Unit) {
         step = try {
             val offer = Kinfold.family.scanWebLink(code, kind)
             val ask = Kinfold.family.awaitLinkAsk(offer)
-            if (ask == null) Adding.Stopped("$what didn't answer in time. Show a new code there and scan it again.") else Adding.Asked(ask)
+            if (ask == null) Adding.Stopped("$what didn't answer in time. Show a new code there and scan it again.") else Adding.Asked(ask, Kinfold.family.olderDevice(ask))
         } catch (e: CancellationException) {
             throw e
         } catch (e: ClientException) {
@@ -415,7 +440,8 @@ fun AddWebScreen(code: String, kind: DeviceKind, onBack: () -> Unit) {
         }
     }
 
-    fun confirm(ask: LinkAsk) {
+    fun confirm(asked: Adding.Asked) {
+        val ask = asked.ask
         scope.launch {
             if (!Guard.hasLock(context)) {
                 step = Adding.Stopped(Guard.NO_LOCK_TEXT)
@@ -426,7 +452,7 @@ fun AddWebScreen(code: String, kind: DeviceKind, onBack: () -> Unit) {
             var cancelled = false
             Kinfold.scope.launch {
                 try {
-                    Kinfold.family.confirmLink(ask)
+                    Kinfold.family.confirmLink(ask, allowOlder = asked.older != null)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: IdentityLockedException) {
@@ -440,7 +466,7 @@ fun AddWebScreen(code: String, kind: DeviceKind, onBack: () -> Unit) {
                 }
             }.join()
             step = when {
-                cancelled -> Adding.Asked(ask)
+                cancelled -> asked
                 else -> error?.let { Adding.Stopped(it) } ?: Adding.Added
             }
         }
@@ -480,7 +506,12 @@ fun AddWebScreen(code: String, kind: DeviceKind, onBack: () -> Unit) {
                 }
                 Text(if (web) "Check that the browser shows the same six digits:" else "Check that Home Assistant shows the same six digits:")
                 Digits(s.ask.code)
-                Button(onClick = { confirm(s.ask) }, modifier = Modifier.fillMaxWidth()) { Text("They match: add it") }
+                OlderDeviceNote(s.older)
+                if (s.older?.canAllow != false) {
+                    Button(onClick = { confirm(s) }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (s.older == null) "They match: add it" else "They match: ${PostQuantumWords.OLDER_ALLOW.lowercase()}")
+                    }
+                }
                 OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("They don't match") }
                 Text(
                     "If they differ, someone else may be answering the code. Nothing is added unless you confirm, within ${left(s.ask.expiresAt, now)}.",

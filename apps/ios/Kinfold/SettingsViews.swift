@@ -528,6 +528,19 @@ struct FamilyView: View {
                     Text("Home Assistant can turn on the lights when someone gets home. Added to someone's account, it hears only whether each person who says yes is at one place, the one its owner chooses, and their name. It never sees where anyone is, or anything else the family shares. Everyone is told when this changes and whenever someone adds one. Turning it off adds no more.")
                 }
             }
+            // §4.4 and §16.7: where this phone and the family stand. Nothing to choose: it is on wherever it can be.
+            Section {
+                if let pq = state?.postQuantum {
+                    LabeledContent("This phone", value: PostQuantumWords.shared.status(pq: pq))
+                    Text(PostQuantumWords.shared.explain(pq: pq))
+                        .font(.caption)
+                        .foregroundStyle(pq == PostQuantum.lost ? Color.red : Color.secondary)
+                }
+                Text(PostQuantumWords.shared.family(requires: state?.requiresPostQuantum == true, waitsFor: state?.postQuantumWaitsFor ?? []))
+                    .font(.caption)
+            } header: {
+                Text(PostQuantumWords.shared.TITLE)
+            }
             Section {
                 Button(hasKit ? "Make a new recovery kit" : "Make a recovery kit") { makeKit() }
                     .disabled(busy)
