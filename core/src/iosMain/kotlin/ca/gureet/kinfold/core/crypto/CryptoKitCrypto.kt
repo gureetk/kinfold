@@ -16,6 +16,9 @@ import platform.posix.memcpy
  * Two things differ from Tink. CryptoKit adds randomness to every Ed25519 signature, so a
  * signature never repeats, though every one verifies (§3.3). And its HPKE takes no fixed
  * ephemeral key, so the vectors' byte-exact seals can't be rebuilt here (§3.5).
+ *
+ * X-Wing (suite 0x0002) is CryptoKit's from iOS 26; before that [xwing] is null and the device
+ * is classical.
  */
 class CryptoKitCrypto : Crypto {
     override suspend fun sha256(data: ByteArray): ByteArray = KFCryptoKit.sha256(data.toNSData()).toByteArray()
@@ -74,6 +77,38 @@ class CryptoKitCrypto : Crypto {
         val sealed = KFCryptoKit.hpkeSeal(publicKey.toNSData(), info.toNSData(), plaintext.toNSData())
         val bytes = checkNotNull(sealed) { "HPKE sealing failed" }.toByteArray()
         return HpkeSealed(bytes.copyOfRange(0, 32), bytes.copyOfRange(32, bytes.size))
+    }
+
+    override val xwing: XWing? = if (KFCryptoKit.xwingAvailable()) CryptoKitXWing else null
+
+    /** Suite 0x0002 through CryptoKit, which works out the public key from the seed and checks it. */
+    private object CryptoKitXWing : XWing {
+        override suspend fun generate(): XWingKeyPair {
+            val both = checkNotNull(KFCryptoKit.xwingGenerate()) { "CryptoKit made no X-Wing key" }.toByteArray()
+            check(both.size == 32 + XWingChecks.PUBLIC_KEY_SIZE) { "an X-Wing key of ${both.size} bytes" }
+            return XWingKeyPair(both.copyOfRange(0, 32), both.copyOfRange(32, both.size))
+        }
+
+        override suspend fun key(seed: ByteArray, publicKey: ByteArray): HpkeKey {
+            require(seed.size == 32) { "an X-Wing seed is 32 bytes" }
+            val pub = checkNotNull(KFCryptoKit.xwingPublicKey(seed.toNSData())) { "CryptoKit refused an X-Wing seed" }.toByteArray()
+            require(pub.contentEquals(publicKey)) { "that public key isn't this seed's" }
+            val key = seed.toNSData()
+            return object : HpkeKey {
+                override val publicKey: ByteArray get() = pub.copyOf()
+
+                override suspend fun open(enc: ByteArray, info: ByteArray, ciphertext: ByteArray): ByteArray? {
+                    if (enc.size != 1120) return null
+                    return KFCryptoKit.xwingOpen(key, enc.toNSData(), info.toNSData(), ciphertext.toNSData())?.toByteArray()
+                }
+            }
+        }
+
+        override suspend fun seal(publicKey: ByteArray, info: ByteArray, plaintext: ByteArray): HpkeSealed {
+            val sealed = KFCryptoKit.xwingSeal(publicKey.toNSData(), info.toNSData(), plaintext.toNSData())
+            val bytes = checkNotNull(sealed) { "X-Wing sealing failed" }.toByteArray()
+            return HpkeSealed(bytes.copyOfRange(0, 1120), bytes.copyOfRange(1120, bytes.size))
+        }
     }
 
     override fun randomBytes(length: Int): ByteArray {

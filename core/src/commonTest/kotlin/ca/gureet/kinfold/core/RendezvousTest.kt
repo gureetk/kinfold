@@ -174,7 +174,7 @@ class RendezvousTest {
             // The response, as the new device opens it.
             val nd = devices.getValue(d.str("new_device"))
             val kind = checkNotNull(DeviceKind.of(nd.int("kind")))
-            val dek = DeviceKey.of(crypto, d.hex("new_device_dek_sk"))
+            val dek = DeviceKey.of(crypto, d.hex("new_device_dek_sk"), req.bundle.pqPub.toByteArray())
             val want = objOf(JsonParser.parseString(d.str("response_payload")).asJsonObject)
             assertEquals(d.int("suite"), d.hex("response").let { (it[1 + 16 + DeviceCert.SIZE].toInt() and 0xFF) shl 8 or (it[2 + 16 + DeviceCert.SIZE].toInt() and 0xFF) }, name)
             assertEquals(req.bundle.pq, d.int("suite") == Protocol.SUITE_XWING, "$name: X-Wing for a new device that has an X-Wing key")

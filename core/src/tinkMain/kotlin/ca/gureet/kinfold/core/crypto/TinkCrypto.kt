@@ -28,6 +28,11 @@ import javax.crypto.spec.SecretKeySpec
  * other. Tink's own code does Ed25519, X25519, HKDF and HPKE; the platform does SHA-2,
  * AES-GCM and randomness.
  *
+ * X-Wing (suite 0x0002) is the platform's: Tink hands it to a Conscrypt provider, which on
+ * Android is the system's own, with X-Wing from Android 17 and from SDK Extensions 22 on
+ * Android 12 to 16 (PROTOCOL.md Appendix C). Elsewhere, and on a desktop JVM, which has no
+ * Conscrypt, [xwing] is null and the device is classical. Nothing here installs a provider.
+ *
  * Verification is Tink's own Java code, named directly, as PROTOCOL.md Appendix C requires:
  * Tink's keyset path, and `Signature.getInstance("Ed25519")`, hand it to whichever provider is
  * installed, which on a phone could be Bouncy Castle or a Conscrypt of another version.
@@ -112,6 +117,19 @@ class TinkCrypto : Crypto {
 
     override fun randomBytes(length: Int): ByteArray = ByteArray(length).also(random::nextBytes)
 
+    /** Found by trying once: a platform that can't make an X-Wing key has none. */
+    override val xwing: XWing? by lazy {
+        try {
+            TinkXWing.also { it.generateNow() }
+        } catch (_: GeneralSecurityException) {
+            null
+        } catch (_: RuntimeException) {
+            null
+        } catch (_: LinkageError) {
+            null
+        }
+    }
+
     private fun gcm(mode: Int, key: ByteArray, nonce: ByteArray, aad: ByteArray): Cipher {
         require(key.size == 32 && nonce.size == 12) { "AES-256-GCM takes a 32-byte key and a 12-byte nonce" }
         return Cipher.getInstance("AES/GCM/NoPadding").apply {
@@ -122,10 +140,76 @@ class TinkCrypto : Crypto {
 
     private fun hpkePublic(key: ByteArray): HpkePublicKey = HpkePublicKey.create(SUITE, Bytes.copyFrom(key), null)
 
+    /**
+     * Suite 0x0002 through Tink. Conscrypt refuses a bad key only when sealing, with an unchecked
+     * exception, and [Primitives] checks keys before they get here; an `enc` or ciphertext that
+     * doesn't open gives null whatever the platform throws.
+     */
+    private object TinkXWing : XWing {
+        fun generateNow(): XWingKeyPair {
+            val key = KeysetHandle.newBuilder()
+                .addEntry(KeysetHandle.generateEntryFromParameters(XWING_SUITE).withRandomId().makePrimary())
+                .build()
+                .primary.key as HpkePrivateKey
+            return XWingKeyPair(key.privateKeyBytes.toByteArray(InsecureSecretKeyAccess.get()), key.publicKey.publicKeyBytes.toByteArray())
+        }
+
+        override suspend fun generate(): XWingKeyPair = generateNow()
+
+        override suspend fun key(seed: ByteArray, publicKey: ByteArray): HpkeKey {
+            require(seed.size == 32 && publicKey.size == XWingChecks.PUBLIC_KEY_SIZE) { "an X-Wing seed is 32 bytes and its public key 1,216" }
+            val pub = publicKey.copyOf()
+            val decrypt = KeysetHandle.newBuilder()
+                .addEntry(
+                    KeysetHandle.importKey(
+                        HpkePrivateKey.create(
+                            HpkePublicKey.create(XWING_SUITE, Bytes.copyFrom(pub), null),
+                            SecretBytes.copyFrom(seed, InsecureSecretKeyAccess.get()),
+                        ),
+                    ).withRandomId().makePrimary(),
+                )
+                .build()
+                .getPrimitive(RegistryConfiguration.get(), HybridDecrypt::class.java)
+            return object : HpkeKey {
+                override val publicKey: ByteArray get() = pub.copyOf()
+
+                override suspend fun open(enc: ByteArray, info: ByteArray, ciphertext: ByteArray): ByteArray? {
+                    if (enc.size != XWING_ENC_SIZE) return null
+                    return try {
+                        decrypt.decrypt(enc + ciphertext, info)
+                    } catch (_: GeneralSecurityException) {
+                        null
+                    } catch (_: RuntimeException) {
+                        null
+                    }
+                }
+            }
+        }
+
+        override suspend fun seal(publicKey: ByteArray, info: ByteArray, plaintext: ByteArray): HpkeSealed {
+            val sealed = KeysetHandle.newBuilder()
+                .addEntry(KeysetHandle.importKey(HpkePublicKey.create(XWING_SUITE, Bytes.copyFrom(publicKey), null)).withRandomId().makePrimary())
+                .build()
+                .getPrimitive(RegistryConfiguration.get(), HybridEncrypt::class.java)
+                .encrypt(plaintext, info)
+            return HpkeSealed(sealed.copyOfRange(0, XWING_ENC_SIZE), sealed.copyOfRange(XWING_ENC_SIZE, sealed.size))
+        }
+    }
+
     private companion object {
         init {
             HybridConfig.register()
         }
+
+        private const val XWING_ENC_SIZE = 1120
+
+        /** Cipher suite 0x0002's HPKE, with no Tink prefix: the ciphertext is enc ‖ ct. */
+        val XWING_SUITE: HpkeParameters = HpkeParameters.builder()
+            .setVariant(HpkeParameters.Variant.NO_PREFIX)
+            .setKemId(HpkeParameters.KemId.X_WING)
+            .setKdfId(HpkeParameters.KdfId.HKDF_SHA256)
+            .setAeadId(HpkeParameters.AeadId.AES_256_GCM)
+            .build()
 
         /** Cipher suite 0x0001's HPKE, with no Tink prefix: the ciphertext is enc ‖ ct. */
         val SUITE: HpkeParameters = HpkeParameters.builder()

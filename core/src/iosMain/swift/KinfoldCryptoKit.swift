@@ -90,6 +90,50 @@ public final class KFCryptoKit: NSObject {
         return try? recipient.open(ciphertext, authenticating: Data())
     }
 
+    /// Whether this system has X-Wing: iOS 26 and later. The self-test of §4.4 comes before a
+    /// device trusts it.
+    @objc public static func xwingAvailable() -> Bool {
+        if #available(iOS 26.0, *) { return true }
+        return false
+    }
+
+    /// A new X-Wing key: its 32-byte seed, then its 1,216-byte public key; nil before iOS 26.
+    @objc public static func xwingGenerate() -> Data? {
+        guard #available(iOS 26.0, *) else { return nil }
+        guard let key = try? XWingMLKEM768X25519.PrivateKey() else { return nil }
+        return key.seedRepresentation + key.publicKey.rawRepresentation
+    }
+
+    /// The 1,216-byte public key of the X-Wing key with this 32-byte seed, or nil.
+    @objc public static func xwingPublicKey(_ seed: Data) -> Data? {
+        guard #available(iOS 26.0, *) else { return nil }
+        guard let key = try? XWingMLKEM768X25519.PrivateKey(seedRepresentation: seed, publicKey: nil) else { return nil }
+        return key.publicKey.rawRepresentation
+    }
+
+    /// Suite 0x0002's seal (§3.1) with empty aad: enc ‖ ciphertext, enc being 1,120 bytes; nil
+    /// before iOS 26.
+    @objc public static func xwingSeal(_ publicKey: Data, info: Data, plaintext: Data) -> Data? {
+        guard #available(iOS 26.0, *) else { return nil }
+        guard let key = try? XWingMLKEM768X25519.PublicKey(rawRepresentation: publicKey),
+              var sender = try? HPKE.Sender(recipientKey: key, ciphersuite: .XWingMLKEM768X25519_SHA256_AES_GCM_256, info: info),
+              let ciphertext = try? sender.seal(plaintext, authenticating: Data())
+        else { return nil }
+        return sender.encapsulatedKey + ciphertext
+    }
+
+    /// The plaintext of a suite 0x0002 seal with empty aad to the key with this seed, or nil if
+    /// it doesn't open.
+    @objc public static func xwingOpen(_ seed: Data, enc: Data, info: Data, ciphertext: Data) -> Data? {
+        guard #available(iOS 26.0, *) else { return nil }
+        guard let key = try? XWingMLKEM768X25519.PrivateKey(seedRepresentation: seed, publicKey: nil),
+              var recipient = try? HPKE.Recipient(
+                  privateKey: key, ciphersuite: .XWingMLKEM768X25519_SHA256_AES_GCM_256, info: info, encapsulatedKey: enc
+              )
+        else { return nil }
+        return try? recipient.open(ciphertext, authenticating: Data())
+    }
+
     /// Bytes from the system's cryptographically secure generator (§3.6), or nil if it fails.
     @objc public static func randomBytes(_ count: Int) -> Data? {
         guard count > 0 else { return Data() }
