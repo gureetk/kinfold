@@ -5,6 +5,7 @@ package api
 import (
 	"bytes"
 	"crypto/sha256"
+	"log/slog"
 	"net/http"
 	"strconv"
 
@@ -48,9 +49,10 @@ func (s *seen) Digest(sender []byte, seq uint64) ([32]byte, bool) {
 
 // wakeRecipients prepares the pushes Kinfold-Wake asks for (API.md §7, §12): a records push
 // when the delivery record fits in one, otherwise a wake push, for each recipient that has no
-// stream open. Each record carries that recipient's copy of the upload. Wake-ups have their
-// own limits, which refuse the upload past them.
-func (s *Server) wakeRecipients(q *request, tx store.Tx, wake string, recipients [][]byte, upload []byte) ([]*pushJob, error) {
+// stream open. Each record carries that recipient's copy of the upload, env, which passed
+// envelope.Check. Wake-ups have their own limits, which refuse the upload past them.
+func (s *Server) wakeRecipients(q *request, tx store.Tx, wake string, env *envelope.Envelope) ([]*pushJob, error) {
+	recipients := env.RecipientIDs()
 	if wake == "" {
 		return nil, nil
 	}
@@ -71,11 +73,13 @@ func (s *Server) wakeRecipients(q *request, tx store.Tx, wake string, recipients
 		delivery = push.Location
 	}
 	var jobs []*pushJob
-	for _, r := range recipients {
-		// Every copy of an upload is the same size, so every recipient gets the same type of push.
-		ptype, body := uint8(push.Records), push.RecordsBody([][]byte{push.Record(q.now, envelope.CopyFor(upload, r))})
-		if len(body) > push.MaxBody {
-			ptype, body = push.Wake, nil
+	for i, r := range recipients {
+		// A records push when the record, u32 length ‖ u64 received_at ‖ copy, fits in one: worked
+		// out from the sizes, so that a copy is cut only when it goes.
+		ptype, body := uint8(push.Wake), []byte(nil)
+		if 4+8+env.End+envelope.BodyLen <= push.MaxBody {
+			c := wire.Concat(env.Raw[:env.End], env.Body(i))
+			ptype, body = push.Records, push.RecordsBody([][]byte{push.Record(q.now, c)})
 		}
 		j, err := s.preparePush(tx, r, ptype, body, delivery, push.Alert, q.now)
 		if err != nil {
@@ -147,6 +151,9 @@ func (s *Server) storeEnvelope(q *request, id []byte, wake string, raw []byte) (
 			if !bytes.Equal(e.Sender, q.dev.ID) {
 				return errForbidden
 			}
+			if e.End > envelope.MaxLen { // the upload is within its limit, but the envelope isn't (§3)
+				return tooLarge()
+			}
 			if wake == "locate" && e.Kind != envelope.Direct {
 				return badRequest("locate is for direct envelopes")
 			}
@@ -189,7 +196,7 @@ func (s *Server) storeEnvelope(q *request, id []byte, wake string, raw []byte) (
 		}
 		receivedAt = q.now
 		recipients := env.RecipientIDs()
-		jobs, err := s.wakeRecipients(q, tx, wake, recipients, raw)
+		jobs, err := s.wakeRecipients(q, tx, wake, env)
 		if err != nil {
 			return err
 		}
@@ -207,6 +214,17 @@ func (s *Server) storeEnvelope(q *request, id []byte, wake string, raw []byte) (
 			KeepUntil: env.SentAt + SeenKeep})
 	})
 	return receivedAt, err
+}
+
+// deliveryCopy is the copy of a stored upload that the device gets (spec §7.1). Every stored
+// upload passed envelope.Check and the inbox lists only those that name the device, so nil means
+// something stored that can't be delivered; it is logged and skipped.
+func deliveryCopy(e store.Envelope, device []byte) []byte {
+	c := envelope.CopyFor(e.Raw, device)
+	if c == nil {
+		slog.Warn("a stored envelope has no copy for a device it lists; it was skipped", "seq", e.Seq)
+	}
+	return c
 }
 
 func firstErr(errs ...error) error {
@@ -253,7 +271,7 @@ func (s *Server) inbox(q *request) error {
 	var out []byte
 	cursor := since
 	for _, e := range envs {
-		if c := envelope.CopyFor(e.Raw, q.dev.ID); c != nil {
+		if c := deliveryCopy(e, q.dev.ID); c != nil {
 			out = wire.AppendFrame(out, wire.Concat(wire.U64(e.ReceivedAt), c))
 		}
 		cursor = e.Seq

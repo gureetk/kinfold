@@ -97,7 +97,7 @@ Sizes that every implementation must agree on are in spec §16.6. The API adds t
 | Body | Limit |
 | --- | --- |
 | Log entry | 65,536 bytes |
-| Envelope upload | 100,902 bytes: the envelope and every recipient's wrap body |
+| Envelope upload | 100,902 bytes: the envelope and every recipient's wrap body; the envelope within it, 80,502 |
 | JSON body | 16 KB |
 | Account registration | 4 KB |
 | Device registration | 1 KB |
@@ -132,7 +132,7 @@ Default rate limits. The operator can change them (`kinfold limits`, §16); clie
 | Registration tokens minted with invites (§9) | 10 a day per account, a retry's new token included. Past it, the invite is made without one | `tokens_per_account` |
 | Circles | An account can found a circle, or be added to one, only while it is in fewer than 8, or 403 `forbidden`. Repair mode (§6) is not held to it | Fixed |
 | Stored objects | 4,096 objects and 4 MB per account in each circle, counting each object's latest revision against the account that owns it (§17) | Fixed |
-| Stored envelopes | 512 MB per circle, of which the devices of one account may hold 128 MB, counted by the account each envelope was sent from, also after its device has gone; the oldest are dropped first, the account's own past its share and then the circle's, by the sweep each minute (§15). Their replay records stay, so a dropped envelope can't be stored again | Fixed |
+| Stored envelopes | 512 MB per circle, of which the devices of one account may hold 128 MB, counted in whole uploads, by the account each was sent from, also after its device has gone; the oldest are dropped first, the account's own past its share and then the circle's, by the sweep each minute (§15). Their replay records stay, so a dropped envelope can't be stored again | Fixed |
 
 ---
 

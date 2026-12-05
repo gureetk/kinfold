@@ -1714,7 +1714,7 @@ async function envelopeSteps1to10(ctx, raw) {
   const replayKey = `${toHex(v.sender_device_id)}:${v.seq}`;                                                          // 9
   if (ctx.replay.has(replayKey)) return { error: 'replay', v, replayKey };
   const rs = v.recipients;                                                                                            // 10
-  if (rs.length < 1 || rs.length > MAX_RECIPIENTS || rs.some(x => x.suite !== SUITE)
+  if (rs.length < 1 || rs.length > MAX_RECIPIENTS
       || !rs.every((x, i) => i === 0 || compareBytes(rs[i - 1].device_id, x.device_id) < 0)) return { error: 'bad_wraps' };
   return { v, replayKey, sender };
 }
@@ -1726,6 +1726,7 @@ async function envelopeSteps1to10(ctx, raw) {
 async function openWrapBody(v, deviceId, keys) {
   const x = v.recipients.find(r => bytesEqual(r.device_id, deviceId));
   if (!x) return { error: 'not_a_recipient' };
+  if (!BODY_LEN.has(x.suite)) return { error: 'bad_wrap' };   // the sender signed a suite this device doesn't support
   const body = v.rest;
   if (body.length !== BODY_LEN.get(x.suite) || !bytesEqual(await wrapBodyHash(body), x.body_hash)) return { error: 'bad_wrap_body' };
   const k = keys.get(toHex(x.key_id));
@@ -1766,8 +1767,9 @@ export async function receiveEnvelope(ctx, raw) {
 
 /**
  * §7.5 The server's checks before storing an upload: §7.6 steps 1-10 with the server's own
- * clock and log; exactly the recipients' bodies after the envelope (malformed), each matching its
- * hash (bad_wraps); every recipient a receiving device (bad_wraps); ttl_s in range (bad_ttl); and
+ * clock and log; every recipient's suite one it knows (bad_wraps); exactly the recipients' bodies
+ * after the envelope (malformed), each matching its hash (bad_wrap_body); every recipient a
+ * receiving device (bad_wraps); ttl_s in range (bad_ttl); and
  * for a circle envelope, a log head no older than the last change to the set of receiving
  * devices (stale_head) and a recipient for every one of them but the sender (bad_wraps).
  * Returns { ok: true, stored | duplicate } or { ok: false, error }. ctx = { state, now, replay }.
@@ -1778,10 +1780,12 @@ export async function serverCheckEnvelope(ctx, raw) {
   if (pre.error === 'replay' && ctx.replay.get(pre.replayKey).digest === digest) return { ok: true, duplicate: true };
   if (pre.error) return { ok: false, error: pre.error };
   const { v, replayKey } = pre;
+  // A suite the server doesn't know: it can't cut the copies.
+  if (v.recipients.some(x => !BODY_LEN.has(x.suite))) return { ok: false, error: 'bad_wraps' };
   let bodies;
   try { ({ bodies } = splitUpload(raw)); } catch (x) { if (x instanceof ParseError) return { ok: false, error: 'malformed' }; throw x; }
   for (let i = 0; i < bodies.length; i++) {
-    if (!bytesEqual(await wrapBodyHash(bodies[i]), v.recipients[i].body_hash)) return { ok: false, error: 'bad_wraps' };
+    if (!bytesEqual(await wrapBodyHash(bodies[i]), v.recipients[i].body_hash)) return { ok: false, error: 'bad_wrap_body' };
   }
   const receiving = new Set(receivingDevices(ctx.state).map(d => toHex(d.device_id)));
   const presence = new Set(activeDevices(ctx.state).filter(d => isPresenceKind(d.kind)).map(d => toHex(d.device_id)));

@@ -1552,7 +1552,8 @@ for name, desc, fn in FINAL_CASES + [kind_case(d, t) for d in (jw, jh, jr) for t
 HEAD6 = bytes.fromhex(B.records[6]["hash"])
 RECEIVER_NOW = T0 + 2 * DAY + 5 * MIN
 SERVER_REASONS = {"malformed", "bad_version", "bad_kind", "wrong_circle", "sender_not_active", "bad_signature",
-                  "unknown_log_head", "expired", "bad_time", "replay", "bad_wraps", "bad_ttl", "stale_head"}
+                  "unknown_log_head", "expired", "bad_time", "replay", "bad_wraps", "bad_ttl", "stale_head",
+                  "bad_wrap_body"}
 LOGS = {BASE: (S13, HEAD13), FINAL: (SF, HEADF)}
 
 
@@ -1823,8 +1824,9 @@ def suite_for(dev, suite):
     return hook
 
 
-bad("bad_wraps_suite", "Maya's body sealed with suite 0x0003, which no draft defines",
-    env("su", jp, 1, both, LOC, wrap_hook=suite_for(mp, 3))[0], ap, "bad_wraps")
+bad("bad_wrap_suite", "Alex's own recipient entry names suite 0x0003, which no draft defines: the sender signed a "
+    "suite he can't open (the body is an ordinary one)", env("sa", jp, 1, both, LOC, wrap_hook=suite_for(ap, 3))[0],
+    ap, "bad_wrap", server_reason="bad_wraps")
 bad("not_a_recipient", "Jordan's copy of a direct envelope for him, delivered to Alex's phone",
     (E6.copy(jp.id), E6.upload()), ap, "not_a_recipient")
 # What only the server or the network can do: the receiver's body doesn't match the signed list (7.6)
@@ -1839,6 +1841,13 @@ bad("bad_wrap_body_long", "a byte after Alex's body", (E1_AP + b"\x00", E1.uploa
     server_reason=None)
 bad("bad_wrap_body_missing", "the envelope without Alex's body", (E1.envelope, E1.upload()), ap, "bad_wrap_body",
     server_reason=None)
+bad("bad_wrap_body_before_key", "a changed body, for a receiver that doesn't hold the key it names: the body is "
+    "checked first", (flip(E1_AP, len(E1_AP) - 20), E1.upload()), ap, "bad_wrap_body", keys=jp.all_keys(),
+    server_reason=None)
+bad("bad_signature_before_bodies", "a damaged signature, and an upload without its last body: a server checks the "
+    "bodies only after steps 1 to 10", (E1.with_envelope(lambda b: flip(b, len(b) - 1)).copy(ap.id),
+                                        flip(E1.envelope, len(E1.envelope) - 1) + E1.bodies[0][1]), ap,
+    "bad_signature")
 bad("unknown_key", "wrapped to Maya's retired key", env("uk", jp, 1, [ap, (mp.id, mp.deks[0][1])], LOC)[0], mp,
     "unknown_key", keys=mp.keys())
 
@@ -1948,27 +1957,29 @@ replay_case = dict(name="replay", description="the same envelope delivered twice
 E1B = env("e1-other", jp, ev.CIRCLE, both, LOC_APPROX)[0].upload()   # the same seq as E1, different bytes
 sseen = {}
 got = []
-for raw in (E1.upload(), E1.upload(), E1B):
+E1_CHANGED = E1.envelope + E1.bodies[0][1] + flip(E1.bodies[1][1], 40)   # E1's envelope, its last body changed
+for raw in (E1.upload(), E1.upload(), E1B, E1_CHANGED):
     try:
         got.append(ev.server_check(raw, S13, RECEIVER_NOW, sseen))
     except ev.EnvelopeError as e:
         got.append(e.reason)
-assert got == ["stored", "duplicate", "replay"]
-server_repost = dict(name="repost", description="a server takes the same bytes again as a success (a retry after a "
-                     "lost reply) and refuses different bytes under the same seq", log_seq=BASE,
-                     sequence=[E1.upload().hex(), E1.upload().hex(), E1B.hex()], results=got)
+assert got == ["stored", "duplicate", "replay", "replay"]
+server_repost = dict(name="repost", description="a server takes the same upload again as a success (a retry after a "
+                     "lost reply) and refuses different bytes under the same seq: another envelope, or the same "
+                     "envelope with a body changed", log_seq=BASE,
+                     sequence=[E1.upload().hex(), E1.upload().hex(), E1B.hex(), E1_CHANGED.hex()], results=got)
 
 server_rejects = []
 
 
-def server_only(name, desc, sealed, reason, receiver, at_seq=BASE):
+def server_only(name, desc, sealed, reason, receiver, at_seq=BASE, note="; recipients can still open it"):
     """An upload a server refuses with `reason`, whose copy for `receiver` still opens. sealed: a Sealed,
     or the (copy, upload) pair."""
     copy, upload = sealed if isinstance(sealed, tuple) else (sealed.copy(receiver.id), sealed.upload())
     st = LOGS[at_seq][0]
     assert server(upload, st) == reason, (name, server(upload, st))
     payload = open_env(copy, st, receiver)
-    server_rejects.append(dict(name=name, description=desc + "; recipients can still open it", log_seq=at_seq,
+    server_rejects.append(dict(name=name, description=desc + note, log_seq=at_seq,
                                copy=copy.hex(), upload=upload.hex(), server_error=reason, receiver=receiver.label,
                                receiver_device_id=receiver.id.hex(), receiver_keys=receiver.all_keys(),
                                payload=payload))
@@ -1994,17 +2005,31 @@ server_only("presence_device_not_alone", "a `presence` wrapped to the install an
 server_only("presence_device_ttl", "a `presence` kept for an hour: every envelope to an install is kept exactly a "
             "day, so its lifetime says nothing", env("hl", jp, 2, [jh], PRESENCE_HOME, ttl=3600, at_seq=FINAL)[0],
             "bad_ttl", jh, FINAL)
-# The bodies of an upload (7.5): exactly one for each recipient, each matching its hash
+# The bodies of an upload (7.5): a suite the server knows, exactly one body for each recipient, each matching its
+# hash, checked before the server's other checks
 (R1, B1), (R2, B2) = E1.bodies
 FIRST = ap if R1 == ap.id else mp
+FIRST_ONLY = "; the first recipient's copy still opens"
+server_only("upload_unknown_suite", "Maya's recipient entry names suite 0x0003, which no draft defines: a server "
+            "can't cut her copy, and Alex's opens, since another device's suite is no concern of his",
+            env("su", jp, 1, both, LOC, wrap_hook=suite_for(mp, 3))[0], "bad_wraps", ap, note="")
 server_only("upload_body_changed", "the second body of the upload changed after the sender hashed it",
-            (E1.copy(R1), E1.envelope + B1 + flip(B2, 40)), "bad_wraps", FIRST)
+            (E1.copy(R1), E1.envelope + B1 + flip(B2, 40)), "bad_wrap_body", FIRST, note=FIRST_ONLY)
 server_only("upload_body_missing", "an upload without its last body", (E1.copy(R1), E1.envelope + B1), "malformed",
-            FIRST)
+            FIRST, note=FIRST_ONLY)
 server_only("upload_body_short", "an upload whose last body is a byte short", (E1.copy(R1), E1.upload()[:-1]),
-            "malformed", FIRST)
+            "malformed", FIRST, note=FIRST_ONLY)
 server_only("upload_extra_byte", "an upload with a byte after its bodies", (E1.copy(R1), E1.upload() + b"\x00"),
             "malformed", FIRST)
+TT = env("tb", jp, 1, both, LOC, ttl=30)[0]
+server_only("upload_body_missing_before_ttl", "an upload without its last body and with a ttl_s of 30: the bodies "
+            "are checked before the lifetime", (TT.copy(TT.bodies[0][0]), TT.envelope + TT.bodies[0][1]), "malformed",
+            ap if TT.bodies[0][0] == ap.id else mp, note=FIRST_ONLY)
+SH = env("sb", jp, 1, both, LOC, head=HEAD13, at_seq=FINAL)[0]
+server_only("upload_body_changed_before_head", "a circle envelope on a stale head whose last body changed: the "
+            "bodies are checked before the head", (SH.copy(SH.bodies[0][0]),
+                                                   SH.envelope + SH.bodies[0][1] + flip(SH.bodies[1][1], 40)),
+            "bad_wrap_body", ap if SH.bodies[0][0] == ap.id else mp, FINAL, note=FIRST_ONLY)
 
 # ======================= stored objects ======================================================
 HEAD9 = bytes.fromhex(B.records[9]["hash"])      # epoch 1, before the rekey of entry 10

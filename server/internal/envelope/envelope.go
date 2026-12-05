@@ -93,7 +93,8 @@ func Parse(raw []byte) (*Envelope, error) {
 	return e, nil
 }
 
-// Body returns the i-th recipient's body in an upload that passed Check.
+// Body returns the i-th recipient's body in an upload that passed Check, where every body is of
+// suite 0x0001.
 func (e *Envelope) Body(i int) []byte {
 	at := e.End + i*BodyLen
 	return e.Raw[at : at+BodyLen]
@@ -184,20 +185,26 @@ func Check(s *memberlog.State, heads Heads, seen Seen, raw []byte, now uint64) (
 	}
 	named := make(map[string]bool, len(e.Recipients))
 	for i, x := range e.Recipients {
-		if i > 0 && bytes.Compare(e.Recipients[i-1].ID, x.ID) >= 0 || x.Suite != identity.Suite {
+		if i > 0 && bytes.Compare(e.Recipients[i-1].ID, x.ID) >= 0 {
 			return nil, 0, refuse("bad_wraps")
 		}
 		named[string(x.ID)] = true
 	}
 
-	// What only a server checks (§7.5). First the bodies: exactly one for each recipient, each
-	// matching the hash the sender signed, so that every copy the server hands out opens.
+	// What only a server checks (§7.5). First the bodies: a suite it knows for each recipient, so
+	// that it can cut the copies; exactly one body for each; and each matching the hash the sender
+	// signed, so that every copy it hands out opens as it was signed.
+	for _, x := range e.Recipients {
+		if x.Suite != identity.Suite {
+			return nil, 0, refuse("bad_wraps")
+		}
+	}
 	if len(raw) != e.End+len(e.Recipients)*BodyLen {
 		return nil, 0, refuse("malformed")
 	}
 	for i, x := range e.Recipients {
 		if !bytes.Equal(kcrypto.H("wrap-body", e.Body(i)), x.BodyHash) {
-			return nil, 0, refuse("bad_wraps")
+			return nil, 0, refuse("bad_wrap_body")
 		}
 	}
 	if ToPresence(s, e) {

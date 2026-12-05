@@ -71,9 +71,10 @@ func Seal(p, deviceID, dek []byte) ([]byte, error) {
 	return wire.Concat(kid, enc, ct), nil
 }
 
-// Record is one delivery record: u64 received_at ‖ envelope (API.md §7).
-func Record(receivedAt uint64, envelope []byte) []byte {
-	return wire.Concat(wire.U64(receivedAt), envelope)
+// Record is one delivery record: u64 received_at ‖ copy, the envelope with the device's own wrap
+// body (API.md §7).
+func Record(receivedAt uint64, cp []byte) []byte {
+	return wire.Concat(wire.U64(receivedAt), cp)
 }
 
 // RecordsBody is the body of a `records` push: each record as u32 length ‖ record.

@@ -912,9 +912,12 @@ func splitEnvelope(raw []byte) (int, []byte) {
 }
 
 // copyFor is what a server delivers to one recipient of an upload it stored: the envelope with that
-// device's body alone (§7.1, §7.5).
+// device's body alone (§7.1, §7.5). Nil for anything but an upload whose bodies are as its recipients say.
 func copyFor(upload, deviceID []byte) []byte {
 	end, recips := splitEnvelope(upload)
+	if end < 0 || len(upload) != end+len(recips)/recipientLen*bodyLen {
+		return nil
+	}
 	for i := 0; i < len(recips); i += recipientLen {
 		if bytes.Equal(recips[i:i+16], deviceID) {
 			at := end + i/recipientLen*bodyLen
@@ -979,19 +982,22 @@ func envelopeCheck(s *state, raw []byte, seen map[string][32]byte, now uint64) s
 		if i > 0 && bytes.Compare(recips[i-recipientLen:i-recipientLen+16], recips[i:i+16]) >= 0 {
 			return "bad_wraps"
 		}
+		named[string(recips[i:i+16])] = true
+	}
+	// what only a server checks (§7.5): first a suite it knows, exactly one body for each recipient,
+	// and each body matching its hash
+	for i := 0; i < len(recips); i += recipientLen {
 		if binary.BigEndian.Uint16(recips[i+24:i+26]) != 1 {
 			return "bad_wraps"
 		}
-		named[string(recips[i:i+16])] = true
 	}
-	// what only a server checks (§7.5): first, exactly one body for each recipient, each matching its hash
 	bodies := raw[end:]
 	if len(bodies) != n*bodyLen {
 		return "malformed"
 	}
 	for i := 0; i < n; i++ {
 		if !bytes.Equal(H("wrap-body", bodies[i*bodyLen:(i+1)*bodyLen]), recips[i*recipientLen+26:(i+1)*recipientLen]) {
-			return "bad_wraps"
+			return "bad_wrap_body"
 		}
 	}
 	toPresence := false

@@ -192,13 +192,15 @@ class Envelope private constructor(
                 return null
             }
             var at = env.end
+            var mine: IntRange? = null
             for (x in env.recipients) {
                 val n = BODY_SIZE[x.suite] ?: return null
-                if (upload.size - at < n) return null
-                if (x.id == device) return concat(env.envelope, upload.copyOfRange(at, at + n))
+                if (x.id == device) mine = at until at + n
                 at += n
             }
-            return null
+            // Only a whole upload, with exactly the bodies its recipients name, gives a copy.
+            if (at != upload.size || mine == null) return null
+            return concat(env.envelope, upload.copyOfRange(mine.first, mine.last + 1))
         }
 
         /** `info` for one envelope wrap (§7.3). */

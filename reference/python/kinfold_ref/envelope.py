@@ -80,11 +80,13 @@ def build_envelope(sender_dsk_seed, hdr, recipients, payload: bytes, message_sec
 
 def split_upload(upload: bytes):
     """Returns (envelope, recipients, bodies) for an upload whose bodies are exactly as its recipients
-    say; raises DecodeError otherwise. The recipients' suites must be known (step 10 of 7.6)."""
+    say; raises DecodeError otherwise. Every recipient's suite must be known (7.5)."""
     env = parse_envelope(upload)
     rest, bodies = env["rest"], []
     for _, _, suite, _ in env["recipients"]:
-        n = BODY_LEN[suite]
+        n = BODY_LEN.get(suite)
+        if n is None:
+            raise DecodeError("a suite this implementation doesn't know")
         if len(rest) < n:
             raise DecodeError("upload cut short")
         bodies.append(rest[:n])
@@ -162,8 +164,7 @@ def _common_checks(raw: bytes, state, now: int, seen) -> dict:
     if (env["sender"], env["seq"]) in seen:                               # 9
         raise EnvelopeError("replay")
     recips = env["recipients"]                                            # 10
-    if (not 1 <= len(recips) <= MAX_RECIPIENTS or not strictly_ascending([x[0] for x in recips])
-            or any(x[2] != SUITE for x in recips)):
+    if not 1 <= len(recips) <= MAX_RECIPIENTS or not strictly_ascending([x[0] for x in recips]):
         raise EnvelopeError("bad_wraps")
     env["sender_device"] = dev
     return env
@@ -175,6 +176,8 @@ def open_wrap_body(env: dict, me: bytes, my_keys: dict):
     if not mine:
         return None, "not_a_recipient"
     rid, kid, suite, digest = mine[0]
+    if suite not in BODY_LEN:
+        return None, "bad_wrap"                   # the sender signed a suite this device doesn't support
     body = env["rest"]
     if len(body) != BODY_LEN[suite] or body_hash(body) != digest:
         return None, "bad_wrap_body"
@@ -228,12 +231,15 @@ def server_check(raw: bytes, state, now: int, seen: dict) -> str:
             if seen[(p["sender"], p["seq"])] == digest:
                 return "duplicate"                # posting is idempotent
         raise
+    recips = env["recipients"]
+    if any(x[2] not in BODY_LEN for x in recips):
+        raise EnvelopeError("bad_wraps")          # a suite this server doesn't know: it can't cut the copies
     try:
-        _, recips, bodies = split_upload(raw)
+        _, _, bodies = split_upload(raw)
     except DecodeError:
         raise EnvelopeError("malformed")          # the bodies aren't exactly as the recipients say
     if any(body_hash(b) != x[3] for x, b in zip(recips, bodies)):
-        raise EnvelopeError("bad_wraps")
+        raise EnvelopeError("bad_wrap_body")
     receiving = {d.device_id for d in state.receiving_devices()}
     presence = {d.device_id for d in state.presence_devices()}
     named = [x[0] for x in recips]

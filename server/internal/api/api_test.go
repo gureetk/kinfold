@@ -882,3 +882,30 @@ func TestCircleBytes(t *testing.T) {
 		t.Fatal("a dropped envelope came back")
 	}
 }
+
+// An upload is held to its limit, and the envelope within it to its own: an upload of the right
+// size whose envelope is too large is refused by size too (API.md §3, spec §16.6).
+func TestEnvelopeSizes(t *testing.T) {
+	e := newEnv(t, generous)
+	devs := devices(t)
+	e.register(devs)
+	cid := e.replayMainLog(devs, 20)
+	now := tv.Num(tv.Obj(tv.Load(t)["envelopes"])["receiver_now"])
+	e.clk.Set(now)
+	var st *memberlog.State
+	e.st.View(func(tx store.Tx) error { c, err := tx.Circle(cid); st = c.State; return err })
+	jordan, maya := byLabel(devs, "jordan/phone"), byLabel(devs, "maya/phone")
+	tok := e.login(jordan)
+	post := func(raw []byte) *httptest.ResponseRecorder {
+		return e.octets("POST", "/v1/circles/"+b64(cid)+"/envelopes", raw, tok)
+	}
+	overhead := envelope.HeaderLen + 4 + envelope.RecipientLen + 4 + 64 // one recipient
+	at := signedEnvelope(jordan, 2, cid, 9001, now, 3600, st.Head, [][]byte{maya.id}, envelope.MaxLen-overhead)
+	if len(at) != envelope.MaxLen+envelope.BodyLen {
+		t.Fatalf("an upload of %d bytes", len(at))
+	}
+	expect(t, post(at), http.StatusCreated, "")
+	over := signedEnvelope(jordan, 2, cid, 9002, now, 3600, st.Head, [][]byte{maya.id}, envelope.MaxLen-overhead+1)
+	expect(t, post(over), http.StatusRequestEntityTooLarge, "too_large")
+	expect(t, post(make([]byte, envelope.MaxUpload+1)), http.StatusRequestEntityTooLarge, "too_large")
+}

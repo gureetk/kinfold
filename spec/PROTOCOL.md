@@ -348,7 +348,7 @@ struct Recipient {                  // 58 bytes
 body = enc[32] ‖ ct[48]             // suite 0x0001: 80 bytes
 ```
 
-`enc` and `ct` are as in a `Wrap`. A list of recipients is a `vec32` whose length MUST be a multiple of 58 (else `malformed`). A receiver parses every recipient whatever its suite, since it needs the list, and opens only its own.
+`enc` and `ct` are as in a `Wrap`. A list of recipients is a `vec32` whose length MUST be a multiple of 58 (else `malformed`). A receiver parses every recipient whatever its suite, since it needs the list, and opens only its own: a suite it doesn't know on another device's entry is no concern of its own. That is what lets one envelope carry bodies of different suites to devices of different ages (§4.7). A sender MUST seal each body with a suite its device's current bundle advertises.
 
 ### 4.7 Versions and features
 
@@ -753,7 +753,7 @@ Before `Unpad`, the length of `x` MUST be a bucket size for envelopes, stored ob
 
 The sender builds the header, the bodies and recipients, the ciphertext and the signature in that order and posts the upload. Before storing it, the server runs §7.6 steps 1–10 on the envelope with its own clock (it holds the whole log, so nothing needs fetching), and then checks that:
 
-- after the envelope come exactly the recipients' bodies, each as long as its suite says (→ `malformed`), and each matching its recipient's `body_hash` (→ `bad_wraps`);
+- every recipient's suite is one the server knows (→ `bad_wraps`); after the envelope come exactly the recipients' bodies, each as long as its suite says (→ `malformed`); and each body matches its recipient's `body_hash` (→ `bad_wrap_body`). These come first, so that a server never stores an upload whose copies can't be cut or won't open as they were signed;
 - every recipient is a receiving device (→ `bad_wraps`), with one exception: an envelope may name a presence device if it is direct, names that device alone and comes from a phone or tablet (→ `bad_wraps`), and its `ttl_s` is exactly 86,400 (→ `bad_ttl`), so that its lifetime says nothing about what it carries;
 - `ttl_s` is in range (→ `bad_ttl`);
 - for a circle envelope, `log_head` is at or after the last entry that changed the circle's set of receiving devices (→ `stale_head`), and the recipients are exactly the receiving devices except the sender (→ `bad_wraps`).
@@ -775,8 +775,8 @@ A receiver with a verified log runs these checks in order; the first failure dis
 7. `log_head` is an entry hash in the receiver's log; if not, fetch new log entries first and look again. → `unknown_log_head` (see §7.7)
 8. `sent_at` is no more than 31 days (2,678,400,000 ms) before the receiver's highest time (→ `expired`) and no more than 1 day after its trusted time (→ `bad_time`) (§8.4).
 9. `(sender_device_id, seq)` has not been accepted before in this circle. → `replay`
-10. There are 1 to 255 recipients, strictly ascending by device ID, each of suite 0x0001. → `bad_wraps`
-11. Find the receiver's own recipient (→ `not_a_recipient`); check that the body is as long as its suite says and matches `body_hash` (→ `bad_wrap_body`); look up the private key for `key_id` (→ `unknown_key`); open the body (failure, or a result that isn't 32 bytes: → `bad_wrap`).
+10. There are 1 to 255 recipients, strictly ascending by device ID. → `bad_wraps`
+11. Find the receiver's own recipient (→ `not_a_recipient`); its suite is one this device supports (→ `bad_wrap`); check that the body is as long as that suite says and matches `body_hash` (→ `bad_wrap_body`); look up the private key for `key_id` (→ `unknown_key`); open the body (failure, or a result that isn't 32 bytes: → `bad_wrap`).
 12. Derive the payload key and nonce; open the ciphertext. → `bad_ciphertext`
 13. Unpad. → `bad_padding`
 14. Parse the payload within the limits of §8.1: UTF-8 JSON whose top level is an object with a string `"t"`. → `bad_payload`
@@ -788,7 +788,7 @@ A device whose private state is frozen (§6.5) can't run the parts of step 15 th
 
 A presence device runs every step, with a log it follows in public mode. At step 15 it takes only what §8.2 lets it take; anything else is `not_allowed`, and it neither stores, records nor acts on it.
 
-An envelope that passes step 6 really came from the sender's device. A `bad_wrap_body` is not the sender's doing: the body reached the receiver changed, or another device's, which only the server or the network can do. If it fails with `bad_wrap`, or at any of steps 12 to 15, the sender is faulty or is sending noise on purpose, which the server can't tell from real updates (§14.1). A receiver SHOULD count such failures per sender and tell the person when a device keeps producing them.
+An envelope that passes step 6 really came from the sender's device. A `bad_wrap_body` is not the sender's doing: the body reached the receiver changed, or another device's, which only the server or the network can do, since a server refuses an upload whose bodies don't match. If it fails with `bad_wrap` (the suite named for this device is among what the sender signed), or at any of steps 12 to 15, the sender is faulty or is sending noise on purpose, which the server can't tell from real updates (§14.1). A receiver SHOULD count such failures per sender and tell the person when a device keeps producing them.
 
 ### 7.7 Detecting a forked log
 
@@ -1523,7 +1523,7 @@ All prefixed with `kinfold/v0/`.
 | Log, accepted but flagged | `bad_details` |
 | Log, deferred | no reason code; the result is `deferred` |
 | Envelopes | `malformed`, `bad_version`, `bad_kind`, `wrong_circle`, `sender_not_active`, `bad_signature`, `unknown_log_head`, `expired`, `bad_time`, `replay`, `bad_wraps`, `not_a_recipient`, `bad_wrap_body`, `unknown_key`, `bad_wrap`, `bad_ciphertext`, `bad_padding`, `bad_payload`, `not_allowed` |
-| Envelopes, server only | `bad_ttl`, also for an envelope to a presence device whose lifetime isn't 86,400 seconds; `stale_head`; `bad_wraps` for recipients that name a device that isn't a receiving device, that name a presence device anywhere but alone in a direct envelope from a phone or tablet, or that in a circle envelope don't name every receiving device, and for a body that doesn't match its hash; and `malformed` for an upload whose bodies aren't exactly as its recipients say |
+| Envelopes, server only | `bad_ttl`, also for an envelope to a presence device whose lifetime isn't 86,400 seconds; `stale_head`; `bad_wraps` for recipients that name a device that isn't a receiving device, that name a presence device anywhere but alone in a direct envelope from a phone or tablet, that in a circle envelope don't name every receiving device, or whose suite the server doesn't know; `bad_wrap_body` for a body that doesn't match its hash; `malformed` for an upload whose bodies aren't exactly as its recipients say; and a refusal by size for an envelope over its limit (API.md) |
 | Stored objects | `malformed`, `bad_version`, `wrong_circle`, `sender_not_active`, `bad_signature`, `unknown_log_head`, `stale_rev`, `bad_epoch`, `bad_ciphertext`, `bad_padding`, `bad_payload`, `wrong_object`, `not_allowed` |
 | Stored objects, server only | `rekey_pending`; `bad_epoch` for an epoch that isn't the current one; `stale_rev` for a revision that isn't the next one the server expects |
 
@@ -1545,7 +1545,7 @@ Every implementation applies the same limits, so that none accepts what another 
 | Stored pauses of a teen | 16; the one ending earliest is dropped | — |
 | Schedule windows | 32 | `bad_details` or `bad_rules` |
 | Recipients of an envelope | 255 | `bad_wraps` |
-| Envelope | 80,502 bytes, which follows from the other limits; its upload 100,902 bytes and a copy 80,582 | A larger one fails step 10 or step 13 of §7.6; a server refuses the upload by size (API.md) |
+| Envelope | 80,502 bytes, which follows from the other limits; its upload 100,902 bytes and a copy 80,582 | A larger envelope fails step 10 or step 13 of §7.6, and a larger copy step 11; a server refuses an upload over its limit, or whose envelope is over its own, by size (API.md) |
 | Stored object | 65,725 bytes, which follows from the other limits | A larger one fails step 8 of §8.7; a server refuses the upload by size (API.md) |
 | A revision's `rev` on the repair path | At most 2^32 above the server's | `stale_rev` |
 | Payload | 65,535 bytes; 8 levels; strings of 4,096 bytes (a top-level `avatar`: 43,700); arrays of 256 items; whole numbers up to 2^53 − 1 either side of zero | `bad_payload` |

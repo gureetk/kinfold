@@ -30,7 +30,7 @@ const (
 	msgPush   = 0x04
 	msgEvent  = 0x05
 	msgTime   = 0x06
-	msgPost   = 0x10 // device → server: u32 id ‖ u8 wake ‖ envelope (stream_post)
+	msgPost   = 0x10 // device → server: u32 id ‖ u8 wake ‖ upload (stream_post)
 	msgResult = 0x11 // server → device: u32 id ‖ u16 status ‖ JSON
 )
 
@@ -395,7 +395,7 @@ func (s *Server) runStream(st *stream, cursor uint64, upgrade *http.Request) {
 				return err
 			}
 			for _, e := range envs {
-				if c := envelope.CopyFor(e.Raw, st.dev.ID); c != nil {
+				if c := deliveryCopy(e, st.dev.ID); c != nil {
 					if err := write(wire.Concat([]byte{msgRecord}, wire.U64(e.ReceivedAt), c)); err != nil {
 						return err
 					}

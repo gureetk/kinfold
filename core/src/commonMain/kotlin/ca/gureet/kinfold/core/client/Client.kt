@@ -1101,7 +1101,7 @@ class Client private constructor(
     }
 
     /**
-     * Handles one delivery record, `u64 received_at ‖ envelope` (API.md §7), from the inbox, the
+     * Handles one delivery record, `u64 received_at ‖ copy` (API.md §7), from the inbox, the
      * stream or a push: opens it as §7.6 requires, after catching up the log if the envelope names
      * a head or a sender the device doesn't know yet, and acts on what it carries.
      */

@@ -86,9 +86,11 @@ object Envelopes {
             return Receipt.Refused(e.reason)
         }
         val mine = env.recipients.firstOrNull { it.id == me } ?: return Receipt.Refused(Reason.NOT_A_RECIPIENT) // 11
+        // A suite this device doesn't support can't be opened; other recipients' suites are theirs.
+        val size = Envelope.BODY_SIZE[mine.suite] ?: return Receipt.Refused(Reason.BAD_WRAP)
         val body = env.rest
         // A body that isn't the one the sender hashed is the server's or the network's doing (§7.6).
-        if (body.size != Envelope.BODY_SIZE[mine.suite] || !p.h(Label.WRAP_BODY, body).contentEquals(mine.bodyHash.toByteArray())) {
+        if (body.size != size || !p.h(Label.WRAP_BODY, body).contentEquals(mine.bodyHash.toByteArray())) {
             return Receipt.Refused(Reason.BAD_WRAP_BODY)
         }
         val key = keys[mine.keyId] ?: return Receipt.Refused(Reason.UNKNOWN_KEY)
@@ -122,13 +124,15 @@ object Envelopes {
             return e.reason
         }
         val h = env.header
-        // Exactly one body for each recipient, each the one the sender hashed.
+        // A suite the server knows for every recipient, then exactly one body for each, each the one
+        // the sender hashed. These come before the recipients, so a changed body reads as one.
+        if (env.recipients.any { it.suite !in Envelope.BODY_SIZE }) return Reason.BAD_WRAPS
         val rest = env.rest
         if (rest.size != env.recipients.sumOf { Envelope.BODY_SIZE.getValue(it.suite) }) return Reason.MALFORMED
         var at = 0
         for (x in env.recipients) {
             val n = Envelope.BODY_SIZE.getValue(x.suite)
-            if (!p.h(Label.WRAP_BODY, rest.copyOfRange(at, at + n)).contentEquals(x.bodyHash.toByteArray())) return Reason.BAD_WRAPS
+            if (!p.h(Label.WRAP_BODY, rest.copyOfRange(at, at + n)).contentEquals(x.bodyHash.toByteArray())) return Reason.BAD_WRAP_BODY
             at += n
         }
         val receiving = state.receivingDevices().map { it.id }.toSet()
@@ -173,9 +177,7 @@ object Envelopes {
         if (h.sentAt > now && h.sentAt - now > MAX_AHEAD_MS) refuse(Reason.BAD_TIME)
         if (replay != null && replay.contains(h.sender, h.seq)) refuse(Reason.REPLAY) // 9
         val ids = env.recipients.map { it.id } // 10
-        if (ids.size !in 1..MAX_RECIPIENTS || !ids.zipWithNext().all { (a, b) -> a < b } || env.recipients.any { it.suite != Protocol.SUITE }) {
-            refuse(Reason.BAD_WRAPS)
-        }
+        if (ids.size !in 1..MAX_RECIPIENTS || !ids.zipWithNext().all { (a, b) -> a < b }) refuse(Reason.BAD_WRAPS)
         return env to sender
     }
 
