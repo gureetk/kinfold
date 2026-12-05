@@ -87,6 +87,7 @@ suspend fun Client.syncObjects(circleId: Bytes): Int = objectsListing.withLock {
     flushOutgoing(circleId)
     var changed = 0
     var restarted = false
+    var pages = 0
     while (true) {
         val since = lock.withLock { objectsView(circleId).cursor }
         val page = try {
@@ -102,7 +103,8 @@ suspend fun Client.syncObjects(circleId: Bytes): Int = objectsListing.withLock {
             attempt { if (fromServer(circleId, raw)) changed++ }.exceptionOrNull()?.let { listener.failed("taking a stored object", it) }
         }
         page.cursor?.let { c -> lock.withLock { setCursor(circleId, c) } }
-        if (!page.more || page.cursor == null) break
+        // A server that says "more" with nothing new and the same cursor, or without end, is not asked again.
+        if (!page.more || page.cursor == null || (page.objects.isEmpty() && page.cursor == since) || ++pages >= Client.MAX_LIST_PAGES) break
     }
     if (discovery?.repair == true) repairLocked(circleId)
     changed
@@ -128,6 +130,9 @@ internal class ObjectsView {
 
     /** Records in storage, which keeps each accepted revision until the file is written again whole. */
     var records = 0
+
+    /** The bytes of the records file this view accounts for: if the file holds more, another process added them. */
+    var known = 0
 
     /** For each object, the highest revision waiting for an epoch secret or for the private state. */
     val held = LinkedHashMap<Bytes, ByteArray>()
@@ -159,14 +164,17 @@ internal fun Client.objectsView(circleId: Bytes): ObjectsView = objectViews.getO
 
 private fun Client.loadObjects(circleId: Bytes): ObjectsView {
     val v = ObjectsView()
-    val records = storageRead(Names.objects(circleId))?.let { framesLenient(it) } ?: emptyList()
+    val data = storageRead(Names.objects(circleId)) ?: ByteArray(0)
+    val records = framesLenient(data)
     for (record in records) {
         val k = attempt { decodeKept(circleId, record) }.getOrNull() ?: continue
         val prev = v.accepted[k.item.objectId]
         if (prev == null || k.item.rev > prev.item.rev) v.accepted[k.item.objectId] = k
     }
     v.records = records.size
-    if (v.records > 2 * v.accepted.size + COMPACT_SLACK) compact(circleId, v)
+    v.known = data.size
+    // Bytes a crash cut short go too, before anything is added behind them.
+    if (v.records > 2 * v.accepted.size + COMPACT_SLACK || records.sumOf { 4 + it.size } != data.size) compact(circleId, v, data)
     // A state that doesn't read is dropped: the next listing starts again from the top, and
     // what it lists comes again; only an unanswered write is lost.
     storageRead(Names.objectState(circleId))?.let { data -> attempt { readState(v, data) } }
@@ -187,10 +195,25 @@ private fun encodeKept(k: KeptObject): ByteArray = encode {
     vec32(k.item.payload.encode())
 }
 
-/** Writes the accepted revisions again, one record each. */
-private fun Client.compact(circleId: Bytes, v: ObjectsView) {
-    storageWrite(Names.objects(circleId), frames(*v.accepted.values.map { encodeKept(it) }.toTypedArray()))
-    v.records = v.accepted.size
+/**
+ * Writes the accepted revisions again, one record each, when the file still holds what this view
+ * accounts for: [read], if given, or [ObjectsView.known] bytes. What another process added since
+ * stays behind them; a file that changed otherwise is left for the next load.
+ */
+private fun Client.compact(circleId: Bytes, v: ObjectsView, read: ByteArray? = null) {
+    val whole = frames(*v.accepted.values.map { encodeKept(it) }.toTypedArray())
+    var done = false
+    storageUpdate(Names.objects(circleId)) { now ->
+        val bytes = now ?: ByteArray(0)
+        val ours = if (read != null) bytes.size >= read.size && bytes.copyOfRange(0, read.size).contentEquals(read) else bytes.size == v.known
+        if (!ours) return@storageUpdate null
+        done = true
+        whole + bytes.copyOfRange(read?.size ?: v.known, bytes.size)
+    }
+    if (done) {
+        v.records = v.accepted.size
+        v.known = whole.size
+    }
 }
 
 private fun readState(v: ObjectsView, data: ByteArray) {
@@ -266,8 +289,10 @@ private fun Client.setCursor(circleId: Bytes, cursor: String?) {
 private fun Client.keep(circleId: Bytes, v: ObjectsView, k: KeptObject) {
     val id = k.item.objectId
     v.accepted[id] = k
-    storageAppend(Names.objects(circleId), frames(encodeKept(k)))
+    val record = frames(encodeKept(k))
+    storageAppend(Names.objects(circleId), record)
     v.records++
+    v.known += record.size
     if (v.records > 2 * v.accepted.size + COMPACT_SLACK) compact(circleId, v)
     var changed = false
     v.held[id]?.let { if (StoredObject.parse(it).rev <= k.item.rev) changed = v.held.remove(id) != null }
@@ -308,6 +333,8 @@ private suspend fun Client.take(circleId: Bytes, raw: ByteArray, asked: Bytes? =
         syncHeld(circleId)
         took = check(circleId, raw, obj)
     }
+    // Signed by a device of the circle (§8.7 steps 4 and 5 come before 6), and still naming a head the server won't serve: a fork (§7.7).
+    if (took is Took.Refused && took.reason == Reason.UNKNOWN_LOG_HEAD) markForked(circleId, obj.author, obj.logHead)
     when (took) {
         is Took.Accepted -> if (took.changed) listener.objectChanged(took.item)
         Took.Held -> {
@@ -573,6 +600,7 @@ private suspend fun Client.write(
 private suspend fun Client.sealOwn(circleId: Bytes, objectId: Bytes, rev: ULong, payload: Json.Obj): ByteArray {
     val state = liveState(circleId) ?: throw ClientException("this device isn't a member of the circle")
     val me = state.device(keys.deviceId)?.takeIf { it.kind in WRITERS } ?: throw ClientException("only a phone or tablet in the circle writes stored objects")
+    checkCanSend(circleId)
     // Nothing new is sealed under a secret a departed member holds.
     if (state.rekeyPending) throw ClientException("the circle waits for an admin's phone to start a new epoch")
     val secret = liveSecrets(circleId)[state.epoch]

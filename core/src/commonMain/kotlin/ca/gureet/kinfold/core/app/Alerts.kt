@@ -79,6 +79,9 @@ enum class AlertKind(val wire: String, val notifies: Boolean, val urgent: Boolea
     /** For admins: another device's state hash differs from this one's at the same head (§6.9). */
     DISAGREE("disagree", notifies = true, urgent = false),
 
+    /** The server seems to show this phone another history of the family than a member's phone (§7.7): it has stopped sending. */
+    FORKED("forked", notifies = true, urgent = true),
+
     /** Someone arrived at one of the family's places or left it (§8.2 `evt`). */
     PLACE("place", notifies = true, urgent = false),
 
@@ -147,6 +150,7 @@ enum class AlertKind(val wire: String, val notifies: Boolean, val urgent: Boolea
             NAME -> "Your family's name changed"
             REFUSED -> "Kinfold refused a change"
             DISAGREE -> "A phone sees your family differently"
+            FORKED -> "Your family's server may be tampering with it"
             PLACE -> "Someone arrived at a place or left it"
             PLACE_TROUBLE -> "Something is wrong with your places"
             SPEED -> "A teen's phone went over their speed limit"

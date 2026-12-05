@@ -60,6 +60,7 @@ struct HomeView: View {
                 .frame(maxHeight: .infinity)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
+                        ForkBanner(state: current)
                         SosBanners(state: current) { showSos = true }
                         WalkBanners(state: current) { model.showWalk = true }
                         ReachBanner { showServer = true }

@@ -137,7 +137,7 @@ private suspend fun Client.beforeRemoving(circleId: Bytes) {
  */
 suspend fun Client.leave(circleId: Bytes) {
     val me = keys.accountId
-    appendEntry(circleId, syncAfter = false) { st, _ ->
+    appendEntry(circleId, syncAfter = false, leaving = true) { st, _ ->
         val header = nextHeader(st, EntryType.REMOVE_MEMBER)
         LogEntry.build(p, keys.signing, header, Body.RemoveMember(me, NO_EPOCH.first, NO_EPOCH.second).encode())
     }
@@ -175,7 +175,7 @@ suspend fun Client.removeDevice(circleId: Bytes, deviceId: Bytes) {
     val self = deviceId == keys.deviceId
     if (!self) beforeRemoving(circleId)
     try {
-        appendEntry(circleId, syncAfter = !self) { st, _ ->
+        appendEntry(circleId, syncAfter = !self, leaving = self) { st, _ ->
             val target = st.device(deviceId) ?: throw AlreadyDone()
             val header = nextHeader(st, EntryType.REMOVE_DEVICE)
             val starts = !self && target.kind.receives && isAdmin(st)

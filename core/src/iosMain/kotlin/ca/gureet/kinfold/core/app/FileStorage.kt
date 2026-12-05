@@ -127,23 +127,36 @@ class FileStorage(private val dir: String, private val sealer: IosSealer, vault:
         }
     }
 
+    /**
+     * Adds to the end of [name] under the same lock as [next], so that the app's and an
+     * extension's additions to one file never interleave. Each may still add what the other just
+     * added; the client skips an entry it holds already when it reads the file back.
+     */
     override fun append(name: String, data: ByteArray) {
-        // The client appends only to its logs and replay records, which aren't sealed.
+        // The client appends only to its logs, replay records and objects, which aren't sealed.
         require(!sealed(name)) { "a sealed file is written whole" }
         val p = path(name)
-        if (!fm.fileExistsAtPath(p) && !fm.createFileAtPath(p, null, PROTECTED)) throw IllegalStateException("can't create $name")
-        val h = NSFileHandle.fileHandleForWritingAtPath(p) ?: throw IllegalStateException("can't open $name")
-        try {
-            h.seekToEndOfFile()
-            h.writeData(data.toNSData())
-            h.synchronizeFile()
-        } finally {
-            h.closeFile()
+        locked(name) {
+            if (!fm.fileExistsAtPath(p) && !fm.createFileAtPath(p, null, PROTECTED)) throw IllegalStateException("can't create $name")
+            val h = NSFileHandle.fileHandleForWritingAtPath(p) ?: throw IllegalStateException("can't open $name")
+            try {
+                h.seekToEndOfFile()
+                h.writeData(data.toNSData())
+                h.synchronizeFile()
+            } finally {
+                h.closeFile()
+            }
         }
     }
 
     override fun delete(name: String) {
         fm.removeItemAtPath(path(name), null)
+    }
+
+    /** Read, changed and written under the lock that [append] takes, so that no addition by another process is lost. */
+    override fun update(name: String, change: (ByteArray?) -> ByteArray?) {
+        path(name)
+        locked(name) { super.update(name, change) }
     }
 
     /**
@@ -153,11 +166,16 @@ class FileStorage(private val dir: String, private val sealer: IosSealer, vault:
      */
     override fun next(name: String, first: ULong): ULong {
         path(name)
+        return locked(name) { super.next(name, first) }
+    }
+
+    /** [block], holding an exclusive lock on a file of [name]'s own that the app and its extensions all take. */
+    private fun <T> locked(name: String, block: () -> T): T {
         val fd = open("$dir/.lock-$name", O_RDWR or O_CREAT or O_CLOEXEC, LOCK_MODE)
         if (fd < 0) throw IllegalStateException("can't open the lock for $name")
         try {
             if (flock(fd, LOCK_EX) != 0) throw IllegalStateException("can't lock $name")
-            return super.next(name, first)
+            return block()
         } finally {
             close(fd) // which also lets go of the lock
         }

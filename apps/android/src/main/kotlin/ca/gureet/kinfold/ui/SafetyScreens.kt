@@ -126,10 +126,20 @@ fun SosScreen(family: FamilyState, onBack: () -> Unit) {
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Started at ${Kinfold.timeOfDay(started)}", style = MaterialTheme.typography.titleMedium)
-                    if (family.mySosSent) {
-                        Text("Your family has been told, and sees where you are as you move.")
-                    } else {
-                        Text("Your family hasn't been told yet: Kinfold can't reach your server. It keeps trying with each new position.", fontWeight = FontWeight.Bold)
+                    when {
+                        family.stopped && family.mySosSent -> Text(
+                            "Your family was told when it started, but this phone has stopped sending to your family, so they don't see where you are now (see the red card on the home screen). Call them.",
+                            fontWeight = FontWeight.Bold,
+                        )
+                        family.stopped -> Text(
+                            "Your family hasn't been told: this phone has stopped sending to your family (see the red card on the home screen). Call them.",
+                            fontWeight = FontWeight.Bold,
+                        )
+                        family.mySosSent -> Text("Your family has been told, and sees where you are as you move.")
+                        else -> Text(
+                            "Your family hasn't been told yet: Kinfold can't reach your server. It keeps trying with each new position.",
+                            fontWeight = FontWeight.Bold,
+                        )
                     }
                 }
             }
@@ -280,7 +290,11 @@ fun CheckInDialog(onDismiss: () -> Unit) {
                             onDismiss()
                         }
                         Safety.Outcome.NO_POSITION -> problem = "Kinfold couldn't tell where you are. Check that location is on, and try again outside if you can."
-                        Safety.Outcome.NOT_SENT -> problem = "Couldn't reach your server. Try again in a moment."
+                        Safety.Outcome.NOT_SENT -> problem = if (Kinfold.family.ui.value.stopped) {
+                            "Not sent: this phone has stopped sending to your family. Call them."
+                        } else {
+                            "Couldn't reach your server. Try again in a moment."
+                        }
                     }
                 }
             }) { Text(if (problem != null) "Try again" else "Check in") }
@@ -301,7 +315,13 @@ fun SosBanners(family: FamilyState, nowMs: Long, onMine: () -> Unit) {
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Your SOS is on", style = MaterialTheme.typography.titleMedium)
-                Text(if (family.mySosSent) "Your family has been told. Tap to end it or to call for help." else "Your family hasn't been told yet. Tap to reach someone another way.")
+                Text(
+                    when {
+                        family.stopped -> "This phone has stopped sending to your family. Tap to reach someone another way."
+                        family.mySosSent -> "Your family has been told. Tap to end it or to call for help."
+                        else -> "Your family hasn't been told yet. Tap to reach someone another way."
+                    },
+                )
             }
         }
     }
@@ -320,6 +340,68 @@ fun SosBanners(family: FamilyState, nowMs: Long, onMine: () -> Unit) {
                 )
                 sos.note?.let { Text(it) }
             }
+        }
+    }
+}
+
+/**
+ * The server seems to show this phone another history of the family than a member's device
+ * (PROTOCOL.md §7.7): the phone has stopped sending to the family. Says whose device, what to do,
+ * and lets the person send again once they have checked, asking first. Or the server serves less
+ * of the family's log than it did (§6.7), and the phone sends nothing until it serves the rest.
+ */
+@Composable
+fun ForkBanner(family: FamilyState) {
+    val who = family.forkedBy
+    if (who == null) {
+        if (family.cutBack) CutBackBanner()
+        return
+    }
+    val scope = rememberCoroutineScope()
+    var asking by remember { mutableStateOf(false) }
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("This phone has stopped sending to your family", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "$who knows of a change to your family that your server hasn't shown this phone, and your server may be hiding it. " +
+                    "Until the server shows it, this phone sends nothing: no location, messages, check-ins or SOS, and it doesn't show what $who sends. " +
+                    "Check with them in person that you both see the same people and devices in the family, and tell whoever runs your server.",
+            )
+            OutlinedButton(onClick = { asking = true }) { Text("Send again") }
+        }
+    }
+    if (asking) {
+        AlertDialog(
+            onDismissRequest = { asking = false },
+            title = { Text("Send to your family again?") },
+            text = { Text("Only if you've checked with them in person that you both see the same people and devices, and whoever runs your server has looked. If the server is hiding a change, such as someone's removal, what this phone sends may reach someone who shouldn't see it. It stops again if a later message shows another change the server hasn't shown. This phone still won't show what they send until your server shows the change.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    asking = false
+                    scope.launch { tryHard("sending again") { Kinfold.family.sendAgain() } }
+                }) { Text("Send again") }
+            },
+            dismissButton = { TextButton(onClick = { asking = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+/** The server serves this phone less of the family's log than it did (§6.7): nothing goes out until it serves the rest. */
+@Composable
+private fun CutBackBanner() {
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("This phone has stopped sending to your family", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Your server is showing this phone less of your family's history than it showed before. It may have lost data, or be hiding a change. " +
+                    "Until it shows the rest, this phone sends nothing: no location, messages, check-ins or SOS. Tell whoever runs your server, and call your family if you need them.",
+            )
         }
     }
 }
@@ -356,9 +438,10 @@ fun AlertsScreen(family: FamilyState, onBack: () -> Unit) {
 
 @Composable
 private fun AlertRow(a: Alert) {
-    val colour = when (a.kind) {
-        AlertKind.SOS, AlertKind.SILENCE -> MaterialTheme.colorScheme.error
-        AlertKind.BATTERY -> Brand.warn
+    // Red for what needs someone now, as on iPhones.
+    val colour = when {
+        a.kind.urgent -> MaterialTheme.colorScheme.error
+        a.kind == AlertKind.BATTERY -> Brand.warn
         else -> MaterialTheme.colorScheme.primary
     }
     // One stop for TalkBack: the dot's colour says nothing the title doesn't.

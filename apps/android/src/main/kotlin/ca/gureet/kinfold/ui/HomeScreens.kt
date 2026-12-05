@@ -162,6 +162,7 @@ fun HomeScreen(
                 Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                ForkBanner(family)
                 SosBanners(family, now, onMine = onSos)
                 WalkBanners(family, onWalk)
                 remember(now) { Kinfold.home.reach.warning() }?.let { ReachBanner(it, onServer) }

@@ -49,7 +49,11 @@ fun AskToCheckIn(person: Person) {
                             AskOutcome.SENT -> "Asked. Their phone shows it; they check in if they want to."
                             AskOutcome.TOO_SOON -> null
                             AskOutcome.CANT -> "Their phone can't show an ask yet."
-                            AskOutcome.NOT_SENT -> "Couldn't reach your server. Try again in a moment."
+                            AskOutcome.NOT_SENT -> if (Kinfold.family.ui.value.stopped) {
+                                "Not sent: this phone has stopped sending to your family."
+                            } else {
+                                "Couldn't reach your server. Try again in a moment."
+                            }
                         }
                     }
                 },
