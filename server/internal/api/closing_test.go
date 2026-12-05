@@ -5,6 +5,7 @@ package api_test
 import (
 	"bytes"
 	"net/http"
+	"strconv"
 	"testing"
 
 	"github.com/gureetk/kinfold/server/internal/api"
@@ -118,6 +119,67 @@ func TestAnUnregisteredEndingCoversAGrantDatedAhead(t *testing.T) {
 		l.clk.Set(start + 10*1440*minute)
 		if r := l.putWatch(jordan, maya, g); r.code != http.StatusConflict {
 			t.Errorf("registered before: %v; a grant dated ahead, after the ending: %d %s", registered, r.code, r.body)
+		}
+	}
+}
+
+// A second ending also covers a grant dated ahead of the server's clock: the server keeps the
+// first ending for 35 days, and the second must not count from its clock alone.
+func TestASecondEndingCoversAGrantDatedAhead(t *testing.T) {
+	for _, registered := range []bool{true, false} {
+		l := newLive(t, generous, api.StreamTimes{})
+		jordan, maya := byLabel(l.devs, "jordan/phone"), byLabel(l.devs, "maya/phone")
+		start := l.clk.Now()
+		path := "/v1/circles/" + b64(l.cid) + "/watches/" + b64(maya.id)
+		ending := path + "?watcher=" + b64(jordan.account)
+		g1 := grant(maya, l.cid, jordan.account, 60, start, start+35*1440*minute)
+		if r := l.putWatch(jordan, maya, g1); r.code != http.StatusNoContent {
+			t.Fatalf("the first watch: %d %s", r.code, r.body)
+		}
+		expect(t, l.do(call{method: "DELETE", path: ending, token: l.login(maya)}), http.StatusNoContent, "")
+		day2 := start + 1440*minute
+		l.clk.Set(day2)
+		g2 := grant(maya, l.cid, jordan.account, 60, day2+9*minute, day2+35*1440*minute) // Maya's clock runs 9 minutes fast
+		if registered {
+			if r := l.putWatch(jordan, maya, g2); r.code != http.StatusNoContent {
+				t.Fatalf("the second watch: %d %s", r.code, r.body)
+			}
+			expect(t, l.do(call{method: "DELETE", path: path, token: l.login(jordan)}), http.StatusNoContent, "")
+		}
+		l.clk.Set(day2 + 2*minute)
+		expect(t, l.do(call{method: "DELETE", path: ending, token: l.login(maya)}), http.StatusNoContent, "")
+		l.clk.Set(day2 + 10*1440*minute)
+		if r := l.putWatch(jordan, maya, g2); r.code != http.StatusConflict {
+			t.Errorf("registered before: %v; the grant ended, ten days later: %d %s", registered, r.code, r.body)
+		}
+	}
+}
+
+// An ending that names the newest grant the phone issued covers that grant and every one
+// before it, and nothing after: a grant issued a minute later registers at once. An ending
+// that names none counts from 10 minutes ahead, so a grant issued within them is refused.
+func TestANamedEndingLeavesNoGap(t *testing.T) {
+	for _, named := range []bool{true, false} {
+		l := newLive(t, generous, api.StreamTimes{})
+		jordan, maya := byLabel(l.devs, "jordan/phone"), byLabel(l.devs, "maya/phone")
+		start := l.clk.Now()
+		held := grant(maya, l.cid, jordan.account, 60, start+3*minute, start+35*1440*minute) // the watcher holds it, unregistered
+		path := "/v1/circles/" + b64(l.cid) + "/watches/" + b64(maya.id) + "?watcher=" + b64(jordan.account)
+		if named {
+			path += "&issued_at=" + strconv.FormatUint(start+3*minute, 10)
+		}
+		expect(t, l.do(call{method: "DELETE", path: path, token: l.login(maya)}), http.StatusNoContent, "")
+		l.clk.Set(start + minute)
+		fresh := l.putWatch(jordan, maya, grant(maya, l.cid, jordan.account, 60, start+4*minute, start+35*1440*minute))
+		if want := map[bool]int{true: http.StatusNoContent, false: http.StatusConflict}[named]; fresh.code != want {
+			t.Errorf("named: %v; a grant issued after the ending: %d, want %d", named, fresh.code, want)
+		}
+		if named {
+			expect(t, l.do(call{method: "DELETE", path: "/v1/circles/" + b64(l.cid) + "/watches/" + b64(maya.id), token: l.login(jordan)}), http.StatusNoContent, "")
+		}
+		l.clk.Set(start + 10*1440*minute)
+		if r := l.putWatch(jordan, maya, held); r.code != http.StatusConflict {
+			t.Errorf("named: %v; the grant the ending covers: %d %s", named, r.code, r.body)
 		}
 	}
 }

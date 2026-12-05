@@ -18,12 +18,15 @@ import (
 // in memory only: a restart ends them, and the two devices start again.
 
 const (
-	LinkLife1      = 120 * second // the longest a mailbox lives in direction 1
-	LinkLife2      = 300 * second // and in direction 2
-	LinkAfterRead  = 60 * second  // how long a mailbox lives once its response is read
-	maxLinkSlot    = 1 << 10
-	maxLinkReply   = 256 << 10
-	linkMessageLen = 1 + 16 + 1 + 12 // a LinkMessage before its ciphertext
+	LinkLife1     = 120 * second // the longest a mailbox lives in direction 1
+	LinkLife2     = 300 * second // and in direction 2
+	LinkAfterRead = 60 * second  // how long a mailbox lives once its response is read
+	// LinkClaimsPerAccount is how many open direction-2 mailboxes one account may have
+	// written the offer of.
+	LinkClaimsPerAccount = 3
+	maxLinkSlot          = 1 << 10
+	maxLinkReply         = 256 << 10
+	linkMessageLen       = 1 + 16 + 1 + 12 // a LinkMessage before its ciphertext
 )
 
 // A slot: the LinkMessage type it holds (0 for the response), the slot written before it,
@@ -51,10 +54,16 @@ type mailbox struct {
 	readAt    uint64 // when its response was first read; 0 before
 }
 
-// ended says whether a mailbox has ended at now, and when it did.
-func (m *mailbox) ended(now uint64) bool {
-	return now >= m.expiresAt || (m.readAt != 0 && now >= m.readAt+LinkAfterRead)
+// endsAt is when the mailbox ends: at its expiry, or soon after its response is read.
+func (m *mailbox) endsAt() uint64 {
+	if m.readAt != 0 {
+		return min(m.expiresAt, m.readAt+LinkAfterRead)
+	}
+	return m.expiresAt
 }
+
+// ended says whether a mailbox has ended at now.
+func (m *mailbox) ended(now uint64) bool { return now >= m.endsAt() }
 
 type mailboxes struct {
 	mu    sync.Mutex
@@ -69,6 +78,22 @@ func (m *mailboxes) count() int {
 	return len(m.boxes)
 }
 
+// claimedBy counts the direction-2 mailboxes open now whose offer account wrote, and when
+// the first of them ends. The caller holds the lock.
+func (m *mailboxes) claimedBy(account []byte, now uint64) (n int, soonest uint64) {
+	for _, b := range m.boxes {
+		if b.direction != 2 || b.ended(now) || !bytes.Equal(b.account, account) {
+			continue
+		}
+		end := b.endsAt()
+		if n == 0 || end < soonest {
+			soonest = end
+		}
+		n++
+	}
+	return n, soonest
+}
+
 // open2 counts the direction-2 mailboxes that haven't ended, says when the first of them
 // will, and names the oldest that no phone has written an offer to, if any. The caller
 // holds the lock.
@@ -78,10 +103,7 @@ func (m *mailboxes) open2(now uint64) (n int, soonest uint64, unclaimed string) 
 		if b.direction != 2 || b.ended(now) {
 			continue
 		}
-		end := b.expiresAt
-		if b.readAt != 0 {
-			end = min(end, b.readAt+LinkAfterRead)
-		}
+		end := b.endsAt()
 		if n == 0 || end < soonest {
 			soonest = end
 		}
@@ -140,7 +162,7 @@ func (s *Server) createLink(q *request) error {
 	} else {
 		// Without a session, every attempt counts against its address, refused or not. The
 		// whole server is bounded by the mailboxes open at once, below (API.md §3).
-		if ok, wait := s.limiter.allow("link/address/"+s.clientAddress(q.r), l.LinksPerAddress, hour, q.now); !ok {
+		if ok, wait := s.limiter.allow("link/address/"+s.clientSite(q.r), l.LinksPerAddress, hour, q.now); !ok {
 			return rateLimited(wait)
 		}
 		var st store.Settings
@@ -171,7 +193,11 @@ func (s *Server) createLink(q *request) error {
 			if unclaimed == "" {
 				return rateLimited(int((soonest - q.now + 999) / 1000))
 			}
+			// Whoever waits on it learns at once that it is gone.
 			delete(s.links.boxes, unclaimed)
+			for name := range linkSlots {
+				s.waits.wake("link/" + unclaimed + "/" + name)
+			}
 		}
 	}
 	s.links.boxes[string(in.LinkID)] = m
@@ -243,6 +269,11 @@ func (s *Server) putLinkSlot(q *request) error {
 		return refused("malformed", nil)
 	}
 	if name == "offer" {
+		// An account holds few mailboxes claimed at once, so that one account can't claim
+		// every mailbox the server has room for, which then can't be replaced.
+		if n, soonest := s.links.claimedBy(q.dev.Account, q.now); n >= LinkClaimsPerAccount {
+			return rateLimited(int((soonest - q.now + 999) / 1000))
+		}
 		m.account = q.dev.Account
 	}
 	m.slots[name] = raw

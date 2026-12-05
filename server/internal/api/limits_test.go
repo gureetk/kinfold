@@ -4,11 +4,14 @@ package api_test
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/gureetk/kinfold/server/internal/api"
+	"github.com/gureetk/kinfold/server/internal/kcrypto"
 	"github.com/gureetk/kinfold/server/internal/memberlog"
 	"github.com/gureetk/kinfold/server/internal/store"
 	tv "github.com/gureetk/kinfold/server/internal/testvec"
@@ -114,6 +117,45 @@ func TestAnAccountFoundsAtMostEightCircles(t *testing.T) {
 	}
 }
 
+// An account in eight circles can't be added to a ninth, as it can't found one. Otherwise
+// one account founds a circle, adds a second, leaves, and founds the next; the circles it
+// left stay open with the second account in them and hold its envelopes for 30 days.
+func TestAnAccountInEightCirclesCantBeAddedToAnother(t *testing.T) {
+	limits := generous
+	limits.AppendsPerDevice = 1000
+	e := newEnv(t, limits)
+	devs := devices(t)
+	e.register(devs)
+	jordan, maya := byLabel(devs, "jordan/phone"), byLabel(devs, "maya/phone")
+	genesis := tv.Hex(tv.Obj(tv.Arr(tv.Obj(tv.Load(t)["log"])["entries"])[0])["raw"])
+	base := tv.Num(tv.Obj(tv.Load(t)["envelopes"])["receiver_now"]) // maya's bundle is current
+	e.clk.Set(base)
+	tok := e.login(jordan)
+	for i := 0; i <= api.MaxCirclesPerAccount; i++ {
+		now := base + uint64(i)
+		e.clk.Set(now)
+		g := redated(jordan, genesis, now)
+		expect(t, e.octets("POST", "/v1/circles", g, tok), http.StatusCreated, "")
+		cid := kcrypto.H("circle-id", g)[:16]
+		add := addMemberEntry(t, jordan, maya, cid, 1, memberlog.Hash(g), now, i)
+		rec := e.octets("POST", "/v1/circles/"+b64(cid)+"/log", add, tok)
+		if i == api.MaxCirclesPerAccount {
+			expect(t, rec, http.StatusForbidden, "forbidden")
+			break
+		}
+		expect(t, rec, http.StatusCreated, "")
+		leave := signedEntry(jordan, memberlog.RemoveMember, cid, 2, memberlog.Hash(add), now, 0,
+			wire.Concat(jordan.account, make([]byte, 32), wire.Vec32(nil)))
+		expect(t, e.octets("POST", "/v1/circles/"+b64(cid)+"/log", leave, tok), http.StatusCreated, "")
+	}
+	e.st.View(func(tx store.Tx) error {
+		if in, _ := tx.CirclesOf(maya.account); len(in) != api.MaxCirclesPerAccount {
+			t.Errorf("the second account is in %d circles", len(in))
+		}
+		return nil
+	})
+}
+
 // The server holds links_per_server direction-2 mailboxes open at once. When it is full, a
 // new one takes the place of the oldest that no phone has written an offer to, so addresses
 // that only make mailboxes can't keep a family out; with every one claimed, the next waits.
@@ -168,6 +210,100 @@ func TestLinkMailboxesOpenAtOnce(t *testing.T) {
 	}
 	if code := create(20, "203.0.113.4:1"); code != http.StatusTooManyRequests {
 		t.Fatalf("a seventh attempt from one address in the hour: %d", code)
+	}
+}
+
+// One account holds at most LinkClaimsPerAccount mailboxes claimed at once: otherwise the
+// addresses that make mailboxes claim them with one account, and nothing can be replaced.
+func TestAnAccountClaimsFewMailboxes(t *testing.T) {
+	e := newEnv(t, generous)
+	devs := devices(t)
+	e.register(devs)
+	phone := e.login(byLabel(devs, "sam/phone"))
+	other := e.login(byLabel(devs, "jordan/phone"))
+	link := func(n byte) []byte { return bytes.Repeat([]byte{n}, 16) }
+	create := func(n byte) {
+		t.Helper()
+		expect(t, e.do(call{method: "POST", path: "/v1/links", ctype: "application/json", remote: fmt.Sprintf("203.0.113.%d:1", n),
+			body: []byte(`{"link_id":"` + b64(link(n)) + `","direction":2,"expires_at":` +
+				strconv.FormatUint(e.clk.Now()+api.LinkLife2, 10) + `}`)}), http.StatusCreated, "")
+	}
+	offer := func(n byte, tok []byte) int {
+		msg := wire.Concat([]byte{0}, link(n), []byte{1}, make([]byte, 12), wire.Vec32([]byte("sealed offer")))
+		return e.octets("PUT", "/v1/links/"+b64(link(n))+"/offer", msg, tok).Code
+	}
+	for n := byte(1); n <= api.LinkClaimsPerAccount+1; n++ {
+		create(n)
+	}
+	for n := byte(1); n <= api.LinkClaimsPerAccount; n++ {
+		if code := offer(n, phone); code != http.StatusNoContent {
+			t.Fatalf("claim %d: %d", n, code)
+		}
+	}
+	last := byte(api.LinkClaimsPerAccount + 1)
+	expect(t, e.octets("PUT", "/v1/links/"+b64(link(last))+"/offer",
+		wire.Concat([]byte{0}, link(last), []byte{1}, make([]byte, 12), wire.Vec32([]byte("sealed offer"))), phone), http.StatusTooManyRequests, "")
+	if code := offer(last, other); code != http.StatusNoContent {
+		t.Errorf("another account's claim: %d", code)
+	}
+	e.clk.Advance(api.LinkLife2)
+	create(100)
+	if code := offer(100, phone); code != http.StatusNoContent {
+		t.Errorf("once its mailboxes have ended: %d", code)
+	}
+}
+
+// Mailboxes made without a session count an IPv6 address by its /48: the /64s of one site
+// share one budget.
+func TestMailboxesCountAnIPv6SiteByItsSlash48(t *testing.T) {
+	e := newEnv(t, generous)
+	create := func(n int, remote string) int {
+		id := bytes.Repeat([]byte{byte(n)}, 16)
+		return e.do(call{method: "POST", path: "/v1/links", ctype: "application/json", remote: remote,
+			body: []byte(`{"link_id":"` + b64(id) + `","direction":2,"expires_at":` +
+				strconv.FormatUint(e.clk.Now()+api.LinkLife2, 10) + `}`)}).Code
+	}
+	for i := 0; i < 6; i++ {
+		if code := create(i, fmt.Sprintf("[2001:db8:77:%x::1]:4000", i)); code != http.StatusCreated {
+			t.Fatalf("mailbox %d: %d", i+1, code)
+		}
+	}
+	if code := create(6, "[2001:db8:77:ff::1]:4000"); code != http.StatusTooManyRequests {
+		t.Errorf("a seventh from another /64 of the same /48: %d", code)
+	}
+	if code := create(7, "[2001:db8:78::1]:4000"); code != http.StatusCreated {
+		t.Errorf("one from another /48: %d", code)
+	}
+}
+
+// A mailbox that a new one replaces wakes whoever waits on it, who learns at once that it
+// is gone.
+func TestAReplacedMailboxWakesItsReader(t *testing.T) {
+	l := generous
+	l.LinksPerServer = 1
+	e := newEnv(t, l)
+	create := func(n byte, remote string) int {
+		id := bytes.Repeat([]byte{n}, 16)
+		return e.do(call{method: "POST", path: "/v1/links", ctype: "application/json", remote: remote,
+			body: []byte(`{"link_id":"` + b64(id) + `","direction":2,"expires_at":` +
+				strconv.FormatUint(e.clk.Now()+api.LinkLife2, 10) + `}`)}).Code
+	}
+	if create(1, "203.0.113.1:1") != http.StatusCreated {
+		t.Fatal("the first mailbox")
+	}
+	done := make(chan int, 1)
+	began := time.Now()
+	go func() {
+		done <- e.do(call{method: "GET", path: "/v1/links/" + b64(bytes.Repeat([]byte{1}, 16)) + "/offer?wait=5"}).Code
+	}()
+	time.Sleep(200 * time.Millisecond)
+	e.clk.Advance(1000)
+	if create(2, "203.0.113.2:1") != http.StatusCreated {
+		t.Fatal("the second mailbox, which replaces the first")
+	}
+	code := <-done
+	if waited := time.Since(began); waited > 2*time.Second || code != http.StatusNotFound {
+		t.Errorf("the reader of a replaced mailbox got %d after %v", code, waited.Round(100*time.Millisecond))
 	}
 }
 

@@ -146,7 +146,8 @@ const CircleBytes = 512 << 20
 // past it, that account's oldest go first, so one account can't push out everyone else's.
 const AccountShare = CircleBytes / 4
 
-// MaxCirclesPerAccount is how many circles an account may be in and still found another.
+// MaxCirclesPerAccount is how many circles an account may be in and still found or be
+// added to another.
 const MaxCirclesPerAccount = 8
 
 // Retention is how long the server keeps what has ended (API.md §15), and how much

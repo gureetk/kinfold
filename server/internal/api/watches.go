@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
 
 	"github.com/gureetk/kinfold/server/internal/memberlog"
 	"github.com/gureetk/kinfold/server/internal/push"
@@ -138,8 +139,8 @@ func watchedBy(s *memberlog.State, w store.Watch, account []byte) bool {
 	return d != nil && bytes.Equal(d.Account, account)
 }
 
-// deleteWatch is DELETE /v1/circles/{id}/watches/{device_id}?watcher=: the watcher ends
-// its own watch, or the watched account ends one on its device.
+// deleteWatch is DELETE /v1/circles/{id}/watches/{device_id}?watcher=&issued_at=: the
+// watcher ends its own watch, or the watched account ends one on its device.
 func (s *Server) deleteWatch(q *request) error {
 	id, err := q.pathID("id")
 	if err != nil {
@@ -154,6 +155,29 @@ func (s *Server) deleteWatch(q *request) error {
 		if watcher, err = wire.DecodeB64u(v); err != nil || len(watcher) != 16 {
 			return badRequest("bad watcher")
 		}
+	}
+	// The issued_at of the newest grant the watched device gave the watcher, which the
+	// watched account may name. Without it the server can only guess at grants it hasn't
+	// seen.
+	var issued uint64
+	named := false
+	if v := q.r.URL.Query().Get("issued_at"); v != "" {
+		if issued, err = strconv.ParseUint(v, 10, 64); err != nil || watcher == nil {
+			return badRequest("bad issued_at")
+		}
+		named = true
+	}
+	// ending is when the watched account's ending counts from: every grant issued then or
+	// before is refused. It covers the grant this record holds and never moves an earlier
+	// ending back. With the newest grant named, that is all; otherwise a grant the server
+	// hasn't seen may be dated up to 10 minutes ahead of its clock, so the ending counts from
+	// that far ahead.
+	ending := func(w store.Watch) uint64 {
+		from := q.now + watch.SkewMS
+		if named {
+			from = issued
+		}
+		return max(from, w.IssuedAt, w.RevokedAt)
 	}
 	err = s.update(q, func(tx store.Tx) error {
 		if err := s.session(q, tx, phone); err != nil {
@@ -178,13 +202,10 @@ func (s *Server) deleteWatch(q *request) error {
 			if bytes.Equal(watcher, q.dev.Account) || !watchedBy(c.State, ended, q.dev.Account) || c.State.Member(watcher) == nil {
 				return errNotFound
 			}
-			// With nothing held at all, the server hasn't seen the grant this ends, which may
-			// be dated up to 10 minutes ahead of its clock: the ending counts from that far
-			// ahead. Ending again moves an ending later, never earlier.
-			end := q.now + watch.SkewMS
 			if err == nil {
-				ended, end = w, max(q.now, w.RevokedAt)
+				ended = w
 			}
+			end := ending(ended)
 			ended.Revoked, ended.RevokedAt, ended.NotAfter = true, end, end+watch.MaxLifeMS
 			return tx.PutWatch(ended)
 		}
@@ -192,11 +213,9 @@ func (s *Server) deleteWatch(q *request) error {
 		case bytes.Equal(w.Watcher, q.dev.Account):
 			err = dropWatch(tx, w, q.now)
 		case watchedBy(c.State, w, q.dev.Account):
-			// Kept for 35 days, until every grant issued before now has run out (API.md §8).
-			// A grant may be dated up to 10 minutes ahead of the server's clock, so the ending
-			// counts from the later of now and the grant it ends: the same grant registered
-			// again is stale.
-			end := max(q.now, w.IssuedAt)
+			// Kept for 35 days after the ending, until every grant it covers has run out
+			// (API.md §8).
+			end := ending(w)
 			w.Revoked, w.RevokedAt, w.NotAfter = true, end, end+watch.MaxLifeMS
 			err = tx.PutWatch(w)
 		default:

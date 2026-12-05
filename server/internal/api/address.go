@@ -23,6 +23,22 @@ func (s *Server) clientAddress(r *http.Request) string {
 	return addressKey(forwardedClient(peer.Addr(), r.Header.Values("X-Forwarded-For"), s.cfg.TrustedProxies))
 }
 
+// clientSite is clientAddress with an IPv6 address counted by its /48, the block a site is
+// usually given: for a limit that many /64s from one network mustn't multiply.
+func (s *Server) clientSite(r *http.Request) string {
+	peer, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil {
+		return s.clientAddress(r)
+	}
+	a := forwardedClient(peer.Addr(), r.Header.Values("X-Forwarded-For"), s.cfg.TrustedProxies)
+	if a.Is6() {
+		if p, err := a.Prefix(48); err == nil {
+			return p.String()
+		}
+	}
+	return addressKey(a)
+}
+
 // forwardedClient is the client behind a connection from peer. A proxy appends the address
 // it was asked by to X-Forwarded-For, so the list is read from the right, through the
 // trusted proxies, and the first address that isn't one is the client. Whatever stands to

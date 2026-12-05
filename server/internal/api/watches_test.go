@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -200,7 +201,8 @@ func TestWatches(t *testing.T) {
 
 	// A grant issued later renews it; one issued earlier, or at the same moment, is refused,
 	// whatever its not_after.
-	newer := grant(maya, l.cid, jordan.account, 30, l.clk.Now(), start+20*1440*minute)
+	newerAt := l.clk.Now()
+	newer := grant(maya, l.cid, jordan.account, 30, newerAt, start+20*1440*minute)
 	if r := l.putWatch(jordan, maya, newer); r.code != http.StatusNoContent {
 		t.Fatalf("a newer grant: %d", r.code)
 	}
@@ -214,27 +216,31 @@ func TestWatches(t *testing.T) {
 		t.Errorf("after renewal: %v", ws)
 	}
 
-	// The watched account ends it; the watcher is told and can't bring it back with the
-	// grant it holds.
+	// The watched account ends it, naming the newest grant the phone issued; the watcher is
+	// told and can't bring it back with the grant it holds.
 	path := "/v1/circles/" + b64(l.cid) + "/watches/" + b64(maya.id) + "?watcher=" + b64(jordan.account)
-	expect(t, l.do(call{method: "DELETE", path: path, token: l.login(alex)}), http.StatusForbidden, "forbidden")
-	expect(t, l.do(call{method: "DELETE", path: path, token: l.login(maya)}), http.StatusNoContent, "")
+	named := path + "&issued_at=" + strconv.FormatUint(newerAt, 10)
+	expect(t, l.do(call{method: "DELETE", path: named, token: l.login(alex)}), http.StatusForbidden, "forbidden")
+	expect(t, l.do(call{method: "DELETE", path: path + "&issued_at=x", token: l.login(maya)}), http.StatusBadRequest, "")
+	expect(t, l.do(call{method: "DELETE", path: named, token: l.login(maya)}), http.StatusNoContent, "")
 	if ev := awaitEvent(t, cj); ev["type"] != "watch_ended" || ev["reason"] != "deleted" || ev["watched_device_id"] != b64(maya.id) {
 		t.Fatalf("watch_ended: %v", ev)
 	}
 	if ws := l.watches(jordan); len(ws) != 0 {
 		t.Error("a revoked watch is still listed")
 	}
-	// Ending it again records the later ending, so that a grant issued in between is
-	// stale too.
-	expect(t, l.do(call{method: "DELETE", path: path, token: l.login(maya)}), http.StatusNoContent, "")
-	for _, old := range [][]byte{g, newer} {
+	// Ending it again, naming a grant issued in between, makes that one stale too; naming
+	// an older one never moves the ending back.
+	between := grant(maya, l.cid, jordan.account, 30, newerAt+minute, start+20*1440*minute)
+	expect(t, l.do(call{method: "DELETE", path: path + "&issued_at=" + strconv.FormatUint(newerAt+minute, 10), token: l.login(maya)}), http.StatusNoContent, "")
+	expect(t, l.do(call{method: "DELETE", path: path + "&issued_at=0", token: l.login(maya)}), http.StatusNoContent, "")
+	for _, old := range [][]byte{g, newer, between} {
 		if r := l.putWatch(jordan, maya, old); r.code != http.StatusConflict {
 			t.Errorf("a revoked grant registered again: %d", r.code)
 		}
 	}
-	// A grant made after the revocation is taken.
-	fresh := grant(maya, l.cid, jordan.account, 30, l.clk.Now()+1, start+30*1440*minute)
+	// A grant made after the newest one named is taken at once, whatever the two clocks say.
+	fresh := grant(maya, l.cid, jordan.account, 30, newerAt+minute+1, start+30*1440*minute)
 	if r := l.putWatch(jordan, maya, fresh); r.code != http.StatusNoContent {
 		t.Fatalf("a fresh grant: %d %s", r.code, r.body)
 	}

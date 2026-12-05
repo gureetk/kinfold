@@ -270,6 +270,24 @@ func (s *Server) append(q *request, repairPath bool) error {
 		if err != nil {
 			return refusedEntry(err, c.State)
 		}
+		// The cap on founding (createCircle) bounds nothing if an account can be added to
+		// any number of circles: one account would found a circle, add a second, leave,
+		// and found the next, while the circles it left stay open and hold its envelopes.
+		if !repairPath {
+			for acc := range ns.Members {
+				if c.State.Members[acc] != nil {
+					continue
+				}
+				in, err := tx.CirclesOf([]byte(acc))
+				if err != nil {
+					return err
+				}
+				if len(in) >= MaxCirclesPerAccount {
+					return &apiError{status: http.StatusForbidden, code: "forbidden",
+						msg: "an account in " + strconv.Itoa(MaxCirclesPerAccount) + " circles can't be added to another"}
+				}
+			}
+		}
 		if err := tx.AppendEntry(id, raw, ns, q.now); err != nil {
 			return err
 		}
