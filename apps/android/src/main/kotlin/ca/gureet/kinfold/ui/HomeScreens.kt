@@ -417,8 +417,13 @@ fun InviteScreen(family: FamilyState, onBack: () -> Unit) {
                 if (!invite.canRegister) {
                     // The server minted no registration token with it, so a new phone can't register.
                     Text(
-                        "This invite won't work on a new phone yet: your server doesn't let new phones register with an invite. " +
-                            "Ask whoever runs it to run \"kinfold settings --member-tokens on\", then cancel this invite and make a new one.",
+                        if (family.serverMintsTokens) {
+                            "This invite works only on a phone that is already on your server: you've made all the invites for new phones your server allows today. " +
+                                "For a new phone, cancel this invite and make a new one tomorrow."
+                        } else {
+                            "This invite won't work on a new phone yet: your server doesn't let new phones register with an invite. " +
+                                "Ask whoever runs it to run \"kinfold settings --member-tokens on\", then cancel this invite and make a new one."
+                        },
                         color = MaterialTheme.colorScheme.error,
                     )
                 }

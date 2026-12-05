@@ -13,10 +13,13 @@ import java.io.IOException
  * One file per name; a write goes to a new file that replaces the old one once it is on disk.
  *
  * The files that hold secrets are sealed by [sealer]: the device's keys (`device`), each circle's
- * epoch secrets (`secrets-…`), the keys of the phone's open share links (`shares`), and the app's
- * own records (`app-…`), which hold names and the family's latest positions. Copied off the phone, they are unreadable without the key in this
- * phone's Keystore (plan §8). The rest (the verified logs, the replay record, the inbox cursor,
- * the sequence number) are what the server already holds or could work out, and stay plain.
+ * epoch secrets (`secrets-…`), the keys of the phone's open share links (`shares`), the app's own
+ * records (`app-…`), which hold names and the family's latest positions, open invites
+ * (`invite-…`), a registration token not yet used (`pending-token`), and the objects being written
+ * or held (`objstate-…`). Copied off the phone, they are unreadable without the key in this
+ * phone's Keystore (plan §8). Accepted objects (`objects-…`) are kept as they came, sealed under
+ * the circle's secret. The rest (the verified logs, the replay record, the inbox cursor, the
+ * sequence number) are what the server already holds or could work out, and stay plain.
  *
  * Inside `device`, the account's identity key is sealed once more, by [identityVault], under a key
  * that asks for the fingerprint, face or screen lock on every use (PROTOCOL.md §4.1).
@@ -68,8 +71,16 @@ class AppStorage(private val dir: File, private val sealer: Sealer, override val
         private val NAME = Regex("[a-z0-9-]{1,80}")
         private const val DEVICE = "device"
         private const val SHARES = "shares"
+        private const val PENDING_TOKEN = "pending-token"
+
+        /**
+         * Epoch secrets, the app's records, open invites (their secret and registration token)
+         * and the objects being written or held (places, in the clear).
+         */
+        private val SEALED_PREFIXES = listOf("secrets-", "app-", "invite-", "objstate-")
 
         /** The names whose content is secret. */
-        fun sealed(name: String): Boolean = name == DEVICE || name == SHARES || name.startsWith("secrets-") || name.startsWith("app-")
+        fun sealed(name: String): Boolean =
+            name == DEVICE || name == SHARES || name == PENDING_TOKEN || SEALED_PREFIXES.any { name.startsWith(it) }
     }
 }

@@ -323,9 +323,17 @@ private fun Client.pendingInviteIds(): List<Bytes> =
  * [afterMin] minutes of silence, for [validForMs], and sends it to the circle as `watch_grant`.
  * A phone issues one only with its person's agreement, or under a teen's rules.
  */
-suspend fun Client.grantWatch(circleId: Bytes, watcher: Bytes, afterMin: Int, validForMs: ULong = WEEK_MS): WatchGrant {
+suspend fun Client.grantWatch(
+    circleId: Bytes,
+    watcher: Bytes,
+    afterMin: Int,
+    validForMs: ULong = WEEK_MS,
+    issued: suspend (WatchGrant) -> Unit = {},
+): WatchGrant {
     val now = clock.now()
     val grant = WatchGrant.issue(p, keys.signing, circleId, keys.deviceId, watcher, afterMin, now, now + validForMs)
+    // Before it goes, so that an ending can name it even if the send is cut short.
+    issued(grant)
     send(circleId, Payloads.watchGrant(grant))
     return grant
 }
@@ -348,12 +356,14 @@ suspend fun Client.watches(circleId: Bytes): List<WatchInfo> = authed { api.watc
 
 /**
  * Ends [watcher]'s watch on this device (API.md §8), as its person may at any time (§14.1). The
- * server then refuses every grant this device issued before now, so the watcher can't bring the
- * watch back with one it kept. Nothing happens if there was no such watch.
+ * server then refuses every grant this device issued up to [newest], the `issued_at` of the
+ * newest grant it gave [watcher], so the watcher can't bring the watch back with one it kept,
+ * and takes the next one at once. Without [newest] the server refuses every grant issued up to 10
+ * minutes after now. Nothing happens if there was no such watch.
  */
-suspend fun Client.endWatch(circleId: Bytes, watcher: Bytes) {
+suspend fun Client.endWatch(circleId: Bytes, watcher: Bytes, newest: ULong? = null) {
     try {
-        authed { api.deleteWatch(circleId, keys.deviceId, watcher) }
+        authed { api.deleteWatch(circleId, keys.deviceId, watcher, newest) }
     } catch (e: ApiException) {
         if (e.status != 404) throw e
     }

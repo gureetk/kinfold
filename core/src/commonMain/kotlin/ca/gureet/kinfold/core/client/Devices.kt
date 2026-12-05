@@ -55,6 +55,21 @@ object DeviceLinks {
 
     /** The longest one read of a mailbox slot waits (API.md §10). */
     internal const val WAIT_S = 25
+
+    /**
+     * The longest a code may claim to last, by direction (§10.1: 120 and 300 seconds), with a few
+     * seconds for two clocks that both follow the server. A code made by someone else and shown
+     * later is held to its short life.
+     */
+    internal fun maxLifeMs(direction: Int): ULong = (if (direction == Linking.FROM_EXISTING) 120_000UL else 300_000UL) + CLOCKS_MS
+
+    private const val CLOCKS_MS: ULong = 5_000UL
+
+    /** Refuses [expiresAt] for a code of [direction] at [now]: past, or further off than a code lasts. */
+    internal fun checkLife(direction: Int, expiresAt: ULong, now: ULong) {
+        if (expiresAt <= now) throw ClientException("the code ran out: show a new one")
+        if (expiresAt - now > maxLifeMs(direction)) throw ClientException("that code claims to last longer than a code can: show a new one")
+    }
 }
 
 /**
@@ -123,7 +138,7 @@ suspend fun Client.scanWebLink(code: String, kind: DeviceKind = DeviceKind.WEB):
     }
     if (link.direction != Linking.FROM_NEW) throw ClientException("that code adds a phone or tablet: scan it with the new phone instead")
     if (link.serverUrl != serverUrl || link.serverKey != serverKey) throw ClientException("that code is for another Kinfold server")
-    if (link.expiresAt <= clock.now()) throw ClientException("the code ran out: show a new one")
+    DeviceLinks.checkLife(link.direction, link.expiresAt, clock.now())
     if (kind == DeviceKind.HOME_ASSISTANT) {
         if ("presence_devices" !in features) throw ClientException("your server doesn't take Home Assistant: whoever runs it can turn that on")
         if (webCircles(kind).isEmpty()) throw ClientException("your family doesn't allow Home Assistant yet: an admin turns it on in the family's settings")
@@ -356,7 +371,7 @@ class DeviceLink private constructor(
             val clock = TrustedClock()
             val api = ServerApi(transport, link.serverUrl, clock)
             ServerInfo.check(p, api.discovery().serverInfo, link.serverUrl, link.serverKey)
-            if (clock.now() >= link.expiresAt) throw ClientException("the code ran out: show a new one")
+            DeviceLinks.checkLife(link.direction, link.expiresAt, clock.now())
             val accountId = checkNotNull(link.accountId)
             val half = DeviceKeys.half(p, accountId, clock.now())
             val body = Linking.requestBody(Bytes.of(half.dskPub), kind, half.bundle, name)

@@ -47,6 +47,14 @@ class ApiException(
 open class ClientException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 /**
+ * An invite's terms no longer hold when its join request is allowed: a guardian it names has left
+ * the circle or stopped being an adult, or its teen settings have ended. Admitting the person
+ * would make them an adult with no guardians (PROTOCOL.md §6.5), so nothing is written; a new
+ * invite is needed.
+ */
+class TermsLapsedException : ClientException("the invite's terms no longer hold, so it can't be used: make a new invite")
+
+/**
  * The device has stopped sending to a circle: the server seems to show it a different history of
  * the circle from a member's (PROTOCOL.md §7.7). See [ClientListener.forked].
  */
@@ -293,9 +301,13 @@ class ServerApi(private val transport: Transport, val url: String, private val c
         )
     }
 
-    /** Ends a watch: this account's own when [watcher] is null, otherwise one on this account's device. */
-    suspend fun deleteWatch(circleId: Bytes, watchedDevice: Bytes, watcher: Bytes? = null) {
-        val query = watcher?.let { "?watcher=" + b64(it) } ?: ""
+    /**
+     * Ends a watch: this account's own when [watcher] is null, otherwise one on this account's
+     * device, naming the `issued_at` of the newest grant that device issued to [watcher] when it
+     * knows it (API.md §8).
+     */
+    suspend fun deleteWatch(circleId: Bytes, watchedDevice: Bytes, watcher: Bytes? = null, issuedAt: ULong? = null) {
+        val query = watcher?.let { "?watcher=" + b64(it) + (issuedAt?.let { at -> "&issued_at=$at" } ?: "") } ?: ""
         call("DELETE", "/v1/circles/${b64(circleId)}/watches/${b64(watchedDevice)}$query")
     }
 

@@ -93,9 +93,12 @@ interface IosSealer {
  * that sharing works while it is locked. A write replaces the file whole, atomically.
  *
  * The files that hold secrets are sealed by [sealer]: the device's keys (`device`), each circle's
- * epoch secrets (`secrets-…`), the keys of the phone's open share links (`shares`), and the app's
- * own records (`app-…`), which hold names and the family's latest positions. The rest (the verified logs, the replay record, the inbox cursor, the
- * sequence number) are what the server already holds or could work out, and stay plain.
+ * epoch secrets (`secrets-…`), the keys of the phone's open share links (`shares`), the app's own
+ * records (`app-…`), which hold names and the family's latest positions, open invites
+ * (`invite-…`), a registration token not yet used (`pending-token`), and the objects being written
+ * or held (`objstate-…`). Accepted objects (`objects-…`) are kept as they came, sealed under the
+ * circle's secret. The rest (the verified logs, the replay record, the inbox cursor, the sequence
+ * number) are what the server already holds or could work out, and stay plain.
  *
  * The app's extensions open the same directory, in the app group's container, from processes of
  * their own; [next] is what keeps them from taking the same envelope sequence number.
@@ -196,9 +199,17 @@ class FileStorage(private val dir: String, private val sealer: IosSealer, vault:
         private const val LOCK_MODE = 0x180
         private const val DEVICE = "device"
         private const val SHARES = "shares"
+        private const val PENDING_TOKEN = "pending-token"
+
+        /**
+         * Epoch secrets, the app's records, open invites (their secret and registration token)
+         * and the objects being written or held (places, in the clear).
+         */
+        private val SEALED_PREFIXES = listOf("secrets-", "app-", "invite-", "objstate-")
         private val PROTECTED: Map<Any?, *> = mapOf(NSFileProtectionKey to NSFileProtectionCompleteUntilFirstUserAuthentication)
 
         /** The names whose content is secret. */
-        fun sealed(name: String): Boolean = name == DEVICE || name == SHARES || name.startsWith("secrets-") || name.startsWith("app-")
+        fun sealed(name: String): Boolean =
+            name == DEVICE || name == SHARES || name == PENDING_TOKEN || SEALED_PREFIXES.any { name.startsWith(it) }
     }
 }

@@ -134,6 +134,16 @@ internal class ObjectsView {
     /** The bytes of the records file this view accounts for: if the file holds more, another process added them. */
     var known = 0
 
+    /** A sum of those [known] bytes ([fnv]), so that a file another process wrote again to the same length isn't taken for them. */
+    var knownSum = FNV_START
+
+    /**
+     * Records that didn't open at load, as when an epoch secret is missing, by object: the highest
+     * revision of each above the one accepted. They stay in the file through a compaction, and
+     * no older revision of the object is accepted.
+     */
+    val unopened = LinkedHashMap<Bytes, Unopened>()
+
     /** For each object, the highest revision waiting for an epoch secret or for the private state. */
     val held = LinkedHashMap<Bytes, ByteArray>()
 
@@ -155,44 +165,62 @@ internal class ObjectsView {
 
 internal class KeptObject(val raw: ByteArray, val item: StoredItem)
 
+/** A record of the objects file that didn't open: its object's [rev] and the object's bytes, [raw], in the file's [record]. */
+internal class Unopened(val rev: ULong, val raw: ByteArray, val record: ByteArray)
+
 internal class OutgoingObject(val raw: ByteArray, val payload: Json.Obj, val rewrite: Boolean)
 
 internal fun isDeletion(payload: Json.Obj): Boolean = (payload["del"] as? Json.Bool)?.value == true
 
 /** [circleId]'s objects, read from storage when first needed. Under [Client.lock], for a circle the device is in. */
-internal fun Client.objectsView(circleId: Bytes): ObjectsView = objectViews.getOrPut(circleId) { loadObjects(circleId) }
+internal suspend fun Client.objectsView(circleId: Bytes): ObjectsView = objectViews.getOrPut(circleId) { loadObjects(circleId) }
 
-private fun Client.loadObjects(circleId: Bytes): ObjectsView {
+private suspend fun Client.loadObjects(circleId: Bytes): ObjectsView {
     val v = ObjectsView()
     val data = storageRead(Names.objects(circleId)) ?: ByteArray(0)
     val records = framesLenient(data)
+    val secrets = liveSecrets(circleId)
     for (record in records) {
-        val k = attempt { decodeKept(circleId, record) }.getOrNull() ?: continue
+        val k = attempt { decodeKept(circleId, record, secrets) }.getOrNull()
+        if (k == null) {
+            val raw = attempt { readAll(record) { bytes(16); vec32() } }.getOrNull() ?: continue
+            val o = attempt { StoredObject.parse(raw) }.getOrNull() ?: continue
+            if ((v.unopened[o.objectId]?.rev ?: 0UL) <= o.rev) v.unopened[o.objectId] = Unopened(o.rev, raw, record)
+            continue
+        }
         val prev = v.accepted[k.item.objectId]
         if (prev == null || k.item.rev > prev.item.rev) v.accepted[k.item.objectId] = k
     }
+    v.unopened.entries.removeAll { (id, u) -> (v.accepted[id]?.item?.rev ?: 0UL) >= u.rev }
     v.records = records.size
     v.known = data.size
+    v.knownSum = fnv(data)
     // Bytes a crash cut short go too, before anything is added behind them.
-    if (v.records > 2 * v.accepted.size + COMPACT_SLACK || records.sumOf { 4 + it.size } != data.size) compact(circleId, v, data)
+    if (v.records > 2 * (v.accepted.size + v.unopened.size) + COMPACT_SLACK || records.sumOf { 4 + it.size } != data.size) compact(circleId, v, data)
     // A state that doesn't read is dropped: the next listing starts again from the top, and
     // what it lists comes again; only an unanswered write is lost.
-    storageRead(Names.objectState(circleId))?.let { data -> attempt { readState(v, data) } }
+    attempt { storageRead(Names.objectState(circleId)) }.getOrNull()?.let { data -> attempt { readState(v, data) } }
+    // What didn't open comes again only with a listing from the top.
+    if (v.unopened.isNotEmpty()) v.cursor = null
     return v
 }
 
-private fun decodeKept(circleId: Bytes, record: ByteArray): KeptObject = readAll(record) {
-    val account = Bytes.of(bytes(16))
-    val raw = vec32()
-    val payload = Json.parsePayload(vec32()) ?: malformed()
+/**
+ * A kept revision: the author's account and the revision as it came, still sealed, so that the
+ * file holds no place in the clear. Its payload is opened again with the epoch secret, which is
+ * kept sealed. One that doesn't open is left out, and comes again with the next listing.
+ */
+private suspend fun Client.decodeKept(circleId: Bytes, record: ByteArray, secrets: Map<Long, ByteArray>): KeptObject {
+    val (account, raw) = readAll(record) { Bytes.of(bytes(16)) to vec32() }
     val o = StoredObject.parse(raw)
-    KeptObject(raw, StoredItem(circleId, o.objectId, o.rev, o.author, account, payload))
+    val secret = secrets[o.epoch] ?: malformed()
+    val payload = StoredObjects.payloadOf(p, o, secret) ?: malformed()
+    return KeptObject(raw, StoredItem(circleId, o.objectId, o.rev, o.author, account, payload))
 }
 
 private fun encodeKept(k: KeptObject): ByteArray = encode {
     bytes(k.item.authorAccount)
     vec32(k.raw)
-    vec32(k.item.payload.encode())
 }
 
 /**
@@ -201,19 +229,34 @@ private fun encodeKept(k: KeptObject): ByteArray = encode {
  * stays behind them; a file that changed otherwise is left for the next load.
  */
 private fun Client.compact(circleId: Bytes, v: ObjectsView, read: ByteArray? = null) {
-    val whole = frames(*v.accepted.values.map { encodeKept(it) }.toTypedArray())
+    val whole = frames(*(v.accepted.values.map { encodeKept(it) } + v.unopened.values.map { it.record }).toTypedArray())
     var done = false
     storageUpdate(Names.objects(circleId)) { now ->
         val bytes = now ?: ByteArray(0)
-        val ours = if (read != null) bytes.size >= read.size && bytes.copyOfRange(0, read.size).contentEquals(read) else bytes.size == v.known
+        val ours = if (read != null) {
+            bytes.size >= read.size && bytes.copyOfRange(0, read.size).contentEquals(read)
+        } else {
+            bytes.size >= v.known && fnv(bytes, v.known) == v.knownSum
+        }
         if (!ours) return@storageUpdate null
         done = true
         whole + bytes.copyOfRange(read?.size ?: v.known, bytes.size)
     }
     if (done) {
-        v.records = v.accepted.size
+        v.records = v.accepted.size + v.unopened.size
         v.known = whole.size
+        v.knownSum = fnv(whole)
     }
+}
+
+private const val FNV_START = -0x340d631b7bdddcdbL // 0xcbf29ce484222325
+private const val FNV_PRIME = 0x100000001b3L
+
+/** FNV-1a over the first [size] bytes of [data], from [h]: not for security, only to notice a file that changed. */
+private fun fnv(data: ByteArray, size: Int = data.size, h: Long = FNV_START): Long {
+    var x = h
+    for (i in 0 until size) x = (x xor (data[i].toLong() and 0xff)) * FNV_PRIME
+    return x
 }
 
 private fun readState(v: ObjectsView, data: ByteArray) {
@@ -275,7 +318,7 @@ private fun Client.saveState(circleId: Bytes, v: ObjectsView) {
     storageWrite(Names.objectState(circleId), data)
 }
 
-private fun Client.setCursor(circleId: Bytes, cursor: String?) {
+private suspend fun Client.setCursor(circleId: Bytes, cursor: String?) {
     val v = objectsView(circleId)
     if (v.cursor == cursor) return
     v.cursor = cursor
@@ -289,11 +332,13 @@ private fun Client.setCursor(circleId: Bytes, cursor: String?) {
 private fun Client.keep(circleId: Bytes, v: ObjectsView, k: KeptObject) {
     val id = k.item.objectId
     v.accepted[id] = k
+    v.unopened[id]?.let { if (it.rev <= k.item.rev) v.unopened.remove(id) }
     val record = frames(encodeKept(k))
     storageAppend(Names.objects(circleId), record)
     v.records++
     v.known += record.size
-    if (v.records > 2 * v.accepted.size + COMPACT_SLACK) compact(circleId, v)
+    v.knownSum = fnv(record, h = v.knownSum)
+    if (v.records > 2 * (v.accepted.size + v.unopened.size) + COMPACT_SLACK) compact(circleId, v)
     var changed = false
     v.held[id]?.let { if (StoredObject.parse(it).rev <= k.item.rev) changed = v.held.remove(id) != null }
     if (id in v.rewrite) {
@@ -351,7 +396,9 @@ private suspend fun Client.check(circleId: Bytes, raw: ByteArray, obj: StoredObj
     val state = liveState(circleId) ?: throw ClientException("this device isn't a member of the circle")
     val v = objectsView(circleId)
     val prev = v.accepted[obj.objectId]
-    when (val r = StoredObjects.open(p, raw, state, liveSecrets(circleId), prev?.let { Accepted(it.item.rev, it.raw) })) {
+    // The highest revision held, whether it opened or not: none older is taken.
+    val floor = listOfNotNull(prev?.let { Accepted(it.item.rev, it.raw) }, v.unopened[obj.objectId]?.let { Accepted(it.rev, it.raw) }).maxByOrNull { it.rev }
+    when (val r = StoredObjects.open(p, raw, state, liveSecrets(circleId), floor)) {
         is ObjectReceipt.Accepted -> {
             if (prev != null && prev.raw.contentEquals(raw)) return@withLock Took.Accepted(prev.item, changed = false)
             val item = StoredItem(circleId, obj.objectId, obj.rev, r.author.id, r.author.accountId, r.payload)
@@ -613,7 +660,7 @@ private suspend fun Client.sealOwn(circleId: Bytes, objectId: Bytes, rev: ULong,
 }
 
 /** Keeps this device's own revision once the server has it. The revision held now, and whether it changed. Under [Client.lock]. */
-private fun Client.ownAccepted(circleId: Bytes, objectId: Bytes, raw: ByteArray, payload: Json.Obj): Pair<StoredItem, Boolean> {
+private suspend fun Client.ownAccepted(circleId: Bytes, objectId: Bytes, raw: ByteArray, payload: Json.Obj): Pair<StoredItem, Boolean> {
     val v = objectsView(circleId)
     dropOutgoing(circleId, objectId, raw)
     val prev = v.accepted[objectId]
@@ -625,7 +672,7 @@ private fun Client.ownAccepted(circleId: Bytes, objectId: Bytes, raw: ByteArray,
     return item to true
 }
 
-private fun Client.dropOutgoing(circleId: Bytes, objectId: Bytes, raw: ByteArray) {
+private suspend fun Client.dropOutgoing(circleId: Bytes, objectId: Bytes, raw: ByteArray) {
     val v = objectsView(circleId)
     if (v.outgoing[objectId]?.raw?.contentEquals(raw) != true) return
     v.outgoing.remove(objectId)

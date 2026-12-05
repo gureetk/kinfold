@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
@@ -125,7 +126,9 @@ class OkHttpTransport(trustManager: X509TrustManager = systemTrust()) : Transpor
      * When the download ends, the file's SHA-256 must be [sha256]; otherwise the file is deleted and
      * [TransportException] thrown. A session the server no longer knows is an [ApiException] with
      * status 401, for the client to log in again. [progress] gets the bytes on the phone and the
-     * file's size as they grow. Cancelling stops it, and leaves the file to resume.
+     * file's size as they grow. Cancelling stops it, and leaves the file to resume. Nothing past
+     * [size], the file's size in the server's list, is written: a server that goes on can't fill
+     * the phone, and the file is deleted.
      */
     suspend fun download(
         url: String,
@@ -133,6 +136,7 @@ class OkHttpTransport(trustManager: X509TrustManager = systemTrust()) : Transpor
         file: File,
         sha256: ByteArray,
         etag: String,
+        size: Long,
         progress: (Long, Long) -> Unit = { _, _ -> },
     ) {
         withContext(Dispatchers.IO) {
@@ -167,6 +171,10 @@ class OkHttpTransport(trustManager: X509TrustManager = systemTrust()) : Transpor
                                 job?.ensureActive()
                                 val n = input.read(buffer)
                                 if (n < 0) break
+                                if (done + n > size) {
+                                    file.delete()
+                                    throw TransportException("the server sent more of the region than its list said")
+                                }
                                 out.write(buffer, 0, n)
                                 done += n
                                 if (done - reported >= PROGRESS_EVERY || done == total) {
@@ -205,7 +213,7 @@ class OkHttpTransport(trustManager: X509TrustManager = systemTrust()) : Transpor
 
     /** An OkHttp WebSocket as a [WebSocket]: whole binary messages in order, and the close code at the end. */
     private class Socket : WebSocketListener(), WebSocket {
-        private val incoming = Channel<ByteArray>(Channel.UNLIMITED)
+        private val incoming = Channel<ByteArray>(WebSocketClosed.QUEUE)
         val opened = CompletableDeferred<Unit>()
 
         @Volatile
@@ -225,7 +233,13 @@ class OkHttpTransport(trustManager: X509TrustManager = systemTrust()) : Transpor
                 webSocket.close(WebSocketClosed.TOO_BIG, null)
                 return
             }
-            incoming.trySend(bytes.toByteArray())
+            // OkHttp reads the next message when this returns: with the queue full, the socket
+            // waits for the client.
+            try {
+                runBlocking { incoming.send(bytes.toByteArray()) }
+            } catch (_: Exception) {
+                // the socket has ended
+            }
         }
 
         override fun onMessage(webSocket: OkWebSocket, text: String) {
@@ -278,6 +292,9 @@ class OkHttpTransport(trustManager: X509TrustManager = systemTrust()) : Transpor
         override fun close(code: Int) {
             val w = ws
             end(code)
+            // This side has stopped receiving: a reader waiting for room in a full queue must not
+            // wait for good. Closing the channel doesn't wake a waiting send; cancelling does.
+            incoming.cancel()
             if (w != null && (!sendable(code) || !w.close(code, null))) w.cancel()
         }
 

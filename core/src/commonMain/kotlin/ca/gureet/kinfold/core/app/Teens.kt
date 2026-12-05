@@ -239,7 +239,7 @@ class Teens internal constructor(private val f: Family) {
 
     /**
      * As a teen: asks the guardians for a pause of [kind] from [start] to [end], trusted time, at
-     * most a day; a start already past means now (§8.4). Once a guardian grants it, the phone
+     * most a day, starting within a day; a start already past means now (§8.4). Once a guardian grants it, the phone
      * pauses, or shares approximately, from its start. False if the rules don't let the teen ask,
      * this phone may not (§6.5), the times don't fit, or the ask didn't go up.
      */
@@ -250,7 +250,7 @@ class Teens internal constructor(private val f: Family) {
         if (!TeenRules.mayAsk(mine.rules ?: Rules.DEFAULT, kind) || h.st.privateUnknownFrom != null) return false
         val nowMs = now()
         val from = maxOf(start, nowMs)
-        if (end <= from || end - from > TeenRules.MAX_PAUSE_MS) return false
+        if (end <= from || end - from > TeenRules.MAX_PAUSE_MS || from - nowMs > ASK_AHEAD_MS) return false
         val id = Bytes.of(h.c.p.random(8))
         val n = Family.cleanText(note)
         val sent = f.attemptSend("asking to pause") {
@@ -375,7 +375,8 @@ class Teens internal constructor(private val f: Family) {
             f.refresh()
             return
         }
-        if (h.me !in teen.guardians || end <= nowMs || id in teen.pauses) return
+        // An ask for a day well ahead would read as one for today: the alert gives only times.
+        if (h.me !in teen.guardians || end <= nowMs || id in teen.pauses || start - nowMs > ASK_AHEAD_MS) return
         val added = f.lock.withLock { keep(key, ask) }
         f.log("pause", "state" to "asked_of_me", "kind" to kind, "from" to Family.b64(d.sender.id))
         if (!added) return
@@ -515,10 +516,12 @@ class Teens internal constructor(private val f: Family) {
             val account = Base64Url.decode(key)?.let { Bytes.of(it) }
             f.attempt("ending a watch") {
                 // One whose watcher left the circle the server ended already.
-                if (account != null && account in st.members) c.endWatch(id, account)
+                val newest = f.lock.withLock { f.rec.grantTop[key] }
+                if (account != null && account in st.members) c.endWatch(id, account, newest?.toULong())
                 f.lock.withLock {
                     f.rec.grants.remove(key)
                     f.rec.grantMin.remove(key)
+                    f.rec.grantTop.remove(key)
                     f.save()
                 }
                 f.log("watch", "state" to "ended", "watcher" to key, "why" to "rules")
@@ -529,7 +532,12 @@ class Teens internal constructor(private val f: Family) {
             if (at != null && nowMs - at < Family.GRANT_RENEW_MS && (mins[key] ?: Family.WATCH_AFTER_MIN) == after) continue
             val account = Bytes.of(Base64Url.decode(key) ?: continue)
             f.attempt("granting a watch") {
-                c.grantWatch(id, account, afterMin = after, validForMs = Family.GRANT_VALID_MS.toULong())
+                c.grantWatch(id, account, afterMin = after, validForMs = Family.GRANT_VALID_MS.toULong()) { g ->
+                    f.lock.withLock {
+                        f.rec.grantTop[key] = maxOf(f.rec.grantTop[key] ?: 0L, g.issuedAt.toLong())
+                        f.save()
+                    }
+                }
                 f.lock.withLock {
                     f.rec.grants[key] = nowMs
                     f.rec.grantMin[key] = after
@@ -674,13 +682,24 @@ class Teens internal constructor(private val f: Family) {
     /** The asks waiting for this guardian, oldest first. Under the lock. */
     internal fun waiting(me: Bytes): List<PauseAsk> = f.rec.teens.asks.values.filter { it.teen != me && it.answer == PauseAnswer.WAITING }.sortedBy { it.at }
 
-    /** "Now, for 2 hours." or "From 3:00 PM, for 45 minutes." */
+    /**
+     * When a pause runs, as the ask is made at [nowMs]: "Now, for 2 hours.", "From 3:00 PM, for 45
+     * minutes.", or, when a time of day alone could be today's or tomorrow's, "From 9:00 AM, 14
+     * hours after this ask, for 1 hour.", which stays true when read later.
+     */
     private fun span(start: Long, end: Long, nowMs: Long): String {
-        val from = if (start <= nowMs + 60_000L) "Now" else "From " + f.host.timeOfDay(start)
+        val from = when {
+            start <= nowMs + 60_000L -> "Now"
+            start - nowMs < 12 * 3_600_000L -> "From " + f.host.timeOfDay(start)
+            else -> "From " + f.host.timeOfDay(start) + ", ${(start - nowMs + 1_800_000L) / 3_600_000L} hours after this ask"
+        }
         return "$from, for ${Family.minutes(((end - start) / 60_000L).toInt())}."
     }
 
     companion object {
+        /** How far ahead a pause may start (§8.4): an ask for later is not sent, and one that arrives is dropped. */
+        const val ASK_AHEAD_MS = 86_400_000L
+
         /** At most one tamper alert this often for each teen. */
         const val TAMPER_EVERY_MS = 3_600_000L
 

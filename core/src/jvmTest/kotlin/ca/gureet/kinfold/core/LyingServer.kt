@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
+package ca.gureet.kinfold.core
+
+import ca.gureet.kinfold.core.client.Client
+import ca.gureet.kinfold.core.client.ClientException
+import ca.gureet.kinfold.core.client.ClientListener
+import ca.gureet.kinfold.core.client.Delivery
+import ca.gureet.kinfold.core.client.DeviceKeys
+import ca.gureet.kinfold.core.client.ForkedException
+import ca.gureet.kinfold.core.client.HttpRequest
+import ca.gureet.kinfold.core.client.HttpResponse
+import ca.gureet.kinfold.core.client.MemoryStorage
+import ca.gureet.kinfold.core.client.Names
+import ca.gureet.kinfold.core.client.Payloads
+import ca.gureet.kinfold.core.client.Transport
+import ca.gureet.kinfold.core.client.TransportException
+import ca.gureet.kinfold.core.client.TrustedClock
+import ca.gureet.kinfold.core.client.WebSocket
+import ca.gureet.kinfold.core.client.admit
+import ca.gureet.kinfold.core.client.createCircle
+import ca.gureet.kinfold.core.client.frames
+import ca.gureet.kinfold.core.client.invite
+import ca.gureet.kinfold.core.crypto.Label
+import ca.gureet.kinfold.core.crypto.Primitives
+import ca.gureet.kinfold.core.crypto.SigningKey
+import ca.gureet.kinfold.core.envelope.Envelope
+import ca.gureet.kinfold.core.envelope.EnvelopeHeader
+import ca.gureet.kinfold.core.identity.DeviceKind
+import ca.gureet.kinfold.core.log.Body
+import ca.gureet.kinfold.core.log.Device
+import ca.gureet.kinfold.core.log.EntryHeader
+import ca.gureet.kinfold.core.log.EntryType
+import ca.gureet.kinfold.core.log.LogEntry
+import ca.gureet.kinfold.core.log.MemberTerms
+import ca.gureet.kinfold.core.log.Role
+import ca.gureet.kinfold.core.log.Rules
+import ca.gureet.kinfold.core.objects.StoredObject
+import ca.gureet.kinfold.core.payload.Json
+import ca.gureet.kinfold.core.rendezvous.Joining
+import ca.gureet.kinfold.core.server.Login
+import ca.gureet.kinfold.core.wire.Base64Url
+import ca.gureet.kinfold.core.wire.Bytes
+import ca.gureet.kinfold.core.wire.encode
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+
+/** A test server, in memory, that is free to lie about a circle's log, and a circle of two on it. */
+
+/** What the client told its listener. */
+internal class Seen : ClientListener {
+    val refused = ArrayList<Reason>()
+    val delivered = ArrayList<Delivery>()
+    val differs = ArrayList<Device>()
+    val failed = ArrayList<String>()
+    val forked = ArrayList<Device>()
+
+    override suspend fun delivered(delivery: Delivery) {
+        delivered.add(delivery)
+    }
+
+    override suspend fun refused(circleId: Bytes?, reason: Reason) {
+        refused.add(reason)
+    }
+
+    override suspend fun stateDiffers(circleId: Bytes, sender: Device) {
+        differs.add(sender)
+    }
+
+    override suspend fun forked(circleId: Bytes, sender: Device) {
+        forked.add(sender)
+    }
+
+    override suspend fun failed(what: String, error: Throwable) {
+        failed.add("$what: $error")
+    }
+}
+
+/**
+ * A server as the client sees one, in memory, and free to lie: [serve] is how much of the log
+ * it shows (null for all of it), and [logFor] the circle whose log it serves under any ID.
+ */
+internal class LyingServer(private val p: Primitives, private val key: SigningKey) : Transport {
+    val entries = ArrayList<ByteArray>()
+    var circle: Bytes? = null
+    var joinRequest: ByteArray? = null
+    val uploads = ArrayList<ByteArray>()
+    val objects = ArrayList<ByteArray>()
+    var serve: Int? = null
+
+    /** How far the server's clock is from the true time, in milliseconds. */
+    var skew = 0L
+
+    /** Serves the log from the top whatever is asked, and reports one entry more than it has. */
+    var teasing = false
+    var logGets = 0
+
+    override suspend fun connect(url: String, headers: Map<String, String>, pingIntervalMs: Long): WebSocket = throw TransportException("no stream here")
+
+    override suspend fun exchange(request: HttpRequest): HttpResponse {
+        val path = request.url.removePrefix(TEST_URL)
+        val body = request.body ?: ByteArray(0)
+        val now = (System.currentTimeMillis() + skew).toULong()
+        return when {
+            path == "/v1/auth/challenge" -> {
+                val device = Bytes.of(Base64Url.decode(assertNotNull(Json.parseObject(body, Json.Limits.MESSAGE)).string("device_id")!!)!!)
+                val challenge = p.random(32)
+                val expires = now + 60_000UL
+                val sig = p.sign(key, Label.AUTH_CHALLENGE, Login.challengeSigned(challenge, device, expires))
+                json("challenge" to str(challenge), "expires_at" to Json.Num(expires.toLong()), "challenge_sig" to str(sig))
+            }
+            path == "/v1/auth/session" -> json("token" to str(p.random(32)), "expires_at" to Json.Num((now + 3_600_000UL).toLong()))
+            path == "/v1/circles" && request.method == "POST" -> {
+                entries.add(body)
+                circle = LogEntry.circleId(p, body)
+                json("circle_id" to str(circle!!.toByteArray()))
+            }
+            path.endsWith("/log") && request.method == "POST" -> {
+                entries.add(body)
+                json("seq" to Json.Num(entries.size - 1L), "head" to str(LogEntry.hash(p, body).toByteArray()))
+            }
+            // Any circle's log is the one circle's: the server swaps logs (C-3).
+            path.contains("/log") && request.method == "GET" -> {
+                if (++logGets > 5_000) throw TransportException("the test has seen enough")
+                val shown = entries.take(serve ?: entries.size)
+                val after = if (teasing) -1 else Regex("after=(\\d+)").find(path)?.groupValues?.get(1)?.toInt() ?: -1
+                HttpResponse(
+                    200,
+                    mapOf(
+                        "Kinfold-Time" to now.toString(),
+                        "Kinfold-Seq" to (shown.size - (if (teasing) 0 else 1)).toString(),
+                        "Kinfold-Head" to Base64Url.encode(LogEntry.hash(p, shown.last()).toByteArray()),
+                    ),
+                    frames(*shown.drop(after + 1).toTypedArray()),
+                )
+            }
+            path.contains("/objects/") && request.method == "PUT" -> {
+                objects.add(body)
+                json("rev" to Json.Num(StoredObject.parse(body).rev.toLong()))
+            }
+            path == "/v1/invites" -> json()
+            path.endsWith("/requests") -> HttpResponse(200, emptyMap(), frames(assertNotNull(joinRequest)))
+            path.endsWith("/result") -> HttpResponse(204, emptyMap(), ByteArray(0))
+            path.endsWith("/envelopes") -> {
+                uploads.add(body)
+                json("received_at" to Json.Num(now.toLong()))
+            }
+            else -> HttpResponse(404, emptyMap(), Json.Obj(mapOf("error" to Json.Str("not_found"))).encode())
+        }
+    }
+
+    private fun str(b: ByteArray) = Json.Str(Base64Url.encode(b))
+
+    private fun json(vararg fields: Pair<String, Json>) =
+        HttpResponse(200, mapOf("Kinfold-Time" to (System.currentTimeMillis() + skew).toString()), Json.Obj(linkedMapOf(*fields)).encode())
+}
+
+/** A circle of two: [a], a client, and B, whose keys the test holds and whose phone it plays. */
+internal class Two(
+    val server: LyingServer,
+    val serverKey: Bytes,
+    val storage: MemoryStorage,
+    val a: Client,
+    val saw: Seen,
+    val circle: Bytes,
+    val b: DeviceKeys,
+)
+
+/** With [teenForMs], B is invited as a teen whose settings end that soon, and admitted after they have. */
+internal suspend fun two(p: Primitives, teenForMs: Long? = null): Two {
+    val key = p.crypto.ed25519(p.random(32))
+    val serverKey = Bytes.of(key.publicKey)
+    val server = LyingServer(p, key)
+    val storage = MemoryStorage()
+    val clock = TrustedClock()
+    val a = Client.adopt(p, server, storage, clock, TEST_URL, serverKey, DeviceKeys.create(p, DeviceKind.PHONE, clock.now()))
+    val saw = Seen()
+    a.listener = saw
+    val circle = a.createCircle("Family")
+    val pending = if (teenForMs == null) {
+        a.invite(circle, "Family", "A")
+    } else {
+        val terms = MemberTerms(Role.TEEN.code, clock.now() + teenForMs.toULong(), listOf(a.keys.accountId), Rules.DEFAULT)
+        a.invite(circle, "Family", "A", terms = terms, guardianNames = listOf("A"))
+    }
+    val ik = p.random(32)
+    val b = DeviceKeys.create(p, DeviceKind.PHONE, clock.now(), ik)
+    val commit = pending.invite.termsCommit(p)
+    val consent = Joining.consent(p, p.crypto.ed25519(ik), circle, pending.inviteId, b.cert, b.bundle, commit)
+    server.joinRequest = Joining.request(p, pending.invite.secret, b.cert, b.chain, b.bundle, commit, consent, "B")
+    if (teenForMs != null) delay(teenForMs + 200)
+    assertEquals(b.deviceId, assertNotNull(a.admit(pending)).deviceId)
+    assertEquals(1L, a.state(circle)!!.seq)
+    return Two(server, serverKey, storage, a, saw, circle, b)
+}
+
+const val TEST_URL = "https://kinfold.test"

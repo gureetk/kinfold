@@ -296,7 +296,7 @@ private class Unsent(val failure: TransportException) : Exception(failure.messag
 /** A URLSession WebSocket as a [WebSocket]: whole binary messages in order, and the close code at the end. */
 private class Socket(private val task: NSURLSessionWebSocketTask, private val pingIntervalMs: Long) : WebSocket {
     val opened = CompletableDeferred<Unit>()
-    private val incoming = Channel<ByteArray>(Channel.UNLIMITED)
+    private val incoming = Channel<ByteArray>(WebSocketClosed.QUEUE)
     private val lock = NSLock()
     private var closedWith: Int? = null
     private var pongDue = false
@@ -331,9 +331,18 @@ private class Socket(private val task: NSURLSessionWebSocketTask, private val pi
                 // The server sends binary messages only (API.md §7).
                 message != null && data == null -> abandon(UNSUPPORTED)
                 data != null && data.length > MAX_MESSAGE.toULong() -> abandon(WebSocketClosed.TOO_BIG)
+                // The next message is asked for only once this one is queued: with the queue
+                // full, the socket waits for the client.
                 data != null -> {
-                    incoming.trySend(data.toByteArray())
-                    receiveNext()
+                    val bytes = data.toByteArray()
+                    pings.launch {
+                        try {
+                            incoming.send(bytes)
+                        } catch (_: Exception) {
+                            return@launch // the socket has ended
+                        }
+                        receiveNext()
+                    }
                 }
                 // Longer than the task's maximumMessageSize
                 error != null && error.domain == NSPOSIXErrorDomain && error.code == EMSGSIZE.toLong() -> abandon(WebSocketClosed.TOO_BIG)

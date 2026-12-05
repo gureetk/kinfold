@@ -60,148 +60,6 @@ import kotlin.test.assertTrue
 class LogIntegrityTest {
     private val p = Primitives(platformCrypto())
 
-    /** What the client told its listener. */
-    private class Seen : ClientListener {
-        val refused = ArrayList<Reason>()
-        val delivered = ArrayList<Delivery>()
-        val differs = ArrayList<Device>()
-        val failed = ArrayList<String>()
-        val forked = ArrayList<Device>()
-
-        override suspend fun delivered(delivery: Delivery) {
-            delivered.add(delivery)
-        }
-
-        override suspend fun refused(circleId: Bytes?, reason: Reason) {
-            refused.add(reason)
-        }
-
-        override suspend fun stateDiffers(circleId: Bytes, sender: Device) {
-            differs.add(sender)
-        }
-
-        override suspend fun forked(circleId: Bytes, sender: Device) {
-            forked.add(sender)
-        }
-
-        override suspend fun failed(what: String, error: Throwable) {
-            failed.add("$what: $error")
-        }
-    }
-
-    /**
-     * A server as the client sees one, in memory, and free to lie: [serve] is how much of the log
-     * it shows (null for all of it), and [logFor] the circle whose log it serves under any ID.
-     */
-    private class Server(private val p: Primitives, private val key: SigningKey) : Transport {
-        val entries = ArrayList<ByteArray>()
-        var circle: Bytes? = null
-        var joinRequest: ByteArray? = null
-        val uploads = ArrayList<ByteArray>()
-        var serve: Int? = null
-
-        /** How far the server's clock is from the true time, in milliseconds. */
-        var skew = 0L
-
-        /** Serves the log from the top whatever is asked, and reports one entry more than it has. */
-        var teasing = false
-        var logGets = 0
-
-        override suspend fun connect(url: String, headers: Map<String, String>, pingIntervalMs: Long): WebSocket = throw TransportException("no stream here")
-
-        override suspend fun exchange(request: HttpRequest): HttpResponse {
-            val path = request.url.removePrefix(URL)
-            val body = request.body ?: ByteArray(0)
-            val now = (System.currentTimeMillis() + skew).toULong()
-            return when {
-                path == "/v1/auth/challenge" -> {
-                    val device = Bytes.of(Base64Url.decode(assertNotNull(Json.parseObject(body, Json.Limits.MESSAGE)).string("device_id")!!)!!)
-                    val challenge = p.random(32)
-                    val expires = now + 60_000UL
-                    val sig = p.sign(key, Label.AUTH_CHALLENGE, Login.challengeSigned(challenge, device, expires))
-                    json("challenge" to str(challenge), "expires_at" to Json.Num(expires.toLong()), "challenge_sig" to str(sig))
-                }
-                path == "/v1/auth/session" -> json("token" to str(p.random(32)), "expires_at" to Json.Num((now + 3_600_000UL).toLong()))
-                path == "/v1/circles" && request.method == "POST" -> {
-                    entries.add(body)
-                    circle = LogEntry.circleId(p, body)
-                    json("circle_id" to str(circle!!.toByteArray()))
-                }
-                path.endsWith("/log") && request.method == "POST" -> {
-                    entries.add(body)
-                    json("seq" to Json.Num(entries.size - 1L), "head" to str(LogEntry.hash(p, body).toByteArray()))
-                }
-                // Any circle's log is the one circle's: the server swaps logs (C-3).
-                path.contains("/log") && request.method == "GET" -> {
-                    if (++logGets > 5_000) throw TransportException("the test has seen enough")
-                    val shown = entries.take(serve ?: entries.size)
-                    val after = if (teasing) -1 else Regex("after=(\\d+)").find(path)?.groupValues?.get(1)?.toInt() ?: -1
-                    HttpResponse(
-                        200,
-                        mapOf(
-                            "Kinfold-Time" to now.toString(),
-                            "Kinfold-Seq" to (shown.size - (if (teasing) 0 else 1)).toString(),
-                            "Kinfold-Head" to Base64Url.encode(LogEntry.hash(p, shown.last()).toByteArray()),
-                        ),
-                        frames(*shown.drop(after + 1).toTypedArray()),
-                    )
-                }
-                path == "/v1/invites" -> json()
-                path.endsWith("/requests") -> HttpResponse(200, emptyMap(), frames(assertNotNull(joinRequest)))
-                path.endsWith("/result") -> HttpResponse(204, emptyMap(), ByteArray(0))
-                path.endsWith("/envelopes") -> {
-                    uploads.add(body)
-                    json("received_at" to Json.Num(now.toLong()))
-                }
-                else -> HttpResponse(404, emptyMap(), Json.Obj(mapOf("error" to Json.Str("not_found"))).encode())
-            }
-        }
-
-        private fun str(b: ByteArray) = Json.Str(Base64Url.encode(b))
-
-        private fun json(vararg fields: Pair<String, Json>) =
-            HttpResponse(200, mapOf("Kinfold-Time" to (System.currentTimeMillis() + skew).toString()), Json.Obj(linkedMapOf(*fields)).encode())
-    }
-
-    /** A circle of two: [a], a client, and B, whose keys the test holds and whose phone it plays. */
-    private class Two(
-        val server: Server,
-        val serverKey: Bytes,
-        val storage: MemoryStorage,
-        val a: Client,
-        val saw: Seen,
-        val circle: Bytes,
-        val b: DeviceKeys,
-    )
-
-    /** With [teenForMs], B is invited as a teen whose settings end that soon, and admitted after they have. */
-    private suspend fun two(teenForMs: Long? = null): Two {
-        val key = p.crypto.ed25519(p.random(32))
-        val serverKey = Bytes.of(key.publicKey)
-        val server = Server(p, key)
-        val storage = MemoryStorage()
-        val clock = TrustedClock()
-        val a = Client.adopt(p, server, storage, clock, URL, serverKey, DeviceKeys.create(p, DeviceKind.PHONE, clock.now()))
-        val saw = Seen()
-        a.listener = saw
-        val circle = a.createCircle("Family")
-        val pending = if (teenForMs == null) {
-            a.invite(circle, "Family", "A")
-        } else {
-            val terms = MemberTerms(Role.TEEN.code, clock.now() + teenForMs.toULong(), listOf(a.keys.accountId), Rules.DEFAULT)
-            a.invite(circle, "Family", "A", terms = terms, guardianNames = listOf("A"))
-        }
-        val ik = p.random(32)
-        val b = DeviceKeys.create(p, DeviceKind.PHONE, clock.now(), ik)
-        val commit = pending.invite.termsCommit(p)
-        val consent = Joining.consent(p, p.crypto.ed25519(ik), circle, pending.inviteId, b.cert, b.bundle, commit)
-        server.joinRequest = Joining.request(p, pending.invite.secret, b.cert, b.chain, b.bundle, commit, consent, "B")
-        if (teenForMs != null) delay(teenForMs + 200)
-        assertEquals(b.deviceId, assertNotNull(a.admit(pending)).deviceId)
-        assertEquals(1L, a.state(circle)!!.seq)
-        return Two(server, serverKey, storage, a, saw, circle, b)
-    }
-
     /** An entry B signed and the server took, which it can then hide from A. */
     private suspend fun hiddenEntry(t: Two, on: Client = t.a, later: ULong = 0UL): ByteArray {
         val st = on.state(t.circle)!!
@@ -235,7 +93,7 @@ class LogIntegrityTest {
      */
     @Test
     fun aForkedLogStopsSendingAndNamesTheDevice() = runBlocking<Unit> {
-        val t = two()
+        val t = two(p)
         val hidden = hiddenEntry(t)
         t.server.entries.add(hidden)
         t.server.serve = 2
@@ -263,7 +121,7 @@ class LogIntegrityTest {
     /** The person, having checked with B, lets the phone send again. */
     @Test
     fun thePersonCanLetAForkedPhoneSendAgain() = runBlocking<Unit> {
-        val t = two()
+        val t = two(p)
         val hidden = hiddenEntry(t)
         t.server.entries.add(hidden)
         t.server.serve = 2
@@ -280,7 +138,7 @@ class LogIntegrityTest {
      */
     @Test
     fun aLogAddedToTwiceKeepsWhatWasVerified() = runBlocking<Unit> {
-        val t = two()
+        val t = two(p)
         val app = assertNotNull(Client.load(p, t.server, t.storage))
         val extension = assertNotNull(Client.load(p, t.server, t.storage))
         t.server.entries.add(hiddenEntry(t))
@@ -300,7 +158,7 @@ class LogIntegrityTest {
     /** A crash cut an addition short: the next start drops the cut-off bytes, so that what is added after them reads. */
     @Test
     fun aCutOffAdditionIsDroppedAndTheLogKept() = runBlocking<Unit> {
-        val t = two()
+        val t = two(p)
         t.storage.append(Names.log(t.circle), byteArrayOf(0, 0, 1, 0, 9, 9, 9))
         val again = assertNotNull(Client.load(p, t.server, t.storage))
         assertEquals(1L, again.state(t.circle)!!.seq)
@@ -312,7 +170,7 @@ class LogIntegrityTest {
     /** The log's file lost its last entry; the highest entry verified, kept apart, still holds a shorter log off. */
     @Test
     fun aLogThatLostEntriesStillRefusesAShorterOne() = runBlocking<Unit> {
-        val t = two()
+        val t = two(p)
         t.server.entries.add(hiddenEntry(t))
         t.a.sync(t.circle)
         val kept = t.a.entries(t.circle)
@@ -330,7 +188,7 @@ class LogIntegrityTest {
     /** Circle X's log, served under circle Y's ID, is refused. */
     @Test
     fun anotherCirclesLogIsRefused() = runBlocking<Unit> {
-        val t = two()
+        val t = two(p)
         val other = Bytes.of(ByteArray(16) { 0x59 })
         t.a.addCircle(other)
         assertFailsWith<ClientException> { t.a.sync(other) }
@@ -340,7 +198,7 @@ class LogIntegrityTest {
     /** A server that reports one entry more than it serves, and serves only what the phone holds, gets one more request, not thousands. */
     @Test
     fun syncStopsWhenTheServerServesNothingNew() = runBlocking<Unit> {
-        val t = two()
+        val t = two(p)
         t.server.logGets = 0
         t.server.teasing = true
         assertFailsWith<ClientException> { t.a.sync(t.circle) }
@@ -350,7 +208,7 @@ class LogIntegrityTest {
     /** While forked, the phone posts nothing to the log either, but it may still leave. */
     @Test
     fun aForkedPhoneWritesNothingToTheLogButMayLeave() = runBlocking<Unit> {
-        val t = two()
+        val t = two(p)
         t.a.setAdmin(t.circle, t.b.accountId, true) // so that A, not the only admin, may leave
         val hidden = hiddenEntry(t)
         t.server.entries.add(hidden)
@@ -367,7 +225,7 @@ class LogIntegrityTest {
     /** A phone whose log holds less than it verified sends nothing until the server serves the rest. */
     @Test
     fun aPhoneBehindWhatItVerifiedSendsNothing() = runBlocking<Unit> {
-        val t = two()
+        val t = two(p)
         t.server.entries.add(hiddenEntry(t))
         t.a.sync(t.circle)
         t.storage.write(Names.log(t.circle), frames(*t.a.entries(t.circle).take(2).toTypedArray()))
@@ -387,7 +245,7 @@ class LogIntegrityTest {
      */
     @Test
     fun aBranchThatEndsBelowTheTopNeverReachesTheFile() = runBlocking<Unit> {
-        val t = two()
+        val t = two(p)
         val real = listOf(hiddenEntry(t))
         t.server.entries.addAll(real)
         t.a.sync(t.circle)
@@ -420,7 +278,7 @@ class LogIntegrityTest {
     /** Two entries at one seq in the log's file, as two processes served differently would leave: the next start marks a fork. */
     @Test
     fun twoHistoriesInTheFileMarkAFork() = runBlocking<Unit> {
-        val t = two()
+        val t = two(p)
         t.server.entries.add(hiddenEntry(t))
         t.a.sync(t.circle)
         val st = t.a.state(t.circle)!!
@@ -437,7 +295,7 @@ class LogIntegrityTest {
     /** Let through, the same device naming the same head marks no fork again; the listener hears of it once. */
     @Test
     fun aHeadLetThroughMarksNoForkAgain() = runBlocking<Unit> {
-        val t = two()
+        val t = two(p)
         val hidden = hiddenEntry(t)
         t.server.entries.add(hidden)
         t.server.serve = 2
@@ -454,8 +312,4 @@ class LogIntegrityTest {
     }
 
     private fun framesIn(data: ByteArray): Int = ca.gureet.kinfold.core.client.framesLenient(data).size
-
-    private companion object {
-        const val URL = "https://kinfold.test"
-    }
 }
