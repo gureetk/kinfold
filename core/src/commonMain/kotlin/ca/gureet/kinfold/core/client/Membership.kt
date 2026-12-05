@@ -134,8 +134,16 @@ private suspend fun Client.beforeRemoving(circleId: Bytes) {
  * This account leaves [circleId] (§6.4): every one of its devices is out, and this one forgets the
  * circle. Its removal starts no epoch and leaves a rekey pending. The only admin can't leave while
  * others remain: they make someone else an admin first ([setAdmin]).
+ *
+ * While the server's log of the circle has branched from this device's ([branched], §6.7), the
+ * device can append nothing there, so it only forgets the circle: the person can then set up or
+ * join afresh, or delete their account.
  */
 suspend fun Client.leave(circleId: Bytes) {
+    if (branched(circleId)) {
+        dropCircle(circleId)
+        return
+    }
     val me = keys.accountId
     appendEntry(circleId, syncAfter = false, leaving = true) { st, _ ->
         val header = nextHeader(st, EntryType.REMOVE_MEMBER)

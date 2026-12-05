@@ -30,8 +30,11 @@ internal expect fun wallMillis(): Long
  * alone, so whatever any clock says later, an envelope the record forgot is one it refuses.
  *
  * Until the server is first heard in this process, trusted time is the later of the wall clock
- * and the server time [saved] before, which is what §8.4 asks after a restart. A monotonic reading
- * is never carried from one process to the next: a reboot starts the monotonic clock again.
+ * and the server time [saved] before, which is what §8.4 asks after a restart, and the first
+ * unsigned time is taken only if it isn't behind [saved]: a new process gives nobody a way back
+ * either. A monotonic reading is never carried from one process to the next: a reboot starts the
+ * monotonic clock again. Times at or past 2^63 milliseconds are never taken, so that adding the
+ * time elapsed can't wrap around.
  */
 @OptIn(ExperimentalAtomicApi::class)
 class TrustedClock(
@@ -54,10 +57,12 @@ class TrustedClock(
 
     /** Takes in an unsigned server time, in milliseconds since the epoch, if it is later than trusted time. */
     fun observe(serverTime: ULong) {
+        if (serverTime > MAX_TIME) return
         while (true) {
             val h = heard.load()
             val at = monotonic()
             if (h != null && serverTime <= h.timeAt(at)) return
+            if (h == null && serverTime < saved) return
             if (heard.compareAndSet(h, Heard(serverTime, at))) return
         }
     }
@@ -67,6 +72,7 @@ class TrustedClock(
      * back if it is more than [STEP_BACK_MS] behind. It raises [highest] whichever way it goes.
      */
     fun observeSigned(serverTime: ULong) {
+        if (serverTime > MAX_TIME) return
         val at = monotonic()
         while (true) {
             val s = signed.load()
@@ -122,10 +128,17 @@ class TrustedClock(
         return wall() - h.timeAt(monotonic()).toLong()
     }
 
-    private fun Heard.timeAt(monotonicNow: Long): ULong = serverTime + (monotonicNow - at).coerceAtLeast(0).toULong()
+    /** [serverTime] plus the time elapsed since, stopping at [MAX_TIME]. */
+    private fun Heard.timeAt(monotonicNow: Long): ULong {
+        val elapsed = (monotonicNow - at).coerceAtLeast(0).toULong()
+        return if (elapsed > MAX_TIME - serverTime) MAX_TIME else serverTime + elapsed
+    }
 
     companion object {
         /** A signed time further behind trusted time than this means the server's clock went back. */
         const val STEP_BACK_MS = 60_000L
+
+        /** The latest time taken: 2^63 - 1 milliseconds, some 292 million years on. */
+        private val MAX_TIME: ULong = Long.MAX_VALUE.toULong()
     }
 }

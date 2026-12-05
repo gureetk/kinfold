@@ -137,6 +137,11 @@ class RepairServerTest {
         assertFailsWith<ClientException> { a.sync(circle) }
         assertEquals(1, aSaw.seen.count { it == "branched" }, "told once")
         assertEquals(after.head, a.state(circle)!!.head, "A keeps its own log")
+
+        // A, on the losing side, can still leave: it forgets the circle, and appends nothing.
+        a.leave(circle)
+        assertTrue(circle !in a.circles())
+        assertFalse(a.branched(circle))
     }
 
     /** A device of a new account that joins [circle] through [a]'s invite. */

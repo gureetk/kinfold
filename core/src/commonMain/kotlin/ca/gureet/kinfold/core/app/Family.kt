@@ -1529,7 +1529,9 @@ class Family(internal val host: FamilyHost) {
         val flags = (d.payload.fields["flags"] as? Json.Arr)?.items?.mapNotNull { (it as? Json.Str)?.value } ?: emptyList()
         val sharing = listOf("paused", "approx", "sharing").firstOrNull { it in flags }
         status(d, ts, sharing)
-        teens.heardFrom(d, Precision.entries.firstOrNull { it.flag == sharing }, ts)
+        // A heartbeat that says none of the three counts, for a teen's guardians, as `sharing` (§8.4):
+        // otherwise a changed app could keep every check quiet with heartbeats that say nothing.
+        teens.heardFrom(d, Precision.entries.firstOrNull { it.flag == sharing } ?: Precision.EXACT, ts)
         phone.heartbeat(d, flags, ts)
         refresh()
     }
@@ -1638,6 +1640,8 @@ class Family(internal val host: FamilyHost) {
             }
         } ?: return
         place(d, pos)
+        // A guardian counts an SOS update as a position (§8.4): a phone in an SOS sends no other.
+        teens.heardFrom(d, null, pos.ts, position = true)
         log("sos", "state" to state, "from" to b64(d.sender.id), "age_ms" to d.openedAt.toLong() - pos.ts, "change" to change)
         val name = nameOrSomeone(from)
         when (change) {

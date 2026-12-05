@@ -37,7 +37,7 @@ import kotlinx.coroutines.runBlocking
 /**
  * Sharing: a foreground service of type `location` that keeps the connection to the server open
  * (API.md §7), uploads fixes as [Locator] and [Motion] decide, sends a heartbeat when nothing else
- * has gone up for a while, and answers live-view requests. [Watchdog] wakes it every 15 minutes and
+ * has gone up for a while, and answers live-view requests. [Watchdog] wakes it every 15 minutes, or as often as a teen's silence time needs, and
  * starts it again if it was stopped. Its notification tells the person their location is shared.
  * Everything it does goes to the log as times, delays and states, never positions.
  */
@@ -228,7 +228,13 @@ class SharingService : Service() {
                 *Probes.state(this),
             )
             if (Kinfold.loadClient()?.circles()?.firstOrNull() == null) return
-            if (sentMs == 0L || now - sentMs >= Kinfold.family.teens.heartbeatAfterMs()) heartbeat("quiet")
+            // A teen's silence time may need the watchdog more often than every 15 minutes.
+            val every = Kinfold.family.teens.keepaliveEveryMs()
+            if (every != Watchdog.everyMs) {
+                Watchdog.everyMs = every
+                Watchdog.schedule(this)
+            }
+            if (sentMs == 0L || Kinfold.family.teens.heartbeatDue(now - sentMs)) heartbeat("quiet")
             if (!Connection.connected.value && down != 0L && now - down >= STREAM_STUCK_MS) Connection.restart("down too long")
             Kinfold.family.maintain("keepalive")
             Kinfold.family.flush()

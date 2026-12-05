@@ -554,10 +554,17 @@ suspend fun Client.Companion.recover(
     val recovery = p.crypto.ed25519(kit.recoveryDskSeed.toByteArray())
     val recoveryId = Ids.device(p, recovery.publicKey)
     // Logged in as the recovery device (§13.2): the session that lets it register this phone and append for it.
-    val ch = api.challenge(recoveryId)
+    val nonce = p.random(Login.NONCE_SIZE)
+    val ch = api.challenge(recoveryId, nonce)
     if (!Login.isChallengeSigned(p, kit.serverKey, ch.challenge, recoveryId, ch.expiresAt, ch.sig)) {
         throw ClientException("the server's login challenge isn't signed by its key")
     }
+    // The new phone's clock starts from the server's signed time, as every phone's login does (§8.4).
+    val signedTime = ch.serverTime
+    if (signedTime == null || ch.timeSig == null || !Login.isTimeSigned(p, kit.serverKey, nonce, signedTime, ch.timeSig)) {
+        throw ClientException("the server's login answer has no time signed by its key")
+    }
+    clock.observeSigned(signedTime)
     api.token = try {
         api.session(recoveryId, ch.challenge, Login.deviceSig(p, recovery, kit.serverKey, ch.challenge, recoveryId)).token
     } catch (e: ApiException) {

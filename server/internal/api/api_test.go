@@ -717,6 +717,37 @@ func TestInvitesEndWithTheInviter(t *testing.T) {
 // A refused upload counts against the limits like an accepted one: checking it costs
 // signature verifications. A log entry posted again is known by its bytes and doesn't count;
 // an envelope posted again is checked again and does.
+// In repair mode a phone puts back a circle the backup lost entirely, made before repair mode
+// began; a GENESIS made after then is a new circle, which waits for repair mode to end (API.md §6).
+func TestRepairTakesOnlyLostCircles(t *testing.T) {
+	genesis := tv.Hex(tv.Obj(tv.Arr(tv.Obj(tv.Load(t)["log"])["entries"])[0])["raw"])
+	for _, c := range []struct {
+		name   string
+		began  uint64 // when repair mode began, as minutes after or before the GENESIS
+		before bool
+		status int
+		code   string
+	}{
+		{"lost", 15, false, http.StatusCreated, ""},
+		{"new", 20, true, http.StatusServiceUnavailable, "repair_mode"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t, generous)
+			devs := devices(t)
+			e.register(devs)
+			at := createdAt(genesis)
+			if c.before {
+				e.clk.Set(at - c.began*60_000)
+			} else {
+				e.clk.Set(at + c.began*60_000)
+			}
+			e.admin("POST", "/repair", `{"hours": 1}`)
+			e.clk.Set(at + 16*60_000)
+			expect(t, e.octets("POST", "/v1/circles", genesis, e.login(byLabel(devs, "maya/phone"))), c.status, c.code)
+		})
+	}
+}
+
 func TestRefusalsCount(t *testing.T) {
 	t.Run("log", func(t *testing.T) {
 		l := generous

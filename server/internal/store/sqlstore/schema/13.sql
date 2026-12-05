@@ -2,7 +2,7 @@
 --
 -- Schema version 13: when repair mode began, so that the repair path takes only what the server
 -- lost, which was made before then (API.md §6). A repair under way when the server is upgraded
--- is taken to have begun 72 hours before it ends, the longest it can last.
+-- is taken to have begun now: what the server lost was made before the upgrade too.
 
 ALTER TABLE settings ADD COLUMN repair_from INTEGER NOT NULL DEFAULT 0;
-UPDATE settings SET repair_from = MAX(0, repair_until - 259200000) WHERE repair_until > 0;
+UPDATE settings SET repair_from = CAST(strftime('%s', 'now') AS INTEGER) * 1000 WHERE repair_until > 0;

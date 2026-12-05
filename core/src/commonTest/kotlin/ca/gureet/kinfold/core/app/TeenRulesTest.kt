@@ -12,6 +12,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /** A teen's rules as their phone and their guardians' phones judge them (PROTOCOL.md §5.5, §8.4). */
@@ -170,21 +171,37 @@ class TeenRulesTest {
     }
 
     /**
-     * A teen's sharing phone sends a new fix at least once in each silence time, in place of a
+     * A teen's sharing phone sends a position at least once in each silence time, in place of a
      * heartbeat, and its heartbeats come often enough for the shortest silence times (§8.4).
      */
     @Test
     fun aTeensPhoneSendsAPositionInEachSilenceTime() {
         val hour = 3_600_000L
         val early = Teens.POSITION_EARLY_MS
-        assertTrue(Teens.positionDue(hour, 2_000, 1_000, 0, 10 * hour), "nothing sent yet in this process")
-        assertTrue(Teens.positionDue(hour, 2_000, 1_000, hour, 2 * hour - early))
-        assertFalse(Teens.positionDue(hour, 2_000, 1_000, hour, 2 * hour - early - 1), "the last went up recently")
-        assertFalse(Teens.positionDue(hour, 1_000, 1_000, hour, 3 * hour), "no fix newer than the last it sent")
-        assertFalse(Teens.positionDue(0, 2_000, 1_000, 0, 3 * hour), "no silence time")
+        assertTrue(Teens.positionDue(hour, 0, 10 * hour), "nothing sent yet")
+        assertTrue(Teens.positionDue(hour, hour, 2 * hour - early))
+        assertFalse(Teens.positionDue(hour, hour, 2 * hour - early - 1), "the last went up recently")
+        assertFalse(Teens.positionDue(0, 0, 3 * hour), "no silence time")
+        // At rest the phone takes no fixes: the last position it sent goes again, as it went.
+        fun at(ts: Long, approx: Boolean = false) = Teens.Taken(Seen(ts, 492_840_000, -1_231_207_000, 10, null, null, null), approx)
+        val sent = at(1_000, approx = true)
+        assertSame(sent, Teens.pick(null, sent))
+        assertSame(sent, Teens.pick(at(1_000), sent), "a fix no newer than the last sent")
+        assertEquals(2_000L, Teens.pick(at(2_000), sent)?.fix?.ts)
+        assertEquals(null, Teens.pick(null, null), "nothing to send: a heartbeat goes")
         assertEquals(25 * 60_000L, Teens.heartbeatAfterMs(0))
         assertEquals(25 * 60_000L, Teens.heartbeatAfterMs(60))
         assertEquals(20 * 60_000L, Teens.heartbeatAfterMs(25))
         assertEquals(10 * 60_000L, Teens.heartbeatAfterMs(15))
+        // A keepalive that can't wake the phone at an exact time looks often enough that the gap
+        // between uploads stays inside the silence time: for 15 minutes, every 5, sending after 5.
+        assertEquals(15 * 60_000L, Teens.keepaliveEveryMs(0))
+        assertEquals(5 * 60_000L, Teens.keepaliveEveryMs(15))
+        assertEquals(12 * 60_000L + 30_000L, Teens.keepaliveEveryMs(30))
+        assertFalse(Teens.heartbeatDue(15, 5 * 60_000L))
+        assertTrue(Teens.heartbeatDue(15, 5 * 60_000L + 1))
+        assertTrue(Teens.heartbeatDue(30, 13 * 60_000L), "the next look, 12.5 minutes on, would be past 25")
+        assertFalse(Teens.heartbeatDue(0, 24 * 60_000L))
+        assertTrue(Teens.heartbeatDue(0, 25 * 60_000L))
     }
 }

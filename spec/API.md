@@ -83,7 +83,7 @@ Errors are JSON: `{"error": "<code>", "message": "<text for developers>"}` plus 
 | 422 | a reason code from spec §16.5 | A protocol object was read and refused: `bad_signature`, `stale_head`, `bad_wraps` and so on. For log entries and envelopes the answer carries the circle's current `seq` and `head`, so the sender can see how far behind it is |
 | 426 | `update_required` | The client's API revision is too old. Carries `api_min` |
 | 429 | `rate_limited` | Too many requests. Carries a `Retry-After` header |
-| 503 | `repair_mode` | A normal log append or object write while the server is in repair mode (§6) |
+| 503 | `repair_mode` | A normal log append or object write, or a new circle, while the server is in repair mode (§6) |
 | 503 | `unavailable` | The server is starting, stopping, or its clock isn't synchronized; or the search add-on isn't answering (§13) |
 
 A server whose clock isn't synchronized MUST NOT answer anything but `/healthz`: a wrong `Kinfold-Time` would mislead every phone.
@@ -222,7 +222,7 @@ Default rate limits. The operator can change them (`kinfold limits`, §16); clie
 - reports `"repair": true` in the discovery document;
 - refuses normal appends with 503 `repair_mode`, so a phone that slept through the outage can't branch the log;
 - accepts, on the repair path, the entry that follows its head from any active device of the circle, whoever authored it. Steps 1 to 9 still apply. `created_at` may be any age, but not more than 10 minutes ahead, nor more than 10 minutes after repair mode began (422 `bad_time`): what the server lost was made before it was restored (spec §6.7). Starting repair mode while it is on makes it last longer and keeps when it began;
-- accepts on `POST /v1/circles`, from any phone or tablet, the `GENESIS` of a circle the backup lost entirely, with the same rule for `created_at`. Its other entries then follow on the repair path;
+- accepts on `POST /v1/circles`, from any phone or tablet, the `GENESIS` of a circle the backup lost entirely, made before repair mode began. Its other entries then follow on the repair path. A `GENESIS` made later is a new circle and gets 503 `repair_mode`;
 - refuses normal object writes with 503 `repair_mode`, and takes on the objects' repair path a revision from any phone or tablet of the circle, whoever wrote it, by the rules of spec §8.7 (§17).
 
 Phones notice on their own: an envelope whose `log_head` the server doesn't know is refused with `unknown_log_head` and the server's `seq`, and a phone that holds more of the log than that re-posts what is missing. Once a circle's log is repaired, the phone lists its objects and re-posts the revisions the server lacks. Repair mode ends when the operator switches it off, or by itself after 72 hours. Outside repair mode the repair path answers 404.

@@ -647,7 +647,12 @@ class Client private constructor(
                 v.staged = null
                 Caught.AHEAD
             }
-            cur.head != page.head -> refuse("the server reports a head the log it served doesn't have")
+            cur.head != page.head -> {
+                // Nothing new, the same length, and another head: the server holds another entry
+                // where this device holds its own (§6.7).
+                if (!served) branch(v)
+                refuse("the server's log of the circle has branched from this device's, or reports a head the log it served doesn't have")
+            }
             top != null && top.seq > cur.seq -> refuse("the server holds less of the circle's log than this device verified")
             else -> Caught.UP
         }
@@ -1421,6 +1426,8 @@ class Client private constructor(
         val v = views[circleId] ?: return
         if (v.fork != null) throw ForkedException()
         if (v.behind) throw ClientException("this device holds less of the family's log than it has verified, and sends nothing until the server serves the rest")
+        // Another process (an iPhone's extension) may have set the mark since this one loaded.
+        if (!v.branched && storage.read(Names.branched(v.id)) != null) v.branched = true
         if (v.branched) throw ClientException("the server's log of the family has branched from this device's, and it sends nothing until the server serves this device's")
     }
 

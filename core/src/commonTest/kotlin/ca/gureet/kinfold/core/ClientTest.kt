@@ -100,6 +100,24 @@ class ClientTest {
         assertEquals(102_200UL, clock.now(), "a signed one less than a minute behind is a late answer")
         clock.observeSigned(102_200UL - 60_001UL)
         assertEquals(42_199UL, clock.now())
+
+        // A new process, which has heard nothing yet, takes no unsigned time behind the one saved.
+        val next = TrustedClock(saved = 500_000UL, monotonic = { mono }, wall = { 0L })
+        next.observe(400_000UL)
+        assertEquals(500_000UL, next.now(), "the first unsigned time is no way back")
+        assertFalse(next.hasHeard)
+        next.observe(600_000UL)
+        assertEquals(600_000UL, next.now())
+
+        // A time past 2^63 is never taken, and adding the time since can't wrap around.
+        val edge = TrustedClock(monotonic = { mono }, wall = { 0L })
+        edge.observe(ULong.MAX_VALUE)
+        assertFalse(edge.hasHeard)
+        edge.observe(Long.MAX_VALUE.toULong() - 10UL)
+        mono += 1_000
+        assertEquals(Long.MAX_VALUE.toULong(), edge.now(), "it stops at the last time")
+        edge.observe(5_000UL)
+        assertEquals(Long.MAX_VALUE.toULong(), edge.now(), "and an unsigned time still can't set it back")
     }
 
     /**

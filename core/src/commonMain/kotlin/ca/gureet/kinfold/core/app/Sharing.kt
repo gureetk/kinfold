@@ -76,7 +76,7 @@ suspend fun Home.sendFix(fix: Fix, prev: List<Fix>, elapsedNowMs: Long, details:
             val payload = Payloads.loc(ts(fix), cell.lat, cell.lon, maxOf(fix.accM, Approx.MIN_ACCURACY_M.toLong()), prec = "approx", extra = extra)
             val sent = upload(c, id, "loc", payload, via, listOf("age_ms" to elapsedNowMs - fix.atMs, "prec" to "approx"))
             if (sent) {
-                family.teens.positionSent(seen.ts)
+                family.teens.positionSent(Seen(seen.ts, cell.lat, cell.lon, maxOf(fix.accM, Approx.MIN_ACCURACY_M.toLong()), null, null, null), approx = true)
                 mocked(c, id, details.mock, via)
             }
             family.linkFix(seen, cell)
@@ -99,7 +99,7 @@ suspend fun Home.sendFix(fix: Fix, prev: List<Fix>, elapsedNowMs: Long, details:
     val payload = Payloads.loc(ts(fix), fix.latE7, fix.lonE7, fix.accM, extra = extra)
     val sent = upload(c, id, "loc", payload, via, listOf("age_ms" to elapsedNowMs - fix.atMs, "prev" to prev.size))
     if (sent) {
-        family.teens.positionSent(seen.ts)
+        family.teens.positionSent(seen, approx = false)
         mocked(c, id, details.mock, via)
     }
     family.mine(seen)
@@ -116,9 +116,9 @@ suspend fun Home.sendFix(fix: Fix, prev: List<Fix>, elapsedNowMs: Long, details:
 suspend fun Home.sendHeartbeat(battery: Battery?, why: String, via: String): Boolean {
     val c = loadClient() ?: return false
     val id = c.circles().firstOrNull() ?: return false
-    // A teen's sharing phone sends a new position at least once in each silence time (§8.4):
-    // when one is due and the phone has a fix newer than the last it sent, that goes instead.
-    if (!family.sosOn()) family.teens.positionDue()?.let { fix -> if (sendLatest(c, id, fix, battery, via)) return true }
+    // A teen's sharing phone sends a position at least once in each silence time (§8.4): when
+    // one is due, its newest fix goes instead, or from a phone at rest the last it sent.
+    if (!family.sosOn()) family.teens.positionDue()?.let { taken -> if (sendLatest(c, id, taken, battery, via)) return true }
     val extra = LinkedHashMap<String, Json>()
     battery?.let {
         extra["bat"] = Json.Num(it.pct.toLong())
@@ -137,28 +137,31 @@ suspend fun Home.sendHeartbeat(battery: Battery?, why: String, via: String): Boo
 }
 
 /**
- * Sends [fix], the newest the phone took, as a `loc` in place of a heartbeat: exactly, or as its
- * grid cell while approximate, if the approximate limits allow one now (§8.3). True once the
- * server has it.
+ * Sends [taken], the newest fix the phone took while sharing or the last it sent, as a `loc` in
+ * place of a heartbeat: exactly, or as its grid cell while approximate now or when it was taken,
+ * if the approximate limits allow one now (§8.3). True once the server has it.
  */
-private suspend fun Home.sendLatest(c: Client, id: Bytes, fix: Seen, battery: Battery?, via: String): Boolean {
+private suspend fun Home.sendLatest(c: Client, id: Bytes, taken: Teens.Taken, battery: Battery?, via: String): Boolean {
+    val fix = taken.fix
     val extra = LinkedHashMap<String, Json>()
     battery?.let {
         extra["bat"] = Json.Num(it.pct.toLong())
         extra["chg"] = Json.Bool(it.charging)
     }
     val ts = fix.ts.toULong()
-    val sent = when (family.teens.sharingNow().precision) {
-        Precision.PAUSED -> return false
-        Precision.APPROX -> {
-            val cell = family.approxCell(fix) ?: return false
-            val payload = Payloads.loc(ts, cell.lat, cell.lon, maxOf(fix.accM, Approx.MIN_ACCURACY_M.toLong()), prec = "approx", extra = extra)
-            upload(c, id, "loc", payload, via, listOf("why" to "position_due", "prec" to "approx"))
-        }
-        Precision.EXACT -> upload(c, id, "loc", Payloads.loc(ts, fix.latE7, fix.lonE7, fix.accM, extra = extra), via, listOf("why" to "position_due"))
+    val now = family.teens.sharingNow().precision
+    if (now == Precision.PAUSED) return false
+    if (now == Precision.APPROX || taken.approx) {
+        val cell = family.approxCell(fix) ?: return false
+        val acc = maxOf(fix.accM, Approx.MIN_ACCURACY_M.toLong())
+        val payload = Payloads.loc(ts, cell.lat, cell.lon, acc, prec = "approx", extra = extra)
+        val sent = upload(c, id, "loc", payload, via, listOf("why" to "position_due", "prec" to "approx"))
+        if (sent) family.teens.positionSent(Seen(fix.ts, cell.lat, cell.lon, acc, null, null, null), approx = true)
+        return sent
     }
+    val sent = upload(c, id, "loc", Payloads.loc(ts, fix.latE7, fix.lonE7, fix.accM, extra = extra), via, listOf("why" to "position_due"))
     if (sent) {
-        family.teens.positionSent(fix.ts)
+        family.teens.positionSent(fix, approx = false)
         family.mine(fix.copy(bat = battery?.pct?.toLong(), charging = battery?.charging))
     }
     return sent
