@@ -292,6 +292,9 @@ class OkHttpTransport(trustManager: X509TrustManager = systemTrust()) : Transpor
         override fun close(code: Int) {
             val w = ws
             end(code)
+            // This side has stopped receiving: a reader waiting for room in a full queue must not
+            // wait for good. Closing the channel doesn't wake a waiting send; cancelling does.
+            incoming.cancel()
             if (w != null && (!sendable(code) || !w.close(code, null))) w.cancel()
         }
 

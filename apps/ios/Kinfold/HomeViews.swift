@@ -420,7 +420,9 @@ struct InviteView: View {
                 .multilineTextAlignment(.center)
             if !pending.canRegister {
                 // The server minted no registration token with it, so a new phone can't register.
-                Text("This invite won't work on a new phone yet: your server doesn't let new phones register with an invite. Ask whoever runs it to run \"kinfold settings --member-tokens on\", then end this invite and make a new one.")
+                Text(model.family?.serverMintsTokens == true
+                    ? "This invite works only on a phone that is already on your server: you've made all the invites for new phones your server allows today. For a new phone, end this invite and make a new one tomorrow."
+                    : "This invite won't work on a new phone yet: your server doesn't let new phones register with an invite. Ask whoever runs it to run \"kinfold settings --member-tokens on\", then end this invite and make a new one.")
                     .foregroundStyle(.red)
                     .multilineTextAlignment(.center)
             }

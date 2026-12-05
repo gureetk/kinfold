@@ -22,6 +22,7 @@ import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
@@ -57,7 +58,9 @@ class StreamBacklogTest {
         admin(listOf("limits", "set", "envelopes_per_minute", "1000"))
         try {
             val p = Primitives(platformCrypto())
-            val a = Client.setUp(p, server.transport, MemoryStorage(), server.setupCode)
+            // A setup code of its own: the one the script passes is spent by whichever test runs first.
+            val setup = assertNotNull(Regex("KFS0[A-Za-z0-9_-]*").find(admin(listOf("setup")))?.value, "a setup code")
+            val a = Client.setUp(p, server.transport, MemoryStorage(), setup)
             val circle = a.createCircle("Family")
             val pending = a.invite(circle, "Family", "A")
             val invite = Invite.fromCode(pending.code)

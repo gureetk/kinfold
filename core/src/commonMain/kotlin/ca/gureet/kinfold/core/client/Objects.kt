@@ -134,6 +134,9 @@ internal class ObjectsView {
     /** The bytes of the records file this view accounts for: if the file holds more, another process added them. */
     var known = 0
 
+    /** A sum of those [known] bytes ([fnv]), so that a file another process wrote again to the same length isn't taken for them. */
+    var knownSum = FNV_START
+
     /**
      * Records that didn't open at load, as when an epoch secret is missing, by object: the highest
      * revision of each above the one accepted. They stay in the file through a compaction, and
@@ -191,6 +194,7 @@ private suspend fun Client.loadObjects(circleId: Bytes): ObjectsView {
     v.unopened.entries.removeAll { (id, u) -> (v.accepted[id]?.item?.rev ?: 0UL) >= u.rev }
     v.records = records.size
     v.known = data.size
+    v.knownSum = fnv(data)
     // Bytes a crash cut short go too, before anything is added behind them.
     if (v.records > 2 * (v.accepted.size + v.unopened.size) + COMPACT_SLACK || records.sumOf { 4 + it.size } != data.size) compact(circleId, v, data)
     // A state that doesn't read is dropped: the next listing starts again from the top, and
@@ -229,7 +233,11 @@ private fun Client.compact(circleId: Bytes, v: ObjectsView, read: ByteArray? = n
     var done = false
     storageUpdate(Names.objects(circleId)) { now ->
         val bytes = now ?: ByteArray(0)
-        val ours = if (read != null) bytes.size >= read.size && bytes.copyOfRange(0, read.size).contentEquals(read) else bytes.size == v.known
+        val ours = if (read != null) {
+            bytes.size >= read.size && bytes.copyOfRange(0, read.size).contentEquals(read)
+        } else {
+            bytes.size >= v.known && fnv(bytes, v.known) == v.knownSum
+        }
         if (!ours) return@storageUpdate null
         done = true
         whole + bytes.copyOfRange(read?.size ?: v.known, bytes.size)
@@ -237,7 +245,18 @@ private fun Client.compact(circleId: Bytes, v: ObjectsView, read: ByteArray? = n
     if (done) {
         v.records = v.accepted.size + v.unopened.size
         v.known = whole.size
+        v.knownSum = fnv(whole)
     }
+}
+
+private const val FNV_START = -0x340d631b7bdddcdbL // 0xcbf29ce484222325
+private const val FNV_PRIME = 0x100000001b3L
+
+/** FNV-1a over the first [size] bytes of [data], from [h]: not for security, only to notice a file that changed. */
+private fun fnv(data: ByteArray, size: Int = data.size, h: Long = FNV_START): Long {
+    var x = h
+    for (i in 0 until size) x = (x xor (data[i].toLong() and 0xff)) * FNV_PRIME
+    return x
 }
 
 private fun readState(v: ObjectsView, data: ByteArray) {
@@ -318,6 +337,7 @@ private fun Client.keep(circleId: Bytes, v: ObjectsView, k: KeptObject) {
     storageAppend(Names.objects(circleId), record)
     v.records++
     v.known += record.size
+    v.knownSum = fnv(record, h = v.knownSum)
     if (v.records > 2 * (v.accepted.size + v.unopened.size) + COMPACT_SLACK) compact(circleId, v)
     var changed = false
     v.held[id]?.let { if (StoredObject.parse(it).rev <= k.item.rev) changed = v.held.remove(id) != null }

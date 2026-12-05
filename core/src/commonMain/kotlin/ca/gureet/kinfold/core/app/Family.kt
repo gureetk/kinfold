@@ -223,6 +223,11 @@ data class FamilyState(
     val homeAssistantWaitsFor: List<String> = emptyList(),
     /** Whether the family's server takes Home Assistant installs at all, which its operator chooses (API.md). */
     val serverTakesHomeAssistant: Boolean = false,
+    /**
+     * Whether the family's server mints registration tokens with invites (`member_tokens`, API.md
+     * §9). An invite made without one on such a server is past the day's tokens for this account.
+     */
+    val serverMintsTokens: Boolean = false,
     /** Home Assistant: an install to ask this person about, those that see them, and their own ([HomeAssistant]). */
     val presence: HomeAssistantView = HomeAssistantView(),
     /** The family's places, by name (§8.2 `place`). */
@@ -494,17 +499,30 @@ class Family(internal val host: FamilyHost) {
         }
         val id = c.circles().firstOrNull() ?: return
         val keep = c.state(id)?.let { teens.watchers(it, c.keys.accountId, consent = false).keys } ?: emptySet()
+        val kept = keep.map { b64(it) }.toSet()
+        // Every watcher this phone gave a grant ends, whether or not it registered the grant, and
+        // each ending names the newest grant given; then any the server lists that this phone
+        // has no record of.
+        val given = lock.withLock { rec.grants.keys.filter { it !in kept }.associateWith { rec.grantTop[it] } }
+        var ended = false
         attempt("ending the watches") {
-            for (w in c.watches(id).filter { it.watchedDevice == c.keys.deviceId && it.watcherAccount !in keep }) {
-                c.endWatch(id, w.watcherAccount)
-                log("watch", "state" to "ended", "watcher" to b64(w.watcherAccount))
+            val listed = c.watches(id).filter { it.watchedDevice == c.keys.deviceId && it.watcherAccount !in keep }.map { b64(it.watcherAccount) }
+            for (key in given.keys + listed) {
+                val account = Base64Url.decode(key)?.let { Bytes.of(it) } ?: continue
+                c.endWatch(id, account, given[key]?.toULong())
+                log("watch", "state" to "ended", "watcher" to key)
             }
+            ended = true
         }
-        lock.withLock {
-            val kept = keep.map { b64(it) }.toSet()
-            rec.grants.keys.retainAll(kept)
-            rec.grantMin.keys.retainAll(kept)
-            save()
+        // A phone that couldn't reach the server keeps its record of the grants, and the next
+        // upkeep ends them (Teens.keepWatches).
+        if (ended) {
+            lock.withLock {
+                rec.grants.keys.retainAll(kept)
+                rec.grantMin.keys.retainAll(kept)
+                rec.grantTop.keys.retainAll(kept)
+                save()
+            }
         }
         refresh()
     }
@@ -2062,6 +2080,7 @@ class Family(internal val host: FamilyHost) {
                 withoutPresence(st).map { nameOf(it) }.sorted()
             },
             serverTakesHomeAssistant = "presence_devices" in c.features,
+            serverMintsTokens = "member_tokens" in c.features,
             presence = if (st != null) homeAssistant.view(c, st, placeList, places.lastFixAt() > 0, nameOf) else HomeAssistantView(),
             places = placeList,
             placeArrivals = arrivals || mine?.role == Role.TEEN,
@@ -2320,6 +2339,9 @@ internal class Records {
     /** The `after_min` of each watch grant in [grants], where it isn't [Family.WATCH_AFTER_MIN]: a teen's rules set theirs. */
     val grantMin = HashMap<String, Int>()
 
+    /** The `issued_at` of the newest grant this phone gave each watcher, which ending its watch names (API.md §8). */
+    val grantTop = HashMap<String, Long>()
+
     /** Teens and guardians ([Teens]). */
     var teens = TeenRec()
 
@@ -2376,6 +2398,7 @@ internal class Records {
         o["schedule_tz"] = Json.Str(scheduleTz)
         o["choice_at"] = Json.Num(choiceAt)
         o["grant_min"] = Json.Obj(grantMin.mapValues { Json.Num(it.value.toLong()) })
+        o["grant_top"] = Json.Obj(grantTop.mapValues { Json.Num(it.value) })
         o["teens"] = teens.encode()
         changesCircle?.let { o["changes"] = Json.Arr(listOf(Json.Str(it), Json.Num(changesSeq))) }
         o["retired_keys"] = Json.Arr(retiredKeys.sorted().map { Json.Str(it) })
@@ -2447,6 +2470,7 @@ internal class Records {
             r.choiceAt = o.long("choice_at") ?: 0
             r.historyDays = o.long("history_days")?.takeIf { it in 1..History.MAX_DAYS.toLong() }?.toInt() ?: History.DEFAULT_DAYS
             (o.fields["grant_min"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.grantMin[k] = it.toInt() } }
+            (o.fields["grant_top"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.grantTop[k] = it } }
             r.teens = TeenRec.decode(o.fields["teens"])
             arr(o.fields["changes"])?.let { a ->
                 val circle = (a.getOrNull(0) as? Json.Str)?.value

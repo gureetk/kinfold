@@ -516,10 +516,12 @@ class Teens internal constructor(private val f: Family) {
             val account = Base64Url.decode(key)?.let { Bytes.of(it) }
             f.attempt("ending a watch") {
                 // One whose watcher left the circle the server ended already.
-                if (account != null && account in st.members) c.endWatch(id, account)
+                val newest = f.lock.withLock { f.rec.grantTop[key] }
+                if (account != null && account in st.members) c.endWatch(id, account, newest?.toULong())
                 f.lock.withLock {
                     f.rec.grants.remove(key)
                     f.rec.grantMin.remove(key)
+                    f.rec.grantTop.remove(key)
                     f.save()
                 }
                 f.log("watch", "state" to "ended", "watcher" to key, "why" to "rules")
@@ -530,7 +532,12 @@ class Teens internal constructor(private val f: Family) {
             if (at != null && nowMs - at < Family.GRANT_RENEW_MS && (mins[key] ?: Family.WATCH_AFTER_MIN) == after) continue
             val account = Bytes.of(Base64Url.decode(key) ?: continue)
             f.attempt("granting a watch") {
-                c.grantWatch(id, account, afterMin = after, validForMs = Family.GRANT_VALID_MS.toULong())
+                c.grantWatch(id, account, afterMin = after, validForMs = Family.GRANT_VALID_MS.toULong()) { g ->
+                    f.lock.withLock {
+                        f.rec.grantTop[key] = maxOf(f.rec.grantTop[key] ?: 0L, g.issuedAt.toLong())
+                        f.save()
+                    }
+                }
                 f.lock.withLock {
                     f.rec.grants[key] = nowMs
                     f.rec.grantMin[key] = after

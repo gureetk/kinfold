@@ -301,9 +301,13 @@ class ServerApi(private val transport: Transport, val url: String, private val c
         )
     }
 
-    /** Ends a watch: this account's own when [watcher] is null, otherwise one on this account's device. */
-    suspend fun deleteWatch(circleId: Bytes, watchedDevice: Bytes, watcher: Bytes? = null) {
-        val query = watcher?.let { "?watcher=" + b64(it) } ?: ""
+    /**
+     * Ends a watch: this account's own when [watcher] is null, otherwise one on this account's
+     * device, naming the `issued_at` of the newest grant that device issued to [watcher] when it
+     * knows it (API.md §8).
+     */
+    suspend fun deleteWatch(circleId: Bytes, watchedDevice: Bytes, watcher: Bytes? = null, issuedAt: ULong? = null) {
+        val query = watcher?.let { "?watcher=" + b64(it) + (issuedAt?.let { at -> "&issued_at=$at" } ?: "") } ?: ""
         call("DELETE", "/v1/circles/${b64(circleId)}/watches/${b64(watchedDevice)}$query")
     }
 

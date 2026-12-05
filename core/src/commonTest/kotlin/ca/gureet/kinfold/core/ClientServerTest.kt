@@ -370,9 +370,18 @@ class ClientServerTest {
         val again = b2.renewKeys()
         assertTrue(!again.rotated && again.published == 0 && again.dropped == 0)
 
-        // B ends A's watch, as its person may at any time; ending it again changes nothing.
-        b2.endWatch(circle, a.keys.accountId)
-        b2.endWatch(circle, a.keys.accountId)
+        // B ends A's watch, as its person may at any time, naming the newest grant it gave A;
+        // ending it again changes nothing. The grant A holds can't bring the watch back, and one
+        // B gives afterwards registers at once.
+        b2.endWatch(circle, a.keys.accountId, grant.issuedAt)
+        b2.endWatch(circle, a.keys.accountId, grant.issuedAt)
+        assertEquals(emptyList(), a.watches(circle).map { it.watchedDevice })
+        assertEquals(409, assertFailsWith<ApiException> { a.registerWatch(grant) }.status)
+        b2.grantWatch(circle, a.keys.accountId, afterMin = 60)
+        val fresh = assertNotNull(grantOf(aSaw.delivery { it.payload.string("t") == "watch_grant" && grantOf(it.payload)?.issuedAt != grant.issuedAt }.payload))
+        a.registerWatch(fresh)
+        assertEquals(listOf(b.keys.deviceId), a.watches(circle).map { it.watchedDevice })
+        b2.endWatch(circle, a.keys.accountId, fresh.issuedAt)
         assertEquals(emptyList(), a.watches(circle).map { it.watchedDevice })
 
         // B's stream drops, and A's log entry meanwhile tells no one on B's side: once B's stream is
