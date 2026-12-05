@@ -76,8 +76,11 @@ const (
 	maxAppleToken = apns.MaxDevice
 	maxEndpoint   = 1000
 	pushTimeout   = 10 * time.Second
-	maxSending    = 32 // pushes in flight at once; past that a push is dropped, or an alert waits
-	maxPerAccount = 4  // pushes in flight, or waiting, to the devices of one account
+	maxSending    = 64 // pushes in flight at once; past that a push is dropped, or an alert waits
+	// maxPerAccount is the pushes in flight, or waiting, to the devices of one account: as
+	// many as an account may have devices in a circle (PROTOCOL.md §5.3, ADD_DEVICE), so
+	// that one upload reaches all of them. Eight accounts fill the pool.
+	maxPerAccount = 8
 )
 
 func (c PushConfig) withDefaults() PushConfig {
@@ -355,26 +358,30 @@ func currentBundle(tx store.Tx, dev store.Device, now uint64) (identity.Bundle, 
 // holds a slot for pushTimeout. So each account has at most maxPerAccount pushes in flight
 // or waiting, and its own slow addresses can't take the slots other families need. Past
 // that, or with every slot taken, a push is dropped: it only says "fetch". An alert (an
-// SOS's wake-up, say) waits up to pushTimeout for a slot instead, and a silence alert, which
-// only the server's own check makes, isn't counted against its account at all: the watcher's
-// other devices mustn't be able to crowd it out.
+// SOS's wake-up, say) waits up to pushTimeout for a slot instead. A silence alert, which
+// only the server's own check makes, one for each phone of a watcher whose watch has gone
+// quiet, takes no slot and isn't counted against its account: nothing members do can
+// crowd it out, and the check marks the watch alerted once it is sent, so it is never
+// tried again.
 func (s *Server) send(jobs []*pushJob) {
 	for _, j := range jobs {
 		if j == nil || s.streams.of(j.reg.Device) != nil {
 			continue
 		}
-		counted := j.ptype != push.Silence
-		if counted && !s.pushQuota.take(j.account) {
+		if j.ptype == push.Silence {
+			s.silences.Add(1)
+			go func() {
+				defer s.silences.Done()
+				s.deliver(j)
+			}()
+			continue
+		}
+		if !s.pushQuota.take(j.account) {
 			slog.Warn("too many pushes in flight to one account; one was dropped")
 			continue
 		}
-		done := func() {
-			if counted {
-				s.pushQuota.give(j.account)
-			}
-		}
 		run := func() {
-			defer done()
+			defer s.pushQuota.give(j.account)
 			defer func() { <-s.sending }()
 			s.deliver(j)
 		}
@@ -385,7 +392,7 @@ func (s *Server) send(jobs []*pushJob) {
 		default:
 		}
 		if j.delivery != push.Alert {
-			done()
+			s.pushQuota.give(j.account)
 			slog.Warn("too many pushes in flight; one was dropped")
 			continue
 		}
@@ -396,7 +403,7 @@ func (s *Server) send(jobs []*pushJob) {
 			case s.sending <- struct{}{}:
 				run()
 			case <-timer.C:
-				done()
+				s.pushQuota.give(j.account)
 				slog.Warn("an alert push found no free slot in time; it was dropped")
 			}
 		}()
@@ -444,7 +451,14 @@ func (s *Server) FlushPushes(timeout time.Duration) bool {
 			return false
 		}
 	}
-	return true
+	done := make(chan struct{})
+	go func() { s.silences.Wait(); close(done) }()
+	select {
+	case <-done:
+		return true
+	case <-deadline:
+		return false
+	}
 }
 
 var errDeadPush = errors.New("the push host says the registration is dead")

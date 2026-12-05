@@ -20,8 +20,8 @@ import (
 )
 
 // Pushes held open by Web Push addresses that never answer, which members choose themselves,
-// don't keep a silence alert from the watcher's phone: each account has only a few pushes
-// in flight, and a silence alert isn't counted against its own.
+// don't keep a silence alert from the watcher's phone: a silence alert takes no slot and
+// isn't counted against its account.
 func TestSlowPushAddressesDontStopASilenceAlert(t *testing.T) {
 	run := func(flood bool) (alerts int32, slow int32) {
 		var okCalls, slowCalls atomic.Int32
@@ -61,13 +61,13 @@ func TestSlowPushAddressesDontStopASilenceAlert(t *testing.T) {
 			for _, label := range []string{"alex/phone", "alex/tablet", "maya/phone", "jordan/web"} {
 				l.registerWebPush(byLabel(l.devs, label), origin+"/slow", newSubscription())
 			}
-			// Five circle envelopes with a wake-up: 16 pushes to /slow, of which each account
-			// gets at most four in flight.
+			// Five circle envelopes with a wake-up: 16 pushes to /slow, which hold their slots
+			// for as long as the test runs.
 			for _, name := range []string{"f1", "f3", "f7", "f14", "f17"} {
 				expect(t, l.postWake(envelopeNamed(t, name), "notify"), http.StatusCreated, "")
 			}
 			deadline := time.Now().Add(5 * time.Second)
-			for slowCalls.Load() < 12 && time.Now().Before(deadline) {
+			for slowCalls.Load() < 16 && time.Now().Before(deadline) {
 				time.Sleep(10 * time.Millisecond)
 			}
 		}
@@ -90,9 +90,6 @@ func TestSlowPushAddressesDontStopASilenceAlert(t *testing.T) {
 		t.Fatalf("without slow addresses: %d alerts", alerts)
 	}
 	alerts, slow := run(true)
-	if slow > 12 {
-		t.Errorf("%d pushes in flight to three accounts", slow)
-	}
 	if alerts != 1 {
 		t.Errorf("with %d pushes held by slow addresses: %d alerts", slow, alerts)
 	}

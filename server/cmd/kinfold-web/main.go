@@ -168,10 +168,7 @@ func runMap(args []string) error {
 	if err != nil {
 		return err
 	}
-	// The stream is long-lived; it clears these deadlines when it takes over the connection.
-	srv := &http.Server{Addr: *listen, Handler: m.Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
-		WriteTimeout: 2 * time.Minute, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 16 << 10,
-		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13}}
+	srv := mapServer(*listen, m.Handler())
 	l, err := net.Listen("tcp", *listen)
 	if err != nil {
 		return err
@@ -219,4 +216,12 @@ func mapHosts(listen string, extra []string) ([]string, error) {
 	}
 	slices.Sort(out)
 	return slices.Compact(out), nil
+}
+
+// mapServer serves the web map. With a certificate it takes TLS 1.3 only. The stream is
+// long-lived; it clears these deadlines when it takes over the connection.
+func mapServer(listen string, h http.Handler) *http.Server {
+	return &http.Server{Addr: listen, Handler: h, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
+		WriteTimeout: 2 * time.Minute, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 16 << 10,
+		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13}}
 }

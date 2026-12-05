@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package api_test
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"sort"
+	"testing"
+
+	"github.com/gureetk/kinfold/server/internal/identity"
+	"github.com/gureetk/kinfold/server/internal/kcrypto"
+	tv "github.com/gureetk/kinfold/server/internal/testvec"
+	"github.com/gureetk/kinfold/server/internal/wire"
+)
+
+// Signed log entries, envelopes and devices made with the keys of the vectors, for tests
+// that need more than the vectors hold.
+
+// signedEntry signs a log entry (PROTOCOL.md §5.2) as device d.
+func signedEntry(d *device, typ uint8, cid []byte, seq uint64, prev []byte, at uint64, epoch uint32, body []byte) []byte {
+	tbs := wire.Concat([]byte{0}, wire.U16(1), []byte{typ}, cid, wire.U64(seq), prev, wire.U64(at), d.id, wire.U32(epoch), wire.Vec32(body))
+	return append(tbs, kcrypto.Sign(d.dsk, "log-entry", tbs)...)
+}
+
+// signedEnvelope signs an envelope (§7.1) from d to the recipients, with a ciphertext of
+// ctLen bytes.
+func signedEnvelope(d *device, kind uint8, cid []byte, seq, sentAt uint64, ttl uint32, head []byte, recipients [][]byte, ctLen int) []byte {
+	rs := append([][]byte(nil), recipients...)
+	sort.Slice(rs, func(i, j int) bool { return bytes.Compare(rs[i], rs[j]) < 0 })
+	var wraps []byte
+	for _, r := range rs {
+		wraps = append(wraps, wire.Concat(r, make([]byte, 104-16))...)
+	}
+	tbs := wire.Concat([]byte{0}, wire.U16(1), []byte{kind}, cid, d.id, wire.U64(seq), wire.U64(sentAt), wire.U32(ttl), head,
+		wire.Vec32(wraps), wire.Vec32(make([]byte, ctLen)))
+	return append(tbs, kcrypto.Sign(d.dsk, "envelope", tbs)...)
+}
+
+// newDeviceOf makes a new device of the person who owns like, certified by that person's
+// current identity key from the vectors.
+func newDeviceOf(t *testing.T, like *device, kind uint8, label string, now uint64) *device {
+	p := tv.Obj(tv.Obj(tv.Load(t)["identities"])[like.person])
+	ik := ed25519.NewKeyFromSeed(tv.Hex(p["ik_seed"]))
+	seed := sha256.Sum256([]byte("test device " + label))
+	dsk := ed25519.NewKeyFromSeed(seed[:])
+	pub := []byte(dsk.Public().(ed25519.PublicKey))
+	tbs := wire.Concat([]byte{0}, wire.U16(1), like.account, pub, []byte{kind}, wire.U64(now), []byte(ik.Public().(ed25519.PublicKey)))
+	cert := append(tbs, kcrypto.Sign(ik, "device-cert", tbs[:60])...)
+	dek := tv.Hex(tv.Arr(tv.Obj(tv.Obj(p["devices"])["phone"])["bundles"])[0])[35:67] // a valid X25519 key
+	btbs := wire.Concat([]byte{0}, wire.U16(1), like.account, identity.DeviceID(pub), dek, wire.U64(now-1000), wire.U64(now+30*86_400_000),
+		[]byte{0}, wire.U32(0))
+	bundle := append(btbs, kcrypto.Sign(dsk, "key-bundle", btbs)...)
+	return &device{label: label, id: identity.DeviceID(pub), kind: kind, dsk: dsk, cert: cert, bundle: bundle, person: like.person,
+		chain: like.chain, account: like.account}
+}

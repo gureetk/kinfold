@@ -101,8 +101,9 @@ type Server struct {
 	waits     *hub
 	streams   *streams
 	links     *mailboxes
-	sending   chan struct{} // pushes in flight
-	pushQuota accountPushes // pushes in flight or waiting, by receiving account
+	sending   chan struct{}  // pushes in flight
+	pushQuota accountPushes  // pushes in flight or waiting, by receiving account
+	silences  sync.WaitGroup // silence alerts in flight, which take no slot
 	webPush   *http.Client
 	searcher  *http.Client
 	apple     map[string]*apns.Client // by environment

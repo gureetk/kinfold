@@ -3,6 +3,8 @@
 package main
 
 import (
+	"crypto/tls"
+	"net/http"
 	"slices"
 	"testing"
 )
@@ -27,5 +29,11 @@ func TestAllowedHosts(t *testing.T) {
 		if _, err := allowedHosts(bad, nil); err == nil {
 			t.Errorf("%s is allowed", bad)
 		}
+	}
+}
+
+func TestTheMapTakesTLS13Only(t *testing.T) {
+	if v := mapServer("127.0.0.1:0", http.NotFoundHandler()).TLSConfig.MinVersion; v != tls.VersionTLS13 {
+		t.Errorf("the web map takes TLS %#x and up", v)
 	}
 }

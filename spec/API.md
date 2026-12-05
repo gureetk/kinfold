@@ -438,7 +438,7 @@ The relay and Apple see the delivery type. Neither sees what kind of alert it is
 **Rules for push addresses.** A `webpush` endpoint is a URL chosen by the phone, so without rules any member could aim the server at its own network.
 
 - The scheme is `https`. The URL is at most 1,000 bytes.
-- Every address the host resolves to MUST be public: not loopback, private, carrier-grade NAT, link-local, unique-local, multicast or unspecified, in IPv4, IPv6 or IPv4-mapped form.
+- Every address the host resolves to MUST be public: not loopback, private, carrier-grade NAT, link-local, unique-local, multicast or unspecified, in IPv4, IPv6 or IPv4-mapped form, and not in another special-use range: `0.0.0.0/8`, `192.0.0.0/24`, `198.18.0.0/15`, `240.0.0.0/4`, `::/96`, `100::/64`, `2001::/23` (Teredo among them), `fec0::/10` and `64:ff9b:1::/48`. An address under the NAT64 prefix `64:ff9b::/96` or the 6to4 prefix `2002::/16` is judged by the IPv4 address it carries.
 - The check is made when the address is registered and again before every send, and the server connects to the address it checked.
 - Redirects are not followed. The request times out after 10 seconds. The response body is ignored.
 - The operator MAY list push hosts that are allowed without the public-address test, for a distributor on the home network. With such a list, the operator MAY refuse every other host.
