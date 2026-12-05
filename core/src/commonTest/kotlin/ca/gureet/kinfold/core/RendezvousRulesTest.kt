@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 package ca.gureet.kinfold.core
 
+import ca.gureet.kinfold.core.crypto.DeviceKey
 import ca.gureet.kinfold.core.crypto.Label
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.identity.DeviceCert
@@ -103,6 +104,7 @@ class RendezvousRulesTest {
     private val code = LinkCode.parse(link.hex("link"))
     private val tablet = devices.getValue(link.str("new_device"))
     private val phone = devices.getValue(link.str("existing_device"))
+    private val tabletBundle = KeyBundle.parse(link.hex("request_body").copyOfRange(33, 33 + KeyBundle.SIZE))
 
     /** The vector's response payload, with any fields replaced. */
     private fun payload(vararg changes: Pair<String, Json?>): ByteArray {
@@ -117,9 +119,8 @@ class RendezvousRulesTest {
         secret: Bytes = code.secret,
         senderCert: DeviceCert = DeviceCert.parse(sender.hex("cert")),
     ): ByteArray {
-        val dek = crypto.x25519(link.hex("new_device_dek_sk"))
         return Linking.response(
-            p, secret, crypto.ed25519(sender.hex("dsk_seed")), senderCert, dek.publicKey, Ids.device(p, tablet.hex("dsk_pub")), body,
+            p, secret, crypto.ed25519(sender.hex("dsk_seed")), senderCert, tabletBundle, Ids.device(p, tablet.hex("dsk_pub")), body,
         )
     }
 
@@ -128,7 +129,7 @@ class RendezvousRulesTest {
         DeviceCert.issue(p, ik(person), account, phone.hex("dsk_pub"), kind, 0UL)
 
     private suspend fun openResponse(msg: ByteArray) = Linking.openResponse(
-        p, code.secret, checkNotNull(code.accountId), checkNotNull(code.ikPub), msg, crypto.x25519(link.hex("new_device_dek_sk")),
+        p, code.secret, checkNotNull(code.accountId), checkNotNull(code.ikPub), msg, DeviceKey.of(crypto, link.hex("new_device_dek_sk")),
         Bytes.of(tablet.hex("dsk_pub")), DeviceKind.TABLET,
     )
 
@@ -185,9 +186,8 @@ class RendezvousRulesTest {
         assertEquals(Failure.MALFORMED, refusal { Linking.openOffer(p, s, Linking.seal(p, s, Linking.OFFER, ByteArray(47))) })
         assertEquals(Failure.BAD_CIPHERTEXT, refusal { Linking.open(p, s, Linking.OFFER, flipLast(offer)) })
         // A request whose bundle isn't current when the existing device checks it.
-        val bundle = KeyBundle.parse(link.hex("request_body").copyOfRange(33, 33 + KeyBundle.SIZE))
         assertEquals(Failure.BAD_BUNDLE, refusal {
-            Linking.openRequest(p, s, code.direction, checkNotNull(code.accountId), link.hex("commit_message"), link.hex("r_old"), link.hex("request"), bundle.notAfter)
+            Linking.openRequest(p, s, code.direction, checkNotNull(code.accountId), link.hex("commit_message"), link.hex("r_old"), link.hex("request"), tabletBundle.notAfter)
         })
         assertEquals(Failure.BAD_BUNDLE, refusal {
             Linking.openRequest(p, s, code.direction, Bytes.of(ByteArray(16)), link.hex("commit_message"), link.hex("r_old"), link.hex("request"), link.get("now").asLong.toULong())

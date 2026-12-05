@@ -5,8 +5,8 @@ codes, login and server moves (section 13)."""
 import hashlib
 from dataclasses import dataclass
 
-from .crypto import (SUITE, VERSION, H, ed25519_key_invalid, ed25519_public, hpke_open, hpke_seal, label, sign,
-                     verify, x25519_key_invalid)
+from .crypto import (SUITE, SUITE_XWING, VERSION, XWING_ENC_LEN, H, ed25519_key_invalid, ed25519_public, hpke_open,
+                     hpke_seal, label, sign, verify, x25519_key_invalid, xwing_key_invalid, xwing_open)
 from .encoding import DecodeError, Reader, b64u, u8, u16, u32, u64, unb64u, utf8, vec16
 
 # Kind 4, a Home Assistant device that received everything, is retired and outside the registry:
@@ -16,9 +16,9 @@ PHONE, TABLET, WEB, RETIRED_HOME_ASSISTANT, RECOVERY, HOME_ASSISTANT = 1, 2, 3, 
 RECEIVING_KINDS = (PHONE, TABLET, WEB)
 PRESENCE_KINDS = (HOME_ASSISTANT,)          # devices that receive only `presence` (16.3)
 CERT_TBS_LEN, CERT_LEN = 60, 156
-BUNDLE_TBS_LEN, BUNDLE_LEN = 88, 152
+BUNDLE_LEN, BUNDLE_PQ_LEN = 154, 1370      # without and with an X-Wing key
 LINK_LEN, MAX_CHAIN_LINKS = 192, 8
-WRAP_LEN = 104
+BODY_LEN = {SUITE: 80, SUITE_XWING: XWING_ENC_LEN + 48}     # a wrap's enc || ct, by suite (4.6)
 DAY_MS = 86_400_000
 MAX_BUNDLE_WINDOW_MS = 35 * DAY_MS
 BUNDLE_EARLY_MS = 600_000            # a bundle may start up to 10 minutes after the entry that carries it
@@ -33,8 +33,9 @@ def device_id(dsk_pub: bytes) -> bytes:
     return H("device-id", dsk_pub)[:16]
 
 
-def key_id(dek_pub: bytes) -> bytes:
-    return H("key-id", dek_pub)[:8]
+def key_id(dek_pub: bytes, pq_pub: bytes = b"") -> bytes:
+    """Names a bundle's keys together; pq_pub is empty for a bundle without an X-Wing key (4.2)."""
+    return H("key-id", dek_pub + pq_pub)[:8]
 
 
 # --- device certificate ------------------------------------------------------
@@ -149,21 +150,26 @@ class Bundle:
     not_after: int
     proto_max: int
     features: int
+    pq_pub: bytes                  # empty, or an X-Wing public key (4.4)
     sig: bytes
 
     @property
     def key_id(self) -> bytes:
-        return key_id(self.dek_pub)
+        return key_id(self.dek_pub, self.pq_pub)
+
+    @property
+    def pq(self) -> bool:
+        return bool(self.pq_pub)
 
     @property
     def tbs(self) -> bytes:
-        return self.raw[:BUNDLE_TBS_LEN]
+        return self.raw[:-64]
 
 
 def make_bundle(dsk_seed: bytes, acc_id: bytes, dek_pub: bytes, not_before: int, not_after: int,
-                proto_max: int = 0, features: int = 0) -> bytes:
+                proto_max: int = 0, features: int = 0, pq_pub: bytes = b"") -> bytes:
     tbs = (u8(VERSION) + u16(SUITE) + acc_id + device_id(ed25519_public(dsk_seed)) + dek_pub
-           + u64(not_before) + u64(not_after) + u8(proto_max) + u32(features))
+           + u64(not_before) + u64(not_after) + u8(proto_max) + u32(features) + vec16(pq_pub))
     return tbs + sign(dsk_seed, "key-bundle", tbs)
 
 
@@ -171,8 +177,8 @@ def read_bundle(r: Reader) -> Bundle:
     start = r.pos
     version, suite = r.u8(), r.u16()
     acc, dev, dek = r.take(16), r.take(16), r.take(32)
-    nb, na, pm, feat, sig = r.u64(), r.u64(), r.u8(), r.u32(), r.take(64)
-    return Bundle(r.data[start:r.pos], version, suite, acc, dev, dek, nb, na, pm, feat, sig)
+    nb, na, pm, feat, pq, sig = r.u64(), r.u64(), r.u8(), r.u32(), r.vec16(), r.take(64)
+    return Bundle(r.data[start:r.pos], version, suite, acc, dev, dek, nb, na, pm, feat, pq, sig)
 
 
 def bundle_ok(b: Bundle, dsk_pub: bytes, acc_id: bytes) -> bool:
@@ -180,6 +186,7 @@ def bundle_ok(b: Bundle, dsk_pub: bytes, acc_id: bytes) -> bool:
     return (b.version == VERSION and b.suite == SUITE
             and b.device_id == device_id(dsk_pub) and b.account_id == acc_id
             and not x25519_key_invalid(b.dek_pub)
+            and (not b.pq_pub or not xwing_key_invalid(b.pq_pub))
             and b.not_before < b.not_after <= b.not_before + MAX_BUNDLE_WINDOW_MS
             and verify(dsk_pub, "key-bundle", b.tbs, b.sig))
 
@@ -189,23 +196,53 @@ def bundle_current(b: Bundle, t: int) -> bool:
     return b.not_before <= t + BUNDLE_EARLY_MS and t < b.not_after
 
 
-# --- wraps: a 32-byte secret sealed to each recipient device --------------------
+# --- wraps: a 32-byte secret sealed to each recipient device (4.6) --------------------
 
-def make_wraps(recipients, info_fn, secret: bytes, ikm_fn) -> bytes:
-    """recipients: iterable of (device_id, dek_pub). Output is sorted by device ID."""
+def wrap_suite(sender_pq: bool, receiver_pq: bool) -> int:
+    """The suite a wrap must have (4.6): X-Wing when both bundles have an X-Wing key."""
+    return SUITE_XWING if sender_pq and receiver_pq else SUITE
+
+
+def seal_body(suite: int, bundle: "Bundle", info: bytes, secret: bytes, ikm_e: bytes = None, xwing_seal=None) -> bytes:
+    """enc || ct for one recipient. ikm_e fixes suite 0x0001's ephemeral key (test vectors);
+    xwing_seal(pub, info, pt) -> (enc, ct) seals suite 0x0002, by default with fresh randomness."""
+    if suite == SUITE:
+        enc, ct = hpke_seal(bundle.dek_pub, info, b"", secret, ikm_e)
+    else:
+        from .crypto import xwing_seal as fresh
+        enc, ct = (xwing_seal or fresh)(bundle.pq_pub, info, secret)
+    return enc + ct
+
+
+def open_body(suite: int, body: bytes, sk: bytes, info: bytes):
+    """Opens a body with a device's private key for its key ID: the 32-byte X25519 key, then
+    for a bundle with an X-Wing key its 32-byte seed. None on failure or a wrong length."""
+    n = BODY_LEN.get(suite)
+    if n is None or len(body) != n:
+        return None
+    if suite == SUITE:
+        return hpke_open(body[:32], sk[:32], info, b"", body[32:])
+    if len(sk) < 64:
+        return None
+    return xwing_open(body[:XWING_ENC_LEN], sk[32:64], info, body[XWING_ENC_LEN:])
+
+
+def make_wraps(recipients, info_fn, secret: bytes, ikm_fn, xwing_seal=None) -> bytes:
+    """recipients: iterable of (device_id, bundle, suite). info_fn(rid, kid, suite). Sorted by device ID."""
     out = []
-    for rid, pub in sorted(recipients):
-        kid = key_id(pub)
-        enc, ct = hpke_seal(pub, info_fn(rid, kid), b"", secret, ikm_fn(rid))
-        out.append(rid + kid + enc + ct)
+    for rid, bundle, suite in sorted(recipients, key=lambda x: x[0]):
+        kid = bundle.key_id
+        body = seal_body(suite, bundle, info_fn(rid, kid, suite), secret, ikm_fn(rid), xwing_seal)
+        out.append(rid + kid + u16(suite) + vec16(body))
     return b"".join(out)
 
 
 def parse_wraps(blob: bytes) -> list:
-    if len(blob) % WRAP_LEN:
-        raise DecodeError("wrap list length")
-    return [(blob[i:i + 16], blob[i + 16:i + 24], blob[i + 24:i + 56], blob[i + 56:i + 104])
-            for i in range(0, len(blob), WRAP_LEN)]
+    """A list of Wrap (4.6): (device_id, key_id, suite, body) each, with nothing left over."""
+    r, out = Reader(blob), []
+    while r.pos < len(blob):
+        out.append((r.take(16), r.take(8), r.u16(), r.vec16()))
+    return out
 
 
 def strictly_ascending(ids) -> bool:
@@ -217,11 +254,11 @@ def open_wrap(wraps: list, me: bytes, my_keys: dict, info_fn):
     mine = [w for w in wraps if w[0] == me]
     if not mine:
         return None, "not_a_recipient"
-    rid, kid, enc, ct = mine[0]
+    rid, kid, suite, body = mine[0]
     sk = my_keys.get(kid)
     if sk is None:
         return None, "unknown_key"
-    secret = hpke_open(enc, sk, info_fn(rid, kid), b"", ct)
+    secret = open_body(suite, body, sk, info_fn(rid, kid, suite))
     if secret is None or len(secret) != 32:
         return None, "bad_wrap"
     return secret, None

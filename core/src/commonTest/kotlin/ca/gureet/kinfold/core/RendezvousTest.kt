@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 package ca.gureet.kinfold.core
 
+import ca.gureet.kinfold.core.crypto.DeviceKey
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.identity.DeviceCert
 import ca.gureet.kinfold.core.identity.DeviceKind
@@ -133,8 +134,9 @@ class RendezvousTest {
     @Test
     fun deviceLinks() = sync {
         val v = Vectors.group("device_link")
-        for (name in listOf("from_existing", "from_new", "from_existing_rotated")) {
-            val d = v.getAsJsonObject(name)
+        val cases = listOf("from_existing", "from_new", "from_existing_rotated").map { it to v.getAsJsonObject(it) } +
+            ("post_quantum" to Vectors.group("post_quantum").getAsJsonObject("device_link"))
+        for ((name, d) in cases) {
             val link = LinkCode.parse(d.hex("link"))
             val secret = link.secret
             assertEquals(d.int("direction"), link.direction, name)
@@ -172,16 +174,21 @@ class RendezvousTest {
             // The response, as the new device opens it.
             val nd = devices.getValue(d.str("new_device"))
             val kind = checkNotNull(DeviceKind.of(nd.int("kind")))
-            val dek = crypto.x25519(d.hex("new_device_dek_sk"))
+            val dek = DeviceKey.of(crypto, d.hex("new_device_dek_sk"))
             val want = objOf(JsonParser.parseString(d.str("response_payload")).asJsonObject)
-            val resp = Linking.openResponse(p, secret, account, ikPub, d.hex("response"), dek, Bytes.of(nd.hex("dsk_pub")), kind)
-            assertEquals(want, resp, name)
-            assertEquals(nd.str("cert"), Base64Url.decode(checkNotNull(resp.string("cert")))?.toHex(), name)
-            assertEquals(link.direction == Linking.FROM_EXISTING, "ik" in resp.fields, "$name: the identity key moves in direction 1 only")
-            // A response sealed here, by the existing device, opens the same way.
+            assertEquals(d.int("suite"), d.hex("response").let { (it[1 + 16 + DeviceCert.SIZE].toInt() and 0xFF) shl 8 or (it[2 + 16 + DeviceCert.SIZE].toInt() and 0xFF) }, name)
+            assertEquals(req.bundle.pq, d.int("suite") == Protocol.SUITE_XWING, "$name: X-Wing for a new device that has an X-Wing key")
+            // A device without X-Wing can't open a suite 0x0002 response (§17); everything else still holds.
+            if (d.int("suite") == Protocol.SUITE || p.hasXWing) {
+                val resp = Linking.openResponse(p, secret, account, ikPub, d.hex("response"), dek, Bytes.of(nd.hex("dsk_pub")), kind)
+                assertEquals(want, resp, name)
+                assertEquals(nd.str("cert"), Base64Url.decode(checkNotNull(resp.string("cert")))?.toHex(), name)
+                assertEquals(link.direction == Linking.FROM_EXISTING, "ik" in resp.fields, "$name: the identity key moves in direction 1 only")
+            }
+            // A response sealed here, by the existing device, opens the same way: with X-Wing where both can.
             val ed = devices.getValue(d.str("existing_device"))
             val sealed = Linking.response(
-                p, secret, crypto.ed25519(ed.hex("dsk_seed")), DeviceCert.parse(ed.hex("cert")), dek.publicKey,
+                p, secret, crypto.ed25519(ed.hex("dsk_seed")), DeviceCert.parse(ed.hex("cert")), req.bundle,
                 Ids.device(p, nd.hex("dsk_pub")), d.str("response_payload").encodeToByteArray(),
             )
             assertEquals(want, Linking.openResponse(p, secret, account, ikPub, sealed, dek, Bytes.of(nd.hex("dsk_pub")), kind), name)

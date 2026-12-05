@@ -125,9 +125,6 @@ class Envelope private constructor(
     val rest: ByteArray get() = raw.copyOfRange(end, raw.size)
 
     companion object {
-        /** The length of a wrap body by the suite its recipient names (§4.6). */
-        val BODY_SIZE: Map<Int, Int> = mapOf(Protocol.SUITE to 80)
-
         /** Step 1 of §7.6: the envelope's structure, or `malformed`. */
         fun parse(raw: ByteArray): Envelope {
             val r = Reader(raw)
@@ -142,8 +139,10 @@ class Envelope private constructor(
         /**
          * Builds an envelope (§7.3, §7.5) with a fresh message secret: [payload], padded, for the
          * [recipients], which must be receiving devices taken from the verified log, each with its
-         * current key. Returns the upload: the envelope and each recipient's wrap body, in the
-         * envelope's order. The sender must store `header.seq` as used before posting it.
+         * current key. Each body has the suite §4.6 requires between the sender, whose bundle in
+         * that log has an X-Wing key if [senderPq], and its recipient. Returns the upload: the
+         * envelope and each recipient's wrap body, in the envelope's order. The sender must store
+         * `header.seq` as used before posting it.
          */
         suspend fun seal(
             p: Primitives,
@@ -151,6 +150,7 @@ class Envelope private constructor(
             header: EnvelopeHeader,
             recipients: List<Device>,
             payload: ByteArray,
+            senderPq: Boolean = false,
         ): ByteArray {
             val secret = p.random(32)
             val hdr = header.encode()
@@ -161,11 +161,13 @@ class Envelope private constructor(
             val list = sorted.map { d ->
                 val bundle = requireNotNull(d.bundle) { "a recipient must be a receiving device with a key" }
                 val keyId = requireNotNull(d.keyId)
-                val sealed = p.seal(bundle.dekPub.toByteArray(), wrapInfo(p, hdr, d.id, keyId, Protocol.SUITE), secret)
+                val suite = Protocol.wrapSuite(senderPq, bundle.pq)
+                val info = wrapInfo(p, hdr, d.id, keyId, suite)
+                val sealed = p.seal(suite, bundle.dekPub.toByteArray(), bundle.pqPub.toByteArray(), info, secret)
                 val body = concat(sealed.enc, sealed.ciphertext)
-                check(body.size == BODY_SIZE.getValue(Protocol.SUITE))
+                check(body.size == Protocol.bodySize(suite))
                 bodies.add(body)
-                Recipient(d.id, keyId, Protocol.SUITE, Bytes.of(p.h(Label.WRAP_BODY, body)))
+                Recipient(d.id, keyId, suite, Bytes.of(p.h(Label.WRAP_BODY, body)))
             }
             val recipientsPart = encode {
                 bytes(hdr)
@@ -194,7 +196,7 @@ class Envelope private constructor(
             var at = env.end
             var mine: IntRange? = null
             for (x in env.recipients) {
-                val n = BODY_SIZE[x.suite] ?: return null
+                val n = Protocol.bodySize(x.suite) ?: return null
                 if (x.id == device) mine = at until at + n
                 at += n
             }

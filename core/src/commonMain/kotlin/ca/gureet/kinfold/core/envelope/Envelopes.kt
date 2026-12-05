@@ -4,7 +4,7 @@ package ca.gureet.kinfold.core.envelope
 import ca.gureet.kinfold.core.Protocol
 import ca.gureet.kinfold.core.ProtocolException
 import ca.gureet.kinfold.core.Reason
-import ca.gureet.kinfold.core.crypto.HpkeKey
+import ca.gureet.kinfold.core.crypto.DeviceKey
 import ca.gureet.kinfold.core.crypto.Label
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.log.CircleState
@@ -61,6 +61,28 @@ object Envelopes {
     const val MAX_AHEAD_MS: ULong = 86_400_000UL
 
     /**
+     * How long after a receiver's X-Wing key appears a sender's log may still be behind it, so that
+     * a suite 0x0001 body to it is no downgrade (§7.6).
+     */
+    const val PQ_GRACE_MS: ULong = 86_400_000UL
+
+    /**
+     * The suite the log allows for one receiver's body, as that receiver judges it (§7.6): null,
+     * `bad_wraps` (X-Wing where either bundle has no X-Wing key) or `downgraded` (X25519 where both
+     * have one, from a sender whose own key was in the log, a day or more after the receiver's).
+     * [sender] and [receiver] are devices in the receiver's verified log.
+     */
+    fun suiteRefusal(suite: Int, sender: Device, receiver: Device?, sentAt: ULong): Reason? {
+        val both = sender.pq && receiver?.pq == true
+        if (suite == Protocol.SUITE_XWING) return if (both) null else Reason.BAD_WRAPS
+        if (!both) return null
+        val senderFrom = checkNotNull(sender.pqFrom)
+        val receiverFrom = checkNotNull(receiver.pqFrom) // both: the receiver is in the log, with an X-Wing key
+        // Written without sums or negative differences: sent_at is the sender's to choose (Appendix C).
+        return if (sentAt >= senderFrom && sentAt >= receiverFrom && sentAt - receiverFrom >= PQ_GRACE_MS) Reason.DOWNGRADED else null
+    }
+
+    /**
      * Steps 1 to 15 of §7.6 on [raw], the copy delivered to this device: the envelope and its own
      * wrap body. As device [me] at the clock [now], with its verified log [state],
      * its encryption keys by key ID, and its [replay] record, which an accepted envelope joins.
@@ -75,7 +97,7 @@ object Envelopes {
         raw: ByteArray,
         state: CircleState,
         me: Bytes,
-        keys: Map<Bytes, HpkeKey>,
+        keys: Map<Bytes, DeviceKey>,
         replay: ReplayRecord,
         now: ULong,
         highest: ULong = now,
@@ -87,14 +109,18 @@ object Envelopes {
         }
         val mine = env.recipients.firstOrNull { it.id == me } ?: return Receipt.Refused(Reason.NOT_A_RECIPIENT) // 11
         // A suite this device doesn't support can't be opened; other recipients' suites are theirs.
-        val size = Envelope.BODY_SIZE[mine.suite] ?: return Receipt.Refused(Reason.BAD_WRAP)
+        val size = Protocol.bodySize(mine.suite) ?: return Receipt.Refused(Reason.BAD_WRAP)
+        // The suite the sender signed for this device must be the one the log allows (§4.6).
+        suiteRefusal(mine.suite, sender, state.device(me), env.header.sentAt)?.let { return Receipt.Refused(it) }
         val body = env.rest
         // A body that isn't the one the sender hashed is the server's or the network's doing (§7.6).
         if (body.size != size || !p.h(Label.WRAP_BODY, body).contentEquals(mine.bodyHash.toByteArray())) {
             return Receipt.Refused(Reason.BAD_WRAP_BODY)
         }
         val key = keys[mine.keyId] ?: return Receipt.Refused(Reason.UNKNOWN_KEY)
-        val secret = key.open(body.copyOfRange(0, 32), Envelope.wrapInfo(p, env.headerBytes, mine.id, mine.keyId, mine.suite), body.copyOfRange(32, body.size))
+        val enc = checkNotNull(Protocol.encSize(mine.suite))
+        val info = Envelope.wrapInfo(p, env.headerBytes, mine.id, mine.keyId, mine.suite)
+        val secret = key.open(mine.suite, body.copyOfRange(0, enc), info, body.copyOfRange(enc, body.size))
             ?.takeIf { it.size == 32 } ?: return Receipt.Refused(Reason.BAD_WRAP)
         val (payloadKey, nonce) = Envelope.payloadKeys(p, secret) // 12
         val padded = p.crypto.aesGcmOpen(payloadKey, nonce, env.ciphertext, p.h(Label.ENV_AAD, env.recipientsPart))
@@ -126,12 +152,12 @@ object Envelopes {
         val h = env.header
         // A suite the server knows for every recipient, then exactly one body for each, each the one
         // the sender hashed. These come before the recipients, so a changed body reads as one.
-        if (env.recipients.any { it.suite !in Envelope.BODY_SIZE }) return Reason.BAD_WRAPS
+        if (env.recipients.any { Protocol.bodySize(it.suite) == null }) return Reason.BAD_WRAPS
         val rest = env.rest
-        if (rest.size != env.recipients.sumOf { Envelope.BODY_SIZE.getValue(it.suite) }) return Reason.MALFORMED
+        if (rest.size != env.recipients.sumOf { checkNotNull(Protocol.bodySize(it.suite)) }) return Reason.MALFORMED
         var at = 0
         for (x in env.recipients) {
-            val n = Envelope.BODY_SIZE.getValue(x.suite)
+            val n = checkNotNull(Protocol.bodySize(x.suite))
             if (!p.h(Label.WRAP_BODY, rest.copyOfRange(at, at + n)).contentEquals(x.bodyHash.toByteArray())) return Reason.BAD_WRAP_BODY
             at += n
         }
@@ -150,6 +176,8 @@ object Envelopes {
             if (state.hashes.indexOf(h.logHead) < state.receivingChangedSeq) return Reason.STALE_HEAD
             if (named.toSet() != receiving - h.sender) return Reason.BAD_WRAPS
         }
+        // Last, the suite §4.6 requires of each body, by the current bundles in the server's log.
+        if (env.recipients.any { it.suite != Protocol.wrapSuite(sender.pq, checkNotNull(state.device(it.id)).pq) }) return Reason.BAD_WRAPS
         return null
     }
 

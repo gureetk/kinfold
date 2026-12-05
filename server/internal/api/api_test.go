@@ -901,7 +901,7 @@ func TestEnvelopeSizes(t *testing.T) {
 	}
 	overhead := envelope.HeaderLen + 4 + envelope.RecipientLen + 4 + 64 // one recipient
 	at := signedEnvelope(jordan, 2, cid, 9001, now, 3600, st.Head, [][]byte{maya.id}, envelope.MaxLen-overhead)
-	if len(at) != envelope.MaxLen+envelope.BodyLen {
+	if len(at) != envelope.MaxLen+80 { // one suite 0x0001 body: Maya's phone has no X-Wing key
 		t.Fatalf("an upload of %d bytes", len(at))
 	}
 	expect(t, post(at), http.StatusCreated, "")

@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Primitives for suite 0x0001 (PROTOCOL.md section 3).
+"""Primitives for suites 0x0001 and 0x0002 (PROTOCOL.md section 3).
 
 H, Sign and KDF are domain-separated by ASCII labels "kinfold/v0/<purpose>".
-HPKE is RFC 9180 base mode with DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and
-AES-256-GCM, implemented here from the RFC and checked against its vectors.
+Suite 0x0001's HPKE is RFC 9180 base mode with DHKEM(X25519, HKDF-SHA256),
+HKDF-SHA256 and AES-256-GCM, implemented here from the RFC and checked against
+its vectors. Suite 0x0002's is the same with X-Wing (KEM 0x647A) in place of
+DHKEM, done by the `cryptography` library (OpenSSL); only the byte checks of
+section 3.5 and the expansion of a seed into the library's key are done here.
 """
 import hashlib
 import hmac
@@ -12,13 +15,17 @@ from cryptography.exceptions import InvalidSignature, InvalidTag
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PrivateKey, MLKEM768PublicKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.hpke import (AEAD, KDF, KEM, MLKEM768X25519PrivateKey, MLKEM768X25519PublicKey,
+                                                 Suite)
 
 from .encoding import u8, u16, vec16
 
 LABEL_PREFIX = "kinfold/v0/"   # rename the project -> change this and regenerate the vectors
 VERSION = 0
-SUITE = 0x0001
+SUITE = 0x0001          # every structure's suite, and the X25519 wraps'
+SUITE_XWING = 0x0002    # X-Wing wraps (3.1)
 
 _RAW = dict(encoding=serialization.Encoding.Raw, format=serialization.PublicFormat.Raw)
 
@@ -193,3 +200,56 @@ def hpke_open(enc: bytes, sk_r: bytes, info: bytes, aad: bytes, ct: bytes):
     ss = _shared_secret(dh, enc, x25519_public(sk_r))
     key, nonce = hpke_key_schedule(ss, info)
     return aead_open(key, nonce, ct, aad)
+
+
+# --- X-Wing (suite 0x0002) --------------------------------------------------------
+
+XWING_PK_LEN, XWING_ENC_LEN, XWING_SEED_LEN = 1216, 1120, 32
+MLKEM_Q = 3329
+_XWING = Suite(KEM.MLKEM768_X25519, KDF.HKDF_SHA256, AEAD.AES_256_GCM)
+
+
+def xwing_key_invalid(pub: bytes) -> bool:
+    """An "invalid key" in the sense of section 3.5: not 1,216 bytes, an ML-KEM value of 3,329
+    or more in the first 1,152 bytes, or an invalid X25519 key in the last 32."""
+    if len(pub) != XWING_PK_LEN:
+        return True
+    for i in range(0, 1152, 3):
+        b0, b1, b2 = pub[i], pub[i + 1], pub[i + 2]
+        if b0 + 256 * (b1 & 0x0F) >= MLKEM_Q or (b1 >> 4) + 16 * b2 >= MLKEM_Q:
+            return True
+    return x25519_key_invalid(pub[1184:])
+
+
+def _xwing_private(seed: bytes):
+    """X-Wing's key generation from a 32-byte seed: SHAKE256(seed, 96) gives the ML-KEM-768
+    seed (64 bytes) and the X25519 private key (32). The library builds the key from both."""
+    exp = hashlib.shake_256(seed).digest(96)
+    return MLKEM768X25519PrivateKey(MLKEM768PrivateKey.from_seed_bytes(exp[:64]),
+                                    X25519PrivateKey.from_private_bytes(exp[64:]))
+
+
+def xwing_public(seed: bytes) -> bytes:
+    exp = hashlib.shake_256(seed).digest(96)
+    m = MLKEM768PrivateKey.from_seed_bytes(exp[:64]).public_key().public_bytes(**_RAW)
+    return m + x25519_public(exp[64:])
+
+
+def xwing_seal(pub: bytes, info: bytes, pt: bytes):
+    """Seal(0x0002, ...): (enc, ct) with fresh randomness from the library. The key must
+    already have passed xwing_key_invalid."""
+    key = MLKEM768X25519PublicKey(MLKEM768PublicKey.from_public_bytes(pub[:1184]),
+                                  X25519PublicKey.from_public_bytes(pub[1184:]))
+    out = _XWING.encrypt(pt, key, info=info)
+    return out[:XWING_ENC_LEN], out[XWING_ENC_LEN:]
+
+
+def xwing_open(enc: bytes, seed: bytes, info: bytes, ct: bytes):
+    """Open(0x0002, ...): the plaintext, or None. An enc whose X25519 half is an invalid
+    key fails before the library is called (3.5)."""
+    if len(enc) != XWING_ENC_LEN or x25519_key_invalid(enc[-32:]):
+        return None
+    try:
+        return _XWING.decrypt(enc + ct, _xwing_private(seed), info=info)
+    except Exception:           # the library raises InvalidTag, or ValueError on a bad encapsulation
+        return None

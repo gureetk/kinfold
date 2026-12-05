@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/gureetk/kinfold/server/internal/api"
+	"github.com/gureetk/kinfold/server/internal/identity"
 	"github.com/gureetk/kinfold/server/internal/memberlog"
 	"github.com/gureetk/kinfold/server/internal/store"
 	"github.com/gureetk/kinfold/server/internal/wire"
@@ -65,7 +66,7 @@ func TestAFullCircleStillTakesARemoveMember(t *testing.T) {
 	devs := state().ReceivingDevices(func(d *memberlog.Device) bool { return bytes.Equal(d.Account, maya.account) })
 	sort.Slice(devs, func(i, j int) bool { return bytes.Compare(devs[i].ID, devs[j].ID) < 0 })
 	for _, d := range devs {
-		wraps = append(wraps, wire.Concat(d.ID, d.Bundle.KeyID(), make([]byte, memberlog.WrapLen-24))...)
+		wraps = append(wraps, memberlog.Wrap{DeviceID: d.ID, KeyID: d.Bundle.KeyID(), Suite: identity.Suite, Body: make([]byte, 80)}.Bytes()...)
 	}
 	if code := post(jphone, memberlog.RemoveMember, wire.Concat(maya.account, bytes.Repeat([]byte{7}, 32), wire.Vec32(wraps))); code != http.StatusCreated {
 		t.Errorf("a REMOVE_MEMBER in a full circle: %d, want 201", code)

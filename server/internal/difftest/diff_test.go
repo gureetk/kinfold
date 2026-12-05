@@ -5,7 +5,8 @@
 // public mode, the server's envelope checks and watch grants. Most inputs are built and
 // signed with the vectors' keys, so that they get past the signature checks and reach the
 // rules behind them; the rest are byte-level mutations. Accepted entries become new states,
-// so the run walks beyond the vectors' own logs.
+// so the run walks beyond the vectors' own logs: the main log and the post-quantum one, with
+// bundles that have X-Wing keys, valid or not, and wraps of both suites.
 //
 // It needs a Python with reference/python/requirements.txt installed:
 //
@@ -28,6 +29,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strconv"
 	"testing"
 
@@ -113,6 +115,7 @@ type device struct {
 	dsk     ed25519.PrivateKey
 	cert    []byte // from the vectors; nil for devices made here
 	bundles [][]byte
+	pq      bool // its bundles usually have an X-Wing key
 }
 
 type person struct {
@@ -130,6 +133,8 @@ type world struct {
 	envs    [][]byte
 	grants  [][]byte
 	now     uint64
+	pqKeys  [][]byte // valid X-Wing public keys from the vectors
+	pqBad   [][]byte // and invalid ones
 }
 
 func pub(k ed25519.PrivateKey) []byte { return k.Public().(ed25519.PublicKey) }
@@ -153,24 +158,40 @@ func newWorld(t *testing.T) *world {
 			for _, b := range tv.Arr(d["bundles"]) {
 				dev.bundles = append(dev.bundles, tv.Hex(b))
 			}
+			for _, k := range tv.Arr(d["deks"]) {
+				if pq := tv.Hex(tv.Obj(k)["pq_pub"]); len(pq) > 0 {
+					dev.pq = true
+					w.pqKeys = append(w.pqKeys, pq)
+				}
+			}
 			p.devices = append(p.devices, dev)
 			w.devices[string(dev.id)] = dev
 		}
 		w.people = append(w.people, p)
 	}
-	lg := tv.Obj(v["log"])
-	for _, e := range tv.Arr(lg["entries"]) {
-		w.entries = append(w.entries, tv.Hex(tv.Obj(e)["raw"]))
-	}
-	for _, c := range tv.Arr(lg["cases"]) {
-		for _, e := range tv.Arr(tv.Obj(c)["entries"]) {
-			w.entries = append(w.entries, tv.Hex(tv.Obj(e)["raw"]))
+	pq := tv.Obj(v["post_quantum"])
+	for _, k := range tv.Arr(pq["xwing_keys"]) {
+		if kk := tv.Obj(k); tv.Bool(kk["invalid"]) {
+			w.pqBad = append(w.pqBad, tv.Hex(kk["pub"]))
+		} else {
+			w.pqKeys = append(w.pqKeys, tv.Hex(kk["pub"]))
 		}
 	}
-	env := tv.Obj(v["envelopes"])
-	for _, g := range []string{"valid", "invalid", "server_rejects"} {
-		for _, c := range tv.Arr(env[g]) {
-			w.envs = append(w.envs, tv.Upload(tv.Obj(c)))
+	for _, lg := range []tv.V{tv.Obj(v["log"]), tv.Obj(pq["log"])} {
+		for _, e := range tv.Arr(lg["entries"]) {
+			w.entries = append(w.entries, tv.Hex(tv.Obj(e)["raw"]))
+		}
+		for _, c := range tv.Arr(lg["cases"]) {
+			for _, e := range tv.Arr(tv.Obj(c)["entries"]) {
+				w.entries = append(w.entries, tv.Hex(tv.Obj(e)["raw"]))
+			}
+		}
+	}
+	for _, env := range []tv.V{tv.Obj(v["envelopes"]), tv.Obj(pq["envelopes"])} {
+		for _, g := range []string{"valid", "invalid", "server_rejects"} {
+			for _, c := range tv.Arr(env[g]) {
+				w.envs = append(w.envs, tv.Upload(tv.Obj(c)))
+			}
 		}
 	}
 	for _, g := range tv.Arr(tv.Obj(v["watch_grants"])["grants"]) {
@@ -198,23 +219,34 @@ func makeCert(ik ed25519.PrivateKey, account, dsk []byte, kind uint8, issued uin
 	return append(tbs, kcrypto.Sign(ik, "device-cert", tbs[:60])...)
 }
 
-func makeBundle(dsk ed25519.PrivateKey, account, dek []byte, nb, na uint64) []byte {
+func makeBundle(dsk ed25519.PrivateKey, account, dek, pq []byte, nb, na uint64) []byte {
 	tbs := wire.Concat([]byte{0}, wire.U16(1), account, identity.DeviceID(pub(dsk)), dek, wire.U64(nb), wire.U64(na),
-		[]byte{0}, wire.U32(0))
+		[]byte{0}, wire.U32(0), wire.Vec16(pq))
 	return append(tbs, kcrypto.Sign(dsk, "key-bundle", tbs)...)
 }
 
 // newDevice makes a device for p, with a certificate under the identity key ik.
 func (w *world) newDevice(r *rand.Rand, p *person, ik ed25519.PrivateKey, kind uint8, at uint64) *device {
-	d := &device{person: p, kind: kind, dsk: ed25519.NewKeyFromSeed(randBytes(r, 32))}
+	d := &device{person: p, kind: kind, dsk: ed25519.NewKeyFromSeed(randBytes(r, 32)), pq: chance(r, 0.5)}
 	d.id = identity.DeviceID(pub(d.dsk))
 	d.cert = makeCert(ik, p.account, pub(d.dsk), kind, at)
 	w.devices[string(d.id)] = d
 	return d
 }
 
-// freshBundle is a bundle for d, usually valid and current at time at.
-func freshBundle(r *rand.Rand, d *device, account []byte, at uint64) []byte {
+// freshBundle is a bundle for d, usually valid and current at time at, usually with an X-Wing key
+// if d has one: now and then an invalid one, one of the wrong length, or none.
+func (w *world) freshBundle(r *rand.Rand, d *device, account []byte, at uint64) []byte {
+	var pq []byte
+	if d.pq != chance(r, 0.1) {
+		pq = pick(r, w.pqKeys)
+	}
+	switch r.IntN(40) {
+	case 0:
+		pq = pick(r, w.pqBad)
+	case 1:
+		pq = randBytes(r, r.IntN(1300))
+	}
 	dek := randBytes(r, 32)
 	dek[31] &= 0x7f
 	if chance(r, 0.05) {
@@ -232,7 +264,7 @@ func freshBundle(r *rand.Rand, d *device, account []byte, at uint64) []byte {
 	case 3:
 		nb, na = r.Uint64(), r.Uint64() // anything, near the end of the range included
 	}
-	return makeBundle(d.dsk, account, dek, nb, na)
+	return makeBundle(d.dsk, account, dek, pq, nb, na)
 }
 
 // ---- states held on both sides ----
@@ -256,18 +288,24 @@ func (g *gstate) extend(name string, s *memberlog.State, raw []byte, at uint64) 
 	return n
 }
 
+// mainStates are the empty log, the main log after each entry ("m0" on) and the post-quantum
+// log after each entry ("q0" on).
 func mainStates(t *testing.T) []*gstate {
+	v := tv.Load(t)
 	out := []*gstate{{name: "empty", s: memberlog.New(), index: map[string]int64{}}}
-	g := out[0]
-	for i, e := range tv.Arr(tv.Obj(tv.Load(t)["log"])["entries"]) {
-		raw := tv.Hex(tv.Obj(e)["raw"])
-		s, entry, err := memberlog.Apply(g.s, raw)
-		if err != nil {
-			t.Fatal(err)
+	for prefix, lg := range map[string]tv.V{"m": tv.Obj(v["log"]), "q": tv.Obj(tv.Obj(v["post_quantum"])["log"])} {
+		g := out[0]
+		for i, e := range tv.Arr(lg["entries"]) {
+			raw := tv.Hex(tv.Obj(e)["raw"])
+			s, entry, err := memberlog.Apply(g.s, raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			g = g.extend(fmt.Sprintf("%s%d", prefix, i), s, raw, entry.CreatedAt)
+			out = append(out, g)
 		}
-		g = g.extend(fmt.Sprintf("m%d", i), s, raw, entry.CreatedAt)
-		out = append(out, g)
 	}
+	sort.Slice(out[1:], func(i, j int) bool { return out[1+i].name < out[1+j].name }) // the same pool for every seed
 	return out
 }
 
@@ -304,20 +342,39 @@ func activeDevices(s *memberlog.State) []*memberlog.Device {
 	return out
 }
 
-// wrapsFor names devices with their current key IDs, perturbed now and then.
-func wrapsFor(r *rand.Rand, devs []*memberlog.Device, extra []byte) []byte {
-	var ws [][]byte
+// pqOf is whether the device with this ID counts as having an X-Wing key when it writes a log
+// entry (§4.6): its bundle has one, or it has none (a recovery device) and bit 3 is set. A
+// device the state doesn't know has none.
+func pqOf(s *memberlog.State, id []byte) bool {
+	d := s.Device(id)
+	return d != nil && (d.PQ() || (d.Bundle.Raw == nil && s.Options&memberlog.OptPQOnly != 0))
+}
+
+func bodyLen(suite uint16) int {
+	n, _ := identity.BodyLen(suite)
+	return n
+}
+
+// otherSuite is the suite a sender would wrongly choose: X25519 for X-Wing and the reverse.
+func otherSuite(suite uint16) uint16 { return identity.Suite + identity.XWing - suite }
+
+// wrapsFor names devices with their current key IDs, each with the suite §4.6 requires between
+// a sender (senderPQ) and that device, perturbed now and then.
+func wrapsFor(r *rand.Rand, devs []*memberlog.Device, senderPQ bool, extra []byte) []byte {
+	var ws []memberlog.Wrap
 	for _, d := range devs {
-		ws = append(ws, wire.Concat(d.ID, d.Bundle.KeyID(), randBytes(r, 80)))
+		suite := identity.WrapSuite(senderPQ, d.PQ())
+		ws = append(ws, memberlog.Wrap{DeviceID: d.ID, KeyID: d.Bundle.KeyID(), Suite: suite, Body: randBytes(r, bodyLen(suite))})
 	}
-	switch r.IntN(12) {
+	var junk []byte
+	switch r.IntN(16) {
 	case 0:
 		if len(ws) > 0 {
 			ws = ws[1:]
 		}
 	case 1:
 		if extra != nil {
-			ws = append(ws, wire.Concat(extra, randBytes(r, 88)))
+			ws = append(ws, memberlog.Wrap{DeviceID: extra, KeyID: randBytes(r, 8), Suite: 1, Body: randBytes(r, 80)})
 		}
 	case 2:
 		if len(ws) > 1 {
@@ -325,25 +382,43 @@ func wrapsFor(r *rand.Rand, devs []*memberlog.Device, extra []byte) []byte {
 		}
 	case 3:
 		if len(ws) > 0 {
-			ws[0][16] ^= 1 // a stale key ID
+			ws[0].KeyID = randBytes(r, 8) // a stale key ID
 		}
 	case 4:
-		ws = append(ws, randBytes(r, 104))
+		junk = randBytes(r, 1+r.IntN(1200))
+	case 5:
+		if len(ws) > 0 { // the other suite, with a body as long as that suite says
+			ws[0].Suite = otherSuite(ws[0].Suite)
+			ws[0].Body = randBytes(r, bodyLen(ws[0].Suite))
+		}
+	case 6:
+		if len(ws) > 0 { // the right suite, with the other suite's body length or one byte off
+			ws[0].Body = randBytes(r, pick(r, []int{bodyLen(otherSuite(ws[0].Suite)), len(ws[0].Body) - 1, len(ws[0].Body) + 1}))
+		}
+	case 7:
+		if len(ws) > 0 {
+			ws[0].Suite = pick(r, []uint16{0, 3, 0xffff})
+		}
 	}
-	return wire.Concat(ws...)
+	var out []byte
+	for _, x := range ws {
+		out = append(out, x.Bytes()...)
+	}
+	return append(out, junk...)
 }
 
-// recipientsFor names devices with their current key IDs, each with a body that matches its
-// hash, perturbed now and then (PROTOCOL.md §7.1, §7.5). It returns the list of recipients and
-// what follows the envelope in the upload.
-func recipientsFor(r *rand.Rand, devs []*memberlog.Device, extra []byte) (list, bodies []byte) {
+// recipientsFor names devices with their current key IDs, each with the suite §4.6 requires
+// between the sender (senderPQ) and that device and a body that matches its hash, perturbed now
+// and then (PROTOCOL.md §7.1, §7.5). It returns the list of recipients and what follows the
+// envelope in the upload.
+func recipientsFor(r *rand.Rand, devs []*memberlog.Device, senderPQ bool, extra []byte) (list, bodies []byte) {
 	var rs, bs [][]byte
-	add := func(id, kid []byte) {
-		b := randBytes(r, envelope.BodyLen)
-		rs, bs = append(rs, wire.Concat(id, kid, wire.U16(1), kcrypto.H("wrap-body", b))), append(bs, b)
+	add := func(id, kid []byte, suite uint16) {
+		b := randBytes(r, bodyLen(suite))
+		rs, bs = append(rs, wire.Concat(id, kid, wire.U16(suite), kcrypto.H("wrap-body", b))), append(bs, b)
 	}
 	for _, d := range devs {
-		add(d.ID, d.Bundle.KeyID())
+		add(d.ID, d.Bundle.KeyID(), identity.WrapSuite(senderPQ, d.PQ()))
 	}
 	switch r.IntN(18) {
 	case 0:
@@ -352,7 +427,7 @@ func recipientsFor(r *rand.Rand, devs []*memberlog.Device, extra []byte) (list, 
 		}
 	case 1:
 		if extra != nil {
-			add(extra, randBytes(r, 8))
+			add(extra, randBytes(r, 8), 1)
 		}
 	case 2:
 		if len(rs) > 1 {
@@ -363,14 +438,14 @@ func recipientsFor(r *rand.Rand, devs []*memberlog.Device, extra []byte) (list, 
 			rs[0][16] ^= 1 // a stale key ID
 		}
 	case 4:
-		add(randBytes(r, 16), randBytes(r, 8))
+		add(randBytes(r, 16), randBytes(r, 8), 1)
 	case 5:
 		if len(rs) > 0 {
-			rs[0][25] = byte(r.IntN(4)) // another suite, or none
+			rs[0][25] = byte(r.IntN(4)) // another suite, or none, with a body that doesn't fit it
 		}
 	case 6:
 		if len(bs) > 0 {
-			bs[0][r.IntN(envelope.BodyLen)] ^= 1 // a body that doesn't match its hash
+			bs[0][r.IntN(len(bs[0]))] ^= 1 // a body that doesn't match its hash
 		}
 	case 7:
 		if len(bs) > 0 {
@@ -380,15 +455,22 @@ func recipientsFor(r *rand.Rand, devs []*memberlog.Device, extra []byte) (list, 
 		bs = append(bs, []byte{0}) // a byte after the bodies
 	case 9:
 		rs = append(rs, []byte{0}) // a list that isn't whole recipients
+	case 10, 11:
+		if len(rs) > 0 { // the other suite, with a body that fits it and matches its hash: only the suite rule is wrong
+			suite := otherSuite(uint16(rs[0][24])<<8 | uint16(rs[0][25]))
+			b := randBytes(r, bodyLen(suite))
+			rs[0] = wire.Concat(rs[0][:24], wire.U16(suite), kcrypto.H("wrap-body", b))
+			bs[0] = b
+		}
 	}
 	return wire.Concat(rs...), wire.Concat(bs...)
 }
 
-func epochFields(r *rand.Rand, devs []*memberlog.Device, extra []byte) []byte {
+func epochFields(r *rand.Rand, devs []*memberlog.Device, senderPQ bool, extra []byte) []byte {
 	if chance(r, 0.5) {
 		return wire.Concat(make([]byte, 32), wire.Vec32(nil))
 	}
-	return wire.Concat(randBytes(r, 32), wire.Vec32(wrapsFor(r, devs, extra)))
+	return wire.Concat(randBytes(r, 32), wire.Vec32(wrapsFor(r, devs, senderPQ, extra)))
 }
 
 func (w *world) ikOf(m *memberlog.Member) ed25519.PrivateKey { return w.iks[string(m.IK)] }
@@ -471,6 +553,10 @@ func (w *world) entry(r *rand.Rand, g *gstate) []byte {
 
 func (w *world) body(r *rand.Rand, g *gstate, t uint8, author *device, am *memberlog.Member, at uint64) []byte {
 	s := g.s
+	authorPQ := author != nil && pqOf(s, author.id)
+	if chance(r, 0.03) {
+		authorPQ = !authorPQ // wraps sealed as if the author's bundle said otherwise
+	}
 	details := func() []byte {
 		if chance(r, 0.03) {
 			return randBytes(r, memberlog.DetailsLen-1+2*r.IntN(2))
@@ -498,13 +584,13 @@ func (w *world) body(r *rand.Rand, g *gstate, t uint8, author *device, am *membe
 	switch t {
 	case memberlog.Genesis:
 		_, _, d, chain := someone()
-		return wire.Concat(d.cert, wire.Vec16(chain), freshBundle(r, d, d.person.account, at), randBytes(r, 32), details())
+		return wire.Concat(d.cert, wire.Vec16(chain), w.freshBundle(r, d, d.person.account, at), randBytes(r, 32), details())
 	case memberlog.AddMember:
 		p, ik, d, chain := someone()
 		if chance(r, 0.1) && len(p.devices) > 0 && p.devices[0].cert != nil {
 			d = p.devices[0] // a device that may already be in the circle
 		}
-		bundle := freshBundle(r, d, p.account, at)
+		bundle := w.freshBundle(r, d, p.account, at)
 		invite := randBytes(r, 16)
 		if used := sortedKeys(s.UsedInvites); len(used) > 0 && chance(r, 0.1) {
 			invite = []byte(pick(r, used))
@@ -528,7 +614,7 @@ func (w *world) body(r *rand.Rand, g *gstate, t uint8, author *device, am *membe
 			target = pick(r, ms).Account
 		}
 		rest := s.ReceivingDevices(func(d *memberlog.Device) bool { return string(d.Account) == string(target) })
-		return wire.Concat(target, epochFields(r, rest, nil))
+		return wire.Concat(target, epochFields(r, rest, authorPQ, nil))
 	case memberlog.AddDevice, memberlog.AddRecovery:
 		var d *device
 		var account []byte
@@ -552,14 +638,14 @@ func (w *world) body(r *rand.Rand, g *gstate, t uint8, author *device, am *membe
 		if t == memberlog.AddRecovery {
 			return d.cert
 		}
-		return wire.Concat(d.cert, freshBundle(r, d, account, at))
+		return wire.Concat(d.cert, w.freshBundle(r, d, account, at))
 	case memberlog.RemoveDevice:
 		target := randBytes(r, 16)
 		if devs := activeDevices(s); len(devs) > 0 && chance(r, 0.9) {
 			target = pick(r, devs).ID
 		}
 		rest := s.ReceivingDevices(func(d *memberlog.Device) bool { return string(d.ID) == string(target) })
-		return wire.Concat(target, epochFields(r, rest, target))
+		return wire.Concat(target, epochFields(r, rest, authorPQ, target))
 	case memberlog.UpdateKey:
 		if author == nil {
 			return randBytes(r, 152)
@@ -571,11 +657,11 @@ func (w *world) body(r *rand.Rand, g *gstate, t uint8, author *device, am *membe
 		if chance(r, 0.05) {
 			account = randBytes(r, 16)
 		}
-		return freshBundle(r, author, account, at)
+		return w.freshBundle(r, author, account, at)
 	case memberlog.Policy:
 		return details()
 	case memberlog.Rekey:
-		return wire.Concat(randBytes(r, 32), wire.Vec32(wrapsFor(r, s.ReceivingDevices(nil), randBytes(r, 16))))
+		return wire.Concat(randBytes(r, 32), wire.Vec32(wrapsFor(r, s.ReceivingDevices(nil), authorPQ, randBytes(r, 16))))
 	case memberlog.SetAdmin:
 		target := randBytes(r, 16)
 		if ms := members(s); len(ms) > 0 && chance(r, 0.9) {
@@ -583,7 +669,7 @@ func (w *world) body(r *rand.Rand, g *gstate, t uint8, author *device, am *membe
 		}
 		return wire.Concat(target, []byte{byte(r.IntN(2) + r.IntN(50)/49)})
 	case memberlog.SetOptions:
-		return wire.U32(pick(r, []uint32{0, 1, 2, 3, 4, 7, 1 << 31}))
+		return wire.U32(pick(r, []uint32{0, 1, 2, 3, 4, 7, 8, 8, 9, 12, 13, 15, 1 << 31}))
 	case memberlog.RotateIdentity:
 		var oldK ed25519.PrivateKey
 		account := randBytes(r, 16)
@@ -666,7 +752,11 @@ func (w *world) envelope(r *rand.Rand, g *gstate) []byte {
 	if devs := activeDevices(s); len(devs) > 0 {
 		extra = pick(r, devs).ID // perhaps the sender, perhaps a recovery device
 	}
-	list, bodies := recipientsFor(r, named, extra)
+	senderPQ := s.Device(senderID) != nil && s.Device(senderID).PQ()
+	if chance(r, 0.03) {
+		senderPQ = !senderPQ // bodies sealed as if the sender's bundle said otherwise
+	}
+	list, bodies := recipientsFor(r, named, senderPQ, extra)
 	hdr := wire.Concat([]byte{0}, wire.U16(1), []byte{kind}, cid, senderID, wire.U64(uint64(r.IntN(4))), wire.U64(sentAt),
 		wire.U32(ttl), head)
 	if chance(r, 0.01) {

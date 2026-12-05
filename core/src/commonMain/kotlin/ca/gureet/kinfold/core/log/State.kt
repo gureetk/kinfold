@@ -19,7 +19,15 @@ class Device(
     val keyId: Bytes?,
     /** The account that authored the entry adding this device; `welcome` is checked against it (§8.2). */
     val addedBy: Bytes,
-)
+    /**
+     * The `not_before` of the first bundle with an X-Wing key the device has had since it was added
+     * (§6.1), or null while it has none. Receivers judge a suite 0x0001 wrap by it (§7.6).
+     */
+    val pqFrom: ULong? = null,
+) {
+    /** Whether the device's current bundle has an X-Wing key. */
+    val pq: Boolean get() = bundle?.pq == true
+}
 
 /** A stored pause of a teen (§5.5): kind 1 pauses sharing, kind 2 allows approximate location. */
 class Pause(val kind: Int, val start: ULong, val end: ULong)
@@ -89,6 +97,12 @@ class CircleState {
     /** Active devices of kinds 1–4, by device ID. */
     fun receivingDevices(): List<Device> = activeDevices().filter { it.kind.receives }
 
+    /**
+     * Whether a log entry's author counts as having an X-Wing key (§4.6): its bundle has one, or it
+     * has no bundle (a recovery device) and option bit 3 is set.
+     */
+    fun authorPq(d: Device): Boolean = d.pq || (d.bundle == null && options and Options.PQ_ONLY != 0L)
+
     /** Admins' account IDs, ascending. */
     fun admins(): List<Bytes> = members.values.filter { it.admin }.map { it.accountId }.sorted()
 
@@ -141,6 +155,8 @@ class CircleState {
                 bytes(d.id)
                 u8(d.kind.code)
                 bytes(d.keyId ?: Bytes.zero(8))
+                flag(d.pq)
+                u64(if (d.pq) checkNotNull(d.pqFrom) else 0UL)
             }
         }
     }

@@ -996,7 +996,9 @@ class Client private constructor(
         if (recipients.isEmpty()) return null
         val kind = if (to == null) EnvelopeHeader.CIRCLE else EnvelopeHeader.DIRECT
         val header = EnvelopeHeader(kind, circleId, keys.deviceId, nextSeq(), clock.now(), ttlS, v.state.head)
-        return Envelope.seal(p, keys.signing, header, recipients, withStateHash(payload, v.state).encode())
+        // The suite of each body follows from the bundles in this device's verified log (§4.6).
+        val senderPq = v.state.device(keys.deviceId)?.pq == true
+        return Envelope.seal(p, keys.signing, header, recipients, withStateHash(payload, v.state).encode(), senderPq)
     }
 
     /**

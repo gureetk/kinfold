@@ -87,7 +87,7 @@ class LogEntry private constructor(val raw: ByteArray, val header: EntryHeader, 
     val signedPart: ByteArray get() = raw.copyOf(raw.size - 64)
 
     companion object {
-        const val MAX_SIZE = 65536
+        const val MAX_SIZE = 327_680
 
         /** The framing of [raw]; `malformed` if anything is short or left over. */
         fun parse(raw: ByteArray): LogEntry = readAll(raw) {

@@ -37,7 +37,8 @@ func TestIdentities(t *testing.T) {
 			for i, bv := range tv.Arr(d["bundles"]) {
 				b, ok := identity.ParseBundle(tv.Hex(bv))
 				dek := tv.Obj(tv.Arr(d["deks"])[i])
-				if !ok || !b.ValidFor(dsk, acc) || hex.EncodeToString(b.KeyID()) != tv.Str(dek["key_id"]) {
+				if !ok || !b.ValidFor(dsk, acc) || hex.EncodeToString(b.KeyID()) != tv.Str(dek["key_id"]) ||
+					!bytes.Equal(b.PQ, tv.Hex(dek["pq_pub"])) {
 					t.Errorf("%s: bundle %d", tv.Str(d["label"]), i)
 				}
 				if b.ValidFor(dsk, make([]byte, 16)) || b.ValidFor(pubOf(make([]byte, 32)), acc) {
@@ -171,10 +172,12 @@ func FuzzParseBundle(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, b []byte) {
 		bu, ok := identity.ParseBundle(b)
-		if ok && len(b) != identity.BundleLen {
+		if ok && (len(b) != identity.BundleLen+len(bu.PQ) || !bytes.Equal(bu.Raw, b)) {
 			t.Fatal("a bundle parsed from the wrong number of bytes")
 		}
-		bu.ValidFor(make([]byte, 32), make([]byte, 16))
+		if bu.ValidFor(make([]byte, 32), make([]byte, 16)) && len(b) != identity.BundleLen && len(b) != identity.BundlePQLen {
+			t.Fatal("a valid bundle of the wrong length")
+		}
 		bu.CurrentAt(0)
 	})
 }

@@ -14,7 +14,8 @@ Reads one JSON request per line on stdin and writes one JSON answer per line:
       -> {"result": "stored" | "duplicate" | CODE}
   {"op": "grant", "state": NAME, "raw": HEX, "now": MS} -> {"valid": BOOL}
 
-The states "empty" and "m0" to "m20" (the main log after each entry) exist from the start.
+The states "empty", "m0" on (the main log after each entry) and "q0" on (the post-quantum
+log after each entry) exist from the start.
 An exception inside the reference is answered with {"error": TEXT}.
 """
 import json
@@ -29,10 +30,11 @@ from kinfold_ref import push as ps  # noqa: E402
 
 vectors = json.load(open(sys.argv[2]))
 states = {"empty": lg.State()}
-s = lg.State()
-for i, e in enumerate(vectors["log"]["entries"]):
-    s, _, _ = lg.apply(s, bytes.fromhex(e["raw"]), None)
-    states[f"m{i}"] = s
+for prefix, log in (("m", vectors["log"]), ("q", vectors["post_quantum"]["log"])):
+    s = lg.State()
+    for i, e in enumerate(log["entries"]):
+        s, _, _ = lg.apply(s, bytes.fromhex(e["raw"]), None)
+        states[f"{prefix}{i}"] = s
 
 
 def answer(q):

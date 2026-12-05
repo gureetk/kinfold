@@ -482,7 +482,7 @@ export class WebDevice {
     if (res.state.epoch === before.epoch || !res.body?.wraps?.length) return;
     const keys = this.keys();
     const opened = await K.openWrap(res.body.wraps, this.deviceId, keys,
-      w => K.epochWrapInfo(e.circle_id, e.seq, e.prev_hash, e.epoch + 1, w.recipient_device_id, w.key_id));
+      w => K.epochWrapInfo(e.circle_id, e.seq, e.prev_hash, e.epoch + 1, w.recipient_device_id, w.key_id, w.suite));
     if (opened.secret && K.bytesEqual(await K.epochCommit(res.state.epoch, opened.secret), res.state.commits.get(res.state.epoch))) {
       c.secrets.set(res.state.epoch, opened.secret);
     }

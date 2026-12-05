@@ -3,10 +3,12 @@
 // Command kinfold-vectors checks the parts of the Kinfold v0 test vectors that
 // a server must enforce ("public mode", PROTOCOL.md §6.2 and §17), using only
 // the Go standard library: primitives and strict Ed25519 verification,
-// the RFC 9180 case, identities and identity chains, every member-log entry
-// and case with its public outcome and public state, the envelope and stored
-// object checks a server makes, watch grants, the pushes a server signs and
-// seals, and server identity, moves and login. It is the seed of the server's protocol package.
+// the RFC 9180 case, the X25519 and X-Wing key checks, identities and identity
+// chains, every member-log entry and case with its public outcome and public
+// state, the envelope and stored object checks a server makes, watch grants,
+// the pushes a server signs and seals, and server identity, moves and login,
+// for the main vectors and the post-quantum group. It opens nothing sealed
+// with X-Wing: no server does. It is the seed of the server's protocol package.
 //
 // Usage: go run . ../../spec/vectors/kinfold-v0.json
 package main
@@ -18,7 +20,9 @@ import (
 	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/hmac"
+	"crypto/mlkem"
 	"crypto/sha256"
+	"crypto/sha3"
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/binary"
@@ -34,6 +38,23 @@ import (
 // ---- primitives (§3) ----
 
 const prefix = "kinfold/v0/"
+
+// Suites (§3.1). Every structure is suite 0x0001; a wrap or a link response may be X-Wing's.
+const (
+	suiteX25519, suiteXWing = 1, 2
+	xwingPubLen             = 1216
+)
+
+// bodyLen is a wrap body's length, enc || ct, by its suite (§4.6).
+var bodyLen = map[int]int{suiteX25519: 80, suiteXWing: 1168}
+
+// wrapSuite is the suite a wrap must have (§4.6): X-Wing when both ends have an X-Wing key.
+func wrapSuite(senderPQ, receiverPQ bool) int {
+	if senderPQ && receiverPQ {
+		return suiteXWing
+	}
+	return suiteX25519
+}
 
 func vec16(b []byte) []byte {
 	out := make([]byte, 2, 2+len(b))
@@ -114,6 +135,36 @@ func edPointRejected(enc []byte) bool {
 // xKeyInvalid is the X25519 key check of §3.5.
 func xKeyInvalid(pub []byte) bool {
 	return len(pub) != 32 || pub[31]&0x80 != 0 || !leLess(pub, fieldP) || oneOf(pub, lowOrderX)
+}
+
+// xwingKeyInvalid is the X-Wing key check of §3.5: 1,216 bytes, an ML-KEM-768 encapsulation key
+// whose 768 twelve-bit values are each below q = 3,329, then a valid X25519 key.
+func xwingKeyInvalid(pub []byte) bool {
+	if len(pub) != xwingPubLen {
+		return true
+	}
+	for i := 0; i < 1152; i += 3 {
+		b0, b1, b2 := int(pub[i]), int(pub[i+1]), int(pub[i+2])
+		if b0+256*(b1&0x0f) >= 3329 || b1>>4+16*b2 >= 3329 {
+			return true
+		}
+	}
+	return xKeyInvalid(pub[1184:])
+}
+
+// xwingPublic is the public key of an X-Wing seed: SHAKE256 expands it into an ML-KEM-768
+// seed (d || z) and an X25519 private key. Only the vectors' keys need it.
+func xwingPublic(seed []byte) []byte {
+	exp := sha3.SumSHAKE256(seed, 96)
+	dk, err := mlkem.NewDecapsulationKey768(exp[:64])
+	if err != nil {
+		panic(err)
+	}
+	x, err := ecdh.X25519().NewPrivateKey(exp[64:])
+	if err != nil {
+		panic(err)
+	}
+	return append(dk.EncapsulationKey().Bytes(), x.PublicKey().Bytes()...)
 }
 
 // verifyRaw is strict Ed25519 verification (§3.3): the byte checks first, then the
@@ -335,9 +386,9 @@ func chainProves(c cert, links [][]byte) bool {
 }
 
 type bundle struct {
-	raw, acc, dev, dek, sig []byte
-	ver, suite              int
-	nb, na                  uint64
+	raw, acc, dev, dek, pq, sig []byte // pq: empty, or an X-Wing public key
+	ver, suite                  int
+	nb, na                      uint64
 }
 
 func readBundle(r *reader) bundle {
@@ -345,19 +396,20 @@ func readBundle(r *reader) bundle {
 	b := bundle{ver: r.u8(), suite: r.u16(), acc: r.take(16), dev: r.take(16), dek: r.take(32), nb: r.u64(), na: r.u64()}
 	r.u8()  // proto_max: never affects validity
 	r.u32() // features
-	b.sig = r.take(64)
+	b.pq, b.sig = r.vec16(), r.take(64)
 	if !r.bad {
 		b.raw = r.b[start:r.p]
 	}
 	return b
 }
 
-func (b bundle) keyID() []byte { return H("key-id", b.dek)[:8] }
+// keyID names a bundle's keys together (§4.2).
+func (b bundle) keyID() []byte { return H("key-id", b.dek, b.pq)[:8] }
 
 func bundleOK(b bundle, dsk, acc []byte) bool {
 	return b.raw != nil && b.ver == 0 && b.suite == 1 && bytes.Equal(b.dev, H("device-id", dsk)[:16]) &&
-		bytes.Equal(b.acc, acc) && !xKeyInvalid(b.dek) && b.nb < b.na && b.na-b.nb <= 35*86_400_000 &&
-		verify(dsk, "key-bundle", b.raw[:88], b.sig)
+		bytes.Equal(b.acc, acc) && !xKeyInvalid(b.dek) && (len(b.pq) == 0 || !xwingKeyInvalid(b.pq)) &&
+		b.nb < b.na && b.na-b.nb <= 35*86_400_000 && verify(dsk, "key-bundle", b.raw[:len(b.raw)-64], b.sig)
 }
 
 // bundleCurrent: what a bundle must be at the created_at of the entry that carries it (§4.4).
@@ -371,7 +423,11 @@ type device struct {
 	id, acc, dsk []byte
 	kind         int
 	b            bundle // no bundle (raw == nil) for a recovery device
+	pqFrom       uint64 // not_before of its first bundle with an X-Wing key since it was added (§6.1)
 }
+
+// pq: the device's current bundle has an X-Wing key.
+func (d *device) pq() bool { return len(d.b.pq) > 0 }
 
 type member struct {
 	acc, ik []byte // ik: the current identity key
@@ -457,14 +513,39 @@ func (s *state) admins() int {
 	return n
 }
 
+// authorPQ: whether an entry's author counts as having an X-Wing key (§4.6): its bundle has one,
+// or it has no bundle (a recovery device) and the circle requires X-Wing keys.
+func (s *state) authorPQ(author []byte) bool {
+	d := s.device(author)
+	return d.pq() || (d.b.raw == nil && s.options&optPQOnly != 0)
+}
+
+// anyClassical: an active device has a bundle without an X-Wing key.
+func (s *state) anyClassical() bool {
+	for _, m := range s.members {
+		for _, d := range m.devs {
+			if d.b.raw != nil && !d.pq() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // ---- log entries in public mode (§5, §6.3 steps 1-9, §6.4) ----
 
 const (
-	maxEntry, detailsLen     = 65536, 540
-	maxMembers, maxDevices   = 32, 8
-	optWeb, optHomeAssistant = 1, 4 // §16.7: bit 0 allows kind 3, bit 2 kind 6; bit 1 is retired
-	optionsDefined           = optWeb | optHomeAssistant
+	maxEntry, detailsLen                = 327_680, 540
+	maxMembers, maxDevices              = 32, 8
+	optWeb, optHomeAssistant, optPQOnly = 1, 4, 8 // §16.7: bit 0 allows kind 3, bit 2 kind 6, bit 3 requires X-Wing keys; bit 1 is retired
+	optionsDefined                      = optWeb | optHomeAssistant | optPQOnly
 )
+
+// wrap is one Wrap of §4.6.
+type wrap struct {
+	id, kid, body []byte
+	suite         int
+}
 
 type body struct {
 	c                                                  cert
@@ -473,7 +554,7 @@ type body struct {
 	commit, invite, terms, consent, tgt, link, details []byte
 	admin                                              bool
 	options                                            int
-	wraps                                              [][]byte
+	wraps                                              []wrap
 }
 
 func parseBody(t int, raw []byte) (body, bool) {
@@ -486,15 +567,12 @@ func parseBody(t int, raw []byte) (body, bool) {
 		}
 		return v == 1
 	}
-	wraps := func() {
-		w := r.vec32()
-		if len(w)%104 != 0 {
-			r.bad = true
-			return
+	wraps := func() { // any suite parses: coverage judges it
+		w := &reader{b: r.vec32()}
+		for !w.bad && w.p < len(w.b) {
+			b.wraps = append(b.wraps, wrap{id: w.take(16), kid: w.take(8), suite: w.u16(), body: w.vec16()})
 		}
-		for i := 0; i < len(w); i += 104 {
-			b.wraps = append(b.wraps, w[i:i+104])
-		}
+		r.bad = r.bad || w.bad
 	}
 	certChainBundle := func() {
 		b.c = readCert(r)
@@ -538,19 +616,23 @@ func parseBody(t int, raw []byte) (body, bool) {
 	return b, r.ok()
 }
 
-func wrapsCover(ws [][]byte, devs []*device) bool {
+// wrapsCover is wrap coverage (§6.4): one wrap for each device in devs, in order, to its current key,
+// with the suite §4.6 requires between the author and that device and a body as long as that suite says.
+func (s *state) wrapsCover(ws []wrap, devs []*device, author []byte) bool {
 	if len(ws) != len(devs) {
 		return false
 	}
-	want := map[string][]byte{}
+	want := map[string]*device{}
 	for _, d := range devs {
-		want[string(d.id)] = d.b.keyID()
+		want[string(d.id)] = d
 	}
+	senderPQ := s.authorPQ(author)
 	for i, w := range ws {
-		if i > 0 && bytes.Compare(ws[i-1][:16], w[:16]) >= 0 {
+		if i > 0 && bytes.Compare(ws[i-1].id, w.id) >= 0 {
 			return false
 		}
-		if k, ok := want[string(w[:16])]; !ok || !bytes.Equal(k, w[16:24]) {
+		d, ok := want[string(w.id)]
+		if !ok || !bytes.Equal(d.b.keyID(), w.kid) || w.suite != wrapSuite(senderPQ, d.pq()) || len(w.body) != bodyLen[w.suite] {
 			return false
 		}
 	}
@@ -561,9 +643,9 @@ func noEpoch(b body) bool { return bytes.Equal(b.commit, make([]byte, 32)) && le
 
 // epochBody checks a removal's new-epoch fields: a removal by an admin who stays starts a new
 // epoch for the remaining receiving devices; any other removal carries no secret at all (§6.4).
-func epochBody(b body, fresh bool, remaining []*device) bool {
+func (s *state) epochBody(b body, fresh bool, remaining []*device, author []byte) bool {
 	if fresh {
-		return wrapsCover(b.wraps, remaining)
+		return s.wrapsCover(b.wraps, remaining, author)
 	}
 	return noEpoch(b)
 }
@@ -672,9 +754,14 @@ func apply(s0 *state, raw []byte) (*state, string) {
 	s.hashes[string(s.head)] = s.seq
 	am := s.members[string(authorAcc)]
 	newDevice := func() *device {
-		return &device{id: b.c.deviceID(), acc: b.c.acc, dsk: b.c.dsk, kind: b.c.kind, b: b.bu}
+		d := &device{id: b.c.deviceID(), acc: b.c.acc, dsk: b.c.dsk, kind: b.c.kind, b: b.bu}
+		if d.pq() {
+			d.pqFrom = b.bu.nb
+		}
+		return d
 	}
-	ownCert := func() string { // the first two checks of ADD_DEVICE and ADD_RECOVERY
+	pqMissing := s.options&optPQOnly != 0 && len(b.bu.pq) == 0 // a new member or device under bit 3 (§6.4)
+	ownCert := func() string {                                 // the first two checks of ADD_DEVICE and ADD_RECOVERY
 		switch {
 		case !certWellFormed(b.c):
 			return "bad_cert"
@@ -713,6 +800,8 @@ func apply(s0 *state, raw []byte) (*state, string) {
 			return nil, "kind_not_allowed"
 		case !bundleOK(b.bu, b.c.dsk, b.c.acc) || !bundleCurrent(b.bu, createdAt):
 			return nil, "bad_bundle"
+		case pqMissing:
+			return nil, "pq_required"
 		case s.members[string(b.c.acc)] != nil || keyTaken:
 			return nil, "already_member"
 		case s.device(b.c.deviceID()) != nil:
@@ -736,7 +825,7 @@ func apply(s0 *state, raw []byte) (*state, string) {
 			return nil, "last_admin"
 		}
 		fresh := am.admin && !bytes.Equal(authorAcc, b.tgt)
-		if !epochBody(b, fresh, s.receivingDevices(func(d *device) bool { return bytes.Equal(d.acc, b.tgt) })) {
+		if !s.epochBody(b, fresh, s.receivingDevices(func(d *device) bool { return bytes.Equal(d.acc, b.tgt) }), author) {
 			return nil, "bad_wraps"
 		}
 		delete(s.members, string(b.tgt))
@@ -753,6 +842,8 @@ func apply(s0 *state, raw []byte) (*state, string) {
 			return nil, "too_many_devices"
 		case !bundleOK(b.bu, b.c.dsk, b.c.acc) || !bundleCurrent(b.bu, createdAt):
 			return nil, "bad_bundle"
+		case pqMissing:
+			return nil, "pq_required"
 		case s.device(b.c.deviceID()) != nil:
 			return nil, "device_active"
 		}
@@ -775,15 +866,19 @@ func apply(s0 *state, raw []byte) (*state, string) {
 			break
 		}
 		fresh := am.admin && !bytes.Equal(author, b.tgt)
-		if !epochBody(b, fresh, s.receivingDevices(func(d *device) bool { return bytes.Equal(d.id, b.tgt) })) {
+		if !s.epochBody(b, fresh, s.receivingDevices(func(d *device) bool { return bytes.Equal(d.id, b.tgt) }), author) {
 			return nil, "bad_wraps"
 		}
 		delete(s.members[string(td.acc)].devs, string(b.tgt))
 		s.advance(fresh)
 	case 6: // UPDATE_KEY
 		d := s.device(author)
-		if !bundleOK(b.bu, d.dsk, d.acc) || !bundleCurrent(b.bu, createdAt) || bytes.Equal(b.bu.keyID(), d.b.keyID()) {
+		if !bundleOK(b.bu, d.dsk, d.acc) || !bundleCurrent(b.bu, createdAt) || bytes.Equal(b.bu.keyID(), d.b.keyID()) ||
+			(d.pq() && len(b.bu.pq) == 0) { // once a device has an X-Wing key, it keeps one
 			return nil, "bad_bundle"
+		}
+		if len(b.bu.pq) > 0 && !d.pq() {
+			d.pqFrom = b.bu.nb
 		}
 		d.b = b.bu
 	case 7: // POLICY: its content is opaque to servers
@@ -794,7 +889,7 @@ func apply(s0 *state, raw []byte) (*state, string) {
 		if !am.admin {
 			return nil, "not_admin"
 		}
-		if !wrapsCover(b.wraps, s.receivingDevices(nil)) {
+		if !s.wrapsCover(b.wraps, s.receivingDevices(nil), author) {
 			return nil, "bad_wraps"
 		}
 		s.advance(true)
@@ -832,6 +927,11 @@ func apply(s0 *state, raw []byte) (*state, string) {
 			return nil, "not_admin"
 		case b.options&^optionsDefined != 0:
 			return nil, "bad_options"
+		case b.options&optPQOnly != 0 && s.anyClassical():
+			return nil, "bad_options"
+		}
+		if b.options&optPQOnly != 0 && s.options&optPQOnly == 0 {
+			s.pending = true // the next epoch's secret never travels under X25519 alone
 		}
 		s.options = b.options
 	case 12: // ROTATE_IDENTITY
@@ -867,11 +967,15 @@ func (s *state) publicJSON() any {
 		sort.Slice(ds, func(i, j int) bool { return bytes.Compare(ds[i].id, ds[j].id) < 0 })
 		devs := []any{}
 		for _, d := range ds {
-			var kid any
+			var kid, pqFrom any
 			if d.b.raw != nil {
 				kid = hex.EncodeToString(d.b.keyID())
 			}
-			devs = append(devs, map[string]any{"device_id": hex.EncodeToString(d.id), "kind": d.kind, "key_id": kid})
+			if d.pq() {
+				pqFrom = d.pqFrom
+			}
+			devs = append(devs, map[string]any{"device_id": hex.EncodeToString(d.id), "kind": d.kind, "key_id": kid,
+				"pq_from": pqFrom})
 		}
 		members = append(members, map[string]any{"account_id": hex.EncodeToString(m.acc), "ik_pub": hex.EncodeToString(m.ik),
 			"admin": m.admin, "devices": devs})
@@ -894,7 +998,6 @@ func (s *state) publicJSON() any {
 const (
 	maxAgeMS     = 31 * 86_400_000
 	recipientLen = 58 // device_id, key_id, suite, body_hash (§4.6)
-	bodyLen      = 80 // a wrap body of suite 0x0001
 )
 
 // splitEnvelope returns the length of the signed envelope at the start of raw and its recipients,
@@ -911,17 +1014,38 @@ func splitEnvelope(raw []byte) (int, []byte) {
 	return r.p, recips
 }
 
+func recipSuite(recips []byte, i int) int { return int(binary.BigEndian.Uint16(recips[i+24 : i+26])) }
+
+// splitBodies cuts the bodies after an upload's envelope, each as long as its recipient's suite says
+// (§7.5). False unless they are exactly that: every suite known, nothing missing, nothing after.
+func splitBodies(upload []byte, end int, recips []byte) ([][]byte, bool) {
+	if end < 0 {
+		return nil, false
+	}
+	var bodies [][]byte
+	at := end
+	for i := 0; i < len(recips); i += recipientLen {
+		n, known := bodyLen[recipSuite(recips, i)]
+		if !known || len(upload)-at < n {
+			return nil, false
+		}
+		bodies = append(bodies, upload[at:at+n])
+		at += n
+	}
+	return bodies, at == len(upload)
+}
+
 // copyFor is what a server delivers to one recipient of an upload it stored: the envelope with that
 // device's body alone (§7.1, §7.5). Nil for anything but an upload whose bodies are as its recipients say.
 func copyFor(upload, deviceID []byte) []byte {
 	end, recips := splitEnvelope(upload)
-	if end < 0 || len(upload) != end+len(recips)/recipientLen*bodyLen {
+	bodies, ok := splitBodies(upload, end, recips)
+	if !ok {
 		return nil
 	}
 	for i := 0; i < len(recips); i += recipientLen {
 		if bytes.Equal(recips[i:i+16], deviceID) {
-			at := end + i/recipientLen*bodyLen
-			return append(append([]byte{}, upload[:end]...), upload[at:at+bodyLen]...)
+			return append(append([]byte{}, upload[:end]...), bodies[i/recipientLen]...)
 		}
 	}
 	return nil
@@ -987,16 +1111,16 @@ func envelopeCheck(s *state, raw []byte, seen map[string][32]byte, now uint64) s
 	// what only a server checks (§7.5): first a suite it knows, exactly one body for each recipient,
 	// and each body matching its hash
 	for i := 0; i < len(recips); i += recipientLen {
-		if binary.BigEndian.Uint16(recips[i+24:i+26]) != 1 {
+		if _, known := bodyLen[recipSuite(recips, i)]; !known {
 			return "bad_wraps"
 		}
 	}
-	bodies := raw[end:]
-	if len(bodies) != n*bodyLen {
+	bodies, ok := splitBodies(raw, end, recips)
+	if !ok {
 		return "malformed"
 	}
-	for i := 0; i < n; i++ {
-		if !bytes.Equal(H("wrap-body", bodies[i*bodyLen:(i+1)*bodyLen]), recips[i*recipientLen+26:(i+1)*recipientLen]) {
+	for i, body := range bodies {
+		if !bytes.Equal(H("wrap-body", body), recips[i*recipientLen+26:(i+1)*recipientLen]) {
 			return "bad_wrap_body"
 		}
 	}
@@ -1032,6 +1156,11 @@ func envelopeCheck(s *state, raw []byte, seen map[string][32]byte, now uint64) s
 			if !named[string(o.id)] {
 				return "bad_wraps"
 			}
+		}
+	}
+	for i := 0; i < len(recips); i += recipientLen { // the suite §4.6 requires, by the current bundles
+		if recipSuite(recips, i) != wrapSuite(d.pq(), s.device(recips[i:i+16]).pq()) {
+			return "bad_wraps"
 		}
 	}
 	seen[key] = digest
@@ -1150,9 +1279,10 @@ func makePush(seed, deviceID []byte, ptype int, sentAt uint64, bodyBytes []byte)
 	return append(tbs, sig...)
 }
 
-// sealPush returns the 2,616 bytes a server hands to a push service.
-func sealPush(push, deviceID, dekPub, ikmE []byte) ([]byte, error) {
-	kid := H("key-id", dekPub)[:8]
+// sealPush returns the 2,616 bytes a server hands to a push service: always suite 0x0001, to the
+// bundle's X25519 key, under a key ID that also covers any X-Wing key beside it (§14.2).
+func sealPush(push, deviceID, dekPub, pqPub, ikmE []byte) ([]byte, error) {
+	kid := H("key-id", dekPub, pqPub)[:8]
 	enc, ct, err := hpkeSeal(dekPub, H("push", deviceID, kid), padTo(push, 2560), ikmE)
 	if err != nil {
 		return nil, err
@@ -1202,7 +1332,7 @@ func publicOnly(st any) any {
 	return m
 }
 
-func runEntry(s *state, e map[string]any, tag string) *state {
+func runEntry(group string, s *state, e map[string]any, tag string) *state {
 	raw := hx(e["raw"])
 	ns, why := apply(s, raw)
 	res := "accepted"
@@ -1210,15 +1340,70 @@ func runEntry(s *state, e map[string]any, tag string) *state {
 		res = "fatal"
 	}
 	wantWhy, _ := e["public_reason"].(string)
-	check("log", tag+" public result", res == str(e["public_result"]) && why == wantWhy)
-	check("log", tag+" hash", hex.EncodeToString(H("log-hash", raw)) == str(e["hash"]))
+	check(group, tag+" public result", res == str(e["public_result"]) && why == wantWhy)
+	check(group, tag+" hash", hex.EncodeToString(H("log-hash", raw)) == str(e["hash"]))
 	if ns == nil {
 		return s
 	}
 	if st, ok := e["state_after"]; ok {
-		check("log", tag+" public state", reflect.DeepEqual(ns.publicJSON(), publicOnly(st)))
+		check(group, tag+" public state", reflect.DeepEqual(ns.publicJSON(), publicOnly(st)))
 	}
 	return ns
+}
+
+// runLog runs a log's entries and then each of its cases, and returns the state after each entry.
+func runLog(group string, lg map[string]any) []*state {
+	s := newState()
+	states := []*state{}
+	for _, e := range arr(lg["entries"]) {
+		ee := obj(e)
+		s = runEntry(group, s, ee, fmt.Sprintf("seq %v", ee["seq"]))
+		states = append(states, s)
+	}
+	check(group, "circle_id", hex.EncodeToString(s.cid) == str(lg["circle_id"]))
+	for _, c := range arr(lg["cases"]) {
+		cc := obj(c)
+		cs := newState()
+		if base := int(cc["base_seq"].(float64)); base >= 0 {
+			cs = states[base]
+		}
+		for _, e := range arr(cc["entries"]) {
+			cs = runEntry(group, cs, obj(e), str(cc["name"]))
+		}
+	}
+	return states
+}
+
+// runEnvelopes makes a server's checks on each envelope vector, against the log state it names:
+// a valid one is stored and cut into each recipient's copy, the others get their server_error.
+func runEnvelopes(group string, env map[string]any, states []*state) {
+	now := num(env["receiver_now"])
+	server := func(t map[string]any, raw []byte) string {
+		if got := envelopeCheck(states[int(num(t["log_seq"]))], raw, map[string][32]byte{}, now); got != "stored" {
+			return got
+		}
+		return ""
+	}
+	for _, t := range arr(env["valid"]) {
+		tt := obj(t)
+		envelope := hx(tt["envelope"])
+		upload := append([]byte{}, envelope...)
+		for _, rc := range arr(tt["recipients"]) { // in the envelope's order
+			upload = append(upload, hx(obj(rc)["body"])...)
+		}
+		check(group, str(tt["name"]), server(tt, upload) == "")
+		for _, rc := range arr(tt["recipients"]) {
+			want := append(append([]byte{}, envelope...), hx(obj(rc)["body"])...)
+			check(group, str(tt["name"])+" copy", bytes.Equal(copyFor(upload, hx(obj(rc)["device_id"])), want))
+		}
+	}
+	for _, name := range []string{"invalid", "server_rejects"} {
+		for _, t := range arr(env[name]) {
+			tt := obj(t)
+			want, _ := tt["server_error"].(string) // null: only a recipient can detect the fault
+			check(group, str(tt["name"]), server(tt, hx(tt["upload"])) == want)
+		}
+	}
 }
 
 func pubOf(seed []byte) []byte {
@@ -1296,7 +1481,7 @@ func main() {
 	}
 
 	devices := map[string]map[string]any{}
-	dekPub := map[string][]byte{}
+	dekPub, pqPub := map[string][]byte{}, map[string][]byte{} // by key ID
 	for name, pv := range obj(v["identities"]) {
 		pp := obj(pv)
 		ik := pubOf(hx(pp["ik_seed"]))
@@ -1315,62 +1500,22 @@ func main() {
 				check("identities", str(d["label"])+" bundle", bundleOK(bu, dsk, acc))
 			}
 			for _, kv := range arr(d["deks"]) {
-				dekPub[str(obj(kv)["key_id"])] = hx(obj(kv)["pub"])
+				k := obj(kv)
+				kid, pub, pq := str(k["key_id"]), hx(k["pub"]), hx(k["pq_pub"])
+				check("identities", str(d["label"])+" key "+kid, hex.EncodeToString(H("key-id", pub, pq)[:8]) == kid &&
+					(len(pq) == 0 || bytes.Equal(xwingPublic(hx(k["pq_seed"])), pq)))
+				dekPub[kid], pqPub[kid] = pub, pq
 			}
 			devices[str(d["label"])] = d
 		}
 	}
 
-	lg := obj(v["log"])
-	entries := arr(lg["entries"])
-	s := newState()
-	states := []*state{}
-	for _, e := range entries {
-		ee := obj(e)
-		s = runEntry(s, ee, fmt.Sprintf("seq %v", ee["seq"]))
-		states = append(states, s)
-	}
-	check("log", "circle_id", hex.EncodeToString(s.cid) == str(lg["circle_id"]))
-	for _, c := range arr(lg["cases"]) {
-		cc := obj(c)
-		cs := newState()
-		if base := int(cc["base_seq"].(float64)); base >= 0 {
-			cs = states[base]
-		}
-		for _, e := range arr(cc["entries"]) {
-			cs = runEntry(cs, obj(e), str(cc["name"]))
-		}
-	}
+	states := runLog("log", obj(v["log"]))
+	at := func(t map[string]any) *state { return states[int(num(t["log_seq"]))] }
 
 	env := obj(v["envelopes"])
 	now := num(env["receiver_now"])
-	at := func(t map[string]any) *state { return states[int(num(t["log_seq"]))] }
-	server := func(t map[string]any, raw []byte) string {
-		if got := envelopeCheck(at(t), raw, map[string][32]byte{}, now); got != "stored" {
-			return got
-		}
-		return ""
-	}
-	for _, t := range arr(env["valid"]) {
-		tt := obj(t)
-		envelope := hx(tt["envelope"])
-		upload := append([]byte{}, envelope...)
-		for _, rc := range arr(tt["recipients"]) { // in the envelope's order
-			upload = append(upload, hx(obj(rc)["body"])...)
-		}
-		check("envelopes", str(tt["name"]), server(tt, upload) == "")
-		for _, rc := range arr(tt["recipients"]) {
-			want := append(append([]byte{}, envelope...), hx(obj(rc)["body"])...)
-			check("envelopes", str(tt["name"])+" copy", bytes.Equal(copyFor(upload, hx(obj(rc)["device_id"])), want))
-		}
-	}
-	for _, name := range []string{"invalid", "server_rejects"} {
-		for _, t := range arr(env[name]) {
-			tt := obj(t)
-			want, _ := tt["server_error"].(string) // null: only a recipient can detect the fault
-			check("envelopes", str(tt["name"]), server(tt, hx(tt["upload"])) == want)
-		}
-	}
+	runEnvelopes("envelopes", env, states)
 	rp := obj(env["server_repost"])
 	seen := map[string][32]byte{}
 	var got []string
@@ -1483,7 +1628,8 @@ func main() {
 	for _, t := range arr(pu["valid"]) {
 		tt := obj(t)
 		push := makePush(seed, hx(tt["device_id"]), int(num(tt["type"])), num(tt["sent_at"]), hx(tt["body"]))
-		sealed, err := sealPush(push, hx(tt["device_id"]), dekPub[str(tt["sealed"])[:16]], hx(tt["ikm"]))
+		kid := str(tt["sealed"])[:16]
+		sealed, err := sealPush(push, hx(tt["device_id"]), dekPub[kid], pqPub[kid], hx(tt["ikm"]))
 		check("push", str(tt["name"]), err == nil && bytes.Equal(push, hx(tt["push"])) && bytes.Equal(sealed, hx(tt["sealed"])) &&
 			len(sealed) == 2616)
 	}
@@ -1492,6 +1638,17 @@ func main() {
 		ok := verify(key, "relay-push", relayTBS(hx(rl["capability"]), hx(rl["sealed"]), num(rl["sent_at"]), delivery), hx(rl["sig"]))
 		check("push", fmt.Sprintf("relay signature, delivery %d", delivery), ok == (delivery == int(num(rl["delivery"]))))
 	}
+
+	// post-quantum (§3.5, §4.4, §4.6, §6.4, §7.5): the X-Wing key check, the self-test's key, a log
+	// that locks, unlocks and locks again, and the envelope checks under mixed suites
+	pq := obj(v["post_quantum"])
+	for _, t := range arr(pq["xwing_keys"]) {
+		tt := obj(t)
+		check("pq", "key "+str(tt["name"]), xwingKeyInvalid(hx(tt["pub"])) == tt["invalid"].(bool))
+	}
+	st := obj(pq["self_test"])
+	check("pq", "self-test key", bytes.Equal(xwingPublic(hx(st["seed"])), hx(st["pub"])) && !xwingKeyInvalid(hx(st["pub"])))
+	runEnvelopes("pq", obj(pq["envelopes"]), runLog("pq", obj(pq["log"])))
 
 	groups := []string{}
 	for g := range counts {

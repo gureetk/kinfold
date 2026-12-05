@@ -132,7 +132,7 @@ None of these is a URL. Apps MUST read `KFL0` and `KFR0` codes only through thei
 
 ## 3. Cryptography
 
-### 3.1 Cipher suite 0x0001
+### 3.1 Cipher suites
 
 | Function | Algorithm |
 | --- | --- |
@@ -145,7 +145,11 @@ None of these is a URL. Apps MUST read `KFL0` and `KFR0` codes only through thei
 
 Every structure carries `version = 0` and, where it matters, `suite = 0x0001`. A receiver MUST reject other values.
 
-*Why AES-256-GCM:* browsers' WebCrypto offers AES-GCM but not ChaCha20-Poly1305, phones have AES hardware, and Apple's post-quantum HPKE suite (X-Wing) also uses AES-256-GCM.
+**Suite 0x0002** is suite 0x0001 with one change: public-key encryption is HPKE base mode with KEM 0x647A, X-Wing (ML-KEM-768 with X25519, `draft-connolly-cfrg-xwing-kem`), KDF 0x0001 HKDF-SHA256 and AEAD 0x0002 AES-256-GCM. It names only how a secret is sealed to one device, so it appears only on a wrap (§4.6) and a link response (§10.3). Signatures, hashes, the KDF and the AEAD are those of suite 0x0001, and every other structure carries `suite = 0x0001`.
+
+X-Wing is a hybrid: a recording of what was sealed with it stays closed while either ML-KEM-768 or X25519 holds, so it is no weaker than suite 0x0001 if ML-KEM turns out to be. It protects against someone who records traffic today and gets a quantum computer later. It does nothing about forged signatures (§15).
+
+*Why AES-256-GCM:* browsers' WebCrypto offers AES-GCM but not ChaCha20-Poly1305, phones have AES hardware, and Apple's post-quantum HPKE suite (X-Wing) also uses AES-256-GCM. *Why this X-Wing suite:* it is the one combination every target platform offers: CryptoKit's only X-Wing ciphersuite, the only KDF Tink and Conscrypt offer with X-Wing, and in Go's standard library and Python's `cryptography`.
 
 ### 3.2 Labels
 
@@ -193,11 +197,14 @@ These checks remove the known differences between the libraries this protocol ta
 All HPKE use is single-shot base mode with **empty `aad`**; context goes in `info`, which is always a 32-byte `H(…)` value. (Tink's public hybrid API exposes only `info`, called "context info", and RFC 9180 only guarantees `info` up to 64 bytes.)
 
 ```text
-Seal(pk_R, info, pt)  -> enc (32 bytes), ct (len(pt) + 16 bytes)
-Open(enc, sk_R, info, ct) -> pt or failure
+Seal(suite, pk_R, info, pt)  -> enc, ct (len(pt) + 16 bytes)
+Open(suite, enc, sk_R, info, ct) -> pt or failure
+
+suite 0x0001: pk_R is an X25519 key (32 bytes); enc is 32 bytes
+suite 0x0002: pk_R is an X-Wing key (1,216 bytes); enc is 1,120 bytes; sk_R is X-Wing's 32-byte seed
 ```
 
-The sender's ephemeral key MUST be fresh for every seal. Test vectors fix the ephemeral key by giving `ikmE`, from which RFC 9180 `DeriveKeyPair` produces it; platforms that can't inject an ephemeral key (CryptoKit, Tink, most others) skip the byte-exact "seal" checks and run the "open" checks, which are mandatory.
+The sender's encapsulation randomness MUST be fresh for every seal. For suite 0x0001, test vectors fix the ephemeral key by giving `ikmE`, from which RFC 9180 `DeriveKeyPair` produces it; platforms that can't inject an ephemeral key (CryptoKit, Tink, most others) skip the byte-exact "seal" checks and run the "open" checks, which are mandatory. No library fixes X-Wing's randomness, so for suite 0x0002 there are only "open" checks (§17).
 
 **Key check.** Sealing to a low-order X25519 key fails on every platform, so one member publishing such a key could stop everyone else from sending. An X25519 public key is an **invalid key** when its top bit is set, when it is not below `p = 2^255 − 19` as a little-endian integer, or when it is one of these five values:
 
@@ -210,6 +217,16 @@ ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f
 ```
 
 A key bundle that carries an invalid key is not valid (§4.4).
+
+**X-Wing key check.** The same holds for X-Wing, whose libraries refuse some keys at import and others only when sealing. An X-Wing public key is an **invalid key** unless all three hold:
+
+1. it is exactly 1,216 bytes: an ML-KEM-768 encapsulation key of 1,184 bytes, then an X25519 key of 32;
+2. read three bytes at a time from the start, as `b0`, `b1`, `b2`, the 768 twelve-bit values `b0 + 256·(b1 mod 16)` and `⌊b1 / 16⌋ + 16·b2` in its first 1,152 bytes are each below 3,329 (the encoding check of FIPS 203);
+3. its last 32 bytes are not an invalid X25519 key under the check above.
+
+These are integer comparisons on the raw bytes, made before any library sees the key, as §3.3's are. X-Wing doesn't ask for the third, yet the libraries this protocol targets refuse to seal to a low-order X25519 half, so it can't be left to them.
+
+**Opening suite 0x0002.** The last 32 bytes of `enc` are the sender's X25519 ephemeral key. If they are an invalid X25519 key, opening fails before the library is called.
 
 ### 3.6 Randomness
 
@@ -225,7 +242,7 @@ Secrets, nonces and HPKE ephemeral keys MUST come from the platform's cryptograp
 | --- | --- | --- | --- |
 | Identity key (IK) | Ed25519 | The person's phones and tablets, and their recovery kit if they made one | Vouches for the account's devices; its public half is the basis of safety codes |
 | Device signing key (DSK) | Ed25519 | One device; never leaves it | Signs log entries, envelopes, key bundles, watch grants and logins |
-| Device encryption key (DEK) | X25519 | One receiving or presence device; rotated | Receives HPKE wraps |
+| Device encryption key (DEK) | X25519, and beside it an X-Wing key on a device that supports suite 0x0002 | One receiving or presence device; rotated | Receives HPKE wraps |
 | Recovery signing key | Ed25519 | Only the printed recovery kit | The DSK of a recovery device (§10.4) |
 | Server key | Ed25519 | The server | Signs the server's identity document, login challenges, pushes and move notices |
 
@@ -244,7 +261,7 @@ The first device creates the IK when the account is created. Linking a phone or 
 ```text
 account_id = H("account-id", ik_pub)[0:16]      // of the account's first identity key
 device_id  = H("device-id",  dsk_pub)[0:16]
-key_id     = H("key-id",     dek_pub)[0:8]
+key_id     = H("key-id",     dek_pub ‖ pq_pub)[0:8]     // pq_pub is empty for a bundle without an X-Wing key
 ```
 
 An account keeps its ID for life. When its identity key rotates, an identity chain (§4.3) ties the new key back to the first one.
@@ -290,71 +307,93 @@ A person's phones keep the chain with the IK and hand both to newly linked phone
 
 ### 4.4 Key bundle
 
-A device's DSK publishes its current encryption key and what its software supports.
+A device's DSK publishes its current encryption keys and what its software supports.
 
 ```text
-struct KeyBundle {                  // 152 bytes
+struct KeyBundle {                  // 154 bytes, or 1,370 with an X-Wing key
   u8    version = 0;
   u16   suite = 0x0001;
   bytes account_id[16];
   bytes device_id[16];
-  bytes dek_pub[32];
+  bytes dek_pub[32];                // X25519
   u64   not_before;
   u64   not_after;
   u8    proto_max;                  // highest protocol version the device's software supports; 0 today
   u32   features;                   // optional features it supports, §16.7; unknown bits are ignored
-  bytes sig[64];                    // Sign(DSK, "key-bundle", the first 88 bytes)
+  vec16 pq_pub;                     // empty, or an X-Wing public key of exactly 1,216 bytes
+  bytes sig[64];                    // Sign(DSK, "key-bundle", everything before sig)
 }
 ```
 
-A bundle is **valid for** a device (`dsk_pub`, `account_id`) when `version` and `suite` are as shown, `device_id == H("device-id", dsk_pub)[0:16]`, `account_id` matches, `dek_pub` is not an invalid key (§3.5), `not_before < not_after ≤ not_before + 35 days` (3,024,000,000 ms), and `sig` verifies under `dsk_pub`. `proto_max` and `features` never affect validity.
+A bundle is **valid for** a device (`dsk_pub`, `account_id`) when `version` and `suite` are as shown, `device_id == H("device-id", dsk_pub)[0:16]`, `account_id` matches, `dek_pub` is not an invalid key (§3.5), `pq_pub` is empty or not an invalid X-Wing key (§3.5), `not_before < not_after ≤ not_before + 35 days` (3,024,000,000 ms), and `sig` verifies under `dsk_pub`. `proto_max` and `features` never affect validity.
+
+**Post-quantum.** A bundle with an X-Wing key says that the device opens suite 0x0002 wraps and makes them; there is no separate feature bit, so a bit and a key can never disagree. A device that can use suite 0x0002 MUST put an X-Wing key in every bundle it publishes, so post-quantum is on wherever both ends can use it, with nothing to choose. Before it first publishes one, and after every update of its operating system or app, it MUST run a self-test: open a fixed suite 0x0002 wrap whose answer it knows (the vectors hold one, `post_quantum.self_test`, §17), and seal a secret to its own new key and open it again. If either fails, it publishes no X-Wing key, says so where its person can see it, and is a classical device. A library that follows another version of X-Wing can then never put a device into a circle as post-quantum.
+
+**Once a device has an X-Wing key in a circle, every later bundle it publishes there has one** (§6.4, `UPDATE_KEY`). A device that loses support has to be removed and added again, which every member sees.
+
+Neither the Secure Enclave nor Android's Keystore holds an X-Wing key that HPKE can use, so a device keeps its X-Wing seed as it keeps the X25519 private key: sealed by its security hardware (§4.1).
 
 A bundle is **current at** a time `t` when `not_before ≤ t + 600,000` and `t < not_after`. A bundle must be current when it enters the log (§6.4), so an old one can't be replayed; binding the account ID stops a bundle from being replayed under a different account.
 
 ### 4.5 Rotation and deletion
 
-- A receiving or presence device SHOULD publish a new bundle (an `UPDATE_KEY` entry, §5.3, in every circle it belongs to) every 7 days, with `not_after = not_before + 14 days`.
+- A receiving or presence device SHOULD publish a new bundle (an `UPDATE_KEY` entry, §5.3, in every circle it belongs to) every 7 days, with `not_after = not_before + 14 days`. A device that has just become able to use suite 0x0002 publishes one at once, without waiting. Both keys of a bundle are new each time.
 - Senders always use the **current** bundle in the log, even if `not_after` has passed; a stale key only means the device has been offline. Clients MAY show "hasn't been online since …".
-- A device MUST keep an old DEK private key until every envelope that could be wrapped to it has expired: at least 30 days (the longest envelope time-to-live) after the bundle that replaced it appeared. It SHOULD delete the key then. This bounds what a stolen phone can decrypt. Every envelope to a presence device lives exactly a day (§7.5), so one MAY delete an old key 2 days after the bundle that replaced it appeared.
+- A device MUST keep an old DEK private key, and the X-Wing seed beside it, until every envelope that could be wrapped to it has expired: at least 30 days (the longest envelope time-to-live) after the bundle that replaced it appeared. It SHOULD delete the key then. This bounds what a stolen phone can decrypt. Every envelope to a presence device lives exactly a day (§7.5), so one MAY delete an old key 2 days after the bundle that replaced it appeared.
 - Recovery devices have no bundle and no DEK.
 
 ### 4.6 Wraps
 
-A **wrap** carries a 32-byte secret to one device:
+A **wrap** carries a 32-byte secret to one device, sealed with one suite (§3.5) to that device's current key:
 
 ```text
-struct Wrap {                       // 104 bytes
+body = enc ‖ ct                     // Seal(suite, key, info, secret); ct is 48 bytes
+                                    // suite 0x0001: 80 bytes, sealed to dek_pub
+                                    // suite 0x0002: 1,168 bytes, sealed to pq_pub
+```
+
+`info` depends on the context (§5.6, §7.3) and always ends with the wrap's suite. To open its wrap, a device finds the entry with its own device ID (none: `not_a_recipient`), looks up the private key for `key_id` (none: `unknown_key`), and opens the body with the suite's half of that key (failure, or a result that isn't 32 bytes: `bad_wrap`).
+
+**Which suite.** For each receiving device, the sender looks at two bundles in its verified log: the receiver's current one, and its own.
+
+- If both have an X-Wing key, the wrap MUST be suite 0x0002.
+- Otherwise it is suite 0x0001.
+
+A log entry's author with no bundle (a recovery device) counts as having an X-Wing key while the circle's option bit 3 is set (§16.7), so that every epoch wrap in such a circle is suite 0x0002. A sender takes the suite from its verified log and nothing else, never from a server's answer. A device whose bundle has an X-Wing key and whose sender's has none gets suite 0x0001, so an older phone keeps sending to a newer one. The server and the receiver check the choice (§6.4, §7.5, §7.6).
+
+**In the log.** Log entries carry their epoch wraps whole, since every device reads the whole log:
+
+```text
+struct Wrap {                       // 108 bytes for suite 0x0001, 1,196 for suite 0x0002
   bytes recipient_device_id[16];
-  bytes key_id[8];                  // key_id of the recipient's current DEK
-  bytes enc[32];                    // HPKE encapsulated key
-  bytes ct[48];                     // HPKE ciphertext of the 32-byte secret
+  bytes key_id[8];                  // key_id of the recipient's current bundle
+  u16   suite;
+  vec16 body;
 }
 ```
 
-`enc, ct = Seal(dek_pub, info, secret)`, where `info` depends on the context (§5.6, §7.3). A list of wraps is a `vec32` whose length MUST be a multiple of 104 (else `malformed`); writers MUST sort wraps by `recipient_device_id`, and readers check that order where this document says so.
+A list of wraps is a `vec32` of `Wrap`s with nothing left over (else `malformed`); writers sort wraps by `recipient_device_id`. Every device parses every wrap whatever its suite; whether the suite is the right one, and the body as long as that suite says, is part of wrap coverage (§6.4).
 
-To open its wrap, a device finds the entry with its own device ID (none: `not_a_recipient`), looks up the private key for `key_id` (none: `unknown_key`), and opens it (failure, or a result that isn't 32 bytes: `bad_wrap`).
-
-Log entries carry their epoch wraps whole, as above, since every device reads the whole log. An envelope splits each wrap in two (§7.1): a **recipient**, which the signed envelope lists for every device, and a **wrap body**, which travels beside it and reaches only the device it is for.
+**In an envelope.** An envelope splits each wrap in two (§7.1): a **recipient**, which the signed envelope lists for every device, and the **body**, which travels beside it and reaches only the device it is for.
 
 ```text
 struct Recipient {                  // 58 bytes
   bytes device_id[16];
-  bytes key_id[8];                  // key_id of the recipient's current DEK
-  u16   suite = 0x0001;             // how the body is sealed
+  bytes key_id[8];                  // key_id of the recipient's current bundle
+  u16   suite;                      // how the body is sealed
   bytes body_hash[32];              // H("wrap-body", body)
 }
-
-body = enc[32] ‖ ct[48]             // suite 0x0001: 80 bytes
 ```
 
-`enc` and `ct` are as in a `Wrap`. A list of recipients is a `vec32` whose length MUST be a multiple of 58 (else `malformed`). A receiver parses every recipient whatever its suite, since it needs the list, and opens only its own: a suite it doesn't know on another device's entry is no concern of its own. That is what lets one envelope carry bodies of different suites to devices of different ages (§4.7). A sender MUST seal each body with a suite its device's current bundle advertises.
+A list of recipients is a `vec32` whose length MUST be a multiple of 58 (else `malformed`). A receiver parses every recipient whatever its suite, since it needs the list, and opens only its own: a suite it doesn't know on another device's entry is no concern of its own. That is what lets one envelope carry bodies of different suites to devices of different ages.
+
+**The weakest wrap.** Whoever opens any one wrap of an envelope or an epoch has its secret. So one suite 0x0001 wrap leaves a recording of the whole envelope, or of everything the epoch secret protects, as weak as X25519, however many suite 0x0002 wraps sit beside it. Option bit 3 (§16.7) is how a circle whose devices all have X-Wing keys stays that way.
 
 ### 4.7 Versions and features
 
 Every receiving device advertises, in its current bundle, the highest protocol version its software supports and the optional features it has (§16.7). v0 defines version 0 and three features, `walk`, `checkin_ask` and `presence`. Three rules make later upgrades safe:
 
-- An author MUST NOT write a log entry type, policy subtype, circle option bit, device kind, cipher suite or required payload field that some receiving device in the circle doesn't advertise. Until every device has updated, the circle keeps working the old way. Option bit 2 and device kind 6 come with the `presence` feature: an admin MUST NOT set bit 2 until every receiving device's current bundle has it, and while bit 2 is set no one may write an `ADD_MEMBER` or `ADD_DEVICE` for a receiving device whose bundle lacks it. Only receiving devices count for this rule: a presence device that meets something it doesn't know stops and asks to be updated, and the family carries on without it.
+- An author MUST NOT write a log entry type, policy subtype, circle option bit, device kind or required payload field that some receiving device in the circle doesn't advertise, nor seal a wrap with a suite its own recipient's bundle doesn't advertise (§4.6). Until every device has updated, the circle keeps working the old way. Option bit 2 and device kind 6 come with the `presence` feature: an admin MUST NOT set bit 2 until every receiving device's current bundle has it, and while bit 2 is set no one may write an `ADD_MEMBER` or `ADD_DEVICE` for a receiving device whose bundle lacks it. Only receiving devices count for this rule: a presence device that meets something it doesn't know stops and asks to be updated, and the family carries on without it.
 - A client that meets `bad_version` or `unknown_entry_type` in a log (§6.3) MUST tell the person that this circle needs a newer version of the app, and MUST NOT present it as tampering.
 - A later version will add a log entry that raises a circle's version once every device advertises it.
 
@@ -371,7 +410,7 @@ Members share an **epoch secret** (32 random bytes). It encrypts the log's detai
 ### 5.2 Entry
 
 ```text
-struct LogEntry {                   // at most 65,536 bytes
+struct LogEntry {                   // at most 327,680 bytes
   // header: 88 bytes
   u8    version = 0;
   u16   suite = 0x0001;
@@ -491,7 +530,7 @@ epoch_commit = H("epoch-commit", u32(epoch) ‖ epoch_secret)
 `GENESIS` commits to epoch 0. A `REKEY`, and a removal by an admin who stays in the circle (§6.4), start epoch `n + 1` (where `n` is the entry's `epoch` field), commit to its secret, and carry one wrap of the new secret for **every receiving device active after the entry**, using that device's current key (a presence device never gets one):
 
 ```text
-info = H("epoch-wrap", circle_id ‖ u64(seq) ‖ prev_hash ‖ u32(n + 1) ‖ recipient_device_id ‖ key_id)
+info = H("epoch-wrap", circle_id ‖ u64(seq) ‖ prev_hash ‖ u32(n + 1) ‖ recipient_device_id ‖ key_id ‖ u16(suite))
 ```
 
 where `circle_id`, `seq` and `prev_hash` are this entry's. A recipient MUST check that the opened secret matches `epoch_commit`; if its wrap fails to open or the secret doesn't match, the device is **locked out** of that epoch: it follows §6.5's rule for missing secrets and asks the circle for a `refresh` (§8.5). The commitment also guarantees that every member received the same secret.
@@ -505,7 +544,7 @@ where `circle_id`, `seq` and `prev_hash` are this entry's. A recipient MUST chec
 A circle's state after an entry is:
 
 - `circle_id`, `seq`, `head` (hash of the last entry), the set of all entry hashes, `epoch`, the commitment for each epoch, `rekey_pending`, the circle's `options` (§16.7) and the set of invite IDs already used. *(Public.)*
-- **Members**, by account ID, each with: current identity public key; `admin` flag; devices (device ID, DSK public key, kind and, for receiving and presence devices, the current key bundle). *(Public.)*
+- **Members**, by account ID, each with: current identity public key; `admin` flag; devices (device ID, DSK public key, kind and, for receiving and presence devices, the current key bundle and `pq_from`: the `not_before` of the first bundle with an X-Wing key the device had since it was added, or none). *(Public.)*
 - Per member, private: `role` (adult or teen), `teen_until`, `guardians`, `rules` (teens only), and stored `pauses` (`pause_id` → kind, start, end; at most 16, whether or not in force). The circle's `name`. A list of **flags**: `(seq, reason)` for every rejected entry and every entry accepted with unreadable details. `private_unknown_from`: the `seq` from which this client couldn't run the private rules (§6.5), normally none.
 
 An **active device** is a device of a current member. A **receiving device** is an active device of kind 1–3, and a **presence device** one of kind 6. A **current admin** is a member whose admin flag is set.
@@ -530,7 +569,7 @@ A server runs §6.3 steps 1–9 and applies the public effects in step 11 ("publ
 
 To process an entry, perform these checks in order; the first failure determines the outcome and reason code.
 
-1. The entry is at most 65,536 bytes (→ fatal `too_large`). Parse the entry framing (§5.2): header, `vec32 body`, 64-byte signature, nothing left over. → fatal `malformed`
+1. The entry is at most 327,680 bytes (→ fatal `too_large`). Parse the entry framing (§5.2): header, `vec32 body`, 64-byte signature, nothing left over. → fatal `malformed`
 2. `version == 0` and `suite == 0x0001`. → fatal `bad_version`
 3. `entry_type` is in §16.1. → fatal `unknown_entry_type`
 4. Parse the body for its type (§5.3), including the certificates, chains, bundles and wrap lists inside it. → fatal `malformed`
@@ -556,11 +595,11 @@ In `GENESIS` the author's kind is the founder certificate's, so only a phone or 
 
 **GENESIS** — `founder_cert` is well-formed and `chain` proves its account (§4.3) (`bad_cert`); `founder_bundle` is valid for it and current at `created_at` (`bad_bundle`). *Effect:* `circle_id` is computed (§5.2); the founder becomes the only member, an admin, with one device; epoch 0's commitment is recorded; `options` is 0 and no invite ID is used.
 
-**ADD_MEMBER** — the author is an admin (`not_admin`); no rekey is pending (`rekey_pending`); the circle has fewer than 32 members (`too_many_members`); `cert` is well-formed and `chain` proves its account (`bad_cert`); `cert.device_kind` is 1 or 2 (`kind_not_allowed`); `bundle` is valid for `cert`'s device and account and current at `created_at` (`bad_bundle`); `cert.account_id` is not a current member and `cert.ik_pub` is no current member's identity key (`already_member`); `cert`'s device is not an active device (`device_active`); `invite_id` has not been used in this circle (`invite_reused`); `consent_sig` verifies under `cert.ik_pub` over `circle_id ‖ invite_id ‖ cert ‖ bundle ‖ terms_commit` (`bad_consent`). *Effect:* the account becomes a member, admin if `admin` is 1, with one device, and `invite_id` is recorded as used.
+**ADD_MEMBER** — the author is an admin (`not_admin`); no rekey is pending (`rekey_pending`); the circle has fewer than 32 members (`too_many_members`); `cert` is well-formed and `chain` proves its account (`bad_cert`); `cert.device_kind` is 1 or 2 (`kind_not_allowed`); `bundle` is valid for `cert`'s device and account and current at `created_at` (`bad_bundle`); if option bit 3 is set, `bundle` has an X-Wing key (`pq_required`); `cert.account_id` is not a current member and `cert.ik_pub` is no current member's identity key (`already_member`); `cert`'s device is not an active device (`device_active`); `invite_id` has not been used in this circle (`invite_reused`); `consent_sig` verifies under `cert.ik_pub` over `circle_id ‖ invite_id ‖ cert ‖ bundle ‖ terms_commit` (`bad_consent`). *Effect:* the account becomes a member, admin if `admin` is 1, with one device, and `invite_id` is recorded as used.
 
 **REMOVE_MEMBER** — `account_id` is a current member (`not_member`); the author is an admin, or is that account (`not_admin`); if the target is an admin and the only one, it is also the only member (`last_admin`). If the author is an admin and not the target, the wraps (below) cover every receiving device of the remaining members (`bad_wraps`), the epoch advances and any pending rekey is cleared; otherwise `epoch_commit` is all zero and there are no wraps (`bad_wraps`), and the circle is marked rekey pending. *Effect:* the member and their devices are removed.
 
-**ADD_DEVICE** — `cert` is well-formed (`bad_cert`); `cert.account_id` is the author's account and `cert.ik_pub` is that member's current identity key (`wrong_account`); `cert.device_kind` is 1, 2, 3 or 6, and the circle's options allow it if it is 3 or 6 (`kind_not_allowed`); the account has fewer than 8 devices (`too_many_devices`); `bundle` is valid for `cert`'s device and account and current at `created_at` (`bad_bundle`); the device is not already active (`device_active`). *Effect:* the device is added to the author's account.
+**ADD_DEVICE** — `cert` is well-formed (`bad_cert`); `cert.account_id` is the author's account and `cert.ik_pub` is that member's current identity key (`wrong_account`); `cert.device_kind` is 1, 2, 3 or 6, and the circle's options allow it if it is 3 or 6 (`kind_not_allowed`); the account has fewer than 8 devices (`too_many_devices`); `bundle` is valid for `cert`'s device and account and current at `created_at` (`bad_bundle`); if option bit 3 is set, `bundle` has an X-Wing key (`pq_required`); the device is not already active (`device_active`). *Effect:* the device is added to the author's account.
 
 **ADD_RECOVERY** — `cert` is well-formed (`bad_cert`); `cert.account_id` is the author's account and `cert.ik_pub` is that member's current identity key (`wrong_account`); `cert.device_kind` is 5 (`kind_not_allowed`); the account has no recovery device and fewer than 8 devices (`too_many_devices`); the device is not already active (`device_active`). *Effect:* the recovery device is added to the author's account, with no key bundle.
 
@@ -572,7 +611,7 @@ In `GENESIS` the author's kind is the founder certificate's, so only a phone or 
 
 *Effect:* the device is removed.
 
-**UPDATE_KEY** — `bundle` is valid for the author device and its account and current at `created_at`, and its `key_id` differs from the device's current one (`bad_bundle`). *Effect:* the bundle becomes the device's current key.
+**UPDATE_KEY** — `bundle` is valid for the author device and its account and current at `created_at`, its `key_id` differs from the device's current one, and it has an X-Wing key if the device's current bundle has one (`bad_bundle`). *Effect:* the bundle becomes the device's current key, and if it is the device's first with an X-Wing key, its `not_before` becomes the device's `pq_from`.
 
 **POLICY** — no rekey is pending (`rekey_pending`). Its effect is private (§6.5).
 
@@ -580,13 +619,13 @@ In `GENESIS` the author's kind is the founder certificate's, so only a phone or 
 
 **SET_ADMIN** — the author is an admin (`not_admin`); `account_id` is a current member (`not_member`); the entry doesn't remove the admin flag from the only admin (`last_admin`). *Effect:* the flag is set to `admin`.
 
-**SET_OPTIONS** — the author is an admin (`not_admin`); `options` sets no bit that §16.7 leaves undefined (`bad_options`). *Effect:* the circle's options are replaced. Clearing a bit doesn't remove devices already added; apps SHOULD offer to remove them.
+**SET_OPTIONS** — the author is an admin (`not_admin`); `options` sets no bit that §16.7 leaves undefined (`bad_options`); if it sets bit 3, every active device with a bundle has an X-Wing key in it (`bad_options`). *Effect:* the circle's options are replaced. Clearing a bit doesn't remove devices already added; apps SHOULD offer to remove them. Setting bit 3 where it was clear also marks the circle rekey pending, so that the next epoch's secret has never travelled under suite 0x0001.
 
 **ROTATE_IDENTITY** — `link.old_ik_pub` is the author's current identity key; `link.new_ik_pub` is not an invalid key (§3.3), differs from it and is no current member's identity key; both signatures verify with the author's account ID (§4.3). Any failure is `bad_rotation`. *Effect:* the author's identity key becomes `link.new_ik_pub`. The account ID and the account's devices don't change. The phone that rotates gives the new key and chain to the account's other phones and tablets (§8.2, `ik`), appends the same link to every circle the account is in, signs new certificates as they are needed (§4.3), and replaces any recovery kit (§10.4), since a kit made before the rotation holds the old key and can no longer add a device.
 
 **Who creates epoch secrets.** Only an admin who stays in the circle. A member who leaves or removes their own device would know any secret they created, so their removal starts no epoch; and since only the recipient can tell whether a wrap opens, limiting who hands out wraps limits who could hand out ones that don't. While a rekey is pending, `ADD_MEMBER` and `POLICY` entries are refused; every admin phone or tablet that sees the flag SHOULD append a `REKEY` after a random delay of up to a minute (the append conflict of §6.7 lets only one through). The cost: until an admin's device is online, guardians can't change rules or grant pauses either, which is one reason guardians should be admins (below).
 
-**Wrap coverage** (`bad_wraps`): the wraps are strictly ascending by device ID, there is exactly one for each device in the required set and none for any other device, and each wrap's `key_id` is the key ID of that device's current bundle. The server can check all of this; only the recipient can check that its own wrap opens (§5.6).
+**Wrap coverage** (`bad_wraps`): the wraps are strictly ascending by device ID, there is exactly one for each device in the required set and none for any other device, each wrap's `key_id` is the key ID of that device's current bundle, each wrap's suite is the one §4.6 requires, with the entry's author as the sender, and each body is as long as its suite says. The server can check all of this; only the recipient can check that its own wrap opens (§5.6).
 
 **Why the admin flag is public.** Membership changes have public effects: the server must stop serving a removed member, and an ex-partner who has been removed shouldn't keep seeing even the timing of the family's updates. If the right to add or remove people depended on encrypted data, the server couldn't tell a real removal from a forged one, and the server's view of the circle could drift from the members' view. So every entry with a public effect is decided by public rules only, and the facts those rules need — who is an admin, which device kinds the circle allows, which invites are spent — are public. Teen status, guardianship and rules stay private, and only `POLICY` entries depend on them. Three consequences follow, all deliberate:
 
@@ -660,7 +699,7 @@ Everyone is told when the circle changes; that is part of the protocol, not an a
 
 - a member added or leaving or removed; a device added or removed, with its kind; a recovery device added, or used to add a device;
 - an identity key rotated, and any other change of safety code;
-- a change to the circle's options, such as web devices being allowed;
+- a change to the circle's options, such as web devices being allowed, and above all bit 3 being cleared: that the circle no longer requires post-quantum keys, who cleared it, and that what was sent before stays protected while what is sent to an older device from now on doesn't (§16.7);
 - for teens' guardians in particular: a teen leaving on their own, a teen's new device, guardianship changes, and teen settings ending.
 
 Clients SHOULD show admins any rejected or flagged entry ("Maya tried to change her own rules"). Clients SHOULD remember identity keys that a rotation retired and warn if one ever appears as someone's current key.
@@ -678,10 +717,10 @@ StateBytes =
     account_id[16] ‖ ik_pub[32] ‖ flag admin ‖ u8 role ‖ u64 teen_until ‖ ids guardians ‖
     vec16 rules ‖                       // the Rules bytes for a teen; empty for an adult
     u16 pause_count ‖ for each stored pause, ascending by pause_id: pause_id[8] ‖ u8 kind ‖ u64 start ‖ u64 end ‖
-    u16 device_count ‖ for each device, ascending by device ID: device_id[16] ‖ u8 kind ‖ key_id[8]
+    u16 device_count ‖ for each device, ascending by device ID: device_id[16] ‖ u8 kind ‖ key_id[8] ‖ flag pq ‖ u64 pq_from
 ```
 
-A recovery device's `key_id` is 8 zero bytes. A client with frozen private state (§6.5) sends no state hash. A client that receives a heartbeat whose `log_head` it has processed, and whose state hash differs from its own at that head, SHOULD record the mismatch and tell the circle's admins that two devices disagree about the circle; it MUST NOT change its own state because of it.
+A recovery device's `key_id` is 8 zero bytes. `pq` is 1 when the device's current bundle has an X-Wing key, and `pq_from` is then as in §6.1; otherwise both are zero. A client with frozen private state (§6.5) sends no state hash. A client that receives a heartbeat whose `log_head` it has processed, and whose state hash differs from its own at that head, SHOULD record the mismatch and tell the circle's admins that two devices disagree about the circle; it MUST NOT change its own state because of it.
 
 ---
 
@@ -756,9 +795,10 @@ The sender builds the header, the bodies and recipients, the ciphertext and the 
 - every recipient's suite is one the server knows (→ `bad_wraps`); after the envelope come exactly the recipients' bodies, each as long as its suite says (→ `malformed`); and each body matches its recipient's `body_hash` (→ `bad_wrap_body`). These come first, so that a server never stores an upload whose copies can't be cut or won't open as they were signed;
 - every recipient is a receiving device (→ `bad_wraps`), with one exception: an envelope may name a presence device if it is direct, names that device alone and comes from a phone or tablet (→ `bad_wraps`), and its `ttl_s` is exactly 86,400 (→ `bad_ttl`), so that its lifetime says nothing about what it carries;
 - `ttl_s` is in range (→ `bad_ttl`);
-- for a circle envelope, `log_head` is at or after the last entry that changed the circle's set of receiving devices (→ `stale_head`), and the recipients are exactly the receiving devices except the sender (→ `bad_wraps`).
+- for a circle envelope, `log_head` is at or after the last entry that changed the circle's set of receiving devices (→ `stale_head`), and the recipients are exactly the receiving devices except the sender (→ `bad_wraps`);
+- each recipient's suite is the one §4.6 requires, judged by the current bundles in the server's log (→ `bad_wraps`).
 
-The last check means a phone can't quietly leave someone out of its updates, and it lets silence watches count circle envelopes only (§14.1). An envelope to a presence device never asks for a wake-up, and the server counts those envelopes apart from the others (API.md). A sender that gets `stale_head` or `bad_wraps` fetches the log and builds the envelope again.
+The coverage check means a phone can't quietly leave someone out of its updates, and it lets silence watches count circle envelopes only (§14.1). The suite check means a server never stores a suite 0x0001 body for a device that should have had suite 0x0002, so a sender whose log is merely behind learns at once, and one that has been held back can't be served to anyone by an honest server. An envelope to a presence device never asks for a wake-up, and the server counts those envelopes apart from the others (API.md). A sender that gets `stale_head` or `bad_wraps` fetches the log and builds the envelope again.
 
 Posting is idempotent: the same upload again succeeds, and different bytes for a recorded `(sender_device_id, seq)` are a `replay`. A sender MUST store a `seq` as used before it posts with it. The server keeps the upload until `ttl_s` has passed and delivers to each recipient its copy, with the time it received the upload (API.md). It never needs to understand the payload.
 
@@ -776,11 +816,13 @@ A receiver with a verified log runs these checks in order; the first failure dis
 8. `sent_at` is no more than 31 days (2,678,400,000 ms) before the receiver's highest time (→ `expired`) and no more than 1 day after its trusted time (→ `bad_time`) (§8.4).
 9. `(sender_device_id, seq)` has not been accepted before in this circle. → `replay`
 10. There are 1 to 255 recipients, strictly ascending by device ID. → `bad_wraps`
-11. Find the receiver's own recipient (→ `not_a_recipient`); its suite is one this device supports (→ `bad_wrap`); check that the body is as long as that suite says and matches `body_hash` (→ `bad_wrap_body`); look up the private key for `key_id` (→ `unknown_key`); open the body (failure, or a result that isn't 32 bytes: → `bad_wrap`).
+11. Find the receiver's own recipient (→ `not_a_recipient`); its suite is one this device supports (→ `bad_wrap`); its suite is the one the log allows, judged by the current bundles in the receiver's log (→ `bad_wraps` or `downgraded`, below); check that the body is as long as that suite says and matches `body_hash` (→ `bad_wrap_body`); look up the private key for `key_id` (→ `unknown_key`); open the body (failure, or a result that isn't 32 bytes: → `bad_wrap`).
 12. Derive the payload key and nonce; open the ciphertext. → `bad_ciphertext`
 13. Unpad. → `bad_padding`
 14. Parse the payload within the limits of §8.1: UTF-8 JSON whose top level is an object with a string `"t"`. → `bad_payload`
 15. The sender may send this payload type, in this kind of envelope (§8.2). → `not_allowed`
+
+**The suite at step 11.** Suite 0x0002 is allowed only when the sender's and the receiver's current bundles both have an X-Wing key (→ `bad_wraps`). Suite 0x0001 is allowed when either has none; and when both have one, only for an envelope whose `sent_at` is before the sender's `pq_from`, or less than a day (86,400,000 ms) after the receiver's own (→ `downgraded`). That day is the grace for an honest sender whose log hadn't yet shown it the receiver's X-Wing key. A server can hold a log back from a sender, which then keeps sealing with suite 0x0001; an honest server refuses that (§7.5), and a receiver refuses it once its key has been in the log for a day, so a dishonest server gets at most a day of classical envelopes to a device, and after that can only stop them being read, which it could already do by dropping them. Both times are in bundles their own devices signed, and `sent_at` is the sender's, so the server can't move either. A `downgraded` envelope is one an honest server would have refused, so a receiver SHOULD tell its person, naming the sender, when it refuses one.
 
 Only after all of these succeed does the receiver record `(sender_device_id, seq)` and act on the payload. It MUST remember each recorded pair until its highest time (§8.4) is at least 31 days after the envelope's `sent_at`, and MAY keep it a little longer; with step 8, judged by the same time, that bounds the replay record to about 32 days of envelopes without ever letting an old one back in. A second copy of an envelope it has already accepted is dropped silently, not reported. A receiver MUST NOT let an envelope with a lower `seq` replace state set by a higher one from the same sender (for example a newer position); older envelopes can still fill in history.
 
@@ -788,7 +830,7 @@ A device whose private state is frozen (§6.5) can't run the parts of step 15 th
 
 A presence device runs every step, with a log it follows in public mode. At step 15 it takes only what §8.2 lets it take; anything else is `not_allowed`, and it neither stores, records nor acts on it.
 
-An envelope that passes step 6 really came from the sender's device. A `bad_wrap_body` is not the sender's doing: the body reached the receiver changed, or another device's, which only the server or the network can do, since a server refuses an upload whose bodies don't match. If it fails with `bad_wrap` (the suite named for this device is among what the sender signed), or at any of steps 12 to 15, the sender is faulty or is sending noise on purpose, which the server can't tell from real updates (§14.1). A receiver SHOULD count such failures per sender and tell the person when a device keeps producing them.
+An envelope that passes step 6 really came from the sender's device. A `bad_wrap_body` is not the sender's doing: the body reached the receiver changed, or another device's, which only the server or the network can do, since a server refuses an upload whose bodies don't match. If it fails with `bad_wrap` or `bad_wraps` at step 11 (the suite named for this device is among what the sender signed), or at any of steps 12 to 15, the sender is faulty or is sending noise on purpose, which the server can't tell from real updates (§14.1). A receiver SHOULD count such failures per sender and tell the person when a device keeps producing them.
 
 ### 7.7 Detecting a forked log
 
@@ -1168,10 +1210,12 @@ struct LinkResponse {
   u8        version = 0;
   bytes     link_id[16];
   DeviceCert sender_cert;           // the existing device
-  bytes     enc[32];
-  vec32     ct;                     // HPKE Seal to the new device's DEK, info = H("link-info", link_id ‖ new_device_id)
+  u16       suite;                  // 0x0001 or 0x0002 (§3.5)
+  bytes     enc[32 or 1,120];       // as long as the suite's enc
+  vec32     ct;                     // Seal(suite, the new device's key from its request's bundle, info, plaintext)
   bytes     sig[64];                // Sign(sender DSK, "link-response", everything before sig)
 }
+info = H("link-info", link_id ‖ new_device_id ‖ u16(suite))
 plaintext = JSON {
   "cert":    b64u(the new device's DeviceCert),
   "ik":      b64u(IK seed),           // direction 1 only
@@ -1182,6 +1226,8 @@ plaintext = JSON {
 ```
 
 A presence device gets each circle's ID and no epoch secret, and no `welcome` follows (§8.5): it follows the log in public mode.
+
+The response carries the identity key and every epoch secret, so it is sealed as a wrap is (§4.6): with suite 0x0002 when the bundle in the new device's request has an X-Wing key and the existing device can use suite 0x0002, otherwise with suite 0x0001. A suite other than these two is `malformed`. The request's bundle is covered by the commitment and the code (§10.2), so a server can't strip its X-Wing key, and the response's signature covers the suite.
 
 The new device checks that `sender_cert` is well-formed, is a phone's or tablet's, and carries the expected account ID and identity key (from the code in direction 1, from the offer in direction 2); the signature; `confirm` (proving the sender saw the code); that `cert` is well-formed and is for its own DSK, kind and account under that identity key; and — if `ik` is present — that it derives that identity key and that `chain` proves the account (§4.3). It then fetches each circle's log, finds its `ADD_DEVICE` entry and checks each epoch secret against the log, discarding any that doesn't match (§6.5). A presence device discards any epoch secret it is sent. Messages are told apart by the mailbox slot they are posted to, which is why the response carries no `msg_type`.
 
@@ -1375,7 +1421,7 @@ struct Push {
   bytes sig[64];                    // Sign(server key, "push-sig", recipient_device_id ‖ everything before sig)
 }
 
-enc, ct = Seal(dek_pub, H("push", device_id ‖ key_id), PadTo(Push, 2560))
+enc, ct = Seal(0x0001, dek_pub, H("push", device_id ‖ key_id), PadTo(Push, 2560))
 sealed  = key_id[8] ‖ enc[32] ‖ ct                     // always 2,616 bytes
 ```
 
@@ -1386,6 +1432,8 @@ sealed  = key_id[8] ‖ enc[32] ‖ ct                     // always 2,616 bytes
 | 3 `silence` | `circle_id[16] ‖ watched_device_id[16] ‖ u64 last_seen_at` | Shows the silence alert |
 
 A device MUST check `sig` against its server's key and MUST drop a push whose `sent_at` is more than 10 minutes from its trusted time (§8.4). It also drops, without telling anyone, a push that isn't 2,616 bytes, that doesn't open or unpad, whose type it doesn't know, or whose body doesn't fit its type: a `wake` with a body, `records` with none, a `silence` of another length. Every push is the same size, so the relay, Apple or a UnifiedPush distributor can't tell the types apart.
+
+**Pushes stay on suite 0x0001**, also to a device with an X-Wing key. A sealed suite 0x0002 push would be 3,704 bytes, too large for Apple's 4,096-byte payload once in base64url, and what a push carries is mostly protected anyway: a `wake` is empty, and a `records` push holds copies whose bodies were sealed with the suite §4.6 chose. Only a `silence` push, which says which device went quiet and when, could be read later by whoever recorded it on the way.
 
 ### 14.3 Wake-ups
 
@@ -1429,7 +1477,13 @@ The relay opens the capability, checks `relay_sig` against the server key inside
 - **Who runs the server.** The server is trusted to be available, to keep time and to fire silence watches. Its time reaches devices unsigned on every answer and signed at login; only a signed time sets a device's clock back (§8.4), so someone who can answer for the server's address without its key can move a device's clock forward, which drops envelopes as dropping them would, but never back. The person who runs it SHOULD be a guardian, and never someone under teen rules.
 - **Stored objects** (§8.7). The server keeps only the latest revision of each, so it can hold a newer one back from a device that joins later, as it can hold back envelopes; a device that holds a revision refuses a lower one. That `rev` grows by exactly one is the server's rule, which devices can't see: a dishonest server and a member together can still set an object's `rev` so high that nobody can write it again. And a server that holds a removal back from one adult's phone can get that phone to accept a revision the removed device wrote, and later to rewrite it as its own; such a server could already keep that phone sending envelopes to the removed person.
 - **Unusual keys and signatures** are settled by §3.3 and §3.5, so they can't be used to make honest devices disagree or to block sending.
-- **Post-quantum.** v0 is classical only. Suite 0x0002 is reserved for X-Wing (ML-KEM-768 + X25519) HPKE once enough phones support it.
+- **Post-quantum.** Someone who records Kinfold's traffic today, on the server or the network, could keep it until a quantum computer can break X25519. Suite 0x0002 (§3.1) seals each secret with X-Wing wherever both ends have an X-Wing key (§4.6), with nothing for anyone to choose, so a recording of a circle whose devices all have one can't be opened that way. What it can't do:
+  - A circle with one device that has no X-Wing key gets suite 0x0001 wraps to that device, and one such wrap opens the whole envelope or epoch (§4.6). Option bit 3 (§16.7) keeps a circle whose devices all have X-Wing keys that way: an older device can join only after an admin clears it, with an alert to everyone.
+  - What was sent with suite 0x0001 stays as weak as X25519; setting bit 3 starts a new epoch (§6.4), but earlier envelopes and details can't be sealed again. A device added after bit 3 is cleared needs every earlier epoch secret to read the log, and gets them as its own wraps and link response allow.
+  - A dishonest server that holds the log back from a sender gets at most a day of suite 0x0001 envelopes to a device after it publishes its X-Wing key (§7.6).
+  - Signatures are still Ed25519. A quantum computer can't forge yesterday's log; it could forge entries, envelopes and certificates from the day it exists, until signatures move to a post-quantum scheme, which a later version will do. It still couldn't read a circle protected as above.
+  - Pushes stay on suite 0x0001 (§14.2), and the link-code and invite secrets are 16 bytes behind AES-256-GCM; neither depends on X25519.
+  - X-Wing is not yet an RFC. Its KEM code 0x647A is registered, the bytes haven't changed since the version Apple ships, and the vectors pin them (§17). If a final RFC changes them, that becomes another suite. The self-test of §4.4 keeps a library on another version from advertising a key.
 
 ---
 
@@ -1518,12 +1572,12 @@ All prefixed with `kinfold/v0/`.
 
 | Where | Codes |
 | --- | --- |
-| Log, fatal | `too_large`, `malformed`, `bad_version`, `unknown_entry_type`, `bad_seq`, `bad_prev_hash`, `bad_circle_id`, `bad_epoch`, `unexpected_genesis`, `bad_author`, `author_not_active`, `bad_signature`, `kind_not_allowed`, `bad_cert`, `bad_bundle`, `not_admin`, `already_member`, `device_active`, `invite_reused`, `bad_consent`, `not_member`, `last_admin`, `bad_wraps`, `wrong_account`, `unknown_device`, `last_device`, `rekey_pending`, `too_many_members`, `too_many_devices`, `bad_options`, `bad_rotation`, and `bad_time` (server only) |
+| Log, fatal | `too_large`, `malformed`, `bad_version`, `unknown_entry_type`, `bad_seq`, `bad_prev_hash`, `bad_circle_id`, `bad_epoch`, `unexpected_genesis`, `bad_author`, `author_not_active`, `bad_signature`, `kind_not_allowed`, `bad_cert`, `bad_bundle`, `not_admin`, `already_member`, `device_active`, `invite_reused`, `bad_consent`, `not_member`, `last_admin`, `bad_wraps`, `wrong_account`, `unknown_device`, `last_device`, `rekey_pending`, `too_many_members`, `too_many_devices`, `bad_options`, `bad_rotation`, `pq_required`, and `bad_time` (server only) |
 | Log, rejected | `bad_details`, `unknown_policy`, `not_admin`, `not_member`, `not_teen`, `not_guardian`, `teen_until_not_reached`, `bad_rules`, `bad_guardians`, `bad_pause`, `unknown_pause` |
 | Log, accepted but flagged | `bad_details` |
 | Log, deferred | no reason code; the result is `deferred` |
-| Envelopes | `malformed`, `bad_version`, `bad_kind`, `wrong_circle`, `sender_not_active`, `bad_signature`, `unknown_log_head`, `expired`, `bad_time`, `replay`, `bad_wraps`, `not_a_recipient`, `bad_wrap_body`, `unknown_key`, `bad_wrap`, `bad_ciphertext`, `bad_padding`, `bad_payload`, `not_allowed` |
-| Envelopes, server only | `bad_ttl`, also for an envelope to a presence device whose lifetime isn't 86,400 seconds; `stale_head`; `bad_wraps` for recipients that name a device that isn't a receiving device, that name a presence device anywhere but alone in a direct envelope from a phone or tablet, that in a circle envelope don't name every receiving device, or whose suite the server doesn't know; `bad_wrap_body` for a body that doesn't match its hash; `malformed` for an upload whose bodies aren't exactly as its recipients say; and a refusal by size for an envelope over its limit (API.md) |
+| Envelopes | `malformed`, `bad_version`, `bad_kind`, `wrong_circle`, `sender_not_active`, `bad_signature`, `unknown_log_head`, `expired`, `bad_time`, `replay`, `bad_wraps`, `not_a_recipient`, `downgraded`, `bad_wrap_body`, `unknown_key`, `bad_wrap`, `bad_ciphertext`, `bad_padding`, `bad_payload`, `not_allowed` |
+| Envelopes, server only | `bad_ttl`, also for an envelope to a presence device whose lifetime isn't 86,400 seconds; `stale_head`; `bad_wraps` for recipients that name a device that isn't a receiving device, that name a presence device anywhere but alone in a direct envelope from a phone or tablet, that in a circle envelope don't name every receiving device, whose suite the server doesn't know, or whose suite isn't the one §4.6 requires; `bad_wrap_body` for a body that doesn't match its hash; `malformed` for an upload whose bodies aren't exactly as its recipients say; and a refusal by size for an envelope over its limit (API.md) |
 | Stored objects | `malformed`, `bad_version`, `wrong_circle`, `sender_not_active`, `bad_signature`, `unknown_log_head`, `stale_rev`, `bad_epoch`, `bad_ciphertext`, `bad_padding`, `bad_payload`, `wrong_object`, `not_allowed` |
 | Stored objects, server only | `rekey_pending`; `bad_epoch` for an epoch that isn't the current one; `stale_rev` for a revision that isn't the next one the server expects |
 
@@ -1535,7 +1589,7 @@ Every implementation applies the same limits, so that none accepts what another 
 
 | What | Limit | Reason code when exceeded |
 | --- | --- | --- |
-| Log entry | 65,536 bytes | `too_large` |
+| Log entry | 327,680 bytes, room for an epoch wrap of suite 0x0002 to each of 256 devices | `too_large` |
 | `details` field | Exactly 540 bytes | `malformed` |
 | Identity chain | 8 links | `malformed` |
 | Members in a circle | 32 | `too_many_members` |
@@ -1545,7 +1599,7 @@ Every implementation applies the same limits, so that none accepts what another 
 | Stored pauses of a teen | 16; the one ending earliest is dropped | — |
 | Schedule windows | 32 | `bad_details` or `bad_rules` |
 | Recipients of an envelope | 255 | `bad_wraps` |
-| Envelope | 80,502 bytes, which follows from the other limits; its upload 100,902 bytes and a copy 80,582 | A larger envelope fails step 10 or step 13 of §7.6, and a larger copy step 11; a server refuses an upload over its limit, or whose envelope is over its own, by size (API.md) |
+| Envelope | 80,502 bytes, which follows from the other limits; its upload 378,342 bytes (255 bodies of suite 0x0002) and a copy 81,670 | A larger envelope fails step 10 or step 13 of §7.6, and a larger copy step 11; a server refuses an upload over its limit, or whose envelope is over its own, by size (API.md) |
 | Stored object | 65,725 bytes, which follows from the other limits | A larger one fails step 8 of §8.7; a server refuses the upload by size (API.md) |
 | A revision's `rev` on the repair path | At most 2^32 above the server's | `stale_rev` |
 | Payload | 65,535 bytes; 8 levels; strings of 4,096 bytes (a top-level `avatar`: 43,700); arrays of 256 items; whole numbers up to 2^53 − 1 either side of zero | `bad_payload` |
@@ -1553,13 +1607,16 @@ Every implementation applies the same limits, so that none accepts what another 
 
 ### 16.7 Options and features
 
-**Circle options** (`SET_OPTIONS`). A bit that is set allows something; all other bits MUST be zero.
+**Circle options** (`SET_OPTIONS`). Bits 0 to 2 allow something when set, and bit 3 requires something; all other bits MUST be zero.
 
-| Bit | Value | Allows |
+| Bit | Value | Meaning when set |
 | --- | --- | --- |
-| 0 | 0x00000001 | Web devices to be added (`ADD_DEVICE` with kind 3) |
+| 0 | 0x00000001 | Web devices may be added (`ADD_DEVICE` with kind 3) |
 | 1 | 0x00000002 | Nothing: retired with device kind 4 |
-| 2 | 0x00000004 | Home Assistant installs to be added (`ADD_DEVICE` with kind 6), once every receiving device has the `presence` feature (§4.7) |
+| 2 | 0x00000004 | Home Assistant installs may be added (`ADD_DEVICE` with kind 6), once every receiving device has the `presence` feature (§4.7) |
+| 3 | 0x00000008 | `pq_only`: every device needs an X-Wing key. It can be set only while every active device with a bundle has one; while it is set, `ADD_MEMBER` and `ADD_DEVICE` need one (`pq_required`), and every wrap is suite 0x0002 (§4.6, §6.4). Setting it starts a pending rekey |
+
+**Bit 3 is set by itself.** An admin's phone or tablet that sees every active device with an X-Wing key, and bit 3 clear, SHOULD set it and then rekey, after a random delay of up to a minute (the append conflict of §6.7 lets only one through); a circle founded on such a phone is locked straight away. When an admin adds a member or device without an X-Wing key to a circle with bit 3 set, the app says so in plain words, says that what is sent to that device from then on is as weak as X25519 and that settings and places from before can be read with its key too, and asks whether to allow it. Only if the admin agrees does it clear bit 3 (an alert to everyone, §6.8) and add the device. Nobody but an admin can clear it.
 
 **Device features** (`KeyBundle.features`). A bit that is set says the device does something; every other bit is reserved, and a receiver ignores bits it doesn't know. `proto_max` is 0.
 
@@ -1586,12 +1643,15 @@ The vectors hold:
 - the secrets a device keeps from a `welcome` or `refresh`: runs that start after epoch 0, items that are dropped while the rest count, `first` values that give nothing, and a head the device hasn't verified;
 - padding, approximate positions and safety codes;
 - an invite with its join request and both join results; linking in both directions, for a Home Assistant install and after a rotation, with requests the existing device must refuse, one of the retired kind among them; recovery kits; a setup code; server moves; a share link; the server's identity document, its key's fingerprint and a login with its signed time;
-- watch grants, valid and not; a push of each type and pushes a device drops; a relay signature.
+- watch grants, valid and not; a push of each type and pushes a device drops; a relay signature;
+- post-quantum (`post_quantum`): X-Wing keys, valid and invalid under §3.5, with the verdict each must get; a wrap to open for the self-test of §4.4; a log of its own, founded on a phone with an X-Wing key, that sets bit 3, admits an older device, ratchets, rekeys with mixed suites and with a recovery author, with cases for each new public rule; envelopes of both suites and mixed, with the suite checks of §7.5 and §7.6 on both sides of their day, an X-Wing body whose X25519 half is invalid, and a body sealed to the wrong suite; and a link response of each suite.
+
+Suite 0x0002 seals can't be made again byte for byte, since no library fixes X-Wing's randomness. The generator keeps each one it made in `reference/python/xwing_seals.json`, and uses it again while what it seals, the key it seals to and `info` are unchanged; the checkers open them. Before it uses one, the generator opens it with the test key to check it.
 
 | Implementation | MUST pass |
 | --- | --- |
-| Client (phone, tablet, web) | Everything. Byte-exact HPKE "seal" rebuilds are optional (§3.5); a platform whose signatures don't repeat checks that the ones it makes verify, where the vectors compare bytes (§3.3) |
-| Server | Primitives, the Ed25519 and X25519 edge cases, identities, every log entry and case in public mode (`public_result`, `public_reason`, and the state without its private fields), the server's envelope checks (`server_error`, §7.5) and stored object checks (`server_error`, `server_sequences` and `server_rejects`, §8.7), watch grants, building pushes and relay signatures, the server's identity document, moves and login |
+| Client (phone, tablet, web) | Everything. Byte-exact HPKE "seal" rebuilds are optional (§3.5); a platform whose signatures don't repeat checks that the ones it makes verify, where the vectors compare bytes (§3.3). A device that can't use suite 0x0002 skips opening suite 0x0002 wraps and bodies, and passes everything else in `post_quantum` |
+| Server | Primitives, the Ed25519, X25519 and X-Wing key cases, identities, every log entry and case in public mode, in both logs, (`public_result`, `public_reason`, and the state without its private fields), the server's envelope checks (`server_error`, §7.5) and stored object checks (`server_error`, `server_sequences` and `server_rejects`, §8.7), watch grants, building pushes and relay signatures, the server's identity document, moves and login |
 | Home Assistant | Primitives, the Ed25519 and X25519 edge cases, identities, every log entry and case in public mode, linking in direction 2, and receiving: every envelope in `valid` and `invalid` it is the receiver of, with the result given there |
 
 Implementations SHOULD also be compared by differential fuzzing: random and mutated logs fed to each, with outcomes and state hashes (§6.9) compared. Fixed vectors show that implementations agree on the cases someone thought of; fuzzing finds the others.
@@ -1614,6 +1674,11 @@ Implementations SHOULD also be compared by differential fuzzing: random and muta
 - **Link codes are never links, and the confirmation code is committed before it is revealed** (§10). The first rule answers the phishing that hit other apps' linked devices. The second makes six digits enough.
 - **Circle envelopes must name every receiving device, and the server checks it** (§7.5). A phone can't leave one person out, and a silence watch can count circle envelopes only.
 - **Each device downloads its own wrap** (§7.1). The signed envelope lists every recipient with a hash of its wrap body, and the server hands each body only to its device. A post-quantum wrap is over a kilobyte, so without this every device in a family would download every other device's wrap with each update; the hash keeps a server from swapping or changing a body unseen, and the list, which every device still sees, keeps the checks of §7.2 and §7.5.
+- **Post-quantum by default, per wrap** (§4.6). Each wrap's suite follows from two bundles in the log, the sender's and the receiver's, so nobody chooses it, nothing waits for a whole circle to update, an older phone can still send to a newer one, and the server and every receiver can check the choice. The cost is that one older device weakens what it receives, which is why option bit 3 exists and sets itself.
+- **X-Wing, not ML-KEM alone** (§3.1). A hybrid stays as strong as X25519 if ML-KEM falls; ML-KEM alone would not. X-Wing is not an RFC yet, but its bytes are registered and pinned (§17), and it is the one post-quantum HPKE suite every target platform offers.
+- **Signatures stay Ed25519 for now** (§15). Recordings can be decrypted later, so encryption is the urgent half; a forged signature needs the quantum computer to exist first. An ML-DSA signature is over 3 KB on every envelope and entry, and older phones and most browsers don't have it.
+- **The X-Wing key sits beside the X25519 key, under one key ID** (§4.2, §4.4). A device that can't use X-Wing still has to send to one that can, and libraries don't hand out the X25519 half of an X-Wing key.
+- **A day of grace, not none** (§7.6). Refusing suite 0x0001 at once would refuse an honest sender whose log is a few minutes behind; a server that holds a log back for longer than a day is refused by the receivers themselves.
 - **One wake-up value for every alert** (§14.3). The server learns that something needs attention, never what.
 - **Home Assistant sees home or away, and only from those who allow it** (§8.2). An install is a presence device: no epoch secret, no circle envelope, and nothing it can send. Kind 4, which would have received everything, is retired rather than changed, so a phone that predates the change can't link an install the old way. A `presence` goes at once only with an arrival or departure at the install's place, which is what home automations wait for, and otherwise rides with uploads a phone makes anyway; the server learns those arrivals and departures, and nothing more about places.
 - **Recovery is a device, not a backup** (§10.4). The kit holds keys that can add a phone; it holds no locations and no circle secrets, and using it is announced to everyone.
@@ -1650,6 +1715,8 @@ Lessons from the independent WebCrypto implementation (`reference/js`), which al
 - **Fixed sizes.** `details` (540), sealed pushes (2,616) and delivery records are compared by length before anything is parsed.
 - **Times are compared by subtraction.** `sent_at`, `created_at`, `issued_at`, `not_before` and `not_after` are `u64` values their author chooses. In a language with fixed-width integers, a check written as `sent_at + 31 days < now` wraps around for a `sent_at` near the end of the range and gives `expired` where the rule gives `bad_time`. Write each limit as a difference of two values, taken only when the first is the larger. The vectors hold an entry, its key bundle and an envelope at the top of the range (`accepted_bundle_at_end_of_time`, `bad_time_end_of_time`).
 - **Safety codes** take about 70 ms in a browser (5,200 SHA-512 calls); WebCrypto requires a secure context.
+- **X-Wing keys.** A private key is X-Wing's 32-byte seed; CryptoKit, Go's `crypto/hpke` and Conscrypt import it as it is. Python's `cryptography` builds an X-Wing key from its two halves, so the reference expands the seed as X-Wing says, `SHAKE256(seed, 96)`, into an ML-KEM-768 seed (the first 64 bytes) and an X25519 private key (the last 32), and checks the public key against the vectors. Do the checks of §3.5 on a public key before a library sees it: Python's and Go's refuse an out-of-range ML-KEM value at import, Conscrypt only at seal, with an unchecked `RuntimeException`, and all three refuse a low-order X25519 half only at seal.
+- **X-Wing on each platform.** iOS 26 and later: CryptoKit's `XWingMLKEM768X25519_SHA256_AES_GCM_256`. Android 17, and Android 12 to 16 with SDK Extensions 22 or later: the platform's HPKE, through Tink 1.24. The web: Chrome and Edge 155 and later, through WebCrypto's hybrid X-Wing KEM (the draft "Modern Algorithms in the Web Cryptography API"), with HPKE's key schedule on top as for suite 0x0001; Safari and Firefox not yet. X-Wing's combiner needs SHA3-256, which WebCrypto doesn't offer, so a browser that has ML-KEM but not the hybrid KEM is classical. Everywhere else a device is classical and says so (§4.4). An app finds out at run time, by trying, and runs the self-test before it trusts the answer.
 
 ## Appendix D. Changes since draft 0.2
 
@@ -1703,3 +1770,4 @@ These apply the security review of December 2026. They become draft 0.4 together
 | Server document | Its `issued_at` and `expires_at` are for people and tools; clients don't judge them | 13.1 |
 | Envelopes | Each device gets its own wrap: the signed envelope lists recipients, each with its wrap body's hash and a suite; the bodies travel beside it, and the server delivers to each device the envelope with its own body alone. New reason `bad_wrap_body` | 4.6, 7, 14.2, 16.5, 16.6 |
 | Registries | Labels `server-time` and `wrap-body` | 16.4 |
+| Post-quantum | Suite 0x0002, X-Wing, sealed to an X-Wing key that a bundle carries beside its X25519 key, with checks on its bytes and a self-test before it is published; the key ID covers both; each wrap's suite follows from the sender's and receiver's bundles, and the server and receivers check it; a bundle with an X-Wing key is followed only by bundles with one; option bit 3 requires X-Wing keys of every device; log wraps carry their suite; link responses use X-Wing; new reasons `pq_required` and `downgraded`; larger limits for log entries and uploads; the state hash covers each device's X-Wing status | 3, 4, 5.2, 5.6, 6, 7.5, 7.6, 10.3, 14.2, 15, 16 |

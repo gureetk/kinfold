@@ -2,6 +2,7 @@
 package ca.gureet.kinfold.core
 
 import ca.gureet.kinfold.core.crypto.Crypto
+import ca.gureet.kinfold.core.crypto.DeviceKey
 import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.wire.hexBytes
 import kotlin.coroutines.Continuation
@@ -39,6 +40,9 @@ fun JsonObject.bool(key: String): Boolean = get(key).asBoolean
 fun JsonObject.int(key: String): Int = get(key).asInt
 
 fun JsonObject.list(key: String): List<JsonObject> = getAsJsonArray(key).map { it.asJsonObject }
+
+/** The keys a device keeps for one of the vectors' `deks`: its X25519 key and, for a post-quantum bundle, its X-Wing seed. */
+suspend fun deviceKey(crypto: Crypto, dek: JsonObject): DeviceKey = DeviceKey.of(crypto, dek.hex("sk") + dek.hex("pq_seed"))
 
 /** A vector's JSON as a [Json] value; every number in the vectors' payloads is a whole number. */
 fun jsonOf(v: JsonElement): Json = when (v) {

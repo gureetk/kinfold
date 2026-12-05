@@ -49,35 +49,56 @@ func run(t *testing.T, s *memberlog.State, e tv.V, tag string) *memberlog.State 
 	return ns
 }
 
-func TestMainLogAndCases(t *testing.T) {
-	lg := tv.Obj(tv.Load(t)["log"])
+// runLog runs a vector log and its cases, and returns the state after each entry.
+func runLog(t *testing.T, lg tv.V, tag string) []*memberlog.State {
 	s := memberlog.New()
 	var states []*memberlog.State
 	for _, e := range tv.Arr(lg["entries"]) {
 		ee := tv.Obj(e)
-		s = run(t, s, ee, fmt.Sprintf("seq %v", ee["seq"]))
+		s = run(t, s, ee, fmt.Sprintf("%sseq %v", tag, ee["seq"]))
 		states = append(states, s)
 	}
 	if hex.EncodeToString(s.CircleID) != tv.Str(lg["circle_id"]) || s.Seq != tv.Int(lg["final_seq"]) {
-		t.Fatal("circle_id or final seq")
+		t.Fatal(tag + "circle_id or final seq")
 	}
-	cases := tv.Arr(lg["cases"])
-	for _, c := range cases {
+	for _, c := range tv.Arr(lg["cases"]) {
 		cc := tv.Obj(c)
 		cs := memberlog.New()
 		if base := tv.Int(cc["base_seq"]); base >= 0 {
 			cs = states[base]
 		}
 		for _, e := range tv.Arr(cc["entries"]) {
-			cs = run(t, cs, tv.Obj(e), tv.Str(cc["name"]))
+			cs = run(t, cs, tv.Obj(e), tag+tv.Str(cc["name"]))
 		}
 	}
-	if len(cases) != 214 {
-		t.Errorf("%d cases; PROTOCOL.md §17 promises 214", len(cases))
+	return states
+}
+
+func TestMainLogAndCases(t *testing.T) {
+	lg := tv.Obj(tv.Load(t)["log"])
+	states := runLog(t, lg, "")
+	if n := len(tv.Arr(lg["cases"])); n != 214 {
+		t.Errorf("%d cases; PROTOCOL.md §17 promises 214", n)
 	}
 	// Apply never changes the state it is given.
 	if got, want := tv.Normalize(states[13].PublicJSON()), tv.PublicOnly(tv.Obj(tv.Arr(lg["entries"])[13])["state_after"]); !reflect.DeepEqual(got, want) {
 		t.Error("a case changed the state it started from")
+	}
+}
+
+// The post-quantum log (§17): bit 3, pq_required, the ratchet, mixed suites in wraps and
+// pq_from in the state.
+func TestPostQuantumLog(t *testing.T) {
+	lg := tv.Obj(tv.Obj(tv.Load(t)["post_quantum"])["log"])
+	states := runLog(t, lg, "pq ")
+	last := states[len(states)-1]
+	if last.Options&memberlog.OptPQOnly == 0 {
+		t.Error("the post-quantum log ends without bit 3")
+	}
+	for _, d := range last.ReceivingDevices(nil) {
+		if !d.PQ() || d.PQFrom == 0 {
+			t.Errorf("device %x: no X-Wing key at the end of the post-quantum log", d.ID)
+		}
 	}
 }
 

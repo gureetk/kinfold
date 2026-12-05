@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/gureetk/kinfold/server/internal/api"
+	"github.com/gureetk/kinfold/server/internal/identity"
+	"github.com/gureetk/kinfold/server/internal/kcrypto"
 	tv "github.com/gureetk/kinfold/server/internal/testvec"
 )
 
@@ -23,7 +25,12 @@ type linkCase struct {
 }
 
 func linkCaseOf(t *testing.T, devs map[string]*device, name string) linkCase {
-	c := tv.Obj(tv.Obj(tv.Load(t)["device_link"])[name])
+	var c tv.V
+	if name == "post_quantum" { // its response is sealed with X-Wing (§10.3)
+		c = tv.Obj(tv.Obj(tv.Load(t)["post_quantum"])["device_link"])
+	} else {
+		c = tv.Obj(tv.Obj(tv.Load(t)["device_link"])[name])
+	}
 	lc := linkCase{direction: int(tv.Int(c["direction"])), id: tv.Hex(c["link_id"]), now: tv.Num(c["now"]),
 		existing: byLabel(devs, tv.Str(c["existing_device"])), commit: tv.Hex(c["commit_message"]),
 		nonce: tv.Hex(c["nonce_message"]), req: tv.Hex(c["request"]), answer: tv.Hex(c["response"])}
@@ -49,7 +56,7 @@ func (e *env) createLink(lc linkCase, life uint64, token []byte) *httptest.Respo
 // The vectors' exchanges go through the mailbox slot by slot, each side reading what the
 // other wrote.
 func TestLinkExchanges(t *testing.T) {
-	for _, name := range []string{"from_existing", "from_new", "from_existing_rotated"} {
+	for _, name := range []string{"from_existing", "from_new", "from_existing_rotated", "post_quantum"} {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t, generous)
 			devs := devices(t)
@@ -119,7 +126,7 @@ func TestLinkRefusals(t *testing.T) {
 	wrongType[17] = 4 // a nonce message in the commit slot
 	expect(t, e.link("PUT", lc, "commit", wrongType, nil), http.StatusUnprocessableEntity, "malformed")
 	expect(t, e.link("PUT", lc, "commit", lc.commit[:len(lc.commit)-1], nil), http.StatusUnprocessableEntity, "malformed")
-	expect(t, e.link("PUT", lc, "commit", make([]byte, 1025), nil), http.StatusRequestEntityTooLarge, "too_large")
+	expect(t, e.link("PUT", lc, "commit", make([]byte, 4097), nil), http.StatusRequestEntityTooLarge, "too_large")
 	expect(t, e.link("PUT", lc, "commit", lc.commit, nil), http.StatusNoContent, "")
 	other := append([]byte(nil), lc.commit...)
 	other[len(other)-1] ^= 1
@@ -149,6 +156,15 @@ func TestLinkRefusals(t *testing.T) {
 	expect(t, e.link("PUT", lc, "request", lc.req, nil), http.StatusNoContent, "")
 	// The response must be signed by the device of the session that posts it.
 	expect(t, e.link("PUT", lc, "response", lc.answer, phone2), http.StatusUnprocessableEntity, "malformed")
+	// Its suite must be one the server knows, with an enc as long as that suite says, even when signed.
+	resign := func(b []byte) []byte {
+		return append(b[:len(b)-64:len(b)-64], kcrypto.Sign(lc.existing.dsk, "link-response", b[:len(b)-64])...)
+	}
+	for _, suite := range []byte{0, 2, 3} { // after version, link ID and certificate: u16 suite
+		bad := append([]byte(nil), lc.answer...)
+		bad[1+16+identity.CertLen+1] = suite
+		expect(t, e.link("PUT", lc, "response", resign(bad), phone), http.StatusUnprocessableEntity, "malformed")
+	}
 
 	// A mailbox ends at expires_at.
 	e.clk.Advance(api.LinkLife1)
