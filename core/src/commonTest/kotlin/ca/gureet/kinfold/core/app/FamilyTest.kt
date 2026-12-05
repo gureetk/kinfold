@@ -12,6 +12,7 @@ import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.wire.Bytes
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -190,6 +191,77 @@ class FamilyTest {
         val old = Records.decode("""{"precision":"exact"}""".encodeToByteArray()) ?: error("didn't decode")
         assertTrue(old.teens.asks.isEmpty())
         assertEquals(0, old.teens.choiceAt)
+    }
+
+    /**
+     * What a phone says about its own settings (§8.4 flags, §8.2 `evt`): kept for its row, newest
+     * first, and an alert in the list for Location or sharing turned off, once, for someone who
+     * isn't their guardian; the other settings are for guardians only.
+     */
+    @Test
+    fun phonesSayWhatKeepsTheirPositionBack() = blocking {
+        val host = Host()
+        val family = Family(host)
+        val dev = Family.b64(aliceDevice.id)
+        val t = host.t.toLong()
+        fun hb(seq: Long, ts: Long, vararg flags: String) =
+            delivery(seq, host.t, "t" to Json.Str("hb"), "ts" to Json.Num(ts), "flags" to Json.Arr(listOf(Json.Str("sharing")) + flags.map { Json.Str(it) }))
+        fun evt(seq: Long, ts: Long, k: String) = delivery(seq, host.t, "t" to Json.Str("evt"), "ts" to Json.Num(ts), "k" to Json.Str(k))
+        family.onDelivery(delivery(1, host.t, "t" to Json.Str("profile"), "name" to Json.Str("Alice")), sharing = false)
+
+        // Location turned off: the event says so at once, and the heartbeat after it adds nothing.
+        family.onDelivery(evt(2, t, "loc_off"), sharing = false)
+        family.onDelivery(hb(3, t + 1_000, "loc_off", "saver", "made_up"), sharing = false)
+        assertEquals(setOf("loc_off", "saver"), family.rec.phone.by[dev]?.flags)
+        assertEquals(listOf("Alice's phone has Location off"), family.rec.alerts.map { it.title })
+        assertEquals(AlertKind.PHONE, family.rec.alerts.single().kind)
+
+        // An older report changes nothing; settings only a guardian hears of alert no one else.
+        family.onDelivery(hb(4, t - 1_000), sharing = false)
+        family.onDelivery(evt(5, t + 2_000, "perm_low"), sharing = false)
+        assertEquals(setOf("loc_off", "saver", "perm_low"), family.rec.phone.by[dev]?.flags)
+        assertEquals(1, family.rec.alerts.size)
+
+        // Sharing turned off, then a position: the phone shares again. Simulated, it says so.
+        family.onDelivery(evt(6, t + 3_000, "stopped"), sharing = false)
+        assertEquals(true, family.rec.phone.by[dev]?.stopped)
+        assertEquals("Alice turned sharing off", family.rec.alerts.last().title)
+        family.onDelivery(delivery(7, host.t, *loc(t + 4_000, 491_000_000), "mock" to Json.Bool(true)), sharing = false)
+        assertEquals(false, family.rec.phone.by[dev]?.stopped)
+        assertEquals(true, family.rec.phone.by[dev]?.mock)
+        assertEquals(true, family.rec.seen[Family.b64(alice)]?.mock)
+
+        // Location off again within 15 minutes: no second alert. A report hours old: none either.
+        family.onDelivery(hb(8, t + 5_000), sharing = false)
+        family.onDelivery(evt(9, t + 6_000, "loc_off"), sharing = false)
+        assertEquals(2, family.rec.alerts.size)
+        host.t += 7_200_000UL
+        family.onDelivery(hb(10, t + 7_000), sharing = false)
+        family.onDelivery(evt(11, t + 8_000, "loc_off"), sharing = false)
+        assertEquals(2, family.rec.alerts.size)
+
+        // It all survives a restart.
+        family.flush()
+        val back = Family(host)
+        back.onDelivery(hb(12, host.t.toLong(), "bg_off"), sharing = false)
+        assertEquals(setOf("bg_off"), back.rec.phone.by[dev]?.flags)
+        assertEquals(true, back.rec.seen[Family.b64(alice)]?.mock)
+    }
+
+    /** This phone's own settings: an event for each that comes on, battery saver going off and a new time zone; nothing for what didn't change. */
+    @Test
+    fun thisPhoneTellsOfEachChangeOnce() = blocking {
+        val family = Family(Host())
+        assertEquals(listOf("loc_off" to null), family.phone.mine(setOf(PhoneFlag.LOC_OFF), "America/Toronto"))
+        assertEquals(emptyList(), family.phone.mine(setOf(PhoneFlag.LOC_OFF), "America/Toronto"))
+        assertEquals(listOf("saver_on" to null), family.phone.mine(setOf(PhoneFlag.LOC_OFF, PhoneFlag.SAVER), "America/Toronto"))
+        assertEquals(listOf("saver_off" to null, "tz" to "America/Vancouver"), family.phone.mine(setOf(PhoneFlag.LOC_OFF), "America/Vancouver"))
+        assertEquals(listOf("loc_off"), family.phone.mineNow())
+        assertEquals(emptyList(), family.phone.mine(emptySet(), null))
+        assertEquals(emptyList(), family.phone.mineNow())
+        assertTrue(family.phone.mock(true))
+        assertFalse(family.phone.mock(true))
+        assertFalse(family.phone.mock(false))
     }
 
     @Test

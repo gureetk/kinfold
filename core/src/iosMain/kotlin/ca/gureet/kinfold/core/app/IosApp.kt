@@ -1305,6 +1305,28 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault, private va
 
     private fun via(): String = if (up) "stream" else "https"
 
+    /**
+     * The app read the phone's settings (PROTOCOL.md §8.4): whether Location Services are off, the
+     * app may use location only while it's open (or not at all), Precise Location is off for it,
+     * Background App Refresh is off for it, and Low Power Mode is on; and the time zone. The family
+     * hears at once of each that comes on ([phoneSettings]).
+     */
+    fun phoneSettings(locOff: Boolean, permLow: Boolean, preciseOff: Boolean, bgOff: Boolean, saver: Boolean, zone: String) {
+        val flags = buildSet {
+            if (locOff) add(PhoneFlag.LOC_OFF)
+            if (permLow) add(PhoneFlag.PERM_LOW)
+            if (preciseOff) add(PhoneFlag.PRECISE_OFF)
+            if (bgOff) add(PhoneFlag.BG_OFF)
+            if (saver) add(PhoneFlag.SAVER)
+        }
+        scope.launch { home.phoneSettings(flags, zone, via()) }
+    }
+
+    /** The person turned sharing off ([on] false) or on again in the app: the family hears so (§8.2 `stopped`, `resume`). */
+    fun sharingTurned(on: Boolean) {
+        scope.launch { if (on) home.sharingResumed(via()) else home.sharingStopped(via()) }
+    }
+
     private var keeper: Job? = null
 
     /**

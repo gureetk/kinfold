@@ -63,7 +63,8 @@ Errors are JSON: `{"error": "<code>", "message": "<text for developers>"}` plus 
 | Status | `error` | When |
 | --- | --- | --- |
 | 400 | `bad_request` | Unreadable JSON, a missing field, a bad parameter, the wrong content type |
-| 401 | `unauthorized` | No session, or one that has expired or been revoked. Log in again. Also every login failure, whatever the cause |
+| 401 | `unauthorized` | No session, or one that has expired or been revoked. Log in again. Also every login failure, whatever the cause, but one |
+| 401 | `device_idle` | A web device that hadn't logged in for 31 days tried to, and was deregistered instead (§5) |
 | 403 | `forbidden` | The session is fine but this kind of device, or this account, may not make the call |
 | 403 | `bad_token` | A registration token that is unknown, spent or expired |
 | 404 | `not_found` | No such thing, or a circle the caller isn't in |
@@ -189,6 +190,8 @@ Default rate limits. The operator can change them (`kinfold limits`, §16); clie
 **Deleting an account** removes its devices, sessions, registrations, watches, invites and share links. The app first leaves every circle. The server holds nothing readable to export; the app exports what the phone itself holds.
 
 **Login** follows spec §13.2. A challenge lives 60 seconds and works once: the first attempt that names it uses it up, whether or not it succeeds. The challenge call answers the same way for a device the server has never seen. A session lasts at most 24 hours, is bound to one device, and ends at once when the device is deregistered. Being removed from a circle doesn't end a session; it ends that circle's access (§6).
+
+**Idle web devices.** A web device that hasn't logged in for 31 days, counted from its last login or its registration, is deregistered at its next successful login instead of getting a session: the answer is 401 `device_idle`, and its sessions, push registration and watches end as for `DELETE /v1/devices`. Its keys sit in a browser on a computer that others may use, so the limit doesn't rest on the page, which removes itself after 30 days by the server's clock, or on the computer's clock. The day between them covers a session that began before the page was last used. The account's phones still see the device in each circle's log until one of them removes it.
 
 **After every login** a client puts its push registration (§12) and its watches (§8) again. Both calls replace what is there, so nothing is lost when a server has been restored from a backup.
 

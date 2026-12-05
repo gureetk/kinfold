@@ -21,6 +21,8 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import ca.gureet.kinfold.Kinfold
+import ca.gureet.kinfold.core.app.sharingResumed
+import ca.gureet.kinfold.core.app.sharingStopped
 import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.core.rendezvous.Invite
 import ca.gureet.kinfold.core.wire.Bytes
@@ -156,7 +158,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        Kinfold.log.write("app", "state" to "opened", "why" to (intent?.action ?: "unknown"), "restored" to (savedInstanceState != null))
+        // Any app may start the activity with an action of its choosing: only known ones are logged as they are.
+        val why = intent?.action?.takeIf { it == Intent.ACTION_MAIN || it.startsWith("ca.gureet.kinfold.") } ?: if (intent?.action == null) "unknown" else "other"
+        Kinfold.log.write("app", "state" to "opened", "why" to why, "restored" to (savedInstanceState != null))
         if (stack.isEmpty()) stack.add(if (Kinfold.storage.hasDevice()) Screen.Home else Screen.Start)
         setContent { KinfoldTheme { App() } }
         if (savedInstanceState == null) {
@@ -242,6 +246,8 @@ class MainActivity : ComponentActivity() {
                 camera = ::cameraAllowed,
                 askCamera = { ask(Manifest.permission.CAMERA) },
                 onBack = ::back,
+                // Invites are QR codes only (PROTOCOL.md §9.1): "paste this into Kinfold" is no message to trust.
+                typing = false,
                 onCode = { code -> invite(code)?.let { replace(Screen.JoinTerms(it)) } },
             )
             is Screen.JoinTerms -> JoinTermsScreen(screen.invite, family.myName, onBack = ::back, onJoin = { name ->
@@ -420,14 +426,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** The person turned sharing on or off: the family hears so (PROTOCOL.md §8.2 `stopped`, `resume`). */
     private fun toggleSharing(on: Boolean) {
+        val was = Kinfold.sharing
         if (on) {
             if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
                 ask(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
                 return
             }
             SharingService.turnOn(this)
+            if (!was) Kinfold.scope.launch { Kinfold.home.sharingResumed("app") }
         } else {
+            if (was) Kinfold.scope.launch { Kinfold.home.sharingStopped("app") }
             SharingService.turnOff(this)
         }
         resumed++

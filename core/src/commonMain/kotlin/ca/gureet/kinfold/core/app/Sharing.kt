@@ -3,6 +3,7 @@ package ca.gureet.kinfold.core.app
 
 import ca.gureet.kinfold.core.client.Client
 import ca.gureet.kinfold.core.client.Payloads
+import ca.gureet.kinfold.core.client.Wake
 import ca.gureet.kinfold.core.payload.Approx
 import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.wire.Bytes
@@ -73,6 +74,7 @@ suspend fun Home.sendFix(fix: Fix, prev: List<Fix>, elapsedNowMs: Long, details:
             if (details.mock) extra["mock"] = Json.Bool(true)
             val payload = Payloads.loc(ts(fix), cell.lat, cell.lon, maxOf(fix.accM, Approx.MIN_ACCURACY_M.toLong()), prec = "approx", extra = extra)
             val sent = upload(c, id, "loc", payload, via, listOf("age_ms" to elapsedNowMs - fix.atMs, "prec" to "approx"))
+            if (sent) mocked(c, id, details.mock, via)
             family.linkFix(seen, cell)
             return sent
         }
@@ -92,6 +94,7 @@ suspend fun Home.sendFix(fix: Fix, prev: List<Fix>, elapsedNowMs: Long, details:
     }
     val payload = Payloads.loc(ts(fix), fix.latE7, fix.lonE7, fix.accM, extra = extra)
     val sent = upload(c, id, "loc", payload, via, listOf("age_ms" to elapsedNowMs - fix.atMs, "prev" to prev.size))
+    if (sent) mocked(c, id, details.mock, via)
     family.mine(seen)
     family.linkFix(seen, null)
     return sent
@@ -112,19 +115,64 @@ suspend fun Home.sendHeartbeat(battery: Battery?, why: String, via: String): Boo
         extra["chg"] = Json.Bool(it.charging)
     }
     val now = family.teens.sharingNow()
-    // During an SOS the phone shares exactly, whatever it chose (§8.2 `sos`).
-    val flags = if (family.sosOn()) listOf(Precision.EXACT.flag) + now.flags else now.heartbeatFlags
+    // During an SOS the phone shares exactly, whatever it chose (§8.2 `sos`). The phone's own
+    // settings come after (§8.4), with `clock` while its clock is off.
+    val clockOff = c.clock.wallDriftMs()?.let { kotlin.math.abs(it) > PhoneSettings.CLOCK_OFF_MS } == true
+    val phone = family.phone.mineNow().filter { it != PhoneFlag.CLOCK.wire } + listOfNotNull(PhoneFlag.CLOCK.wire.takeIf { clockOff })
+    val flags = (if (family.sosOn()) listOf(Precision.EXACT.flag) + now.flags else now.heartbeatFlags) + phone
     if (!family.sosOn()) now.addTo(extra)
     val sent = upload(c, id, "hb", Payloads.heartbeat(c.clock.now(), flags, extra), via, listOf("why" to why, "flag" to flags.first()))
     if (sent && !family.sosOn()) family.teens.told(now)
     return sent
 }
 
+/**
+ * The app read the phone's settings (§8.4): [flags] are those that hold now, and [zone] the time
+ * zone it is set to. Its heartbeats carry them from now on, with `clock` while its own clock is
+ * more than 10 minutes from trusted time; and the family hears at once of each that has just come
+ * on, of battery saver going off and of a new time zone (§8.2 `evt`). The app calls it when it
+ * learns of a change, and before each heartbeat.
+ */
+suspend fun Home.phoneSettings(flags: Set<PhoneFlag>, zone: String?, via: String) {
+    val c = loadClient() ?: return
+    val id = c.circles().firstOrNull() ?: return
+    if (family.joining) return
+    val clockOff = c.clock.wallDriftMs()?.let { kotlin.math.abs(it) > PhoneSettings.CLOCK_OFF_MS } == true
+    val all = if (clockOff) flags + PhoneFlag.CLOCK else flags - PhoneFlag.CLOCK
+    for ((k, detail) in family.phone.mine(all, zone)) {
+        val payload = Payloads.event(c.clock.now(), k, detail)
+        // Each that keeps the person's position from their family wakes the family's phones.
+        val wake = if (k == "saver_on" || k == "saver_off" || k == "tz") null else Wake.NOTIFY
+        upload(c, id, "evt", payload, via, listOf("k" to k), wake)
+    }
+}
+
+/**
+ * The person turned sharing off in the app (§8.2 `stopped`): the family hears so before the phone
+ * goes quiet. True once the server has it.
+ */
+suspend fun Home.sharingStopped(via: String): Boolean = sharingEvent("stopped", via)
+
+/** The person turned sharing on again (§8.2 `resume`). True once the server has it. */
+suspend fun Home.sharingResumed(via: String): Boolean = sharingEvent("resume", via)
+
+private suspend fun Home.sharingEvent(k: String, via: String): Boolean {
+    val c = loadClient() ?: return false
+    val id = c.circles().firstOrNull() ?: return false
+    if (family.joining) return false
+    return upload(c, id, "evt", Payloads.event(c.clock.now(), k, null), via, listOf("k" to k), if (k == "stopped") Wake.NOTIFY else null)
+}
+
+/** A fix went up: when it is the first from a mock provider, the family hears of it at once (§8.2 `mock`). */
+private suspend fun Home.mocked(c: Client, id: Bytes, mock: Boolean, via: String) {
+    if (family.phone.mock(mock)) upload(c, id, "evt", Payloads.event(c.clock.now(), "mock", null), via, listOf("k" to "mock"), Wake.NOTIFY)
+}
+
 /** Uploads one envelope to the circle, on the stream when it is open, and logs how it went. */
-private suspend fun Home.upload(c: Client, id: Bytes, type: String, payload: Json.Obj, via: String, fields: List<Pair<String, Any?>>): Boolean {
+private suspend fun Home.upload(c: Client, id: Bytes, type: String, payload: Json.Obj, via: String, fields: List<Pair<String, Any?>>, wake: Wake? = null): Boolean {
     val started = TimeSource.Monotonic.markNow()
     return try {
-        val receivedAt = c.send(id, payload)
+        val receivedAt = c.send(id, payload, wake = wake)
         log("upload", listOf("type" to type, "via" to via, "took_ms" to started.elapsedNow().inWholeMilliseconds, "stored" to (receivedAt != null)) + fields)
         true
     } catch (e: CancellationException) {

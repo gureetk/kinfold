@@ -75,8 +75,9 @@ object Safety {
         } else {
             val lat = String.format(Locale.ROOT, "%.5f", seen.latE7 / 1e7)
             val lon = String.format(Locale.ROOT, "%.5f", seen.lonE7 / 1e7)
+            // The position goes after `#` only: a messaging app that fetches a preview of the link sends the map's site nothing of it.
             "I need help. I'm near $lat, $lon (within ${Kinfold.family.ui.value.units.distance(seen.accM)}) as of ${Kinfold.timeOfDay(seen.ts)}: " +
-                "https://www.openstreetmap.org/?mlat=$lat&mlon=$lon#map=17/$lat/$lon"
+                "https://www.openstreetmap.org/#map=17/$lat/$lon"
         }
         // Numbers are only `+` and digits (EmergencyContacts.cleanNumber); messaging apps split recipients at `;`.
         return Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + numbers.joinToString(";"))).putExtra("sms_body", body)

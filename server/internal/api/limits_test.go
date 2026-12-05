@@ -6,11 +6,14 @@ import (
 	"bytes"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/gureetk/kinfold/server/internal/api"
+	"github.com/gureetk/kinfold/server/internal/identity"
 	"github.com/gureetk/kinfold/server/internal/kcrypto"
 	"github.com/gureetk/kinfold/server/internal/memberlog"
 	"github.com/gureetk/kinfold/server/internal/store"
@@ -379,5 +382,46 @@ func TestTokensPerAccount(t *testing.T) {
 	jordan = e.login(byLabel(devs, "jordan/phone"))
 	if invite(3, true)["reg_token"] == nil {
 		t.Fatal("a token the next day")
+	}
+}
+
+// A web browser that hasn't logged in for 31 days is deregistered when it next tries, whatever
+// its page or its computer's clock says; one that logs in in time stays, and so does a phone
+// that is away longer (API.md §5).
+func TestAnIdleWebBrowserIsDeregistered(t *testing.T) {
+	e := newEnv(t, generous)
+	devs := devices(t)
+	e.register(devs)
+	var web, phone *device
+	for _, d := range devs {
+		if d.kind == identity.Web && web == nil {
+			web = d
+		}
+	}
+	if web == nil {
+		t.Fatal("the vectors have no web device")
+	}
+	for _, d := range devs {
+		if d.kind == identity.Phone && d.person == web.person {
+			phone = d
+		}
+	}
+	login := func(d *device) *httptest.ResponseRecorder {
+		ch := decode(t, e.json("POST", "/v1/auth/challenge", map[string]string{"device_id": b64(d.id)}, nil))
+		challenge, _ := wire.DecodeB64u(ch["challenge"].(string))
+		sig := kcrypto.Sign(d.dsk, "auth", e.srv.ServerKey(), challenge, d.id)
+		return e.json("POST", "/v1/auth/session", map[string]string{"device_id": b64(d.id), "challenge": b64(challenge), "device_sig": b64(sig)}, nil)
+	}
+	expect(t, login(web), http.StatusOK, "")
+	e.clk.Advance(api.WebIdle)
+	expect(t, login(web), http.StatusOK, "")
+	e.clk.Advance(api.WebIdle + 1)
+	expect(t, login(web), http.StatusUnauthorized, "device_idle")
+	expect(t, login(web), http.StatusUnauthorized, "unauthorized")
+	tok := e.login(phone)
+	listed := e.do(call{method: "GET", path: "/v1/devices", token: tok})
+	expect(t, listed, http.StatusOK, "")
+	if strings.Contains(listed.Body.String(), b64(web.id)) {
+		t.Error("the idle browser is still registered")
 	}
 }

@@ -181,8 +181,13 @@ struct JoinView: View {
 
     var body: some View {
         Form {
-            Section {
-                CodeField(title: "The invite (KFI0…)", code: $code)
+            if code.isEmpty {
+                // Invites are QR codes only (PROTOCOL.md §9.1): "paste this into Kinfold" is no message to trust.
+                Section {
+                    ScanOnly(prefix: "KFI0") { code = $0 }
+                } footer: {
+                    Text("On a family member's phone, open Kinfold and choose Invite. Scan the code it shows.")
+                }
             }
             if let terms = model.app.inviteTerms(code: code) {
                 Section("The invite") {

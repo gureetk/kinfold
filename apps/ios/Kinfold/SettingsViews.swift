@@ -47,7 +47,7 @@ struct SettingsView: View {
                     set: { model.app.setWatchConsent(on: $0) }
                 ))
             } footer: {
-                Text("After an hour without an update, your server tells the other adults. Turning it off ends every watch on this phone at once.")
+                Text("Turning sharing off tells your family that you did. After an hour without an update, your server tells the other adults. Turning that off ends every watch on this phone at once.")
             }
             Section {
                 Toggle("Hide names and places in notifications", isOn: Binding(
@@ -144,10 +144,15 @@ private struct YourDataSection: View {
         Section {
             Button("Save your data") {
                 failed = nil
-                model.exportData { text in
-                    guard let text else { return failed = "Couldn't read what the phone keeps. Try again." }
-                    file = ExportFile(text: text)
-                    saving = true
+                // The file holds the family's positions, places, drives and chat: someone else
+                // holding the unlocked phone shouldn't be able to take it.
+                Presence.check("Save your data") { result in
+                    if result == .cancelled { return }
+                    model.exportData { text in
+                        guard let text else { return failed = "Couldn't read what the phone keeps. Try again." }
+                        file = ExportFile(text: text)
+                        saving = true
+                    }
                 }
             }
             if inFamily && state.teen != nil {

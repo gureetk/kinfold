@@ -17,8 +17,10 @@ import ca.gureet.kinfold.core.app.FixDetails
 import ca.gureet.kinfold.core.app.Step
 import ca.gureet.kinfold.core.app.activityOf
 import ca.gureet.kinfold.core.app.driveFix
+import ca.gureet.kinfold.core.app.phoneSettings
 import ca.gureet.kinfold.core.app.sendFix
 import ca.gureet.kinfold.core.app.sendHeartbeat
+import java.util.TimeZone
 import kotlin.math.roundToLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -111,7 +113,7 @@ class SharingService : Service() {
             return
         }
         Connection.acquire(OWNER)
-        watcher = Probes.Watcher(this)
+        watcher = Probes.Watcher(this) { why -> scope.launch { settings(why) } }
         driving = Driving(this, scope).also { it.start() }
         walks()
         locator = Locator(this, ::onFix).also {
@@ -120,7 +122,17 @@ class SharingService : Service() {
         }
         Watchdog.schedule(this)
         log.write("state", *Probes.state(this))
+        settings("start")
         update()
+    }
+
+    /**
+     * Reads the settings that keep sharing from working as it should (PROTOCOL.md §8.4), for the
+     * heartbeats; the family hears at once of each that has just come on.
+     */
+    private suspend fun settings(why: String) {
+        log.write("settings", "why" to why)
+        Kinfold.home.phoneSettings(Health.flags(this), TimeZone.getDefault().id, via())
     }
 
     // ---- what goes up ----
@@ -188,6 +200,8 @@ class SharingService : Service() {
     }
 
     private suspend fun heartbeat(why: String) {
+        // A permission taken away ends the process, so a restarted service finds it here.
+        settings("heartbeat")
         val b = Probes.battery(this)
         if (Kinfold.home.sendHeartbeat(Battery(b.pct, b.charging), why, via())) sentMs = SystemClock.elapsedRealtime()
     }

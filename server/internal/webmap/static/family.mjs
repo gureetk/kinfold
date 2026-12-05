@@ -36,6 +36,7 @@ export function emptyFamily() {
     drives: {},    // account → [{ start, ts, dist, top, brakes, accels, phone, as }], newest first
     walks: {},     // account → { id, ts, until, place, note, family }
     sos: {},       // account → { ts, lat, lon, acc, note, cause, family }
+    stopped: {},   // account → when their phone said it stopped sharing (§8.2 `stopped`), until it shares again
     nextEvent: 1,
   };
 }
@@ -107,13 +108,14 @@ function position(f, p, account, device, seq, ctx) {
   f.seqs[device] = String(seq);
   const approx = p.prec === 'approx';
   heard(f, account, ts);
+  sharesAgain(f, account, ts);
   const old = f.seen[account];
   if (!old || old.ts < ts) {
     f.seen[account] = {
       ts, lat: p.lat, lon: p.lon, acc: p.acc, approx,
       bat: inRange(p.bat, 0, 100) ? p.bat : old?.bat ?? null,
       chg: typeof p.chg === 'boolean' ? p.chg : old?.chg ?? null,
-      act: typeof p.act === 'string' ? p.act : null, device,
+      act: typeof p.act === 'string' ? p.act : null, device, mock: p.mock === true,
     };
   }
   const points = [[ts, p.lat, p.lon, p.acc, approx ? 1 : 0]];
@@ -132,12 +134,18 @@ function heard(f, account, ts) {
   f.heard[account] = Math.max(f.heard[account] ?? 0, ts);
 }
 
+/** A position or heartbeat made at ts: a phone that said it stopped sharing before then shares again. */
+function sharesAgain(f, account, ts) {
+  if (f.stopped?.[account] !== undefined && f.stopped[account] < ts) delete f.stopped[account];
+}
+
 function heartbeat(f, p, account, ctx) {
   const ts = int(p.ts);
   if (ts === null || !Array.isArray(p.flags)) return;
   const modes = p.flags.filter(x => MODES.includes(x));
   if (modes.length !== 1) return;
   heard(f, account, ts);
+  sharesAgain(f, account, ts);
   const old = f.status[account];
   if (old && old.ts >= ts) return;
   const mode = modes[0];
@@ -246,6 +254,8 @@ function alert(f, p, account, family, ctx) {
       return;
     }
     default:
+      if (k === 'stopped' && !(f.stopped?.[account] >= ts)) (f.stopped ??= {})[account] = ts;
+      if (k === 'resume') sharesAgain(f, account, ts + 1);
       event(f, { ts, family, account, k, detail: str(p.detail, MAX_NOTE) });
   }
 }
@@ -360,24 +370,30 @@ export function prune(f, states, me, now, mine = HISTORY_DAYS) {
     if (!f.drives[k].length || !members.has(k)) delete f.drives[k];
   }
   f.events = f.events.filter(e => e.ts >= now - keepDays(states, e.account, me, mine) * DAY && members.has(e.account));
-  for (const map of [f.seen, f.status, f.walks, f.sos, f.heard, f.names, f.colors]) {
+  for (const map of [f.seen, f.status, f.walks, f.sos, f.heard, f.names, f.colors, f.stopped ?? {}]) {
     for (const k of Object.keys(map)) if (!members.has(k)) delete map[k];
   }
   for (const k of Object.keys(f.places)) if (!states.some(st => hex(st.circle_id) === k)) delete f.places[k];
   return f;
 }
 
-/** Everyone in the families, for the list: account, name, devices, and where they were last seen. */
-export function people(f, states, me) {
+/**
+ * Everyone in the families, for the list: account, name, devices, and where they were last seen.
+ * For a teen this browser's person guards, quiet is their rules' silence time in minutes once
+ * nothing has been heard from them for longer, by trusted time now (§8.4); otherwise null.
+ */
+export function people(f, states, me, now = null) {
   const out = new Map();
   for (const st of states) {
     for (const [k, m] of st.members) {
       const p = out.get(k) ?? {
         account: k, name: f.names[k] ?? null, color: f.colors[k] ?? null, me: k === me, teen: false, families: [],
         seen: f.seen[k] ?? null, status: f.status[k] ?? null, heard: f.heard[k] ?? null, sos: f.sos[k] ?? null, walk: f.walks[k] ?? null,
-        devices: [],
+        stopped: f.stopped?.[k] ?? null, quiet: null, devices: [],
       };
       p.teen ||= m.role === 'teen';
+      const after = m.role === 'teen' && (m.guardians ?? []).includes(me) ? m.rules?.silence_alert_min ?? 0 : 0;
+      if (after > 0 && now !== null && p.heard !== null && now - p.heard > after * 60_000) p.quiet = after;
       p.families.push(hex(st.circle_id));
       for (const [id, d] of m.devices) {
         if (!p.devices.some(x => x.id === id)) p.devices.push({ id, kind: d.kind, name: f.deviceNames[id] ?? null });

@@ -62,6 +62,12 @@ class TrustedClock(
         return h.timeAt(monotonic())
     }
 
+    /** The phone's own clock less trusted time, once the server has been heard since this clock was made; null before. */
+    fun wallDriftMs(): Long? {
+        val h = heard.load() ?: return null
+        return wall() - h.timeAt(monotonic()).toLong()
+    }
+
     private fun Heard.timeAt(monotonicNow: Long): ULong = serverTime + (monotonicNow - at).coerceAtLeast(0).toULong()
 
     companion object {

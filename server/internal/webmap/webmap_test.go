@@ -202,7 +202,7 @@ func TestPage(t *testing.T) {
 		t.Error("the page doesn't load its script as a file, or carries one inline")
 	}
 
-	for _, name := range []string{"app.js", "device.mjs", "family.mjs", "familymap.mjs", "store.mjs", "kinfold.mjs", "webmap.css",
+	for _, name := range []string{"app.js", "device.mjs", "family.mjs", "familymap.mjs", "store.mjs", "qr.mjs", "kinfold.mjs", "webmap.css",
 		"maplibre-gl.mjs", "maplibre-gl-worker.mjs", "maplibre-gl.css", "pmtiles.js", "map-style.json", "map-style-dark.json",
 		"mapstyle.js", "glyphs/Noto%20Sans%20Regular/0-255.pbf", "kinfold.mjs.LICENSE.txt", "maplibre-gl.LICENSE.txt"} {
 		resp := do(t, "GET", srv.URL+"/assets/"+name, nil, map[string]string{"Accept-Encoding": "gzip"})
@@ -220,7 +220,7 @@ func TestPage(t *testing.T) {
 	if resp := do(t, "GET", srv.URL+"/assets/../webmap.go", nil, nil); resp.StatusCode == 200 {
 		t.Error("a path out of the assets is served")
 	}
-	for _, p := range []string{"/assets/webmap.go", "/assets/vendor.py", "/assets/share.js", "/assets/index.html.bak", "/assets/family_test.mjs",
+	for _, p := range []string{"/assets/webmap.go", "/assets/vendor.py", "/assets/share.js", "/assets/index.html.bak", "/assets/family_test.mjs", "/assets/qr_test.mjs", "/assets/device_test.mjs",
 		"/assets/glyphs/Noto%20Sans%20Bold/0-255.pbf", "/nothing", "/api", "/api/v1/accounts", "/static/app.js"} {
 		if resp := do(t, "GET", srv.URL+p, nil, nil); resp.StatusCode != http.StatusNotFound {
 			t.Errorf("%s: %d", p, resp.StatusCode)
@@ -317,22 +317,12 @@ func TestForward(t *testing.T) {
 	}
 }
 
-func TestQR(t *testing.T) {
+// The page draws its link code itself: no route takes it (PROTOCOL.md §10.1).
+func TestNoQRRoute(t *testing.T) {
 	srv, host := page(t, newUpstream(t))
 	origin := map[string]string{"Origin": "http://" + host}
-	code := "KFL0" + strings.Repeat("AbC-_9", 20)
-	resp := do(t, "POST", srv.URL+"/qr", []byte(code), origin)
-	b, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "image/svg+xml" || !bytes.HasPrefix(b, []byte("<svg")) {
-		t.Errorf("a code: %d %q", resp.StatusCode, b[:min(len(b), 40)])
-	}
-	for _, bad := range []string{"", "KFS0" + strings.Repeat("A", 80), "KFL0<script>" + strings.Repeat("A", 80), "KFL0" + strings.Repeat("A", 600)} {
-		if resp := do(t, "POST", srv.URL+"/qr", []byte(bad), origin); resp.StatusCode != http.StatusBadRequest {
-			t.Errorf("%.20q: %d", bad, resp.StatusCode)
-		}
-	}
-	if resp := do(t, "POST", srv.URL+"/qr", []byte(code), nil); resp.StatusCode != http.StatusForbidden {
-		t.Errorf("from elsewhere: %d", resp.StatusCode)
+	if resp := do(t, "POST", srv.URL+"/qr", []byte("KFL0"+strings.Repeat("AbC-_9", 20)), origin); resp.StatusCode == http.StatusOK {
+		t.Errorf("POST /qr: %d", resp.StatusCode)
 	}
 }
 

@@ -165,5 +165,33 @@ const ctx = (me, st = state(), now = NOW) => ({ state: st, me: toHex(me), now })
   check('a teen is marked', list.find(p => p.account === toHex(TEEN)).teen);
 }
 
+// What a phone says of itself (§8.2, §8.4): a simulated position, sharing turned off until it
+// shares again, and a teen gone quiet for their guardian only.
+{
+  const f = F.emptyFamily();
+  const t = toHex(TEEN);
+  F.deliver(f, d(TEEN, 21, { t: 'loc', ts: NOW - 120 * 60_000, lat: 1, lon: 1, acc: 5, prec: 'exact', mock: true }, 1), ctx(GUARDIAN));
+  check('a simulated position is marked', f.seen[t].mock === true);
+  F.deliver(f, d(TEEN, 21, { t: 'evt', k: 'stopped', ts: NOW - 110 * 60_000 }, 2), ctx(GUARDIAN));
+  check('sharing turned off is kept', f.stopped[t] === NOW - 110 * 60_000);
+  let list = F.people(f, [state()], toHex(GUARDIAN), NOW);
+  const teen = list.find(p => p.account === t);
+  check('a teen quiet past their silence time, for their guardian', teen.quiet === 60 && teen.stopped === NOW - 110 * 60_000);
+  check('not for someone else', F.people(f, [state()], toHex(OTHER), NOW).find(p => p.account === t).quiet === null);
+  F.deliver(f, d(TEEN, 21, { t: 'hb', ts: NOW - 1000, flags: ['sharing', 'loc_off'] }, 3), ctx(GUARDIAN));
+  list = F.people(f, [state()], toHex(GUARDIAN), NOW);
+  check('a heartbeat since: sharing again, and not quiet', !f.stopped[t] && list.find(p => p.account === t).quiet === null);
+  check('with its flags', f.status[t].flags.includes('loc_off'));
+  F.deliver(f, d(TEEN, 21, { t: 'evt', k: 'stopped', ts: NOW }, 4), ctx(GUARDIAN));
+  F.deliver(f, d(TEEN, 21, { t: 'evt', k: 'resume', ts: NOW + 1000 }, 5), ctx(GUARDIAN));
+  check('turned on again', !f.stopped[t]);
+  // A family stored before these existed has none of them.
+  const old = F.emptyFamily();
+  delete old.stopped;
+  F.deliver(old, d(TEEN, 21, { t: 'evt', k: 'stopped', ts: NOW }, 1), ctx(GUARDIAN));
+  F.prune(old, [state()], toHex(GUARDIAN), NOW);
+  check('an older record takes it', old.stopped[t] === NOW);
+}
+
 if (failed) process.exit(1);
 console.log('family.mjs: ok');

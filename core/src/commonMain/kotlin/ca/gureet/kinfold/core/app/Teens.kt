@@ -133,6 +133,9 @@ class Teens internal constructor(private val f: Family) {
 
     private fun now(): Long = f.host.now().toLong()
 
+    /** Whether this phone's person is one of [account]'s guardians. */
+    internal suspend fun guards(account: Bytes): Boolean = here()?.guards(account) == true
+
     // ---- how a teen's phone shares ----
 
     /**

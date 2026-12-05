@@ -40,6 +40,7 @@ import ca.gureet.kinfold.core.client.pendingInvites
 import ca.gureet.kinfold.core.client.postShare
 import ca.gureet.kinfold.core.client.registerWatch
 import ca.gureet.kinfold.core.client.rekey
+import ca.gureet.kinfold.core.client.deregisterDevice
 import ca.gureet.kinfold.core.client.removeDevice
 import ca.gureet.kinfold.core.client.removeMember
 import ca.gureet.kinfold.core.client.removeRecoveryDevice
@@ -88,6 +89,8 @@ data class Seen(
     val bat: Long?,
     val charging: Boolean?,
     val act: String?,
+    /** Whether the phone said the fix came from a mock provider (§8.2 `mock`). */
+    val mock: Boolean = false,
 )
 
 /** One person in the circle, as this phone knows them. */
@@ -124,6 +127,11 @@ data class Person(
     val pins: List<Pin> = emptyList(),
     /** Asking them to check in, and their asks of this phone's person (§8.2 `checkin_req`). */
     val checkIn: CheckInAsk = CheckInAsk(),
+    /**
+     * What their phone last said about itself, in words, for their row: sharing or Location
+     * turned off, a simulated position, a setting that keeps their position late or rough (§8.4).
+     */
+    val phone: List<String> = emptyList(),
 )
 
 /** One of a person's phones or tablets, with what this phone last heard from it. */
@@ -334,6 +342,9 @@ class Family(internal val host: FamilyHost) {
 
     /** Safe walks: this person's own and the family's. */
     val walks = Walks(this)
+
+    /** What phones say about their own settings: this phone's, and the family's (§8.4 flags, §8.2 `evt`). */
+    internal val phone = PhoneSettings(this)
 
     /** "Not there by" checks this phone keeps on others. */
     val arrivalChecks = ArrivalChecks(this)
@@ -709,13 +720,22 @@ class Family(internal val host: FamilyHost) {
      * Removes one device, such as a lost phone: one of this person's own, or, for an admin,
      * anyone's. Removing this phone itself takes it out of the family, which it then forgets; the
      * person's other devices stay. A person's only device can't be removed: remove the person.
+     * One of this person's own other devices, such as a web browser, leaves every family this
+     * phone is in that lists it, and the server too: it can't log in again, and no longer takes
+     * one of the account's places.
      */
     suspend fun removeDevice(deviceId: Bytes) {
         val c = client() ?: return
-        val id = c.circles().firstOrNull() ?: return
-        c.removeDevice(id, deviceId)
+        val ids = c.circles()
+        val first = ids.firstOrNull() ?: return
+        val self = deviceId == c.keys.deviceId
+        val own = !self && ids.any { c.state(it)?.device(deviceId)?.accountId == c.keys.accountId }
+        for (id in if (own) ids else listOf(first)) {
+            if (id == first || c.state(id)?.device(deviceId) != null) c.removeDevice(id, deviceId)
+        }
         log("device", "state" to "removed", "device" to b64(deviceId))
-        if (deviceId == c.keys.deviceId) forgetFamily(c)
+        if (own) attempt("deregistering a removed device") { c.deregisterDevice(deviceId) }
+        if (self) forgetFamily(c)
         refresh()
     }
 
@@ -1394,6 +1414,7 @@ class Family(internal val host: FamilyHost) {
             "evt" -> {
                 places.event(d)
                 drives.event(d)
+                phone.event(d)
             }
             "chat" -> chat.received(d)
             "walk" -> walks.event(d)
@@ -1414,13 +1435,14 @@ class Family(internal val host: FamilyHost) {
         val lon = p.long("lon")?.takeIf { it in -1_800_000_000L..1_800_000_000L } ?: return
         val acc = p.long("acc")?.takeIf { it >= 0 } ?: return
         val from = d.sender.accountId
+        val mock = (p.fields["mock"] as? Json.Bool)?.value == true
         val (newer, changed) = lock.withLock {
             // A lower sequence number never replaces what a higher one set (§7.6). Each device
             // keeps its own latest position, and across a person's devices the newest one wins.
             val last = seqs[d.sender.id]
             if (last != null && d.seq <= last) return@withLock false to false
             seqs[d.sender.id] = d.seq
-            val pos = Seen(ts, lat, lon, acc, p.long("bat"), (p.fields["chg"] as? Json.Bool)?.value, p.string("act"))
+            val pos = Seen(ts, lat, lon, acc, p.long("bat"), (p.fields["chg"] as? Json.Bool)?.value, p.string("act"), mock)
             val ownNewer = keepFromDevice(d.sender.id, pos)
             val key = b64(from)
             val old = rec.seen[key]
@@ -1437,6 +1459,7 @@ class Family(internal val host: FamilyHost) {
         history.add(from.hex, listOf(Point(ts, lat, lon, acc, approx)) + if (approx) emptyList() else earlier(p))
         status(d, ts, if (approx) "approx" else "sharing")
         teens.heardFrom(d, if (approx) Precision.APPROX else Precision.EXACT, ts)
+        phone.position(d, ts, mock)
         log(
             "position",
             "from" to b64(d.sender.id),
@@ -1483,6 +1506,7 @@ class Family(internal val host: FamilyHost) {
             if (map.keys.retainAll(ids)) gone = true
         }
         if (rec.seenFrom.values.retainAll(ids)) gone = true
+        if (phone.forgetGone(ids)) gone = true
         if (gone) saveSoon()
     }
 
@@ -1499,6 +1523,7 @@ class Family(internal val host: FamilyHost) {
         val sharing = listOf("paused", "approx", "sharing").firstOrNull { it in flags }
         status(d, ts, sharing)
         teens.heardFrom(d, Precision.entries.firstOrNull { it.flag == sharing }, ts)
+        phone.heartbeat(d, flags, ts)
         refresh()
     }
 
@@ -2013,6 +2038,7 @@ class Family(internal val host: FamilyHost) {
                     from,
                     pins,
                     asks[key] ?: CheckInAsk(),
+                    if (m.accountId == me) emptyList() else phone.words(m, rec.seenFrom[key]),
                 )
             }?.sortedWith(compareBy({ !it.isMe }, { it.name?.lowercase() ?: "￿" })) ?: emptyList()
         }
@@ -2345,6 +2371,9 @@ internal class Records {
     /** Teens and guardians ([Teens]). */
     var teens = TeenRec()
 
+    /** What phones say about their own settings ([PhoneSettings]). */
+    var phone = PhoneRec()
+
     /** The circle whose changes were last told of, and its last entry told of ([CircleAlerts]). */
     var changesCircle: String? = null
     var changesSeq = -1L
@@ -2400,6 +2429,7 @@ internal class Records {
         o["grant_min"] = Json.Obj(grantMin.mapValues { Json.Num(it.value.toLong()) })
         o["grant_top"] = Json.Obj(grantTop.mapValues { Json.Num(it.value) })
         o["teens"] = teens.encode()
+        o["phone"] = phone.encode()
         changesCircle?.let { o["changes"] = Json.Arr(listOf(Json.Str(it), Json.Num(changesSeq))) }
         o["retired_keys"] = Json.Arr(retiredKeys.sorted().map { Json.Str(it) })
         o["differs_at"] = Json.Obj(differsAt.mapValues { Json.Num(it.value) })
@@ -2472,6 +2502,7 @@ internal class Records {
             (o.fields["grant_min"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.grantMin[k] = it.toInt() } }
             (o.fields["grant_top"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.grantTop[k] = it } }
             r.teens = TeenRec.decode(o.fields["teens"])
+            r.phone = PhoneRec.decode(o.fields["phone"])
             arr(o.fields["changes"])?.let { a ->
                 val circle = (a.getOrNull(0) as? Json.Str)?.value
                 val seq = num(a.getOrNull(1))
@@ -2502,6 +2533,7 @@ internal class Records {
                 s.bat?.let { put("bat", Json.Num(it)) }
                 s.charging?.let { put("chg", Json.Bool(it)) }
                 s.act?.let { put("act", Json.Str(it)) }
+                if (s.mock) put("mock", Json.Bool(true))
             },
         )
 
@@ -2515,6 +2547,7 @@ internal class Records {
                 s.long("bat"),
                 (s.fields["chg"] as? Json.Bool)?.value,
                 s.string("act"),
+                (s.fields["mock"] as? Json.Bool)?.value == true,
             )
         }
 

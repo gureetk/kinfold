@@ -406,17 +406,21 @@ private fun CutBackBanner() {
     }
 }
 
-/** The person's state beyond their position, for their row: SOS, how they share, a low battery. */
+/**
+ * The person's state beyond their position, for their row: SOS, how they share, and what their
+ * phone said keeps their position back, such as Location turned off.
+ */
 fun statusLine(p: Person, precision: Precision): String? {
     val how = if (p.isMe) precision.flag else p.sharing
-    return listOfNotNull(
+    val parts = listOfNotNull(
         if (p.sos != null) "SOS" else null,
         when (how) {
             "paused" -> if (p.isMe) "Your location is paused" else "Paused sharing"
             "approx" -> "Approximate location"
             else -> null
         },
-    ).joinToString(" · ").ifEmpty { null }
+    ) + p.phone
+    return parts.joinToString(" · ").ifEmpty { null }
 }
 
 /** Whether [p]'s battery is low and not charging. */

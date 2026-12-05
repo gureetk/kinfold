@@ -90,20 +90,41 @@ struct QRImage: View {
     }
 }
 
-/** Covers a screen that shows a code that adds a device while the app isn't in front, so the app switcher's picture doesn't hold it. */
+/**
+ * Covers a screen that shows or scans a code while the app isn't in front, so the app switcher's
+ * picture doesn't hold it, and while the screen is recorded, mirrored or cast.
+ */
 struct HiddenInSwitcher: ViewModifier {
     @Environment(\.scenePhase) private var phase
+    @State private var captured = HiddenInSwitcher.capturing()
 
     func body(content: Content) -> some View {
         content.overlay {
-            if phase != .active {
+            if phase != .active || captured {
                 Color(.systemBackground).ignoresSafeArea()
+                    .overlay {
+                        if captured {
+                            Text("Hidden while the screen is recorded or shared.")
+                                .foregroundStyle(.secondary)
+                                .padding()
+                        }
+                    }
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIScreen.capturedDidChangeNotification)) { _ in
+            captured = HiddenInSwitcher.capturing()
+        }
+    }
+
+    private static func capturing() -> Bool {
+        UIApplication.shared.connectedScenes.contains { ($0 as? UIWindowScene)?.screen.isCaptured == true }
     }
 }
 
-/** The camera alone, for a code that starts with [prefix]; another kind of code says so and scans again. */
+/**
+ * The camera alone, for a code that starts with [prefix]; another kind of code says so and scans
+ * again. The preview shows the code, so it is hidden from the app switcher and from recordings.
+ */
 struct ScanOnly: View {
     let prefix: String
     let found: (String) -> Void
@@ -132,6 +153,7 @@ struct ScanOnly: View {
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
+        .modifier(HiddenInSwitcher())
     }
 }
 

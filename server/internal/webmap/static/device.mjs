@@ -45,6 +45,11 @@ const hex = K.toHex;
 
 export class DeviceError extends Error {}
 
+/** The server deregistered this browser at login, after 31 days unused (API.md §5). */
+export class IdleError extends DeviceError {
+  constructor() { super('it wasn\'t used for 31 days, so the server ended it'); }
+}
+
 /** An answer outside 2xx (API.md §2). */
 export class ApiError extends Error {
   constructor(status, code, message, body = {}, retryAfter = null) {
@@ -295,6 +300,14 @@ function newCircle(id, secrets = new Map()) {
   };
 }
 
+/**
+ * A family this browser is no longer in: what it keeps of it is that, and nothing of the family's
+ * own, neither its log nor its secrets nor its places.
+ */
+function leave(c) {
+  Object.assign(c, newCircle(c.id), { removed: true });
+}
+
 // ---------------------------------------------------------------------------
 // The device
 // ---------------------------------------------------------------------------
@@ -338,13 +351,20 @@ export class WebDevice {
   get accountId() { return this.rec.accountId; }
   get name() { return this.rec.name; }
 
-  /** Checks the server, logs in and catches up: every family's log and objects, then the inbox. */
+  /**
+   * Checks the server, logs in and catches up: every family's log and objects, then the inbox.
+   * False, before logging in, if the browser went unused for IDLE_LIMIT by the server's clock,
+   * which the computer's can't move: the page then removes it.
+   */
   async open() {
     await this.checkServer();
+    if (!this.api.clock.heard) throw new DeviceError('the server didn\'t say what time it is');
+    if (this.idle) return false;
     await this.login();
     await this.catchUp();
     this.rec.usedAt = this.api.clock.now();
     await this.saveDevice();
+    return true;
   }
 
   /** §13.1: the server must still be the one the phone vouched for, at the same address. */
@@ -364,7 +384,13 @@ export class WebDevice {
       throw new DeviceError('the server\'s login challenge isn\'t signed by its key');
     }
     const sig = await K.signLogin(this.rec.dsk, this.rec.serverKey, challenge, this.deviceId);
-    const s = await this.api.json('POST', '/v1/auth/session', { body: { device_id: id, challenge: ch.challenge, device_sig: b64(sig) }, auth: false });
+    let s;
+    try {
+      s = await this.api.json('POST', '/v1/auth/session', { body: { device_id: id, challenge: ch.challenge, device_sig: b64(sig) }, auth: false });
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'device_idle') throw new IdleError();
+      throw e;
+    }
     this.api.token = s.token;
     this.api.tokenEnds = s.expires_at;
   }
@@ -408,7 +434,7 @@ export class WebDevice {
       } catch (e) {
         if (e instanceof ApiError && e.status === 404) {
           // Not this device's family (any more): it was removed more than 30 days ago, or never added.
-          c.removed = true;
+          leave(c);
           await this.saveCircle(c);
           return true;
         }
@@ -438,8 +464,9 @@ export class WebDevice {
     }
     if (!K.findDevice(c.state, this.deviceId)) {
       // Removed, by a phone or by this browser itself: it read the log up to its removal.
-      if (!c.removed) changed = true;
-      c.removed = true;
+      leave(c);
+      await this.saveCircle(c);
+      return true;
     }
     if (changed) {
       if (c.state.locked) c.state = await K.resumePrivate(c.state, c.secrets);
@@ -742,7 +769,7 @@ export class WebDevice {
         let ev = null;
         try { ev = JSON.parse(dec.decode(body)); } catch { /* not JSON */ }
         const c = typeof ev?.circle_id === 'string' ? this.circles.get(hex(K.b64uDecode(ev.circle_id))) : null;
-        if (c && (ev.type === 'removed' || ev.type === 'objects')) {
+        if (c && !c.removed && (ev.type === 'removed' || ev.type === 'objects')) {
           await this.queue.run(async () => {
             await this.sync(c);
             await this.listObjects(c);
@@ -843,8 +870,26 @@ export class WebDevice {
         this.listeners.onRefused({ what: 'deregister', error: e.code ?? e.message });
       }
       this.api.token = null;
-      await this.store.clear();
+      await this.forgetAll();
     });
+  }
+
+  /**
+   * Forgets everything this browser holds, once it is in no family: the stream stops, nothing
+   * waiting to be saved is saved, and the store is cleared. Under the queue, or with nothing else
+   * running.
+   */
+  async forgetAll() {
+    this.gone = true;
+    this.stopStream();
+    clearTimeout(this.replayTimer);
+    this.replayTimer = null;
+    await this.store.clear();
+  }
+
+  /** forgetAll, after whatever the queue is doing. */
+  async forget() {
+    await this.queue.run(() => this.forgetAll());
   }
 
   /** Whether this browser has gone unused for so long that it should leave (IDLE_LIMIT). */
@@ -855,20 +900,27 @@ export class WebDevice {
 
   // ---- storage ----
 
+  // Once forgotten (forgetAll), nothing is saved again.
+
   async saveDevice() {
+    if (this.gone) return;
     this.rec.serverTime = Math.max(this.rec.serverTime ?? 0, this.api.clock.now());
     await this.store.put('device', this.rec);
   }
 
-  async saveCircle(c) { await this.store.put('circle:' + hex(c.id), c); }
+  async saveCircle(c) {
+    if (this.gone) return;
+    await this.store.put('circle:' + hex(c.id), c);
+  }
 
   async saveCursor(cursor) {
     this.cursor = cursor;
+    if (this.gone) return;
     await this.store.put('cursor', cursor);
   }
 
   saveReplaySoon() {
-    if (this.replayTimer) return;
+    if (this.replayTimer || this.gone) return;
     this.replayTimer = setTimeout(() => {
       this.replayTimer = null;
       K.pruneReplayRecord(this.replay, this.api.clock.now());
@@ -879,6 +931,7 @@ export class WebDevice {
   async flush() {
     clearTimeout(this.replayTimer);
     this.replayTimer = null;
+    if (this.gone) return;
     await this.store.put('replay', this.replay);
   }
 }
