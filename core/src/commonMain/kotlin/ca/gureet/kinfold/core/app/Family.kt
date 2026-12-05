@@ -40,6 +40,7 @@ import ca.gureet.kinfold.core.client.pendingInvites
 import ca.gureet.kinfold.core.client.postShare
 import ca.gureet.kinfold.core.client.registerWatch
 import ca.gureet.kinfold.core.client.rekey
+import ca.gureet.kinfold.core.client.deregisterDevice
 import ca.gureet.kinfold.core.client.removeDevice
 import ca.gureet.kinfold.core.client.removeMember
 import ca.gureet.kinfold.core.client.removeRecoveryDevice
@@ -709,13 +710,22 @@ class Family(internal val host: FamilyHost) {
      * Removes one device, such as a lost phone: one of this person's own, or, for an admin,
      * anyone's. Removing this phone itself takes it out of the family, which it then forgets; the
      * person's other devices stay. A person's only device can't be removed: remove the person.
+     * One of this person's own other devices, such as a web browser, leaves every family this
+     * phone is in that lists it, and the server too: it can't log in again, and no longer takes
+     * one of the account's places.
      */
     suspend fun removeDevice(deviceId: Bytes) {
         val c = client() ?: return
-        val id = c.circles().firstOrNull() ?: return
-        c.removeDevice(id, deviceId)
+        val ids = c.circles()
+        val first = ids.firstOrNull() ?: return
+        val self = deviceId == c.keys.deviceId
+        val own = !self && ids.any { c.state(it)?.device(deviceId)?.accountId == c.keys.accountId }
+        for (id in if (own) ids else listOf(first)) {
+            if (id == first || c.state(id)?.device(deviceId) != null) c.removeDevice(id, deviceId)
+        }
         log("device", "state" to "removed", "device" to b64(deviceId))
-        if (deviceId == c.keys.deviceId) forgetFamily(c)
+        if (own) attempt("deregistering a removed device") { c.deregisterDevice(deviceId) }
+        if (self) forgetFamily(c)
         refresh()
     }
 

@@ -144,10 +144,15 @@ private struct YourDataSection: View {
         Section {
             Button("Save your data") {
                 failed = nil
-                model.exportData { text in
-                    guard let text else { return failed = "Couldn't read what the phone keeps. Try again." }
-                    file = ExportFile(text: text)
-                    saving = true
+                // The file holds the family's positions, places, drives and chat: someone else
+                // holding the unlocked phone shouldn't be able to take it.
+                Presence.check("Save your data") { result in
+                    if result == .cancelled { return }
+                    model.exportData { text in
+                        guard let text else { return failed = "Couldn't read what the phone keeps. Try again." }
+                        file = ExportFile(text: text)
+                        saving = true
+                    }
                 }
             }
             if inFamily && state.teen != nil {

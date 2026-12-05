@@ -101,7 +101,8 @@ val DeviceKind.word: String
 /**
  * The camera, and unless [typing] is off a field to type or paste the code into. Calls [onCode]
  * with a code that starts with [prefix]. Codes that add a device to an account come only from the
- * camera (PROTOCOL.md §10.1), so their screens turn [typing] off.
+ * camera (PROTOCOL.md §10.1), and so do invites (§9.1), so their screens turn [typing] off. The
+ * preview shows the code, so the screen is kept out of screenshots and recordings.
  */
 @Composable
 fun ScanScreen(
@@ -131,6 +132,7 @@ fun ScanScreen(
         }
     }
     LaunchedEffect(Unit) { if (!camera()) askCamera() }
+    NoScreenshots()
     Page(title, onBack) {
         Text(hint)
         Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(16.dp)), contentAlignment = Alignment.Center) {

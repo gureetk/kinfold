@@ -470,6 +470,19 @@ suspend fun Client.removeRecoveryDevice() {
     lock.withLock { storageDelete(Names.RECOVERY) }
 }
 
+/**
+ * Takes one of this account's devices off the server (API.md §5): its sessions, push registration
+ * and watches end, and it can't log in again. For a device already removed from every circle.
+ */
+suspend fun Client.deregisterDevice(deviceId: Bytes) {
+    if (deviceId == keys.deviceId) throw ClientException("this device can't deregister itself here")
+    try {
+        authed { api.deleteDevice(deviceId) }
+    } catch (e: ApiException) {
+        if (e.status != 404) throw e
+    }
+}
+
 /** Whether this account has a recovery device in [circleId]. */
 suspend fun Client.hasRecoveryDevice(circleId: Bytes): Boolean =
     state(circleId)?.members?.get(keys.accountId)?.devices?.values?.any { it.kind == DeviceKind.RECOVERY } == true

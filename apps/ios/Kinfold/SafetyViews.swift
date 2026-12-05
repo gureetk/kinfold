@@ -597,7 +597,7 @@ enum Safety {
         guard let seen else { return "I need help. (Sent from Kinfold, which couldn't tell where I am.)" }
         let lat = String(format: "%.5f", locale: Locale(identifier: "en_US_POSIX"), Double(seen.latE7) / 1e7)
         let lon = String(format: "%.5f", locale: Locale(identifier: "en_US_POSIX"), Double(seen.lonE7) / 1e7)
-        return "I need help. I'm near \(lat), \(lon) (within \(units.distance(m: seen.accM))) as of \(Shared.timeOfDay(seen.ts)): https://www.openstreetmap.org/?mlat=\(lat)&mlon=\(lon)#map=17/\(lat)/\(lon)"
+        return "I need help. I'm near \(lat), \(lon) (within \(units.distance(m: seen.accM))) as of \(Shared.timeOfDay(seen.ts)): https://www.openstreetmap.org/#map=17/\(lat)/\(lon)"
     }
 
     /** The Phone app with [number] filled in; numbers are only `+` and digits (EmergencyContacts.cleanNumber). */

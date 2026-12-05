@@ -410,11 +410,13 @@ struct InviteView: View {
     @ViewBuilder private var invite: some View {
         if let pending {
             if let image = QR.image(pending.code) {
+                // It carries the invite's secret, and a registration token where the server mints one.
                 Image(uiImage: image)
                     .interpolation(.none)
                     .resizable()
                     .scaledToFit()
                     .frame(maxWidth: 280)
+                    .modifier(HiddenInSwitcher())
             }
             Text("Scan this with Kinfold on the other phone, from \"Join your family with an invite\". It works for a day.")
                 .multilineTextAlignment(.center)
@@ -425,9 +427,6 @@ struct InviteView: View {
                     : "This invite won't work on a new phone yet: your server doesn't let new phones register with an invite. Ask whoever runs it to run \"kinfold settings --member-tokens on\", then end this invite and make a new one.")
                     .foregroundStyle(.red)
                     .multilineTextAlignment(.center)
-            }
-            ShareLink(item: pending.code) {
-                Label("Send the invite as text", systemImage: "square.and.arrow.up")
             }
             Button("End this invite", role: .destructive) {
                 model.app.endInvite(pending: pending)

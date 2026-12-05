@@ -23,7 +23,9 @@ final class EventLog {
     private var recentLines: [String] = []
 
     init() {
-        dir = Shared.directory("logs", inBackups: true)
+        // Out of backups, as everything else is: it holds no coordinates or names, but it holds
+        // IDs and when every upload happened, a fair picture of someone's days.
+        dir = Shared.directory("logs", inBackups: false)
         prune()
     }
 

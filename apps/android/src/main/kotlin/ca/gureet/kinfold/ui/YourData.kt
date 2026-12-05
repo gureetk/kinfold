@@ -60,7 +60,13 @@ fun YourDataSection(family: FamilyState, onSave: () -> Unit) {
         "Save what Kinfold keeps on this phone as a file: your family, places, the positions it keeps, drives, chat and settings. " +
             "Your family's server keeps nothing it can read, so that's everything. The file shows where everyone has been: keep it somewhere safe.",
     )
-    OutlinedButton(onClick = onSave, modifier = Modifier.fillMaxWidth()) { Text("Save your data") }
+    OutlinedButton(
+        onClick = {
+            // The file shows where everyone has been: someone else holding the unlocked phone shouldn't be able to take it.
+            scope.launch { if (Guard.check(context, "Save your data", "To be sure it's you") != Guard.Result.CANCELLED) onSave() }
+        },
+        modifier = Modifier.fillMaxWidth(),
+    ) { Text("Save your data") }
     when {
         inFamily && family.teen != null -> Text("To delete your account, ask your guardians to remove you from the family first.")
         inFamily && !family.canLeave -> Text("You're the only admin. Make someone else an admin before you delete your account.")

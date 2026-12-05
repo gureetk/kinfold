@@ -378,6 +378,8 @@ suspend fun tryHard(what: String, block: suspend () -> Unit) {
 
 @Composable
 fun InviteScreen(family: FamilyState, onBack: () -> Unit) {
+    // The code carries the invite's secret and, where the server mints one, a registration token.
+    NoScreenshots()
     var failed by remember { mutableStateOf<String?>(null) }
     // Who the invite is for: null until chosen, unless one is showing already.
     var teen by remember { mutableStateOf<Boolean?>(if (family.invite != null) false else null) }

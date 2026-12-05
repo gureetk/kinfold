@@ -156,7 +156,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        Kinfold.log.write("app", "state" to "opened", "why" to (intent?.action ?: "unknown"), "restored" to (savedInstanceState != null))
+        // Any app may start the activity with an action of its choosing: only known ones are logged as they are.
+        val why = intent?.action?.takeIf { it == Intent.ACTION_MAIN || it.startsWith("ca.gureet.kinfold.") } ?: if (intent?.action == null) "unknown" else "other"
+        Kinfold.log.write("app", "state" to "opened", "why" to why, "restored" to (savedInstanceState != null))
         if (stack.isEmpty()) stack.add(if (Kinfold.storage.hasDevice()) Screen.Home else Screen.Start)
         setContent { KinfoldTheme { App() } }
         if (savedInstanceState == null) {
@@ -242,6 +244,8 @@ class MainActivity : ComponentActivity() {
                 camera = ::cameraAllowed,
                 askCamera = { ask(Manifest.permission.CAMERA) },
                 onBack = ::back,
+                // Invites are QR codes only (PROTOCOL.md §9.1): "paste this into Kinfold" is no message to trust.
+                typing = false,
                 onCode = { code -> invite(code)?.let { replace(Screen.JoinTerms(it)) } },
             )
             is Screen.JoinTerms -> JoinTermsScreen(screen.invite, family.myName, onBack = ::back, onJoin = { name ->

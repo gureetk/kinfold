@@ -64,7 +64,21 @@ final class LocationPushService: NSObject, CLLocationPushServiceExtension, CLLoc
             charging: battery.charging,
             mock: location.sourceInformation?.isSimulatedBySoftware ?? false
         ) { [weak self] sent in
-            self?.finish(sent.boolValue ? "fix_sent" : "fix_failed")
+            if sent.boolValue {
+                self?.finish("fix_sent")
+            } else {
+                // Nothing went: the phone is paused, or an approximate update isn't due. A
+                // heartbeat says so (PROTOCOL.md §8.4), so that the family's silence alert
+                // doesn't go off for a phone that is only paused.
+                self?.heartbeat(why: "location_push_not_sent", failed: "fix_failed")
+            }
+        }
+    }
+
+    private func heartbeat(why: String, failed: String) {
+        let battery = Shared.battery()
+        core?.heartbeat(batPct: battery.pct, charging: battery.charging, why: why) { [weak self] sent in
+            self?.finish(sent.boolValue ? "heartbeat_sent" : failed)
         }
     }
 
@@ -75,10 +89,7 @@ final class LocationPushService: NSObject, CLLocationPushServiceExtension, CLLoc
     private func noFix(_ why: String) {
         guard !answered, completion != nil else { return }
         answered = true
-        let battery = Shared.battery()
-        core?.heartbeat(batPct: battery.pct, charging: battery.charging, why: "location_push_" + why) { [weak self] sent in
-            self?.finish(sent.boolValue ? "heartbeat_sent" : "heartbeat_failed")
-        }
+        heartbeat(why: "location_push_" + why, failed: "heartbeat_failed")
     }
 
     func serviceExtensionWillTerminate() {
