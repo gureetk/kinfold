@@ -533,7 +533,8 @@ func (s *Server) login(q *request) error {
 	}
 	token := s.random(32)
 	exp := q.now + SessionLife
-	err := s.cfg.Store.Update(func(tx store.Tx) error {
+	idle := false
+	err := s.update(q, func(tx store.Tx) error {
 		ch, err := tx.TakeChallenge(in.Challenge)
 		if errors.Is(err, store.ErrNotFound) {
 			return errUnauthorized
@@ -544,6 +545,12 @@ func (s *Server) login(q *request) error {
 		if err != nil || q.now >= ch.ExpiresAt || !bytes.Equal(ch.Device, in.DeviceID) ||
 			!identity.AuthOK(d.DSK, s.ServerKey(), in.Challenge, in.DeviceID, in.DeviceSig) {
 			return errChallengeSpent // the challenge is used up either way
+		}
+		// A web browser that hasn't logged in for WebIdle is deregistered instead, whatever its
+		// page or its computer's clock says: its keys sit on a computer others may use.
+		if last := max(d.LastSeenAt, d.CreatedAt); d.Kind == identity.Web && q.now > last && q.now-last > WebIdle {
+			idle = true
+			return s.forgetDevice(q, tx, d.ID)
 		}
 		d.LastSeenAt = q.now
 		if err := tx.PutDevice(d); err != nil {
@@ -558,6 +565,9 @@ func (s *Server) login(q *request) error {
 	}
 	if err != nil {
 		return err
+	}
+	if idle {
+		return errDeviceIdle
 	}
 	writeJSON(q.w, http.StatusOK, map[string]any{"token": b64(token), "expires_at": exp})
 	return nil

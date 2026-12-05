@@ -45,6 +45,11 @@ const hex = K.toHex;
 
 export class DeviceError extends Error {}
 
+/** The server deregistered this browser at login, after 31 days unused (API.md §5). */
+export class IdleError extends DeviceError {
+  constructor() { super('it wasn\'t used for 31 days, so the server ended it'); }
+}
+
 /** An answer outside 2xx (API.md §2). */
 export class ApiError extends Error {
   constructor(status, code, message, body = {}, retryAfter = null) {
@@ -379,7 +384,13 @@ export class WebDevice {
       throw new DeviceError('the server\'s login challenge isn\'t signed by its key');
     }
     const sig = await K.signLogin(this.rec.dsk, this.rec.serverKey, challenge, this.deviceId);
-    const s = await this.api.json('POST', '/v1/auth/session', { body: { device_id: id, challenge: ch.challenge, device_sig: b64(sig) }, auth: false });
+    let s;
+    try {
+      s = await this.api.json('POST', '/v1/auth/session', { body: { device_id: id, challenge: ch.challenge, device_sig: b64(sig) }, auth: false });
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'device_idle') throw new IdleError();
+      throw e;
+    }
     this.api.token = s.token;
     this.api.tokenEnds = s.expires_at;
   }

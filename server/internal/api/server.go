@@ -51,6 +51,7 @@ const (
 	ClosedKeep      = 30 * day // a closed circle, after its last member leaves
 	RepairMaxLife   = 72 * hour
 	SeenKeep        = 32 * day
+	WebIdle         = 31 * day // a web browser's page ends itself after 30 days; a session lasts one more
 	MaxWaitSeconds  = 25
 )
 
@@ -329,6 +330,7 @@ var (
 	errUnauthorized = &apiError{status: http.StatusUnauthorized, code: "unauthorized", msg: "log in again"}
 	errForbidden    = &apiError{status: http.StatusForbidden, code: "forbidden", msg: "this device or account may not make this call"}
 	errGone         = &apiError{status: http.StatusGone, code: "gone", msg: "it has ended"}
+	errDeviceIdle   = &apiError{status: http.StatusUnauthorized, code: "device_idle", msg: "this web browser wasn't used for 31 days, so it was deregistered"}
 )
 
 func badRequest(msg string) *apiError {

@@ -4,7 +4,7 @@
 // Every name, note and place here comes from other people's phones, so it goes into the page as
 // text, never as markup.
 
-import { Api, Linking, WebDevice, DeviceError, ApiError } from './device.mjs';
+import { Api, Linking, WebDevice, DeviceError, ApiError, IdleError } from './device.mjs';
 import { IdbStore } from './store.mjs';
 import * as F from './family.mjs';
 import { toHex as hex, b64uEncode } from './kinfold.mjs';
@@ -223,6 +223,11 @@ async function start() {
       }
       break;
     } catch (e) {
+      if (e instanceof IdleError) {
+        await forget();
+        showGone('This browser was removed', 'It wasn\'t used for 31 days, so your Kinfold server ended it. It deleted its keys and everything it held.');
+        return;
+      }
       if (e instanceof DeviceError) {
         $('loading-text').textContent = `This browser can't continue: ${e.message}.`;
         return;
