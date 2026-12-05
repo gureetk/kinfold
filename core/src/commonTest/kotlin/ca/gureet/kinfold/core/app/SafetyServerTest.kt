@@ -37,6 +37,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.round
 import kotlin.math.roundToLong
 import kotlin.test.Test
@@ -424,7 +425,7 @@ class SafetyServerTest {
         assertTrue(maya.notified.none { it.kind == AlertKind.TAMPER })
 
         // Sam's phone has Location turned off, then sharing: Alex, Sam's guardian, is notified of
-        // each, and sees why on Sam's row; Maya sees both in her list, without a notification.
+        // each, and sees why on Sam's row; Maya sees both in their list, without a notification.
         s.phoneSettings(setOf(PhoneFlag.LOC_OFF), "America/Vancouver", "test")
         until { alex.notified.any { it.kind == AlertKind.TEEN_PHONE } }
         assertEquals("Sam's phone has Location off", alex.notified.last { it.kind == AlertKind.TEEN_PHONE }.title)
@@ -554,9 +555,16 @@ class SafetyServerTest {
         assertTrue(maya.notified.none { it.kind == AlertKind.SPEED || it.kind == AlertKind.PHONE_USE })
         assertTrue(m.family.ui.value.drives.isEmpty())
 
-        // Sam marks it as a drive taken as a passenger: Alex's copy says so.
+        // Sam marks it as a drive taken as a passenger: Alex's copy says so. Sam's phone may have
+        // used up its minute of envelopes (20) on the steps before: then the report waits, and
+        // goes with the drive tick in the next minute, as the app's tick would send it.
         assertTrue(s.family.drives.setPassenger(mine.startMs, true))
-        until { a.family.ui.value.drives.single { !it.mine }.passenger }
+        if (withTimeoutOrNull(10_000) { until { a.family.ui.value.drives.single { !it.mine }.passenger } } == null) {
+            assertTrue(sam.lines.any { "telling of a drive" in it && "rate_limited" in it }, "the report waited for no reason")
+            delay(61_000)
+            s.family.drives.tick()
+            until { a.family.ui.value.drives.single { !it.mine }.passenger }
+        }
 
         // Maya drives without sharing: nothing goes. Then Maya shares, without phone use.
         t = m.now().toLong() - 40 * 60_000L
