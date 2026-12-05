@@ -696,26 +696,40 @@ class Family(internal val host: FamilyHost) {
      */
     suspend fun deleteAccount() {
         val c = client() ?: return
-        c.circles().firstOrNull()?.let { id ->
-            // A phone removed from the family keeps its log, which ends at the removal. One whose
-            // log has branched (§6.7) can append nothing: leaving only forgets the family, and the
-            // server refuses the delete below until an admin removes the account.
-            if (c.state(id)?.members?.containsKey(c.keys.accountId) == true) {
-                c.leave(id)
-                log("circle", "state" to "left", "circle" to b64(id))
+        try {
+            val id = c.circles().firstOrNull()
+            if (id != null && c.branched(id)) {
+                // A phone whose log has branched (§6.7) can append nothing, so it can't take the
+                // account out of the family: it asks the server first, which refuses until an
+                // admin has removed the account, and forgets the family only once it is gone.
+                deleteOnServer(c)
+                forgetFamily(c)
+            } else {
+                id?.let {
+                    // A phone removed from the family keeps its log, which ends at the removal.
+                    if (c.state(it)?.members?.containsKey(c.keys.accountId) == true) {
+                        c.leave(it)
+                        log("circle", "state" to "left", "circle" to b64(it))
+                    }
+                    forgetFamily(c)
+                }
+                deleteOnServer(c)
             }
-            forgetFamily(c)
+            log("account", "state" to "deleted")
+        } finally {
+            refresh()
         }
+    }
+
+    private suspend fun deleteOnServer(c: Client) {
         try {
             c.deleteAccount()
         } catch (e: ApiException) {
-            // The server still lists the account in a family this phone has forgotten, as after
-            // leaving one whose log had branched.
+            // The server still lists the account in a family: one whose log has branched from
+            // this phone's, or that this phone forgot when it left one then.
             if (e.error == "still_member") throw ClientException(STILL_LISTED)
             throw e
         }
-        log("account", "state" to "deleted")
-        refresh()
     }
 
     /**
@@ -2277,7 +2291,8 @@ class Family(internal val host: FamilyHost) {
         const val SOS_LASTS_MS = 12 * 3_600_000L
 
         /** Why the account can't be deleted while the server still lists it in a family this phone has forgotten. */
-        const val STILL_LISTED = "Your family's server still lists you in your family. Ask an admin to remove you, then delete your account again."
+        const val STILL_LISTED = "Your family's server still lists you in your family, and this phone can't take you out of it. " +
+            "Ask an admin to remove you, then delete your account again."
 
         /** A share link's updates go at most this often: the server's 5 seconds (API.md §11), with room for the network. */
         const val LINK_EVERY_MS = Shares.EVERY_MS + 500

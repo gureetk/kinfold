@@ -197,43 +197,76 @@ class Teens internal constructor(private val f: Family) {
             t.sentFix?.let { Taken(it, t.sentApprox, resend = true) } to t.sentAt
         }
         if (!positionDue(silence * 60_000L, sentAt, nowMs, heartbeatAfterMs(silence))) return null
-        val latest = latestFix?.takeIf { mayGo(it.fix.ts, precision) }
-        return Due(pick(latest, sent?.takeIf { mayGo(it.fix.ts, precision) }, 0L, exact = precision == Precision.EXACT))
+        val gate = gate(precision)
+        return Due(pick(latestFix?.takeIf { gate.allows(it.fix.ts) }, sent?.takeIf { gate.allows(it.fix.ts) }, exact = precision == Precision.EXACT))
     }
 
     /**
-     * Whether a fix taken at [ts] may go up while the phone shares at [now] (§8.4): not if it was
-     * taken before the phone last changed how it shares ([TeenRec.sharedSince]), or before a safe
-     * walk that shares exactly what was otherwise held back; nor if the rules or schedule had the
-     * phone paused at [ts], or, while it shares exactly, sharing approximately then, which catches
-     * a pause or window the phone never looked at while it lasted. A safe walk under way at [ts]
-     * shared exactly, whatever they said.
+     * What decides whether a fix taken at a given time may go up while the phone shares at [now]
+     * (§8.4), read once for a fix and those held back with it.
      */
-    internal suspend fun mayGo(ts: Long, now: Precision): Boolean {
-        if (now == Precision.PAUSED) return false
+    internal suspend fun gate(now: Precision): Gate {
         val nowMs = now()
-        val walked = f.walks.sharedExactlyAt(ts)
         val mine = here()?.mine
-        val (since, then) = f.lock.withLock {
+        return f.lock.withLock {
             val t = f.rec.teens
+            val walkFrom = f.walks.startedMs()?.takeIf { f.walks.sharingExactly(nowMs) }?.let { minOf(it, nowMs) }
             var since = minOf(t.sharedSince, nowMs)
-            if (t.shared != Precision.EXACT.wire && f.walks.sharingExactly(nowMs)) since = maxOf(since, f.walks.startedMs() ?: since)
-            val then = if (mine != null && mine.role == Role.TEEN) TeenRules.effective(mine, f.rec.precision, t.choiceAt, ts) else f.adultSharing(ts)
-            since to then.precision
+            // A walk that shares exactly what was held back shares nothing from before it.
+            if (walkFrom != null && t.shared != Precision.EXACT.wire) since = maxOf(since, walkFrom)
+            val choice = f.rec.precision
+            if (mine != null && mine.role == Role.TEEN) {
+                val choiceAt = t.choiceAt
+                val pausesFrom = mine.pauses.values.filter { it.kind == TeenRules.PAUSE }.map { it.start.toLong() }
+                Gate(now, since, walkFrom, { ts -> TeenRules.effective(mine, choice, choiceAt, ts).precision }, { ts -> pausesFrom.any { it in (ts + 1)..nowMs } })
+            } else {
+                val schedule = f.rec.schedule
+                val tz = f.rec.scheduleTz
+                val choiceAt = f.rec.choiceAt
+                Gate(now, since, walkFrom, { ts -> Schedules.effective(schedule, tz, choice, choiceAt, ts).precision }, { false })
+            }
         }
-        if (ts < since) return false
-        if (walked) return true
-        return then != Precision.PAUSED && !(now == Precision.EXACT && then == Precision.APPROX)
+    }
+
+    /** Whether a fix taken at [ts] may go up while the phone shares at [now] ([gate]). */
+    internal suspend fun mayGo(ts: Long, now: Precision): Boolean = gate(now).allows(ts)
+
+    /**
+     * Whether a fix may go up (§8.4) while the phone shares at [now]: not if it was taken before
+     * [since], when the phone last changed how it shares, or a walk began that shares what was
+     * otherwise held back; nor, unless a walk under way since [walkFrom] took it, if a granted
+     * pause began after it ([pauseBegan]), so that nothing from before a pause stands in for a
+     * position after it, or if the rules or schedule had the phone paused when it was taken
+     * ([thenAt]), or sharing approximately while it shares exactly now. Those catch a pause or
+     * window the phone never looked at while it lasted.
+     */
+    internal class Gate(
+        private val now: Precision,
+        private val since: Long,
+        private val walkFrom: Long?,
+        private val thenAt: (Long) -> Precision,
+        private val pauseBegan: (Long) -> Boolean,
+    ) {
+        fun allows(ts: Long): Boolean {
+            if (now == Precision.PAUSED || ts < since) return false
+            if (walkFrom != null && ts >= walkFrom) return true
+            if (pauseBegan(ts)) return false
+            val then = thenAt(ts)
+            return then != Precision.PAUSED && !(now == Precision.EXACT && then == Precision.APPROX)
+        }
     }
 
     /** When this phone last asked the system for a fix it owes ([FRESH_FIX_MS]), by trusted time. */
     @Volatile
     private var askedAt = 0L
 
-    /** Whether to ask the system for a fix now: at most once in each time between heartbeats, so that a phone with none to send doesn't keep its location on. */
+    /**
+     * Whether to ask the system for a fix now: at most once each time the keepalive looks
+     * ([keepaliveEveryMs]), so that a phone with none to send doesn't keep its location on.
+     */
     internal suspend fun askForFix(): Boolean {
         val nowMs = now()
-        val every = heartbeatAfterMs()
+        val every = keepaliveEveryMs()
         if (askedAt != 0L && nowMs >= askedAt && nowMs - askedAt < every) return false
         askedAt = nowMs
         return true
@@ -932,22 +965,23 @@ class Teens internal constructor(private val f: Family) {
             afterMs > 0 && (sentAt == 0L || nowMs < sentAt || nowMs - sentAt + lookAgainMs > afterMs - POSITION_EARLY_MS)
 
         /**
-         * What goes when a position is due: the [latest] fix taken while sharing if it is newer than
-         * the last [sent], else that again; but neither if it was taken before [since], when the
-         * phone last changed how it shares, nor one of an approximate time while the phone shares
-         * [exact]ly. Null when neither may go.
+         * What goes when a position is due, of those the [Gate] allows: the [latest] fix taken
+         * while sharing if it is newer than the last [sent], else that again; but not one of an
+         * approximate time while the phone shares [exact]ly. Null when neither may go.
          */
-        internal fun pick(latest: Taken?, sent: Taken?, since: Long, exact: Boolean): Taken? {
-            fun mayGo(t: Taken?): Taken? = t?.takeIf { it.fix.ts >= since && !(exact && it.approx) }
+        internal fun pick(latest: Taken?, sent: Taken?, exact: Boolean): Taken? {
+            fun mayGo(t: Taken?): Taken? = t?.takeIf { !(exact && it.approx) }
             val again = mayGo(sent)
             return mayGo(latest)?.takeIf { it.fix.ts > (again?.fix?.ts ?: 0L) } ?: again
         }
 
         /**
          * Whether a guardian alerts that a teen's device sends no position (§8.4): it last said
-         * [said], something from it reached the server at [lastFrom] after its newest `loc` at
-         * [posFrom], that is more than a silence time ([afterMs]) and [POSITION_GRACE_MS] ago, and
-         * no alert was for that `loc` yet ([alertedFor]).
+         * [said], something from it reached the server at [lastFrom], more than a silence time
+         * ([afterMs]) and [POSITION_GRACE_MS] after its newest position at [posFrom], and no alert
+         * was for that position yet ([alertedFor]). A device that went quiet sooner is the silence
+         * alert's to tell. A changed app can so send one position in twice the silence time and 15
+         * minutes, if it is quiet for a silence time in between, without this alert.
          */
         fun sendsNoPosition(said: String?, lastFrom: Long, posFrom: Long, nowMs: Long, afterMs: Long, alertedFor: Long?): Boolean =
             said != Precision.PAUSED.flag && lastFrom - posFrom > afterMs + POSITION_GRACE_MS && nowMs >= lastFrom && alertedFor != posFrom

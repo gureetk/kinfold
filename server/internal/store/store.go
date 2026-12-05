@@ -31,7 +31,7 @@ type Settings struct {
 	RepairUntil  uint64 // repair mode lasts until this time (ms); 0 when off (§6)
 	// RepairFrom is when repair mode last began (ms). What a restored server lost was made
 	// before then, so the repair path refuses an entry made more than 10 minutes after it (§6).
-	RepairFrom uint64
+	RepairFrom   uint64
 	LastBackupAt uint64 // when the last backup was written (ms); 0 if never (§16)
 	// WebTileRanges lets web devices read map regions in parts (§13).
 	WebTileRanges bool

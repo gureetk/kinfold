@@ -59,12 +59,12 @@ suspend fun Home.sendFix(fix: Fix, prev: List<Fix>, elapsedNowMs: Long, details:
     val precision = family.teens.sharingNow().precision
     // Nothing taken before the phone last changed how it shares goes up after it (§8.4): a fix
     // taken while paused never goes, and one taken while approximate never goes exactly.
-    if (precision != Precision.PAUSED && !family.teens.mayGo(seen.ts, precision)) {
+    val gate = family.teens.gate(precision)
+    if (precision != Precision.PAUSED && !gate.allows(seen.ts)) {
         log("upload", listOf("type" to "loc", "sent" to false, "why" to "before_change"))
         family.mine(seen)
         return false
     }
-    val earlier = prev.filter { family.teens.mayGo(ts(it).toLong(), precision) }
     when (precision) {
         // Paused: nothing goes up but heartbeats that say so (§8.4).
         Precision.PAUSED -> {
@@ -93,6 +93,7 @@ suspend fun Home.sendFix(fix: Fix, prev: List<Fix>, elapsedNowMs: Long, details:
         }
         Precision.EXACT -> {}
     }
+    val earlier = prev.filter { gate.allows(ts(it).toLong()) }
     val extra = LinkedHashMap<String, Json>()
     fix.spdCms?.let { extra["spd"] = Json.Num(it) }
     details.headingDeg?.let { extra["hdg"] = Json.Num(((it % 360) + 360) % 360) }
@@ -134,7 +135,7 @@ suspend fun Home.sendHeartbeat(battery: Battery?, why: String, via: String): Boo
             val taken = due.taken
             if (taken != null) {
                 sendLatest(c, id, taken, battery, via)
-            } else if (family.teens.askForFix()) {
+            } else if (family.onLive != null && family.teens.askForFix()) {
                 log("position", listOf("state" to "wanted"))
                 family.onLive?.invoke(Teens.FRESH_FIX_MS)
             }

@@ -174,6 +174,34 @@ class TeenRulesTest {
     }
 
     /**
+     * What may go up after the phone changed how it shares (§8.4): nothing taken before the change,
+     * nothing taken while the rules had the phone paused or, while it shares exactly, approximate,
+     * nothing from before a pause that began since, and during a safe walk everything taken in it
+     * but nothing from before it.
+     */
+    @Test
+    fun nothingGoesUpFromBeforeAChange() {
+        // Paused from 1,000 to 2,000 by the rules; a granted pause began at 1,000.
+        val rules = { ts: Long -> if (ts in 1_000L until 2_000L) Precision.PAUSED else Precision.EXACT }
+        val began = { ts: Long -> ts < 1_000L }
+        val exact = Teens.Gate(Precision.EXACT, 0L, null, rules, began)
+        assertFalse(exact.allows(500), "from before a pause that began since")
+        assertFalse(exact.allows(1_500), "taken while paused")
+        assertTrue(exact.allows(2_500))
+        val afterChange = Teens.Gate(Precision.EXACT, 2_000L, null, rules, { false })
+        assertFalse(afterChange.allows(1_999), "before the phone last changed how it shares")
+        assertTrue(afterChange.allows(2_000))
+        val approxThen = Teens.Gate(Precision.EXACT, 0L, null, { Precision.APPROX }, { false })
+        assertFalse(approxThen.allows(500), "taken while approximate, now exact")
+        assertTrue(Teens.Gate(Precision.APPROX, 0L, null, { Precision.APPROX }, { false }).allows(500), "as its cell while still approximate")
+        assertFalse(Teens.Gate(Precision.PAUSED, 0L, null, { Precision.EXACT }, { false }).allows(500), "nothing while paused")
+        // A safe walk from 1,200, while paused: what it took goes, what came before doesn't.
+        val walk = Teens.Gate(Precision.EXACT, 1_200L, 1_200L, rules, began)
+        assertTrue(walk.allows(1_500))
+        assertFalse(walk.allows(1_100))
+    }
+
+    /**
      * A teen's sharing phone sends a position at least once in each silence time, in place of a
      * heartbeat, and its heartbeats come often enough for the shortest silence times (§8.4).
      */
@@ -194,19 +222,15 @@ class TeenRulesTest {
         // At rest the phone takes no fixes: the last position it sent goes again, as it went.
         fun at(ts: Long, approx: Boolean = false) = Teens.Taken(Seen(ts, 492_840_000, -1_231_207_000, 10, null, null, null), approx)
         val sent = at(1_000)
-        assertSame(sent, Teens.pick(null, sent, 0, exact = true))
-        assertSame(sent, Teens.pick(at(1_000), sent, 0, exact = true), "a fix no newer than the last sent")
-        assertEquals(2_000L, Teens.pick(at(2_000), sent, 0, exact = true)?.fix?.ts)
-        assertNull(Teens.pick(null, null, 0, exact = true), "nothing to send: the phone asks for a fix")
-        // Nothing taken before the phone last changed how it shares: after a pause, or a window.
-        assertNull(Teens.pick(null, sent, 1_001, exact = true), "the last sent was before the change")
-        assertEquals(2_000L, Teens.pick(at(2_000), sent, 1_500, exact = true)?.fix?.ts)
-        assertNull(Teens.pick(at(500), sent, 1_500, exact = false))
+        assertSame(sent, Teens.pick(null, sent, exact = true))
+        assertSame(sent, Teens.pick(at(1_000), sent, exact = true), "a fix no newer than the last sent")
+        assertEquals(2_000L, Teens.pick(at(2_000), sent, exact = true)?.fix?.ts)
+        assertNull(Teens.pick(null, null, exact = true), "nothing to send: the phone asks for a fix")
         // A fix of an approximate time goes again only while approximate, as its cell.
         val cell = at(3_000, approx = true)
-        assertNull(Teens.pick(null, cell, 0, exact = true), "never exactly, nor as a cell once the phone shares exactly")
-        assertSame(cell, Teens.pick(null, cell, 0, exact = false))
-        assertSame(sent, Teens.pick(cell, sent, 0, exact = true), "a newer fix of an approximate time doesn't go once exact")
+        assertNull(Teens.pick(null, cell, exact = true), "never exactly, nor as a cell once the phone shares exactly")
+        assertSame(cell, Teens.pick(null, cell, exact = false))
+        assertSame(sent, Teens.pick(cell, sent, exact = true), "a newer fix of an approximate time doesn't go once exact")
         assertEquals(25 * 60_000L, Teens.heartbeatAfterMs(0))
         assertEquals(25 * 60_000L, Teens.heartbeatAfterMs(60))
         assertEquals(20 * 60_000L, Teens.heartbeatAfterMs(25))
