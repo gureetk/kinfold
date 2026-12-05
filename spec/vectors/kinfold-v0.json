@@ -28253,7 +28253,7 @@
     {
      "seq": 11,
      "author": "theo/phone",
-     "description": "Theo's phone sees an X-Wing key on every device and sets bit 3 again; a rekey is pending",
+     "description": "Theo sets bit 3 again, since every device has an X-Wing key (his phone wouldn't by itself, less than a day after Nora cleared it); a rekey is pending",
      "raw": "0000010bfbe938e5562e8d46d905702d54b94d2f000000000000000b5c3c490692e1dc63dd6d4032cbae915f43036e01110f545ea9bba00028ae7a0a000001a1a235d780a4a32dbe1ab51cc7920b4d3dce5968fd000000030000000400000008963bb1bee26e256b9cd6170bfc66eb7e5e31853140d411b55359c466b47d2e557f0d023674eadba1d6ea1f52f270273cdba2440679ebf5e7243b0a03703a3c0b",
      "hash": "f8ea473134de517e9ba2a9e8efa22710f1a961c5fc94252826ed4073bedf1998",
      "result": "accepted",

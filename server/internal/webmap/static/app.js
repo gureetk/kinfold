@@ -192,7 +192,7 @@ function showIntro(error) {
 }
 
 // Post-quantum encryption in words (PROTOCOL.md §4.4), as the apps put it.
-const OLDER_BROWSER = 'If your family requires it, only an admin\'s phone can add this browser, after a warning. Chrome and Edge 155 and later have it.';
+const OLDER_BROWSER = 'If your family requires it, an admin\'s phone can add this browser after a warning, and anyone else\'s can once an admin lets older devices in for a day. Chrome and Edge 155 and later have it.';
 const INTRO_PQ = {
   ready: 'This browser can use post-quantum encryption: what\'s sent to it is sealed so that even a future quantum computer couldn\'t open a recording of it, wherever the phone that sends it can do the same.',
   unsupported: `This browser can't use post-quantum encryption, so it uses today's encryption. ${OLDER_BROWSER}`,

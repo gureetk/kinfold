@@ -536,8 +536,24 @@ struct FamilyView: View {
                         .font(.caption)
                         .foregroundStyle(pq == PostQuantum.lost ? Color.red : Color.secondary)
                 }
-                Text(PostQuantumWords.shared.family(requires: state?.requiresPostQuantum == true, waitsFor: state?.postQuantumWaitsFor ?? []))
+                Text(PostQuantumWords.shared.family(
+                    requires: state?.requiresPostQuantum == true,
+                    waitsFor: state?.postQuantumWaitsFor ?? [],
+                    openUntil: (state?.olderDevicesUntil).map { LinksView.until($0.int64Value) }
+                ))
                     .font(.caption)
+                // §16.7: so that someone who isn't an admin can add a device that can't use it.
+                if admin && state?.requiresPostQuantum == true {
+                    Button(PostQuantumWords.shared.LET_IN) {
+                        confirm = FamilyConfirm(
+                            title: PostQuantumWords.shared.LET_IN_TITLE,
+                            text: PostQuantumWords.shared.LET_IN_TEXT,
+                            action: PostQuantumWords.shared.LET_IN_ACTION,
+                            run: { model.app.letOlderDevicesIn(done: $0) }
+                        )
+                    }
+                    .disabled(busy)
+                }
             } header: {
                 Text(PostQuantumWords.shared.TITLE)
             }

@@ -2985,8 +2985,8 @@ simple(QB, lg.UPDATE_KEY, qlp, qlp.bundle, "Lena's phone gains an X-Wing key and
 QLENA = QB.fork()
 epoch_entry(QB, lg.REMOVE_DEVICE, qnp, "Nora removes the browser (epoch 3): every device left has an X-Wing key, so "
             "every wrap is X-Wing", qnw.id, [qnp, qnt, qtp, qlp], tag="/pq")
-simple(QB, lg.SET_OPTIONS, qtp, u32(lg.OPT_PQ_ONLY), "Theo's phone sees an X-Wing key on every device and sets bit 3 "
-       "again; a rekey is pending")
+simple(QB, lg.SET_OPTIONS, qtp, u32(lg.OPT_PQ_ONLY), "Theo sets bit 3 again, since every device has an X-Wing key (his "
+       "phone wouldn't by itself, less than a day after Nora cleared it); a rekey is pending")
 epoch_entry(QB, lg.REKEY, qnp, "Nora's phone rekeys (epoch 4)", None, [qnp, qnt, qtp, qlp], tag="/pq")
 simple(QB, lg.ADD_RECOVERY, qnp, qnr.cert, "Nora adds a recovery device, which has no bundle")
 QRECOVERY = QB.fork()
