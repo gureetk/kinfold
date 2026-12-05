@@ -675,13 +675,16 @@ class Teens internal constructor(private val f: Family) {
     /** The asks waiting for this guardian, oldest first. Under the lock. */
     internal fun waiting(me: Bytes): List<PauseAsk> = f.rec.teens.asks.values.filter { it.teen != me && it.answer == PauseAnswer.WAITING }.sortedBy { it.at }
 
-    /** "Now, for 2 hours." or "From 3:00 PM, for 45 minutes." */
-    /** When a pause runs: "Now", "From 3:00 PM", or, when a time of day alone could be today's or tomorrow's, "In 14 hours, from 9:00 AM". */
+    /**
+     * When a pause runs, as the ask is made at [nowMs]: "Now, for 2 hours.", "From 3:00 PM, for 45
+     * minutes.", or, when a time of day alone could be today's or tomorrow's, "From 9:00 AM, 14
+     * hours after this ask, for 1 hour.", which stays true when read later.
+     */
     private fun span(start: Long, end: Long, nowMs: Long): String {
         val from = when {
             start <= nowMs + 60_000L -> "Now"
             start - nowMs < 12 * 3_600_000L -> "From " + f.host.timeOfDay(start)
-            else -> "In ${(start - nowMs + 1_800_000L) / 3_600_000L} hours, from " + f.host.timeOfDay(start)
+            else -> "From " + f.host.timeOfDay(start) + ", ${(start - nowMs + 1_800_000L) / 3_600_000L} hours after this ask"
         }
         return "$from, for ${Family.minutes(((end - start) / 60_000L).toInt())}."
     }

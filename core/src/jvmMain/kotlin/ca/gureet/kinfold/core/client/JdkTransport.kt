@@ -166,13 +166,19 @@ class JdkTransport internal constructor(sslContext: SSLContext, connectTimeoutMs
                 data.get(a)
                 parts.write(a)
                 if (last) {
-                    val full = incoming.trySend(parts.toByteArray()).isFailure
+                    val message = parts.toByteArray()
                     parts.reset()
-                    if (full) {
-                        end(WebSocketClosed.POLICY)
-                        webSocket.sendClose(WebSocketClosed.POLICY, "")
-                        return null
+                    // The next message is asked for only once this one is queued: with the queue
+                    // full, the socket waits for the client.
+                    scope.launch {
+                        try {
+                            incoming.send(message)
+                        } catch (_: Exception) {
+                            return@launch // the socket has ended
+                        }
+                        webSocket.request(1)
                     }
+                    return null
                 }
                 webSocket.request(1)
                 return null

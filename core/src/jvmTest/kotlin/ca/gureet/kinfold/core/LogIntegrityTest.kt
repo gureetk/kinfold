@@ -208,7 +208,7 @@ class LogIntegrityTest {
     /** While forked, the phone posts nothing to the log either, but it may still leave. */
     @Test
     fun aForkedPhoneWritesNothingToTheLogButMayLeave() = runBlocking<Unit> {
-        val t = two()
+        val t = two(p)
         t.a.setAdmin(t.circle, t.b.accountId, true) // so that A, not the only admin, may leave
         val hidden = hiddenEntry(t)
         t.server.entries.add(hidden)
@@ -225,7 +225,7 @@ class LogIntegrityTest {
     /** A phone whose log holds less than it verified sends nothing until the server serves the rest. */
     @Test
     fun aPhoneBehindWhatItVerifiedSendsNothing() = runBlocking<Unit> {
-        val t = two()
+        val t = two(p)
         t.server.entries.add(hiddenEntry(t))
         t.a.sync(t.circle)
         t.storage.write(Names.log(t.circle), frames(*t.a.entries(t.circle).take(2).toTypedArray()))
@@ -245,7 +245,7 @@ class LogIntegrityTest {
      */
     @Test
     fun aBranchThatEndsBelowTheTopNeverReachesTheFile() = runBlocking<Unit> {
-        val t = two()
+        val t = two(p)
         val real = listOf(hiddenEntry(t))
         t.server.entries.addAll(real)
         t.a.sync(t.circle)
@@ -278,7 +278,7 @@ class LogIntegrityTest {
     /** Two entries at one seq in the log's file, as two processes served differently would leave: the next start marks a fork. */
     @Test
     fun twoHistoriesInTheFileMarkAFork() = runBlocking<Unit> {
-        val t = two()
+        val t = two(p)
         t.server.entries.add(hiddenEntry(t))
         t.a.sync(t.circle)
         val st = t.a.state(t.circle)!!
@@ -295,7 +295,7 @@ class LogIntegrityTest {
     /** Let through, the same device naming the same head marks no fork again; the listener hears of it once. */
     @Test
     fun aHeadLetThroughMarksNoForkAgain() = runBlocking<Unit> {
-        val t = two()
+        val t = two(p)
         val hidden = hiddenEntry(t)
         t.server.entries.add(hidden)
         t.server.serve = 2

@@ -331,9 +331,19 @@ private class Socket(private val task: NSURLSessionWebSocketTask, private val pi
                 // The server sends binary messages only (API.md §7).
                 message != null && data == null -> abandon(UNSUPPORTED)
                 data != null && data.length > MAX_MESSAGE.toULong() -> abandon(WebSocketClosed.TOO_BIG)
-                // More waiting than the client has read: the server is sending too fast.
-                data != null && incoming.trySend(data.toByteArray()).isFailure -> abandon(WebSocketClosed.POLICY)
-                data != null -> receiveNext()
+                // The next message is asked for only once this one is queued: with the queue
+                // full, the socket waits for the client.
+                data != null -> {
+                    val bytes = data.toByteArray()
+                    pings.launch {
+                        try {
+                            incoming.send(bytes)
+                        } catch (_: Exception) {
+                            return@launch // the socket has ended
+                        }
+                        receiveNext()
+                    }
+                }
                 // Longer than the task's maximumMessageSize
                 error != null && error.domain == NSPOSIXErrorDomain && error.code == EMSGSIZE.toLong() -> abandon(WebSocketClosed.TOO_BIG)
                 // Otherwise the connection has ended, and closedByServer or finished says how.

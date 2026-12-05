@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
@@ -232,9 +233,12 @@ class OkHttpTransport(trustManager: X509TrustManager = systemTrust()) : Transpor
                 webSocket.close(WebSocketClosed.TOO_BIG, null)
                 return
             }
-            if (incoming.trySend(bytes.toByteArray()).isFailure) {
-                end(WebSocketClosed.POLICY)
-                webSocket.close(WebSocketClosed.POLICY, null)
+            // OkHttp reads the next message when this returns: with the queue full, the socket
+            // waits for the client.
+            try {
+                runBlocking { incoming.send(bytes.toByteArray()) }
+            } catch (_: Exception) {
+                // the socket has ended
             }
         }
 

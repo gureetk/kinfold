@@ -76,6 +76,11 @@ final class Maps: NSObject, ObservableObject, URLSessionDataDelegate {
     /** Downloads [offer] whole, resuming what an earlier download of the same file left. */
     func download(_ offer: RegionOffer) {
         guard let model, task == nil else { return }
+        // The size bounds what the phone takes, so a region without one isn't downloaded.
+        guard offer.size > 0 else {
+            state = .failed("Your server didn't say how big this map is, so it can't be downloaded. Tell whoever runs your server.")
+            return
+        }
         try? FileManager.default.createDirectory(at: Self.dir, withIntermediateDirectories: true)
         if defaults.string(forKey: "region_part_sha") != offer.sha256 {
             try? FileManager.default.removeItem(at: Self.part)
@@ -156,8 +161,9 @@ final class Maps: NSObject, ObservableObject, URLSessionDataDelegate {
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        // No more than the server's list said: a server that goes on can't fill the phone. The SHA-256 then fails.
-        if total > 0 && have + Int64(data.count) > total {
+        // No more than the server's list said: a server that goes on can't fill the phone.
+        if have + Int64(data.count) > total {
+            status = -2
             dataTask.cancel()
             return
         }
@@ -190,6 +196,11 @@ final class Maps: NSObject, ObservableObject, URLSessionDataDelegate {
         if status == 416 || status == -1 {
             try? FileManager.default.removeItem(at: Self.part)
             return finish(failed: "The download didn't fit the file on the phone. Try again.")
+        }
+        if status == -2 {
+            try? FileManager.default.removeItem(at: Self.part)
+            model?.app.log(event: "region", keys: ["state", "have"], values: ["too_big", KotlinLong(value: have)])
+            return finish(failed: "Your server sent more than this map's size, so the download was stopped. Tell whoever runs your server.")
         }
         if let error {
             let cancelled = (error as? URLError)?.code == .cancelled
