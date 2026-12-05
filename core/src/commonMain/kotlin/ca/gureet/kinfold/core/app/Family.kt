@@ -697,6 +697,9 @@ class Family(internal val host: FamilyHost) {
     suspend fun deleteAccount() {
         val c = client() ?: return
         c.circles().firstOrNull()?.let { id ->
+            // A phone whose log has branched can append nothing (§6.7), so it can't take the
+            // account out of the family, and the server would refuse to delete it.
+            if (c.branched(id)) throw ClientException(BRANCHED_CANT_DELETE)
             // A phone removed from the family keeps its log, which ends at the removal.
             if (c.state(id)?.members?.containsKey(c.keys.accountId) == true) {
                 c.leave(id)
@@ -704,7 +707,14 @@ class Family(internal val host: FamilyHost) {
             }
             forgetFamily(c)
         }
-        c.deleteAccount()
+        try {
+            c.deleteAccount()
+        } catch (e: ApiException) {
+            // The server still lists the account in a family this phone has forgotten, as after
+            // leaving one whose log had branched.
+            if (e.error == "still_member") throw ClientException(STILL_LISTED)
+            throw e
+        }
         log("account", "state" to "deleted")
         refresh()
     }
@@ -2265,6 +2275,13 @@ class Family(internal val host: FamilyHost) {
 
         /** An SOS with nothing new from it for this long is no longer shown as going on. */
         const val SOS_LASTS_MS = 12 * 3_600_000L
+
+        /** Why the account can't be deleted while the server's log of the family has branched from this phone's (§6.7). */
+        const val BRANCHED_CANT_DELETE = "Your family's server has a different record of your family than this phone has, so this phone can't take you out of it. " +
+            "Delete your account from another of your phones, or ask an admin to remove you first."
+
+        /** Why the account can't be deleted while the server still lists it in a family this phone has forgotten. */
+        const val STILL_LISTED = "Your family's server still lists you in your family. Ask an admin to remove you, then delete your account again."
 
         /** A share link's updates go at most this often: the server's 5 seconds (API.md §11), with room for the network. */
         const val LINK_EVERY_MS = Shares.EVERY_MS + 500

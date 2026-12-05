@@ -403,6 +403,7 @@ class SafetyServerTest {
 
         // Sam shares again before the hour is up.
         assertTrue(s.family.setPrecision(Precision.EXACT))
+        val sharedAgain = s.now().toLong()
         until { samOn(a)?.sharing == "sharing" }
 
         // An ask for approximate location tonight, declined with a note.
@@ -444,10 +445,16 @@ class SafetyServerTest {
         assertTrue(s.sendHeartbeat(null, "test", "test"))
         until { samOn(a)?.phone?.isEmpty() == true }
 
-        // With a fix taken since its last position, the heartbeat goes as a position (§8.4). The
-        // fix is two minutes old, older than the positions that come next, so it changes no dot.
+        // A position is due with the heartbeat (§8.4), but the only fix was taken a minute before
+        // Sam shared again after the pause: it doesn't go, and the phone asks for a fix.
         val elapsed = 10_000_000L
-        s.driveFix(Fix(elapsed - 120_000L, 492_840_000, -1_231_207_000, 12, null), Mode.STILL, elapsed)
+        s.driveFix(Fix(elapsed - (s.now().toLong() - sharedAgain) - 60_000L, 492_840_000, -1_231_207_000, 12, null), Mode.STILL, elapsed)
+        assertTrue(s.sendHeartbeat(null, "test", "test"))
+        assertTrue(sam.lines.none { "\"why\":\"position_due\"" in it }, "a fix from before the pause ended went up")
+        assertTrue(sam.lines.any { "\"e\":\"position\"" in it && "\"state\":\"wanted\"" in it }, "the phone didn't ask for a fix")
+        // With a fix taken since, it goes with the heartbeat. The fix is older than the positions
+        // that come next, so it changes no dot.
+        s.driveFix(Fix(elapsed, 492_840_000, -1_231_207_000, 12, null), Mode.STILL, elapsed)
         assertTrue(s.sendHeartbeat(null, "test", "test"))
         assertTrue(sam.lines.any { "\"type\":\"loc\"" in it && "\"why\":\"position_due\"" in it }, "the heartbeat went as a position")
         assertTrue(s.sendHeartbeat(null, "test", "test"))
@@ -470,8 +477,8 @@ class SafetyServerTest {
         until { tab.connected && t.family.ui.value.myName == "Sam" }
         val circle = sc.circles().first()
         val at = sc.clock.now()
-        sc.sendPatiently(circle, Payloads.loc(at - 60_000UL, 492_850_000, -1_231_207_000, 10))
-        tc.sendPatiently(circle, Payloads.loc(at, 492_860_000, -1_231_207_000, 10))
+        sc.sendPatiently(circle, Payloads.loc(at, 492_850_000, -1_231_207_000, 10))
+        tc.sendPatiently(circle, Payloads.loc(at + 1_000UL, 492_860_000, -1_231_207_000, 10))
         for (h in listOf(a, m)) {
             until { samOn(h)?.pins?.size == 2 && samOn(h)!!.byDevice.all { it.label != "Tablet" } }
             val them = samOn(h)!!

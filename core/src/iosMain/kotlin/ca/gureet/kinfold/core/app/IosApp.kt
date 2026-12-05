@@ -1279,7 +1279,7 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
             "upload" to step.upload,
         )
         // Every fix, uploaded or not, goes to drive detection; [atMs] is on the wall clock here.
-        scope.launch { home.driveFix(f, step.mode, now) }
+        scope.launch { home.driveFix(f, step.mode, now, mock) }
         if (!step.upload) return
         val details = FixDetails(headingDeg.takeIf { it >= 0 }, if (batPct >= 0) Battery(batPct, charging) else null, activityOf(step.mode, f.spdCms), mock)
         scope.launch {

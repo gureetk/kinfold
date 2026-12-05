@@ -171,6 +171,8 @@ class IosExtension(dir: String, sealer: IosSealer, private val ios: IosPlatform,
                 log("failed", "what" to "answering a location push", "error" to describe(e))
                 false
             }
+            // A position sent with it is kept, so that the app doesn't send it again.
+            home.family.flush()
             changed()
             done(sent)
         }

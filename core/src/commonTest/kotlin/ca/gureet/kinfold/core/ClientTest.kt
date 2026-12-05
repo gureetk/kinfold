@@ -71,7 +71,8 @@ class ClientTest {
         // From then on the wall clock doesn't count, whatever the person sets it to.
         wall = 0L
         assertEquals(102_500UL, clock.now())
-        assertEquals(100_000UL, clock.lastServerTime)
+        // What is saved for the next process is trusted time now, not the server time it counts from.
+        assertEquals(102_500UL, clock.lastServerTime)
         assertTrue(clock.hasHeard)
     }
 
@@ -90,7 +91,7 @@ class ClientTest {
         assertEquals(101_000UL, clock.now())
         clock.observe(100_700UL) // left the server earlier, read late
         assertEquals(101_000UL, clock.now())
-        assertEquals(100_000UL, clock.lastServerTime)
+        assertEquals(101_000UL, clock.lastServerTime)
         clock.observe(101_200UL)
         assertEquals(101_200UL, clock.now())
         mono += 1_000
@@ -108,6 +109,12 @@ class ClientTest {
         assertFalse(next.hasHeard)
         next.observe(600_000UL)
         assertEquals(600_000UL, next.now())
+        // Nor one behind the highest time saved, which another process may have saved since.
+        val later = TrustedClock(saved = 500_000UL, monotonic = { mono }, wall = { 0L }, savedHighest = 700_000UL)
+        later.observe(600_000UL)
+        assertFalse(later.hasHeard, "an unsigned time behind the highest saved")
+        later.observe(800_000UL)
+        assertEquals(800_000UL, later.now())
 
         // A time past 2^63 is never taken, and adding the time since can't wrap around.
         val edge = TrustedClock(monotonic = { mono }, wall = { 0L })

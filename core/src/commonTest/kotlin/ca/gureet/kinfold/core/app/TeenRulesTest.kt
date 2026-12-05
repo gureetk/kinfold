@@ -178,17 +178,32 @@ class TeenRulesTest {
     fun aTeensPhoneSendsAPositionInEachSilenceTime() {
         val hour = 3_600_000L
         val early = Teens.POSITION_EARLY_MS
-        assertTrue(Teens.positionDue(hour, 0, 10 * hour), "nothing sent yet")
-        assertTrue(Teens.positionDue(hour, hour, 2 * hour - early))
-        assertFalse(Teens.positionDue(hour, hour, 2 * hour - early - 1), "the last went up recently")
-        assertFalse(Teens.positionDue(0, 0, 3 * hour), "no silence time")
+        // A position goes when waiting for the next heartbeat could leave the last more than the
+        // silence time less 10 minutes ago: for 4 hours, with heartbeats 25 minutes apart, after 3:25.
+        val look = Teens.heartbeatAfterMs(240)
+        assertTrue(Teens.positionDue(4 * hour, 0, 10 * hour, look), "nothing sent yet")
+        assertTrue(Teens.positionDue(4 * hour, hour, 5 * hour - early - look + 1, look))
+        assertFalse(Teens.positionDue(4 * hour, hour, 5 * hour - early - look, look), "the next heartbeat is soon enough")
+        assertTrue(Teens.positionDue(4 * hour, 2 * hour, hour, look), "trusted time went back past the last")
+        assertFalse(Teens.positionDue(0, 0, 3 * hour, look), "no silence time")
+        // For 15 minutes, with heartbeats 10 minutes apart, every heartbeat brings one.
+        assertTrue(Teens.positionDue(15 * 60_000L, hour, hour + 1, Teens.heartbeatAfterMs(15)))
         // At rest the phone takes no fixes: the last position it sent goes again, as it went.
         fun at(ts: Long, approx: Boolean = false) = Teens.Taken(Seen(ts, 492_840_000, -1_231_207_000, 10, null, null, null), approx)
-        val sent = at(1_000, approx = true)
-        assertSame(sent, Teens.pick(null, sent))
-        assertSame(sent, Teens.pick(at(1_000), sent), "a fix no newer than the last sent")
-        assertEquals(2_000L, Teens.pick(at(2_000), sent)?.fix?.ts)
-        assertEquals(null, Teens.pick(null, null), "nothing to send: a heartbeat goes")
+        val sent = at(1_000)
+        assertSame(sent, Teens.pick(null, sent, 0, exact = true))
+        assertSame(sent, Teens.pick(at(1_000), sent, 0, exact = true), "a fix no newer than the last sent")
+        assertEquals(2_000L, Teens.pick(at(2_000), sent, 0, exact = true)?.fix?.ts)
+        assertNull(Teens.pick(null, null, 0, exact = true), "nothing to send: the phone asks for a fix")
+        // Nothing taken before the phone last changed how it shares: after a pause, or a window.
+        assertNull(Teens.pick(null, sent, 1_001, exact = true), "the last sent was before the change")
+        assertEquals(2_000L, Teens.pick(at(2_000), sent, 1_500, exact = true)?.fix?.ts)
+        assertNull(Teens.pick(at(500), sent, 1_500, exact = false))
+        // A fix of an approximate time goes again only while approximate, as its cell.
+        val cell = at(3_000, approx = true)
+        assertNull(Teens.pick(null, cell, 0, exact = true), "never exactly, nor as a cell once the phone shares exactly")
+        assertSame(cell, Teens.pick(null, cell, 0, exact = false))
+        assertSame(sent, Teens.pick(cell, sent, 0, exact = true), "a newer fix of an approximate time doesn't go once exact")
         assertEquals(25 * 60_000L, Teens.heartbeatAfterMs(0))
         assertEquals(25 * 60_000L, Teens.heartbeatAfterMs(60))
         assertEquals(20 * 60_000L, Teens.heartbeatAfterMs(25))

@@ -120,6 +120,8 @@ class SharingService : Service() {
             it.start()
             if (Kinfold.sosActive) it.liveUntilEnded(Family.SOS_LASTS_MS)
         }
+        // As often as a teen's silence time needs from the first visit, not only from the second.
+        Watchdog.everyMs = Kinfold.family.teens.keepaliveEveryMs()
         Watchdog.schedule(this)
         log.write("state", *Probes.state(this))
         settings("start")
@@ -152,7 +154,7 @@ class SharingService : Service() {
         if (step.upload) upload(fix, step, location)
         // Every fix, uploaded or not, goes to drive detection.
         scope.launch {
-            Kinfold.home.driveFix(fix, step.mode, SystemClock.elapsedRealtime())
+            Kinfold.home.driveFix(fix, step.mode, SystemClock.elapsedRealtime(), Locator.isMock(location))
             driving?.changed()
         }
         update()

@@ -31,8 +31,8 @@ internal expect fun wallMillis(): Long
  *
  * Until the server is first heard in this process, trusted time is the later of the wall clock
  * and the server time [saved] before, which is what §8.4 asks after a restart, and the first
- * unsigned time is taken only if it isn't behind [saved]: a new process gives nobody a way back
- * either. A monotonic reading is never carried from one process to the next: a reboot starts the
+ * unsigned time is taken only if it isn't behind [saved], nor behind the highest time saved: a new
+ * process gives nobody a way back either. A monotonic reading is never carried from one process to the next: a reboot starts the
  * monotonic clock again. Times at or past 2^63 milliseconds are never taken, so that adding the
  * time elapsed can't wrap around.
  */
@@ -52,6 +52,12 @@ class TrustedClock(
 
     private val saved: ULong = saved
 
+    /**
+     * Below this the first unsigned time of a process isn't taken: the later of the time saved and
+     * the highest time, which another process may have saved more recently.
+     */
+    private val floor: ULong = maxOf(saved, savedHighest)
+
     /** Held as a Long, whose bits are the ULong: times stay far below 2^63. */
     private val highestBefore = AtomicLong(savedHighest.toLong())
 
@@ -62,7 +68,7 @@ class TrustedClock(
             val h = heard.load()
             val at = monotonic()
             if (h != null && serverTime <= h.timeAt(at)) return
-            if (h == null && serverTime < saved) return
+            if (h == null && serverTime < floor) return
             if (heard.compareAndSet(h, Heard(serverTime, at))) return
         }
     }
@@ -93,8 +99,12 @@ class TrustedClock(
     /** Whether the server has been heard since this clock was made. */
     val hasHeard: Boolean get() = heard.load() != null
 
-    /** The server time trusted time is built on, or the one saved before: what to save for the next process. */
-    val lastServerTime: ULong get() = heard.load()?.serverTime ?: saved
+    /**
+     * What to save for the next process: trusted time now, built on the server's time, or the time
+     * saved before while the server hasn't been heard. Not the server time it is built on, which can
+     * be days old in a process that has run that long.
+     */
+    val lastServerTime: ULong get() = heard.load()?.timeAt(monotonic()) ?: saved
 
     /** Trusted time now, in milliseconds since the epoch. */
     fun now(): ULong {

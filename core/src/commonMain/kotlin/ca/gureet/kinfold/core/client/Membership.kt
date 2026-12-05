@@ -136,8 +136,8 @@ private suspend fun Client.beforeRemoving(circleId: Bytes) {
  * others remain: they make someone else an admin first ([setAdmin]).
  *
  * While the server's log of the circle has branched from this device's ([branched], §6.7), the
- * device can append nothing there, so it only forgets the circle: the person can then set up or
- * join afresh, or delete their account.
+ * device can append nothing there, so it only forgets the circle. The server still lists the account
+ * there until an admin removes it, and won't delete the account before then.
  */
 suspend fun Client.leave(circleId: Bytes) {
     if (branched(circleId)) {

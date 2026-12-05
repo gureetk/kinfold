@@ -123,8 +123,14 @@ class Teens internal constructor(private val f: Family) {
     @Volatile
     private var latestFix: Taken? = null
 
-    /** A fix to send as a position, and whether it may go only as its grid cell (§8.3): taken, or sent, while approximate. */
-    internal class Taken(val fix: Seen, val approx: Boolean)
+    /**
+     * A fix to send as a position; whether it may go only as its grid cell (§8.3), having been
+     * taken or sent while approximate; and whether it is the last one sent, going again.
+     */
+    internal class Taken(val fix: Seen, val approx: Boolean, val resend: Boolean = false)
+
+    /** A position a teen's phone owes (§8.4): [taken] to send, or null when it has none it may send, and asks the system for a fix. */
+    internal class Due(val taken: Taken?)
 
     private class Here(val c: Client, val id: Bytes, val st: CircleState) {
         val me: Bytes get() = c.keys.accountId
@@ -164,7 +170,7 @@ class Teens internal constructor(private val f: Family) {
             val t = f.rec.teens
             t.sentAt = nowMs
             if (sent.ts >= (t.sentFix?.ts ?: 0L)) {
-                t.sentFix = Seen(sent.ts, sent.latE7, sent.lonE7, sent.accM, null, null, null)
+                t.sentFix = Seen(sent.ts, sent.latE7, sent.lonE7, sent.accM, null, null, null, mock = sent.mock)
                 t.sentApprox = approx
             }
             f.saveSoon()
@@ -172,19 +178,35 @@ class Teens internal constructor(private val f: Family) {
     }
 
     /**
-     * A fix to send as a `loc` in place of a heartbeat (§8.4 positions while sharing), on a teen's
-     * phone that shares and whose rules set a silence time, once its last `loc` went up nearly that
-     * long ago: the newest fix it took while sharing, or, when it has taken none since, as a phone
-     * at rest doesn't, the last one it sent. Null otherwise: then a heartbeat goes.
+     * The position a teen's phone owes with its heartbeat (§8.4 positions while sharing), when it
+     * shares, its rules set a silence time, and waiting for the next heartbeat could leave its last
+     * `loc` more than [POSITION_EARLY_MS] short of a silence time ago: the newest fix it took while
+     * sharing, or, when it has taken none since, as a phone at rest doesn't, the last one it sent.
+     * Neither goes if it was taken before the phone last changed how it shares ([TeenRec.sharedSince]),
+     * nor a fix of an approximate time while the phone shares exactly. Null when none is owed.
      */
-    internal suspend fun positionDue(): Taken? {
+    internal suspend fun positionDue(): Due? {
         val h = here() ?: return null
         val mine = h.mine?.takeIf { it.role == Role.TEEN } ?: return null
-        val after = (mine.rules?.silenceAlertMin ?: 0).toLong() * 60_000L
-        if (after == 0L || sharingNow().precision == Precision.PAUSED) return null
-        val (sent, sentAt) = f.lock.withLock { f.rec.teens.let { t -> t.sentFix?.let { Taken(it, t.sentApprox) } to t.sentAt } }
-        if (!positionDue(after, sentAt, now())) return null
-        return pick(latestFix, sent)
+        val silence = mine.rules?.silenceAlertMin ?: 0
+        val precision = sharingNow().precision
+        if (silence <= 0 || precision == Precision.PAUSED) return null
+        val nowMs = now()
+        val (sent, sentAt, since) = f.lock.withLock {
+            val t = f.rec.teens
+            Triple(t.sentFix?.let { Taken(it, t.sentApprox, resend = true) }, t.sentAt, minOf(t.sharedSince, nowMs))
+        }
+        if (!positionDue(silence * 60_000L, sentAt, nowMs, heartbeatAfterMs(silence))) return null
+        return Due(pick(latestFix, sent, since, exact = precision == Precision.EXACT))
+    }
+
+    /**
+     * When this phone last changed how it shares ([TeenRec.sharedSince]): no fix taken before then
+     * goes up. Never later than now, should trusted time have stepped back since.
+     */
+    internal suspend fun sharedSince(): Long {
+        val nowMs = now()
+        return minOf(f.lock.withLock { f.rec.teens.sharedSince }, nowMs)
     }
 
     /**
@@ -223,9 +245,10 @@ class Teens internal constructor(private val f: Family) {
         val h = here()
         val mine = h?.mine
         if (h == null || mine == null || mine.role != Role.TEEN) {
+            val nowMs = now()
             val e = f.lock.withLock {
-                val e = f.adultSharing(now())
-                startAfresh(e.precision)
+                val e = f.adultSharing(nowMs)
+                startAfresh(e, nowMs)
                 e
             }
             shares = e
@@ -234,12 +257,25 @@ class Teens internal constructor(private val f: Family) {
         return judge(h, mine)
     }
 
-    /** Approximate sharing starts afresh when it starts by itself, as when the person turns it on (§8.3). Under the lock. */
-    private fun startAfresh(precision: Precision) {
+    /**
+     * Notes how the phone shares now, [e], under the lock. When that changed, approximate sharing
+     * starts afresh, as when the person turns it on (§8.3), and the time of the change is kept, so
+     * that no fix taken before it goes up after it (§8.4). A pause or window that ran to its end
+     * changed it then; anything else changed it now, as far as this phone can tell.
+     */
+    private fun startAfresh(e: TeenRules.Effective, nowMs: Long) {
         val t = f.rec.teens
-        if (t.shared == precision.wire) return
-        if (precision == Precision.APPROX) f.rec.approx.reset()
-        t.shared = precision.wire
+        if (t.shared == e.precision.wire) {
+            if (t.sharedUntil != e.until) {
+                t.sharedUntil = e.until
+                f.saveSoon()
+            }
+            return
+        }
+        if (e.precision == Precision.APPROX) f.rec.approx.reset()
+        t.sharedSince = t.sharedUntil?.takeIf { it <= nowMs && it > t.sharedSince } ?: nowMs
+        t.shared = e.precision.wire
+        t.sharedUntil = e.until
         f.save()
     }
 
@@ -252,7 +288,7 @@ class Teens internal constructor(private val f: Family) {
                 f.rec.precision = Precision.EXACT
                 f.save()
             }
-            startAfresh(e.precision)
+            startAfresh(e, nowMs)
             e
         }
         shares = e
@@ -511,7 +547,8 @@ class Teens internal constructor(private val f: Family) {
         val alert = f.lock.withLock {
             val t = f.rec.teens
             val dev = Family.b64(d.sender.id)
-            val at = d.receivedAt.toLong()
+            // The server's word, but never later than now: a time far ahead would keep both checks quiet for good.
+            val at = minOf(d.receivedAt.toLong(), nowMs)
             t.lastFrom[dev] = maxOf(t.lastFrom[dev] ?: 0L, at)
             // A paused phone owes no position: the next is due a silence time after it shares again.
             if (position || precision == Precision.PAUSED) t.posFrom[dev] = maxOf(t.posFrom[dev] ?: 0L, at)
@@ -815,8 +852,11 @@ class Teens internal constructor(private val f: Family) {
         /** A guardian alerts when a teen's newest position is this much older than their silence time (§8.4). */
         const val POSITION_GRACE_MS = 15 * 60_000L
 
-        /** A teen's phone sends a new position this long before its silence time is up. */
+        /** A teen's phone sends a position at least this long before its silence time is up, waiting for the next heartbeat included. */
         const val POSITION_EARLY_MS = 10 * 60_000L
+
+        /** How long a teen's phone that owes a position and has none it may send asks the system for fixes, as a live view does. */
+        const val FRESH_FIX_MS = 30_000L
 
         /** How often an app's keepalive looks, unless a teen's silence time needs more often. */
         const val KEEPALIVE_EVERY_MS = 15 * 60_000L
@@ -842,14 +882,24 @@ class Teens internal constructor(private val f: Family) {
 
         /**
          * Whether a teen's phone, whose silence time is [afterMs], owes a position now: its last
-         * `loc` went up ([sentAt], 0 for never) at least [POSITION_EARLY_MS] less than a silence
-         * time ago.
+         * `loc` went up at [sentAt] (0 for never), and by the next heartbeat, up to [lookAgainMs]
+         * away, that would be more than a silence time less [POSITION_EARLY_MS] ago. A [sentAt]
+         * ahead of now, after trusted time stepped back, owes one too.
          */
-        fun positionDue(afterMs: Long, sentAt: Long, nowMs: Long): Boolean =
-            afterMs > 0 && (sentAt == 0L || nowMs - sentAt >= afterMs - POSITION_EARLY_MS)
+        fun positionDue(afterMs: Long, sentAt: Long, nowMs: Long, lookAgainMs: Long): Boolean =
+            afterMs > 0 && (sentAt == 0L || nowMs < sentAt || nowMs - sentAt + lookAgainMs > afterMs - POSITION_EARLY_MS)
 
-        /** What goes when a position is due: the [latest] fix taken while sharing if it is newer than the last [sent], else that again. */
-        internal fun pick(latest: Taken?, sent: Taken?): Taken? = latest?.takeIf { it.fix.ts > (sent?.fix?.ts ?: 0L) } ?: sent
+        /**
+         * What goes when a position is due: the [latest] fix taken while sharing if it is newer than
+         * the last [sent], else that again; but neither if it was taken before [since], when the
+         * phone last changed how it shares, nor one of an approximate time while the phone shares
+         * [exact]ly. Null when neither may go.
+         */
+        internal fun pick(latest: Taken?, sent: Taken?, since: Long, exact: Boolean): Taken? {
+            fun mayGo(t: Taken?): Taken? = t?.takeIf { it.fix.ts >= since && !(exact && it.approx) }
+            val again = mayGo(sent)
+            return mayGo(latest)?.takeIf { it.fix.ts > (again?.fix?.ts ?: 0L) } ?: again
+        }
 
         /**
          * Whether a guardian alerts that a teen's device sends no position (§8.4): it last said
@@ -870,8 +920,14 @@ internal class TeenRec {
     /** When a teen last chose how to share ([TeenRules.effective]). */
     var choiceAt = 0L
 
-    /** How a teen's phone shared at the last look, to start approximate sharing afresh. */
+    /** How the phone shared at the last look, to start approximate sharing afresh. */
     var shared: String? = null
+
+    /** When [shared] last changed (§8.4): no fix taken before then goes up. 0 for not since this was kept. */
+    var sharedSince = 0L
+
+    /** When the pause or window behind [shared] ends, if it does: a change found later happened then. */
+    var sharedUntil: Long? = null
 
     /** What a teen's phone last told the circle in a heartbeat ([SharingNow.said]). */
     var told: String? = null
@@ -895,7 +951,7 @@ internal class TeenRec {
     /** A guardian's: when each teen's last tamper alert was, by account ID. */
     val tamperAt = HashMap<String, Long>()
 
-    /** A teen's phone: the fix of the last `loc` it sent, to send again from a phone at rest, and when it went up (§8.4). */
+    /** A teen's phone: the fix of the last `loc` it sent, to send again from a phone at rest, whether it went as its cell, and when it went up (§8.4). */
     var sentFix: Seen? = null
     var sentApprox = false
     var sentAt = 0L
@@ -917,6 +973,8 @@ internal class TeenRec {
             ),
             "choice_at" to Json.Num(choiceAt),
             "shared" to (shared?.let { Json.Str(it) } ?: Json.Null),
+            "shared_since" to Json.Num(sharedSince),
+            "shared_until" to (sharedUntil?.let { Json.Num(it) } ?: Json.Null),
             "told" to (told?.let { Json.Str(it) } ?: Json.Null),
             "last_from" to Json.Obj(lastFrom.mapValues { Json.Num(it.value) }),
             "quiet_for" to Json.Obj(quietFor.mapValues { Json.Num(it.value) }),
@@ -927,6 +985,7 @@ internal class TeenRec {
             "tamper_at" to Json.Obj(tamperAt.mapValues { Json.Num(it.value) }),
             "sent_fix" to (sentFix?.let { Json.Arr(listOf(Json.Num(it.ts), Json.Num(it.latE7), Json.Num(it.lonE7), Json.Num(it.accM))) } ?: Json.Null),
             "sent_approx" to Json.Bool(sentApprox),
+            "sent_mock" to Json.Bool(sentFix?.mock == true),
             "sent_at" to Json.Num(sentAt),
             "guarded" to Json.Arr(guarded.sorted().map { Json.Str(it) }),
         ),
@@ -955,6 +1014,8 @@ internal class TeenRec {
             }
             r.choiceAt = o.long("choice_at") ?: 0L
             r.shared = o.string("shared")
+            r.sharedSince = num(o.fields["shared_since"]) ?: 0L
+            r.sharedUntil = num(o.fields["shared_until"])
             r.told = o.string("told")
             (o.fields["last_from"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.lastFrom[k] = it } }
             (o.fields["quiet_for"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.quietFor[k] = it } }
@@ -964,7 +1025,7 @@ internal class TeenRec {
             (o.fields["said_at"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.saidAt[k] = it } }
             (o.fields["tamper_at"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.tamperAt[k] = it } }
             (o.fields["sent_fix"] as? Json.Arr)?.items?.mapNotNull { num(it) }?.takeIf { it.size == 4 }?.let { (ts, lat, lon, acc) ->
-                r.sentFix = Seen(ts, lat, lon, acc, null, null, null)
+                r.sentFix = Seen(ts, lat, lon, acc, null, null, null, mock = (o.fields["sent_mock"] as? Json.Bool)?.value == true)
             }
             r.sentApprox = (o.fields["sent_approx"] as? Json.Bool)?.value == true
             r.sentAt = num(o.fields["sent_at"]) ?: 0L

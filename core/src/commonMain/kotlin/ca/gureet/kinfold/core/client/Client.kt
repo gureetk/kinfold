@@ -530,10 +530,9 @@ class Client private constructor(
         val now = lock.withLock {
             val v = views[circleId] ?: return
             clearForkIfKnown(v)
-            if (v.branched) {
-                v.branched = false
-                storage.delete(Names.branched(v.id))
-            }
+            // Whoever set the mark, this process or another (an iPhone's extension), the log is whole again.
+            v.branched = false
+            storage.delete(Names.branched(v.id))
             v.state.seq
         }
         if (now > before) {
