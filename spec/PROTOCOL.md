@@ -31,6 +31,7 @@ This document specifies the bytes that Kinfold apps, servers and web devices exc
 - Appendix B. Open questions
 - Appendix C. Implementation notes
 - Appendix D. Changes since draft 0.2
+- Appendix E. Changes after draft 0.3
 
 ---
 
@@ -746,7 +747,7 @@ A receiver with a verified log runs these checks in order; the first failure dis
 5. The sender is a receiving device **at the receiver's current head**; if the receiver doesn't know the sender, it fetches new log entries first and looks again. → `sender_not_active`
 6. `sig` verifies under the sender's DSK (§3.3). → `bad_signature`
 7. `log_head` is an entry hash in the receiver's log; if not, fetch new log entries first and look again. → `unknown_log_head` (see §7.7)
-8. `sent_at` is no more than 31 days (2,678,400,000 ms) before the receiver's clock (→ `expired`) and no more than 1 day after it (→ `bad_time`).
+8. `sent_at` is no more than 31 days (2,678,400,000 ms) before the receiver's highest time (→ `expired`) and no more than 1 day after its trusted time (→ `bad_time`) (§8.4).
 9. `(sender_device_id, seq)` has not been accepted before in this circle. → `replay`
 10. There are 1 to 255 wraps, strictly ascending by device ID. → `bad_wraps`
 11. Open the receiver's own wrap (§4.6). → `not_a_recipient`, `unknown_key` or `bad_wrap`
@@ -755,7 +756,7 @@ A receiver with a verified log runs these checks in order; the first failure dis
 14. Parse the payload within the limits of §8.1: UTF-8 JSON whose top level is an object with a string `"t"`. → `bad_payload`
 15. The sender may send this payload type, in this kind of envelope (§8.2). → `not_allowed`
 
-Only after all of these succeed does the receiver record `(sender_device_id, seq)` and act on the payload. It MUST remember each recorded pair for at least 31 days after the envelope's `sent_at`; with step 8, that bounds the replay record to about 32 days of envelopes without ever letting an old one back in. A second copy of an envelope it has already accepted is dropped silently, not reported. A receiver MUST NOT let an envelope with a lower `seq` replace state set by a higher one from the same sender (for example a newer position); older envelopes can still fill in history.
+Only after all of these succeed does the receiver record `(sender_device_id, seq)` and act on the payload. It MUST remember each recorded pair until its highest time (§8.4) is at least 31 days after the envelope's `sent_at`; with step 8, judged by the same time, that bounds the replay record to about 32 days of envelopes without ever letting an old one back in. A second copy of an envelope it has already accepted is dropped silently, not reported. A receiver MUST NOT let an envelope with a lower `seq` replace state set by a higher one from the same sender (for example a newer position); older envelopes can still fill in history.
 
 A device whose private state is frozen (§6.5) can't run the parts of step 15 that need roles. It holds such payloads until it has caught up.
 
@@ -869,7 +870,9 @@ A grid alone leaks: the reported cell changes at the moment a phone crosses a gr
 
 ### 8.4 Pausing, trusted time and heartbeats
 
-**Trusted time.** A device stores the latest server time it has received (every API response carries one) together with its own monotonic clock reading at that moment. Its trusted time is that server time plus the monotonic time elapsed since. After a restart, when the monotonic clock has started again, it is the later of the wall clock and the stored server time, until the server is next heard from. Pauses and schedule windows are judged by trusted time only, so changing a phone's clock neither brings an old pause back to life nor opens a window early. A device reports a `clock` event and flag when its wall clock is more than 10 minutes from trusted time or the person changes it by hand, and a `tz` event when its time zone setting changes.
+**Trusted time.** A device stores the latest server time it has taken together with its own monotonic clock reading at that moment. Its trusted time is that server time plus the monotonic time elapsed since. Every API response carries a server time, but only a login's is signed (§13.2). A device takes an unsigned server time only when it is later than its trusted time, and a signed one also when it is earlier by more than a minute (less is how long the answer took), so nobody without the server key can set a device's trusted time back, and the server can only by signing a time. After a restart, when the monotonic clock has started again, trusted time is the later of the wall clock and the stored server time, until the server is next heard from. Pauses and schedule windows are judged by trusted time only, so changing a phone's clock neither brings an old pause back to life nor opens a window early.
+
+**Highest time.** A device also keeps, in storage, the highest time it has held on the server's signature: a signed server time plus the monotonic time elapsed since it was taken, never lowered, and kept as the later of what each of its processes has seen. It judges `expired` (§7.6 step 8) and the replay record by it, so a pair leaves the record only once an envelope as old would be `expired`, whatever any clock says later, and a server that moves its clock can't deliver an old envelope again. An unsigned time never raises it, so an answer forged without the server key can't make a device take every envelope for an old one. A server whose clock ran ahead while it signed times leaves its devices taking envelopes as older by as much, until real time passes that point; an operator MUST keep the server's clock synchronised (API.md §2). Web devices run code their server serves (§12) and MAY judge by trusted time instead. A device reports a `clock` event and flag when its wall clock is more than 10 minutes from trusted time or the person changes it by hand, and a `tz` event when its time zone setting changes.
 
 **Heartbeat flags.** `flags` holds exactly one of `sharing`, `paused`, `approx`, and any of:
 
@@ -1255,15 +1258,17 @@ It is built as one person's half of a safety code is (§11), under its own label
 ### 13.2 Login
 
 ```text
-1. client → server   device_id
+1. client → server   device_id, nonce (16 random bytes)
 2. server → client   challenge (32 random bytes), expires_at,
-                     challenge_sig = Sign(server key, "auth-challenge", challenge ‖ device_id ‖ u64(expires_at))
-3. client            checks challenge_sig against the trusted server key
+                     challenge_sig = Sign(server key, "auth-challenge", challenge ‖ device_id ‖ u64(expires_at)),
+                     server_time,
+                     time_sig = Sign(server key, "server-time", nonce ‖ u64(server_time))
+3. client            checks challenge_sig against the trusted server key, and time_sig if it sent a nonce
 4. client → server   device_sig = Sign(DSK, "auth", server_key ‖ challenge ‖ device_id)
 5. server → client   a short-lived session token
 ```
 
-Including `server_key` stops a malicious server from relaying a device's login signature to a different server. A challenge lives at most 60 seconds and is used once; the server answers step 1 the same way whether or not it knows the device. The server accepts logins only from devices registered with it; a device removed from a circle loses access to that circle's envelopes and mailboxes at once, and keeps only the right to read the log up to the entry that removed it (API.md), so that it can verify its own removal.
+Including `server_key` stops a malicious server from relaying a device's login signature to a different server. `time_sig` is a **signed server time**: the server's clock when it answered, bound to a nonce the device chose for this request, so it can't be one recorded earlier. A device uses it only as §8.4 says. Phones and tablets MUST send a nonce; a web device runs code its server serves (§12) and MAY leave it out, and the server then leaves `server_time` and `time_sig` out. A challenge lives at most 60 seconds and is used once; the server answers step 1 the same way whether or not it knows the device. The server accepts logins only from devices registered with it; a device removed from a circle loses access to that circle's envelopes and mailboxes at once, and keeps only the right to read the log up to the entry that removed it (API.md), so that it can verify its own removal.
 
 ### 13.3 Moving a server or changing its key
 
@@ -1364,7 +1369,7 @@ The relay opens the capability, checks `relay_sig` against the server key inside
 
 ## 15. Security considerations
 
-- **Server compromise.** A malicious server can drop, delay or reorder envelopes and refuse appends, but can't forge entries (signatures), add a device to an account (identity-key signature), add a member (admin's signature plus the invitee's consent), read details or payloads, or replay envelopes (sequence numbers). It can try to fork the log; `log_head` in envelopes exposes forks (§7.7), and safety codes expose swapped keys. It can also keep silence alerts from firing (§14.1) and read what passes through a share link (§12).
+- **Server compromise.** A malicious server can drop, delay or reorder envelopes and refuse appends, but can't forge entries (signatures), add a device to an account (identity-key signature), add a member (admin's signature plus the invitee's consent), read details or payloads, or replay envelopes (sequence numbers, and a highest time that only its signature raises, §8.4). It can try to fork the log; `log_head` in envelopes exposes forks (§7.7), and safety codes expose swapped keys. It can also keep silence alerts from firing (§14.1) and read what passes through a share link (§12).
 - **Metadata.** The server sees and can infer what §1.2 lists. Padding hides payload types and the content of log details; it doesn't hide relationships, rhythm or IP addresses.
 - **Malicious members.** A member who knows the epoch secret can read the circle's private settings — by design, every member can see who is a teen and their rules. A non-admin can't change membership. A non-guardian's policy changes are rejected by every honest client. Undecryptable details can't break the log (§6.2). A member can't grow the circle past the limits of §16.6, publish a key that stops others sending (§3.5), write a signature that only some phones accept (§3.3), or act through a web, Home Assistant or recovery device beyond the table in §6.3. An admin can add or remove anyone; that is what admin means.
 - **Removed members** stop receiving new envelopes as soon as senders process the removal, can't read details written after it (a removal they authored themselves creates no secret, and nothing encrypted can be written until an admin rekeys), and are cut off by the server. Envelopes they received before removal remain readable to them.
@@ -1376,7 +1381,7 @@ The relay opens the capability, checks `relay_sig` against the server key inside
 - **Recovery kits** hold an identity key in the clear on paper. Whoever finds one can add a device to that account, with an alert to every member, until the kit is replaced. It is optional for that reason.
 - **Teen rules** are enforced by the teen's own phone and checked by everyone else's. The code is open, so a teen can build an app that ignores the rules; moving to it means new keys, which every guardian sees as a new device. After that the protocol guarantees notice, not obedience: a silence watch per phone, envelopes that must reach every device, guardians' own timers, and their checks on `paused` heartbeats (§8.4, §14.1). Nothing detects a phone left at home.
 - **Clocks.** `created_at` comes from the author's clock. An honest server holds it to ±10 minutes; a malicious one can accept any date, and so can let a teen's `END_TEEN` through early. Clients SHOULD alert guardians when a teen-authored `END_TEEN` is dated ahead of their own clock. Teen phones judge pauses by trusted time (§8.4), not the wall clock.
-- **Who runs the server.** The server is trusted to be available, to keep time and to fire silence watches. The person who runs it SHOULD be a guardian, and never someone under teen rules.
+- **Who runs the server.** The server is trusted to be available, to keep time and to fire silence watches. Its time reaches devices unsigned on every answer and signed at login; only a signed time sets a device's clock back (§8.4), so someone who can answer for the server's address without its key can move a device's clock forward, which drops envelopes as dropping them would, but never back. The person who runs it SHOULD be a guardian, and never someone under teen rules.
 - **Stored objects** (§8.7). The server keeps only the latest revision of each, so it can hold a newer one back from a device that joins later, as it can hold back envelopes; a device that holds a revision refuses a lower one. That `rev` grows by exactly one is the server's rule, which devices can't see: a dishonest server and a member together can still set an object's `rev` so high that nobody can write it again. And a server that holds a removal back from one adult's phone can get that phone to accept a revision the removed device wrote, and later to rewrite it as its own; such a server could already keep that phone sending envelopes to the removed person.
 - **Unusual keys and signatures** are settled by §3.3 and §3.5, so they can't be used to make honest devices disagree or to block sending.
 - **Post-quantum.** v0 is classical only. Suite 0x0002 is reserved for X-Wing (ML-KEM-768 + X25519) HPKE once enough phones support it.
@@ -1457,7 +1462,7 @@ All prefixed with `kinfold/v0/`.
 | `server-fingerprint` | iterated SHA-512 prefix | 13.1 |
 | `share-id` | H | 12 |
 | `share-key` | KDF | 12 |
-| `server-info`, `auth-challenge`, `auth`, `server-move` | Sign | 13 |
+| `server-info`, `auth-challenge`, `server-time`, `auth`, `server-move` | Sign | 13 |
 | `watch-grant` | Sign | 14.1 |
 | `push` | H | 14.2 |
 | `push-sig`, `relay-push` | Sign | 14.2, 14.4 |
@@ -1534,7 +1539,7 @@ The vectors hold:
 - stored objects: places written by an adult, by a teen and by an adult changing a teen's place, a deletion, and a place written before a rekey; each failure of §8.7 in an object built to fail there and nowhere earlier; revisions one device takes in turn; and the server's own rules: exactly one more, the same bytes twice, the repair path, and a pending rekey;
 - the secrets a device keeps from a `welcome` or `refresh`: runs that start after epoch 0, items that are dropped while the rest count, `first` values that give nothing, and a head the device hasn't verified;
 - padding, approximate positions and safety codes;
-- an invite with its join request and both join results; linking in both directions, for a Home Assistant install and after a rotation, with requests the existing device must refuse, one of the retired kind among them; recovery kits; a setup code; server moves; a share link; the server's identity document, its key's fingerprint and a login;
+- an invite with its join request and both join results; linking in both directions, for a Home Assistant install and after a rotation, with requests the existing device must refuse, one of the retired kind among them; recovery kits; a setup code; server moves; a share link; the server's identity document, its key's fingerprint and a login with its signed time;
 - watch grants, valid and not; a push of each type and pushes a device drops; a relay signature.
 
 | Implementation | MUST pass |
@@ -1635,3 +1640,12 @@ Draft 0.3 applies the design review of November 2026. Nothing from draft 0.2 can
 | Push | One sealed, signed, fixed-size format; wake-up values; relay capability bound to the server's key | 14.2–14.4 |
 | Home Assistant | Kind 4 and option bit 1 retired; kind 6, a presence device that gets only `presence` and never an epoch secret; option bit 2 and the `presence` feature; `homes` in `profile` | 1.2, 1.3, 4.7, 6.4, 7.2, 7.5, 8.2, 10.1, 10.3, 16 |
 | Registries | Device kind 5; new labels and reason codes; limits; options and features | 16 |
+
+## Appendix E. Changes after draft 0.3
+
+These apply the security review of December 2026. They become draft 0.4 together with the post-quantum suite. Until then a draft 0.3 implementation still works with them: what they add is optional on the wire, and what they change is how a device judges time.
+
+| Area | Change | Section |
+| --- | --- | --- |
+| Time | A login answers a nonce with a signed server time; trusted time steps back only on one; a highest time, raised only on the server's signature, judges `expired` and the replay record | 7.6, 8.4, 13.2, 15 |
+| Registries | Label `server-time` | 16.4 |

@@ -96,6 +96,9 @@ internal class LyingServer(private val p: Primitives, private val key: SigningKe
     /** How far the server's clock is from the true time, in milliseconds. */
     var skew = 0L
 
+    /** How much further ahead its unsigned times are than its signed ones, as from someone who can answer for it without its key. */
+    var unsignedSkew = 0L
+
     /** Serves the log from the top whatever is asked, and reports one entry more than it has. */
     var teasing = false
     var logGets = 0
@@ -105,14 +108,21 @@ internal class LyingServer(private val p: Primitives, private val key: SigningKe
     override suspend fun exchange(request: HttpRequest): HttpResponse {
         val path = request.url.removePrefix(TEST_URL)
         val body = request.body ?: ByteArray(0)
-        val now = (System.currentTimeMillis() + skew).toULong()
+        val now = (System.currentTimeMillis() + skew + unsignedSkew).toULong()
         return when {
             path == "/v1/auth/challenge" -> {
-                val device = Bytes.of(Base64Url.decode(assertNotNull(Json.parseObject(body, Json.Limits.MESSAGE)).string("device_id")!!)!!)
+                val asked = assertNotNull(Json.parseObject(body, Json.Limits.MESSAGE))
+                val device = Bytes.of(Base64Url.decode(asked.string("device_id")!!)!!)
                 val challenge = p.random(32)
-                val expires = now + 60_000UL
+                val signedNow = (System.currentTimeMillis() + skew).toULong()
+                val expires = signedNow + 60_000UL
                 val sig = p.sign(key, Label.AUTH_CHALLENGE, Login.challengeSigned(challenge, device, expires))
-                json("challenge" to str(challenge), "expires_at" to Json.Num(expires.toLong()), "challenge_sig" to str(sig))
+                val nonce = asked.string("nonce")?.let { Base64Url.decode(it) }
+                val time = if (nonce == null) emptyArray() else arrayOf(
+                    "server_time" to Json.Num(signedNow.toLong()),
+                    "time_sig" to str(p.sign(key, Label.SERVER_TIME, Login.timeSigned(nonce, signedNow))),
+                )
+                json("challenge" to str(challenge), "expires_at" to Json.Num(expires.toLong()), "challenge_sig" to str(sig), *time)
             }
             path == "/v1/auth/session" -> json("token" to str(p.random(32)), "expires_at" to Json.Num((now + 3_600_000UL).toLong()))
             path == "/v1/circles" && request.method == "POST" -> {
@@ -157,7 +167,7 @@ internal class LyingServer(private val p: Primitives, private val key: SigningKe
     private fun str(b: ByteArray) = Json.Str(Base64Url.encode(b))
 
     private fun json(vararg fields: Pair<String, Json>) =
-        HttpResponse(200, mapOf("Kinfold-Time" to (System.currentTimeMillis() + skew).toString()), Json.Obj(linkedMapOf(*fields)).encode())
+        HttpResponse(200, mapOf("Kinfold-Time" to (System.currentTimeMillis() + skew + unsignedSkew).toString()), Json.Obj(linkedMapOf(*fields)).encode())
 }
 
 /** A circle of two: [a], a client, and B, whose keys the test holds and whose phone it plays. */

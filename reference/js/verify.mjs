@@ -1197,6 +1197,10 @@ await attempt('auth', async () => {
   await checkSignedAgain('device_sig recomputed', await K.signLogin(dev.signer, serverKey, X(a.challenge), X(a.device_id)), a.device_sig,
     async sig => K.verifyLogin(X(dev.dsk_pub), serverKey, X(a.challenge), X(a.device_id), sig));
   check('device_sig does not verify for another server key', !await K.verifyLogin(X(dev.dsk_pub), X(people.get('jordan').ik_pub), X(a.challenge), X(a.device_id), X(a.device_sig)));
+  check('time_sig verifies', await K.verifyTime(serverKey, X(a.nonce), a.server_time, X(a.time_sig)));
+  await checkSignedAgain('time_sig recomputed', await K.signTime(server, X(a.nonce), a.server_time), a.time_sig,
+    async sig => K.verifyTime(serverKey, X(a.nonce), a.server_time, sig));
+  check('time_sig does not verify for another time', !await K.verifyTime(serverKey, X(a.nonce), a.server_time + 1, X(a.time_sig)));
 });
 
 // ---------------------------------------------------------------------------

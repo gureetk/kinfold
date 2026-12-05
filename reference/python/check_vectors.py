@@ -534,6 +534,8 @@ ch, did, sk = hx(AU["challenge"]), hx(AU["device_id"]), hx(AU["server_key"])
 check("auth", "challenge", verify(sk, "auth-challenge", ch + did + AU["expires_at"].to_bytes(8, "big"), hx(AU["challenge_sig"])))
 dsk_pub = hx(devices[AU["device"]]["dsk_pub"])
 check("auth", "device", verify(dsk_pub, "auth", sk + ch + did, hx(AU["device_sig"])))
+check("auth", "server time", verify(sk, "server-time", hx(AU["nonce"]) + AU["server_time"].to_bytes(8, "big"), hx(AU["time_sig"]))
+      and idn.time_sig(hx(AU["server_seed"]), hx(AU["nonce"]), AU["server_time"]).hex() == AU["time_sig"])
 
 # --- watch grants, pushes, the relay signature (section 14) ------------------------------------------------
 W = v["watch_grants"]

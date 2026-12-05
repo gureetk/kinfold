@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 package ca.gureet.kinfold.core.client
 
+import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
@@ -11,40 +12,73 @@ internal expect fun monotonicMillis(): Long
 internal expect fun wallMillis(): Long
 
 /**
- * Trusted time (PROTOCOL.md §8.4): the latest server time heard, from `Kinfold-Time` on every
- * response and the stream's `time` messages, plus the monotonic time elapsed since.
+ * Trusted time (PROTOCOL.md §8.4): the latest server time taken, from `Kinfold-Time` on every
+ * response, the stream's `time` messages and a login's signed time, plus the monotonic time
+ * elapsed since.
  *
  * Every time heard is the server's clock as the answer left, so it trails the server by however
  * long the answer took to be read. An answer that took longer than the last, such as a stream
  * message that waited while its reader was busy, would set trusted time back, and a phone's
  * reports must carry times that never go back, or the family takes a newer one for an older one.
- * So a time behind trusted time is ignored, unless it is more than [STEP_BACK_MS] behind: then
- * the server's clock itself went back, and trusted time follows it.
+ * So an unsigned time behind trusted time is never taken: nobody without the server key can set
+ * a device's clock back. A signed time ([observeSigned]) is taken when it is more than
+ * [STEP_BACK_MS] behind: then the server's clock itself went back, and said so under its key.
  *
- * Until the server is first heard in this process, it is the later of the wall clock and the
- * server time [saved] before, which is what §8.4 asks after a restart. A monotonic reading is never
- * carried from one process to the next: a reboot starts the monotonic clock again.
+ * The highest time ([highest]) is the latest time held on the server's signature: a signed time
+ * plus the monotonic time since, never lowered, and kept from one process to the next with
+ * [highestToSave]. Envelopes are judged `expired`, and the replay record forgets pairs, by it
+ * alone, so whatever any clock says later, an envelope the record forgot is one it refuses.
+ *
+ * Until the server is first heard in this process, trusted time is the later of the wall clock
+ * and the server time [saved] before, which is what §8.4 asks after a restart. A monotonic reading
+ * is never carried from one process to the next: a reboot starts the monotonic clock again.
  */
 @OptIn(ExperimentalAtomicApi::class)
 class TrustedClock(
     saved: ULong = 0UL,
     private val monotonic: () -> Long = ::monotonicMillis,
     private val wall: () -> Long = ::wallMillis,
+    savedHighest: ULong = 0UL,
 ) {
     private class Heard(val serverTime: ULong, val at: Long)
 
     private val heard = AtomicReference<Heard?>(null)
 
+    /** The latest signed time taken in this process, and when. */
+    private val signed = AtomicReference<Heard?>(null)
+
     private val saved: ULong = saved
 
-    /** Takes in a server time, in milliseconds since the epoch, unless it would set trusted time back by less than [STEP_BACK_MS]. */
+    /** Held as a Long, whose bits are the ULong: times stay far below 2^63. */
+    private val highestBefore = AtomicLong(savedHighest.toLong())
+
+    /** Takes in an unsigned server time, in milliseconds since the epoch, if it is later than trusted time. */
     fun observe(serverTime: ULong) {
         while (true) {
             val h = heard.load()
             val at = monotonic()
+            if (h != null && serverTime <= h.timeAt(at)) return
+            if (heard.compareAndSet(h, Heard(serverTime, at))) return
+        }
+    }
+
+    /**
+     * Takes in a server time the server key signed for this device's nonce (§13.2): forward, or
+     * back if it is more than [STEP_BACK_MS] behind. It raises [highest] whichever way it goes.
+     */
+    fun observeSigned(serverTime: ULong) {
+        val at = monotonic()
+        while (true) {
+            val s = signed.load()
+            if (s != null && s.timeAt(at) >= serverTime) break
+            if (signed.compareAndSet(s, Heard(serverTime, at))) break
+        }
+        while (true) {
+            val h = heard.load()
             if (h != null) {
                 val current = h.timeAt(at)
                 if (serverTime < current && current - serverTime <= STEP_BACK_MS.toULong()) return
+                if (serverTime == current) return
             }
             if (heard.compareAndSet(h, Heard(serverTime, at))) return
         }
@@ -62,6 +96,26 @@ class TrustedClock(
         return h.timeAt(monotonic())
     }
 
+    /**
+     * The highest time held on the server's signature (§8.4): never lower than it was, in this
+     * process or, through [highestToSave] and [raiseHighest], any other. 0 until a signed time.
+     */
+    fun highest(): ULong {
+        val fromSigned = signed.load()?.timeAt(monotonic()) ?: 0UL
+        return maxOf(highestBefore.load().toULong(), fromSigned)
+    }
+
+    /** What to keep for the next process: [highest] now. */
+    fun highestToSave(): ULong = highest()
+
+    /** Takes in a highest time another process kept, if it is later. */
+    fun raiseHighest(other: ULong) {
+        while (true) {
+            val h = highestBefore.load()
+            if (other <= h.toULong() || highestBefore.compareAndSet(h, other.toLong())) return
+        }
+    }
+
     /** The phone's own clock less trusted time, once the server has been heard since this clock was made; null before. */
     fun wallDriftMs(): Long? {
         val h = heard.load() ?: return null
@@ -71,7 +125,7 @@ class TrustedClock(
     private fun Heard.timeAt(monotonicNow: Long): ULong = serverTime + (monotonicNow - at).coerceAtLeast(0).toULong()
 
     companion object {
-        /** A time heard further behind trusted time than this means the server's clock went back. */
+        /** A signed time further behind trusted time than this means the server's clock went back. */
         const val STEP_BACK_MS = 60_000L
     }
 }

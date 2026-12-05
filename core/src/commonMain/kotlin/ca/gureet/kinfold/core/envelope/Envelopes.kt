@@ -63,6 +63,8 @@ object Envelopes {
     /**
      * Steps 1 to 15 of §7.6, as device [me] at the clock [now], with its verified log [state],
      * its encryption keys by key ID, and its [replay] record, which an accepted envelope joins.
+     * `expired` is judged by [highest], the highest time the device has held on the server's
+     * signature (§8.4), which the replay record forgets pairs by; `bad_time` by [now].
      *
      * `sender_not_active` and `unknown_log_head` can mean the log has moved on: the caller fetches
      * new entries and tries again before it treats them as final (§7.6, §7.7).
@@ -75,9 +77,10 @@ object Envelopes {
         keys: Map<Bytes, HpkeKey>,
         replay: ReplayRecord,
         now: ULong,
+        highest: ULong = now,
     ): Receipt {
         val (env, sender) = try {
-            common(p, raw, state, now, replay)
+            common(p, raw, state, now, replay, highest)
         } catch (e: ProtocolException) {
             return Receipt.Refused(e.reason)
         }
@@ -108,7 +111,7 @@ object Envelopes {
      */
     suspend fun serverRefusal(p: Primitives, raw: ByteArray, state: CircleState, now: ULong): Reason? {
         val (env, sender) = try {
-            common(p, raw, state, now, null)
+            common(p, raw, state, now, null, now)
         } catch (e: ProtocolException) {
             return e.reason
         }
@@ -141,7 +144,7 @@ object Envelopes {
     fun circleRecipients(state: CircleState, sender: Bytes): List<Device> = state.receivingDevices().filter { it.id != sender }
 
     /** Steps 1 to 10 of §7.6, which receivers and servers share; throws [ProtocolException]. */
-    private suspend fun common(p: Primitives, raw: ByteArray, state: CircleState, now: ULong, replay: ReplayRecord?): Pair<Envelope, Device> {
+    private suspend fun common(p: Primitives, raw: ByteArray, state: CircleState, now: ULong, replay: ReplayRecord?, highest: ULong): Pair<Envelope, Device> {
         val env = Envelope.parse(raw) // 1
         val h = env.header
         if (h.version != Protocol.VERSION || h.suite != Protocol.SUITE) refuse(Reason.BAD_VERSION) // 2
@@ -151,7 +154,7 @@ object Envelopes {
         if (!p.verify(sender.dskPub.toByteArray(), Label.ENVELOPE, env.signedPart, env.sig)) refuse(Reason.BAD_SIGNATURE) // 6
         if (!state.hasEntry(h.logHead)) refuse(Reason.UNKNOWN_LOG_HEAD) // 7
         // 8: compared by subtraction, which can't overflow the way a sum near 2^64 would
-        if (now > h.sentAt && now - h.sentAt > MAX_AGE_MS) refuse(Reason.EXPIRED)
+        if (highest > h.sentAt && highest - h.sentAt > MAX_AGE_MS) refuse(Reason.EXPIRED)
         if (h.sentAt > now && h.sentAt - now > MAX_AHEAD_MS) refuse(Reason.BAD_TIME)
         if (replay != null && replay.contains(h.sender, h.seq)) refuse(Reason.REPLAY) // 9
         val ids = env.wraps.map { it.recipient } // 10

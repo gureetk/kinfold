@@ -383,10 +383,18 @@ class Client private constructor(
         val renewed = loginLock.withLock {
             val current = api.token
             if (!force && current != null && current !== stale && !sessionEnding()) return@withLock false
-            val ch = api.challenge(keys.deviceId)
+            val nonce = p.random(Login.NONCE_SIZE)
+            val ch = api.challenge(keys.deviceId, nonce)
             if (!Login.isChallengeSigned(p, serverKey, ch.challenge, keys.deviceId, ch.expiresAt, ch.sig)) {
                 throw ClientException("the server's login challenge isn't signed by its key")
             }
+            // The server's time, signed for this login's nonce: the only time that sets trusted
+            // time back, and what raises the highest time (§8.4).
+            val signedTime = ch.serverTime
+            if (signedTime == null || ch.timeSig == null || !Login.isTimeSigned(p, serverKey, nonce, signedTime, ch.timeSig)) {
+                throw ClientException("the server's login answer has no time signed by its key")
+            }
+            clock.observeSigned(signedTime)
             val s = api.session(keys.deviceId, ch.challenge, Login.deviceSig(p, keys.signing, serverKey, ch.challenge, keys.deviceId))
             api.token = s.token
             sessionExpiresAt = s.expiresAt
@@ -1094,7 +1102,7 @@ class Client private constructor(
     /** §7.6 for one envelope of a circle the device is in, keeping the replay record; null for any other circle. */
     private suspend fun open(circleId: Bytes, raw: ByteArray): Receipt? {
         val v = views[circleId] ?: return null
-        val receipt = Envelopes.open(p, raw, v.state, keys.deviceId, keys.hpkeKeys, v.replay, clock.now())
+        val receipt = Envelopes.open(p, raw, v.state, keys.deviceId, keys.hpkeKeys, v.replay, clock.now(), clock.highest())
         if (v.replay.added.isNotEmpty()) {
             storage.append(Names.replay(circleId), concat(*v.replay.added.toTypedArray()))
             v.replay.added.clear()
@@ -1193,12 +1201,26 @@ class Client private constructor(
     /** The `seq` this device holds of [circleId]'s log, or null if it isn't a member. */
     internal suspend fun heldSeq(circleId: Bytes): Long? = lock.withLock { views[circleId]?.state?.seq }
 
-    /** Keeps the latest server time for the next run (§8.4), at most once a minute. */
+    /** Keeps the latest server time and the highest time for the next run (§8.4), at most once a minute. */
     internal suspend fun saveClock() {
         val now = monotonicMillis()
         if (clockSavedAt != Long.MIN_VALUE && now - clockSavedAt < CLOCK_SAVE_MS) return
         clockSavedAt = now
-        lock.withLock { storage.write(Names.CLOCK, encode { u64(clock.lastServerTime) }) }
+        lock.withLock { writeClock() }
+    }
+
+    /**
+     * Writes the clock's times, keeping the later highest time of this process and of any other
+     * that wrote since (an iPhone's extensions), and takes that one in.
+     */
+    private fun writeClock() {
+        storage.update(Names.CLOCK) { raw ->
+            raw?.let { readClock(it).second }?.let { clock.raiseHighest(it) }
+            encode {
+                u64(clock.lastServerTime)
+                u64(clock.highestToSave())
+            }
+        }
     }
 
     // ---- the stream ----
@@ -1437,9 +1459,14 @@ class Client private constructor(
         return MemberLog.apply(p, before, raw, v.secrets) is Outcome.Applied
     }
 
-    /** The replay record, without pairs older than the record must keep; written back without them. */
+    /**
+     * The replay record, without pairs older than the record must keep by the highest time
+     * (§8.4); written back without them. The highest time is stored first, so that no later
+     * process judges by a lower one an envelope whose pair is gone.
+     */
     private fun loadReplay(v: CircleView) {
-        val now = clock.now()
+        writeClock()
+        val now = clock.highest()
         storage.update(Names.replay(v.id)) { raw ->
             if (raw == null) return@update null
             val kept = ArrayList<ByteArray>()
@@ -1486,6 +1513,9 @@ class Client private constructor(
         /** Devices other than the one that removed an object's author put it back within a minute (§8.7). */
         const val REWRITE_WITHIN_MS = 60_000L
 
+        /** The stored clock: `u64 last_server_time ‖ u64 highest`, or the first alone as written before the highest time. */
+        private fun readClock(raw: ByteArray): Pair<ULong, ULong> = readAll(raw) { u64() to (if (remaining >= 8) u64() else 0UL) }
+
         /** `sender[16] ‖ u64 seq ‖ u64 sent_at`. */
         private const val REPLAY_ENTRY = 32
 
@@ -1503,8 +1533,8 @@ class Client private constructor(
             val server = storage.read(Names.SERVER) ?: return null
             val device = storage.read(Names.DEVICE) ?: return null
             val (url, key) = readAll(server) { utf8() to Bytes.of(bytes(32)) }
-            val saved = storage.read(Names.CLOCK)?.let { readAll(it) { u64() } } ?: 0UL
-            return Client(p, transport, storage, TrustedClock(saved), url, key, DeviceKeys.decode(p, device)).also { it.loadState() }
+            val (saved, highest) = storage.read(Names.CLOCK)?.let { readClock(it) } ?: (0UL to 0UL)
+            return Client(p, transport, storage, TrustedClock(saved, savedHighest = highest), url, key, DeviceKeys.decode(p, device)).also { it.loadState() }
         }
 
         /**

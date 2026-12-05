@@ -48,7 +48,7 @@ Section numbers written "spec §…" point into PROTOCOL.md. Where the two docum
 | P+K | A phone or tablet, or the account's recovery device |
 
 - **Circle access.** A call that names a circle succeeds only for an active device of that circle at the server's current head (with one exception in §6). Everyone else gets 404, the same answer as for a circle that doesn't exist.
-- **Server time.** Every response carries `Kinfold-Time`, the server's clock in milliseconds as the response goes out: for a call that waits (`wait`), when the wait ended, not when the call came in. Devices build their trusted time on it (spec §8.4).
+- **Server time.** Every response carries `Kinfold-Time`, the server's clock in milliseconds as the response goes out: for a call that waits (`wait`), when the wait ended, not when the call came in. Devices build their trusted time on it, forward only, and on the signed time a login gives (§5), the only one that sets a device's clock back (spec §8.4).
 - **API revision.** Clients send `Kinfold-Api: 1` with every call under `/v1/`. A server that no longer supports a client's revision answers 426; a call without the header, or naming a revision above the discovery document's `api.max`, gets 400 `bad_request`.
 - **Posting twice is safe.** Every call that stores a protocol object succeeds again when the same bytes are sent again, with the answer the first call got. Clients retry after a lost reply without changing anything. An envelope is checked again before it counts as a repeat (spec §7.6 steps 1 to 8), so one that has since expired, or whose sender has since left, is refused like any other.
 - **No cross-origin access.** The server sends no CORS headers. The browser map talks to `kinfold-web`, which forwards its requests and sets the headers a browser can't, such as `Authorization` on a WebSocket.
@@ -177,7 +177,7 @@ Default rate limits. The operator can change them (`kinfold limits`, §16); clie
 | `POST /v1/devices` | P+K | Frames: `DeviceCert`, `KeyBundle` (left out for a recovery device) | `201 {"device_id"}` |
 | `DELETE /v1/devices/{device_id}` | P+K, or the device itself | — | 204. Its sessions, push registration and watches end |
 | `GET /v1/circles` | any | — | `[{"circle_id", "seq", "head"}]` for every circle the account is in |
-| `POST /v1/auth/challenge` | — | `{"device_id"}` | `{"challenge", "expires_at", "challenge_sig"}` |
+| `POST /v1/auth/challenge` | — | `{"device_id", "nonce"}` | `{"challenge", "expires_at", "challenge_sig", "server_time", "time_sig"}` |
 | `POST /v1/auth/session` | — | `{"device_id", "challenge", "device_sig"}` | `{"token", "expires_at"}` |
 | `DELETE /v1/auth/session` | any | — | 204 |
 
@@ -189,7 +189,7 @@ Default rate limits. The operator can change them (`kinfold limits`, §16); clie
 
 **Deleting an account** removes its devices, sessions, registrations, watches, invites and share links. The app first leaves every circle. The server holds nothing readable to export; the app exports what the phone itself holds.
 
-**Login** follows spec §13.2. A challenge lives 60 seconds and works once: the first attempt that names it uses it up, whether or not it succeeds. The challenge call answers the same way for a device the server has never seen. A session lasts at most 24 hours, is bound to one device, and ends at once when the device is deregistered. Being removed from a circle doesn't end a session; it ends that circle's access (§6).
+**Login** follows spec §13.2. A challenge lives 60 seconds and works once: the first attempt that names it uses it up, whether or not it succeeds. The challenge call answers the same way for a device the server has never seen. `nonce` is 16 bytes, base64url; with it, the answer carries `server_time`, the server's clock in milliseconds as it answered, and `time_sig` over the nonce and that time, which devices use as spec §8.4 says. A web device may leave `nonce` out, and the answer then carries neither. A `nonce` of another length is 400 `bad_request`. A session lasts at most 24 hours, is bound to one device, and ends at once when the device is deregistered. Being removed from a circle doesn't end a session; it ends that circle's access (§6).
 
 **Idle web devices.** A web device that hasn't logged in for 31 days, counted from its last login or its registration, is deregistered at its next successful login instead of getting a session: the answer is 401 `device_idle`, and its sessions, push registration and watches end as for `DELETE /v1/devices`. Its keys sit in a browser on a computer that others may use, so the limit doesn't rest on the page, which removes itself after 30 days by the server's clock, or on the computer's clock. The day between them covers a session that began before the page was last used. The account's phones still see the device in each circle's log until one of them removes it.
 

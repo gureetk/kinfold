@@ -330,6 +330,15 @@ func ChallengeSig(priv ed25519.PrivateKey, challenge, deviceID []byte, expiresAt
 	return kcrypto.Sign(priv, "auth-challenge", challenge, deviceID, wire.U64(expiresAt))
 }
 
+// TimeSig is Sign(server key, "server-time", nonce ‖ u64(server_time)): the server's clock as it
+// answered, bound to the device's nonce (§13.2).
+func TimeSig(priv ed25519.PrivateKey, nonce []byte, serverTime uint64) []byte {
+	return kcrypto.Sign(priv, "server-time", nonce, wire.U64(serverTime))
+}
+
+// NonceSize is the length of the nonce a device sends for a signed server time.
+const NonceSize = 16
+
 // AuthOK checks a device's login signature: Sign(DSK, "auth", server_key ‖ challenge ‖ device_id).
 func AuthOK(dsk, serverKey, challenge, deviceID, sig []byte) bool {
 	return kcrypto.Verify(dsk, "auth", wire.Concat(serverKey, challenge, deviceID), sig)

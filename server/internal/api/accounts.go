@@ -484,12 +484,16 @@ func (s *Server) listCircles(q *request) error {
 func (s *Server) challenge(q *request) error {
 	var in struct {
 		DeviceID b64 `json:"device_id"`
+		Nonce    b64 `json:"nonce"`
 	}
 	if err := q.json(&in); err != nil {
 		return err
 	}
 	if len(in.DeviceID) != 16 {
 		return badRequest("device_id must be 16 bytes")
+	}
+	if in.Nonce != nil && len(in.Nonce) != identity.NonceSize {
+		return badRequest("nonce must be 16 bytes")
 	}
 	l := s.limits()
 	// The address first: a key the caller picks is made only for calls the address allows.
@@ -509,8 +513,14 @@ func (s *Server) challenge(q *request) error {
 	}); err != nil {
 		return err
 	}
-	writeJSON(q.w, http.StatusOK, map[string]any{"challenge": b64(ch), "expires_at": exp,
-		"challenge_sig": b64(identity.ChallengeSig(s.cfg.Key, ch, in.DeviceID, exp))})
+	out := map[string]any{"challenge": b64(ch), "expires_at": exp,
+		"challenge_sig": b64(identity.ChallengeSig(s.cfg.Key, ch, in.DeviceID, exp))}
+	// A signed time for the device's own nonce (spec §8.4): the only time that sets its clock back.
+	if in.Nonce != nil {
+		out["server_time"] = q.now
+		out["time_sig"] = b64(identity.TimeSig(s.cfg.Key, in.Nonce, q.now))
+	}
+	writeJSON(q.w, http.StatusOK, out)
 	return nil
 }
 

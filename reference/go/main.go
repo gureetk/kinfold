@@ -1392,6 +1392,10 @@ func main() {
 	check("auth", "challenge", verify(key, "auth-challenge", bytes.Join([][]byte{ch, did, u64(num(au["expires_at"]))}, nil), hx(au["challenge_sig"])))
 	check("auth", "device", verify(hx(devices[str(au["device"])]["dsk_pub"]), "auth", bytes.Join([][]byte{key, ch, did}, nil),
 		hx(au["device_sig"])))
+	nonce := hx(au["nonce"])
+	check("auth", "server time", len(nonce) == 16 &&
+		verify(key, "server-time", bytes.Join([][]byte{nonce, u64(num(au["server_time"]))}, nil), hx(au["time_sig"])) &&
+		!verify(key, "server-time", bytes.Join([][]byte{nonce, u64(num(au["server_time"]) + 1)}, nil), hx(au["time_sig"])))
 	su := obj(v["setup"])
 	r = &reader{b: code("KFS0", str(su["code"]))}
 	sver, surl, skey, stok, sexp := r.u8(), r.vec16(), r.take(32), r.vec16(), r.u64()
