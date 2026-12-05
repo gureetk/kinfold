@@ -387,7 +387,7 @@ func envelopesFrom(t *testing.T, d *device) [][]byte {
 	var out [][]byte
 	for _, c := range tv.Arr(tv.Obj(tv.Load(t)["envelopes"])["valid"]) {
 		cc := tv.Obj(c)
-		raw := tv.Hex(cc["raw"])
+		raw := tv.Upload(cc)
 		if tv.Int(cc["log_seq"]) == 20 && bytes.Equal(raw[20:36], d.id) {
 			out = append(out, raw)
 		}

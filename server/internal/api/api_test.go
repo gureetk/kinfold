@@ -335,7 +335,7 @@ func TestMainLogThroughTheAPI(t *testing.T) {
 	for _, group := range []string{"invalid", "server_rejects"} {
 		for _, c := range tv.Arr(envs[group]) {
 			cc := tv.Obj(c)
-			raw := tv.Hex(cc["raw"])
+			raw := tv.Upload(cc)
 			want, _ := cc["server_error"].(string)
 			if tv.Int(cc["log_seq"]) != 20 || want == "" || len(raw) < 36 || devs[string(raw[20:36])] == nil ||
 				devs[string(raw[20:36])].kind == identity.Recovery {
@@ -353,13 +353,13 @@ func TestMainLogThroughTheAPI(t *testing.T) {
 	}
 	// Valid vectors reuse a sender's seq: posted one after another, the first is stored and
 	// the rest are replays, as they must be.
-	addressed, posted := map[string]int{}, map[string]bool{}
+	addressed, posted, copies := map[string]int{}, map[string]bool{}, map[string]bool{}
 	for _, c := range tv.Arr(envs["valid"]) {
 		cc := tv.Obj(c)
 		if tv.Int(cc["log_seq"]) != 20 {
 			continue
 		}
-		raw := tv.Hex(cc["raw"])
+		raw := tv.Upload(cc)
 		env, err := envelope.Parse(raw)
 		if err != nil {
 			t.Fatal(err)
@@ -376,8 +376,12 @@ func TestMainLogThroughTheAPI(t *testing.T) {
 		if rec.Code != http.StatusCreated {
 			t.Errorf("valid %s: %d %s", tv.Str(cc["name"]), rec.Code, rec.Body)
 		}
-		for _, r := range env.Recipients() {
+		for _, r := range env.RecipientIDs() {
 			addressed[string(r)]++
+		}
+		for _, r := range tv.Arr(cc["recipients"]) { // what each recipient must get: its own copy (spec §7.1)
+			rr := tv.Obj(r)
+			copies[string(tv.Hex(rr["device_id"]))+string(tv.Hex(cc["envelope"]))+string(tv.Hex(rr["body"]))] = true
 		}
 	}
 	if len(addressed) == 0 {
@@ -397,6 +401,9 @@ func TestMainLogThroughTheAPI(t *testing.T) {
 		for _, f := range fs {
 			if wire.NewReader(f[:8]).U64() != e.clk.Now() {
 				t.Errorf("%s: received_at", d.label)
+			}
+			if !copies[id+string(f[8:])] {
+				t.Errorf("%s: a record that isn't its copy of an envelope", d.label)
 			}
 		}
 	}
@@ -785,7 +792,7 @@ func TestRefusalsCount(t *testing.T) {
 			if tv.Int(cc["log_seq"]) != 20 {
 				continue
 			}
-			raw := tv.Hex(cc["raw"])
+			raw := tv.Upload(cc)
 			env, err := envelope.Parse(raw)
 			if err != nil {
 				t.Fatal(err)
@@ -865,12 +872,13 @@ func TestCircleBytes(t *testing.T) {
 	if n, err := l.srv.Sweep(); err != nil || n.Dropped != 1 {
 		t.Fatalf("swept %+v %v", n, err)
 	}
+	c1, c3 := copyNamed(t, "f1", maya), copyNamed(t, "f3", maya)
 	rec := l.do(call{method: "GET", path: "/v1/inbox", token: l.login(maya)})
-	if body := rec.Body.Bytes(); bytes.Contains(body, f1) || !bytes.Contains(body, f3) {
+	if body := rec.Body.Bytes(); bytes.Contains(body, c1) || !bytes.Contains(body, c3) {
 		t.Fatal("the oldest wasn't the one dropped")
 	}
 	l.post(f1) // posting it again is answered as before, and stores nothing
-	if body := l.do(call{method: "GET", path: "/v1/inbox", token: l.login(maya)}).Body.Bytes(); bytes.Contains(body, f1) {
+	if body := l.do(call{method: "GET", path: "/v1/inbox", token: l.login(maya)}).Body.Bytes(); bytes.Contains(body, c1) {
 		t.Fatal("a dropped envelope came back")
 	}
 }

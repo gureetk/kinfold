@@ -54,6 +54,7 @@ enum class Reason(val code: String) {
     EXPIRED("expired"),
     REPLAY("replay"),
     NOT_A_RECIPIENT("not_a_recipient"),
+    BAD_WRAP_BODY("bad_wrap_body"),
     UNKNOWN_KEY("unknown_key"),
     BAD_WRAP("bad_wrap"),
     BAD_CIPHERTEXT("bad_ciphertext"),

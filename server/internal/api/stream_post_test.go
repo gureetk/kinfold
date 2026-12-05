@@ -14,6 +14,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/gureetk/kinfold/server/internal/api"
+	"github.com/gureetk/kinfold/server/internal/envelope"
 	"github.com/gureetk/kinfold/server/internal/wire"
 )
 
@@ -58,21 +59,25 @@ func TestStreamPost(t *testing.T) {
 	if status != http.StatusCreated || out["received_at"] != float64(l.clk.Now()) {
 		t.Fatalf("posted: %d %v", status, out)
 	}
-	if rec := await(t, cm, 0x01); !bytes.Equal(rec[8:], f1) {
-		t.Fatal("Maya's stream didn't get the record")
+	if rec := await(t, cm, 0x01); !bytes.Equal(rec[8:], copyNamed(t, "f1", maya)) {
+		t.Fatal("Maya's stream didn't get her copy")
 	}
 	first := out["received_at"]
 	l.clk.Advance(1000)
 	if status, out := streamPost(t, cj, 8, 0, f1); status != http.StatusCreated || out["received_at"] != first {
 		t.Fatalf("posted twice: %d %v", status, out)
 	}
-	if rec := l.do(call{method: "GET", path: "/v1/inbox", token: l.login(maya)}); bytes.Count(rec.Body.Bytes(), f1) != 1 {
+	if rec := l.do(call{method: "GET", path: "/v1/inbox", token: l.login(maya)}); bytes.Count(rec.Body.Bytes(), copyNamed(t, "f1", maya)) != 1 {
 		t.Fatal("stored twice")
 	}
 
 	// What the upload call refuses, a post is refused alike.
 	tampered := bytes.Clone(f1)
-	tampered[len(tampered)-1] ^= 1
+	parsed, err := envelope.Parse(f1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tampered[parsed.End-1] ^= 1 // the signature's last byte; the bodies follow it
 	elsewhere := bytes.Clone(f1)
 	copy(elsewhere[4:20], bytes.Repeat([]byte{9}, 16))
 	for _, tc := range []struct {
@@ -131,7 +136,7 @@ func TestStreamPostLimits(t *testing.T) {
 		{websocket.MessageText, []byte("hello"), websocket.StatusPolicyViolation},
 		{websocket.MessageBinary, []byte{0x99, 0, 0, 0, 1, 0, 1}, websocket.StatusPolicyViolation},
 		{websocket.MessageBinary, []byte{0x10, 0, 0, 0}, websocket.StatusPolicyViolation},
-		{websocket.MessageBinary, make([]byte, 6+92232+1), websocket.StatusMessageTooBig},
+		{websocket.MessageBinary, make([]byte, 6+envelope.MaxUpload+1), websocket.StatusMessageTooBig},
 	} {
 		c, _, _ := l.open(jordan, "")
 		send(t, c, tc.typ, tc.msg)

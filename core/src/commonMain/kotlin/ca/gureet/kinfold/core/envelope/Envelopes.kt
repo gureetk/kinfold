@@ -51,8 +51,8 @@ class MemoryReplayRecord : ReplayRecord {
 
 /** Receiving envelopes, and the checks a server makes before it stores one (§7.5, §7.6). */
 object Envelopes {
-    /** The most wraps an envelope carries. */
-    const val MAX_WRAPS = 255
+    /** The most recipients an envelope has. */
+    const val MAX_RECIPIENTS = 255
 
     /** How far `sent_at` may lie before the receiver's clock: the longest time-to-live and a day. */
     const val MAX_AGE_MS: ULong = 2_678_400_000UL
@@ -61,7 +61,8 @@ object Envelopes {
     const val MAX_AHEAD_MS: ULong = 86_400_000UL
 
     /**
-     * Steps 1 to 15 of §7.6, as device [me] at the clock [now], with its verified log [state],
+     * Steps 1 to 15 of §7.6 on [raw], the copy delivered to this device: the envelope and its own
+     * wrap body. As device [me] at the clock [now], with its verified log [state],
      * its encryption keys by key ID, and its [replay] record, which an accepted envelope joins.
      * `expired` is judged by [highest], the highest time the device has held on the server's
      * signature (§8.4), which the replay record forgets pairs by; `bad_time` by [now].
@@ -84,13 +85,17 @@ object Envelopes {
         } catch (e: ProtocolException) {
             return Receipt.Refused(e.reason)
         }
-        val hdr = env.headerBytes
-        val mine = env.wraps.firstOrNull { it.recipient == me } ?: return Receipt.Refused(Reason.NOT_A_RECIPIENT) // 11
+        val mine = env.recipients.firstOrNull { it.id == me } ?: return Receipt.Refused(Reason.NOT_A_RECIPIENT) // 11
+        val body = env.rest
+        // A body that isn't the one the sender hashed is the server's or the network's doing (§7.6).
+        if (body.size != Envelope.BODY_SIZE[mine.suite] || !p.h(Label.WRAP_BODY, body).contentEquals(mine.bodyHash.toByteArray())) {
+            return Receipt.Refused(Reason.BAD_WRAP_BODY)
+        }
         val key = keys[mine.keyId] ?: return Receipt.Refused(Reason.UNKNOWN_KEY)
-        val secret = mine.open(key, Envelope.wrapInfo(p, hdr, mine.recipient, mine.keyId))
-            ?: return Receipt.Refused(Reason.BAD_WRAP)
+        val secret = key.open(body.copyOfRange(0, 32), Envelope.wrapInfo(p, env.headerBytes, mine.id, mine.keyId, mine.suite), body.copyOfRange(32, body.size))
+            ?.takeIf { it.size == 32 } ?: return Receipt.Refused(Reason.BAD_WRAP)
         val (payloadKey, nonce) = Envelope.payloadKeys(p, secret) // 12
-        val padded = p.crypto.aesGcmOpen(payloadKey, nonce, env.ciphertext, p.h(Label.ENV_AAD, env.wrapsPart))
+        val padded = p.crypto.aesGcmOpen(payloadKey, nonce, env.ciphertext, p.h(Label.ENV_AAD, env.recipientsPart))
             ?: return Receipt.Refused(Reason.BAD_CIPHERTEXT)
         val bytes = Padding.unpadBucket(padded) ?: return Receipt.Refused(Reason.BAD_PADDING) // 13
         val payload = Json.parsePayload(bytes) ?: return Receipt.Refused(Reason.BAD_PAYLOAD) // 14
@@ -104,10 +109,11 @@ object Envelopes {
     }
 
     /**
-     * What a server checks before it stores an envelope (§7.5): steps 1 to 10 of §7.6 with its own
-     * clock, then the wraps, the time-to-live and, for a circle envelope, the log head and the set
-     * of recipients. Null if a server would store it. A sender can run this on its own envelope.
-     * The server's own record of posted envelopes, which makes posting idempotent, is the server's.
+     * What a server checks before it stores an upload (§7.5): steps 1 to 10 of §7.6 with its own
+     * clock, then the bodies, the recipients, the time-to-live and, for a circle envelope, the log
+     * head and the set of recipients. Null if a server would store it. A sender can run this on its
+     * own upload. The server's own record of posted uploads, which makes posting idempotent, is the
+     * server's.
      */
     suspend fun serverRefusal(p: Primitives, raw: ByteArray, state: CircleState, now: ULong): Reason? {
         val (env, sender) = try {
@@ -116,8 +122,17 @@ object Envelopes {
             return e.reason
         }
         val h = env.header
+        // Exactly one body for each recipient, each the one the sender hashed.
+        val rest = env.rest
+        if (rest.size != env.recipients.sumOf { Envelope.BODY_SIZE.getValue(it.suite) }) return Reason.MALFORMED
+        var at = 0
+        for (x in env.recipients) {
+            val n = Envelope.BODY_SIZE.getValue(x.suite)
+            if (!p.h(Label.WRAP_BODY, rest.copyOfRange(at, at + n)).contentEquals(x.bodyHash.toByteArray())) return Reason.BAD_WRAPS
+            at += n
+        }
         val receiving = state.receivingDevices().map { it.id }.toSet()
-        val named = env.wraps.map { it.recipient }
+        val named = env.recipients.map { it.id }
         if (named.any { state.device(it)?.kind?.isPresence == true }) {
             // A presence device gets one thing: a direct envelope, to it alone, from a phone or
             // tablet, with a lifetime that says nothing about what it carries.
@@ -143,7 +158,7 @@ object Envelopes {
      */
     fun circleRecipients(state: CircleState, sender: Bytes): List<Device> = state.receivingDevices().filter { it.id != sender }
 
-    /** Steps 1 to 10 of §7.6, which receivers and servers share; throws [ProtocolException]. */
+    /** Steps 1 to 10 of §7.6 on the envelope at the start of [raw], which receivers and servers share; throws [ProtocolException]. */
     private suspend fun common(p: Primitives, raw: ByteArray, state: CircleState, now: ULong, replay: ReplayRecord?, highest: ULong): Pair<Envelope, Device> {
         val env = Envelope.parse(raw) // 1
         val h = env.header
@@ -157,8 +172,10 @@ object Envelopes {
         if (highest > h.sentAt && highest - h.sentAt > MAX_AGE_MS) refuse(Reason.EXPIRED)
         if (h.sentAt > now && h.sentAt - now > MAX_AHEAD_MS) refuse(Reason.BAD_TIME)
         if (replay != null && replay.contains(h.sender, h.seq)) refuse(Reason.REPLAY) // 9
-        val ids = env.wraps.map { it.recipient } // 10
-        if (ids.size !in 1..MAX_WRAPS || !ids.zipWithNext().all { (a, b) -> a < b }) refuse(Reason.BAD_WRAPS)
+        val ids = env.recipients.map { it.id } // 10
+        if (ids.size !in 1..MAX_RECIPIENTS || !ids.zipWithNext().all { (a, b) -> a < b } || env.recipients.any { it.suite != Protocol.SUITE }) {
+            refuse(Reason.BAD_WRAPS)
+        }
         return env to sender
     }
 

@@ -187,7 +187,7 @@ func TestWebPush(t *testing.T) {
 		t.Fatalf("the subscription can't open the push: %v", err)
 	}
 	ptype, body := openSealed(t, l.srv.ServerKey(), maya, sealed, l.clk.Now())
-	if ptype != push.Records || !bytes.Equal(body, push.RecordsBody([][]byte{push.Record(l.clk.Now(), chat)})) {
+	if ptype != push.Records || !bytes.Equal(body, push.RecordsBody([][]byte{push.Record(l.clk.Now(), copyNamed(t, "f17", maya))})) {
 		t.Fatalf("a records push with the record: type %d", ptype)
 	}
 

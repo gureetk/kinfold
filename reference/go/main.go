@@ -891,23 +891,54 @@ func (s *state) publicJSON() any {
 
 // ---- envelopes: the checks a server makes before storing one (§7.5) ----
 
-const maxAgeMS = 31 * 86_400_000
+const (
+	maxAgeMS     = 31 * 86_400_000
+	recipientLen = 58 // device_id, key_id, suite, body_hash (§4.6)
+	bodyLen      = 80 // a wrap body of suite 0x0001
+)
+
+// splitEnvelope returns the length of the signed envelope at the start of raw and its recipients,
+// or -1 when it doesn't parse (§7.6 step 1). What follows the envelope is the bodies of an upload.
+func splitEnvelope(raw []byte) (int, []byte) {
+	r := &reader{b: raw}
+	r.take(88)
+	recips := r.vec32()
+	r.vec32()
+	r.take(64)
+	if r.bad || len(recips)%recipientLen != 0 {
+		return -1, nil
+	}
+	return r.p, recips
+}
+
+// copyFor is what a server delivers to one recipient of an upload it stored: the envelope with that
+// device's body alone (§7.1, §7.5).
+func copyFor(upload, deviceID []byte) []byte {
+	end, recips := splitEnvelope(upload)
+	for i := 0; i < len(recips); i += recipientLen {
+		if bytes.Equal(recips[i:i+16], deviceID) {
+			at := end + i/recipientLen*bodyLen
+			return append(append([]byte{}, upload[:end]...), upload[at:at+bodyLen]...)
+		}
+	}
+	return nil
+}
 
 // envelopeCheck returns "stored", "duplicate" (the same bytes again: posting is idempotent)
-// or a reason code. seen maps sender/seq to the SHA-256 of the envelope stored under it.
+// or a reason code for an upload. seen maps sender/seq to the SHA-256 of the upload stored under it.
 func envelopeCheck(s *state, raw []byte, seen map[string][32]byte, now uint64) string {
-	r := &reader{b: raw}
+	end, recips := splitEnvelope(raw)
+	if end < 0 {
+		return "malformed" // §7.6 step 1
+	}
+	r := &reader{b: raw[:88]}
 	ver, suite, kind := r.u8(), r.u16(), r.u8()
 	cid, sender, seq := r.take(16), r.take(16), r.u64()
 	sentAt := r.u64()
 	ttl := r.u32()
 	head := r.take(32)
-	wraps := r.vec32()
-	r.vec32()
-	sig := r.take(64)
-	switch { // §7.6 steps 1 to 4
-	case !r.ok() || len(wraps)%104 != 0:
-		return "malformed"
+	sig := raw[end-64 : end]
+	switch { // §7.6 steps 2 to 4
 	case ver != 0 || suite != 1:
 		return "bad_version"
 	case kind != 1 && kind != 2:
@@ -919,7 +950,7 @@ func envelopeCheck(s *state, raw []byte, seen map[string][32]byte, now uint64) s
 	if d == nil || !receiving(d.kind) {
 		return "sender_not_active"
 	}
-	if !verify(d.dsk, "envelope", raw[:len(raw)-64], sig) { // step 6
+	if !verify(d.dsk, "envelope", raw[:end-64], sig) { // step 6
 		return "bad_signature"
 	}
 	headSeq, known := s.hashes[string(head)] // step 7
@@ -939,18 +970,30 @@ func envelopeCheck(s *state, raw []byte, seen map[string][32]byte, now uint64) s
 		}
 		return "replay"
 	}
-	n := len(wraps) / 104 // step 10
+	n := len(recips) / recipientLen // step 10
 	if n < 1 || n > 255 {
 		return "bad_wraps"
 	}
 	named := map[string]bool{}
-	for i := 0; i < len(wraps); i += 104 {
-		if i > 0 && bytes.Compare(wraps[i-104:i-88], wraps[i:i+16]) >= 0 {
+	for i := 0; i < len(recips); i += recipientLen {
+		if i > 0 && bytes.Compare(recips[i-recipientLen:i-recipientLen+16], recips[i:i+16]) >= 0 {
 			return "bad_wraps"
 		}
-		named[string(wraps[i:i+16])] = true
+		if binary.BigEndian.Uint16(recips[i+24:i+26]) != 1 {
+			return "bad_wraps"
+		}
+		named[string(recips[i:i+16])] = true
 	}
-	// what only a server checks (§7.5)
+	// what only a server checks (§7.5): first, exactly one body for each recipient, each matching its hash
+	bodies := raw[end:]
+	if len(bodies) != n*bodyLen {
+		return "malformed"
+	}
+	for i := 0; i < n; i++ {
+		if !bytes.Equal(H("wrap-body", bodies[i*bodyLen:(i+1)*bodyLen]), recips[i*recipientLen+26:(i+1)*recipientLen]) {
+			return "bad_wraps"
+		}
+	}
 	toPresence := false
 	for id := range named {
 		rd := s.device([]byte(id))
@@ -1304,13 +1347,22 @@ func main() {
 	}
 	for _, t := range arr(env["valid"]) {
 		tt := obj(t)
-		check("envelopes", str(tt["name"]), server(tt, hx(tt["raw"])) == "")
+		envelope := hx(tt["envelope"])
+		upload := append([]byte{}, envelope...)
+		for _, rc := range arr(tt["recipients"]) { // in the envelope's order
+			upload = append(upload, hx(obj(rc)["body"])...)
+		}
+		check("envelopes", str(tt["name"]), server(tt, upload) == "")
+		for _, rc := range arr(tt["recipients"]) {
+			want := append(append([]byte{}, envelope...), hx(obj(rc)["body"])...)
+			check("envelopes", str(tt["name"])+" copy", bytes.Equal(copyFor(upload, hx(obj(rc)["device_id"])), want))
+		}
 	}
 	for _, name := range []string{"invalid", "server_rejects"} {
 		for _, t := range arr(env[name]) {
 			tt := obj(t)
 			want, _ := tt["server_error"].(string) // null: only a recipient can detect the fault
-			check("envelopes", str(tt["name"]), server(tt, hx(tt["raw"])) == want)
+			check("envelopes", str(tt["name"]), server(tt, hx(tt["upload"])) == want)
 		}
 	}
 	rp := obj(env["server_repost"])

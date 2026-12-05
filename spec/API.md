@@ -97,7 +97,7 @@ Sizes that every implementation must agree on are in spec §16.6. The API adds t
 | Body | Limit |
 | --- | --- |
 | Log entry | 65,536 bytes |
-| Envelope | 92,232 bytes |
+| Envelope upload | 100,902 bytes: the envelope and every recipient's wrap body |
 | JSON body | 16 KB |
 | Account registration | 4 KB |
 | Device registration | 1 KB |
@@ -233,7 +233,7 @@ Phones notice on their own: an envelope whose `log_head` the server doesn't know
 
 | Method and path | Who | Body | Result |
 | --- | --- | --- | --- |
-| `POST /v1/circles/{id}/envelopes` | R | One envelope. Optional header `Kinfold-Wake` | `201 {"received_at"}` |
+| `POST /v1/circles/{id}/envelopes` | R | One upload: the envelope and every recipient's wrap body (spec §7.1). Optional header `Kinfold-Wake` | `201 {"received_at"}` |
 | `GET /v1/inbox?since={cursor}&limit={n}` | R+H | — | Frames, one delivery record each |
 | `GET /v1/stream?since={cursor}` | R+H | WebSocket | Live delivery |
 
@@ -251,7 +251,7 @@ Phones notice on their own: an envelope whose `log_head` the server doesn't know
 
 A recipient with an open stream gets the record at once whatever the header says.
 
-**Delivery records.** A record is `u64 received_at ‖ envelope`: the server's clock when it stored the envelope, then the envelope unchanged. The inbox is per device and covers all its circles. The response headers are `Kinfold-Cursor`, an opaque token to pass as `since` next time (sent even when no record is, so a device keeps its place), and `Kinfold-More: 1` when more records wait. Records come only from circles in which the device is still an active receiving or presence device. Fetching deletes nothing; a record stays until its envelope's `ttl_s` runs out, counted from `received_at`. Leave `since` out to get everything still stored.
+**Delivery records.** A record is `u64 received_at ‖ copy`: the server's clock when it stored the upload, then the envelope unchanged with this device's own wrap body after it (spec §7.1). A device downloads its own wrap only, whatever the size of the circle. The inbox is per device and covers all its circles. The response headers are `Kinfold-Cursor`, an opaque token to pass as `since` next time (sent even when no record is, so a device keeps its place), and `Kinfold-More: 1` when more records wait. Records come only from circles in which the device is still an active receiving or presence device. Fetching deletes nothing; a record stays until its envelope's `ttl_s` runs out, counted from `received_at`. Leave `since` out to get everything still stored.
 
 **The stream** is a WebSocket. Phones send `Authorization` and `Kinfold-Api` with the upgrade request; browsers reach it through `kinfold-web`, which a browser can't give headers on a WebSocket: the page opens the stream at `kinfold-web`'s own `/api/v1/stream`, sends the session as its first message, the text `{"token": "…"}`, within 10 seconds, and `kinfold-web` opens the stream to the server with it. A call without a session, from a device that doesn't receive, or with a bad cursor is refused with the usual errors before the upgrade, and a request that isn't a WebSocket upgrade is 400. Every message is binary: one type byte, then the body.
 
@@ -263,7 +263,7 @@ A recipient with an open stream gets the record at once whatever the header says
 | 0x04 `push` | server → device | A `Push` (spec §14.2), signed but neither padded nor sealed: the connection is already the device's. Used for silence alerts |
 | 0x05 `event` | server → device | JSON, below |
 | 0x06 `time` | server → device | `u64` server time. Sent on connecting and at least every 15 minutes |
-| 0x10 `post` | device → server | `u32 id ‖ u8 wake ‖ envelope`, with wake 0 none, 1 notify, 2 locate. Only with the `stream_post` feature |
+| 0x10 `post` | device → server | `u32 id ‖ u8 wake ‖ upload`, the upload as `POST /v1/circles/{id}/envelopes` takes it, with wake 0 none, 1 notify, 2 locate. Only with the `stream_post` feature |
 | 0x11 `result` | server → device | `u32 id ‖ u16 status ‖ JSON`: the answer the upload call would have given |
 
 On connecting, the server sends a `time` message, what the inbox holds after `since`, and a `cursor`. Then it sends live records as they are stored, each batch followed by a `cursor`, and log frames and events as they happen; a connection that falls behind gets only the latest log frame of each circle. Frames and events aren't kept for a device without a stream, so a device fetches each circle's log (§6) whenever its stream opens, not only when it starts: the log may have grown while it had none. A `cursor` message carries the cursor's text, the same as `Kinfold-Cursor`. A device keeps the last cursor it received and reconnects with it. Devices ping at their own pace with WebSocket pings; the server closes a connection on which nothing has come from the device, not even a ping, for 35 minutes. A device sends nothing else: without `stream_post`, a message from it closes the stream with 1008. One device has one stream: a second connection closes the first.
@@ -272,7 +272,7 @@ On connecting, the server sends a `time` message, what the inbox holds after `si
 - Each post is checked and stored as that call would do it. The circle is the one the envelope names, and the session is the one that opened the stream.
 - Each post is answered with a `result` carrying its `id`, and the status and JSON the call would have answered. A 429 result carries `retry_after` in seconds, since a result has no headers.
 - Posts are answered in the order they come.
-- Any other message from the device closes the stream with 1008. A message longer than a post with the largest envelope (§3) closes it with 1009.
+- Any other message from the device closes the stream with 1008. A message longer than a post with the largest upload (§3) closes it with 1009.
 
 | Close code | Meaning | The device |
 | --- | --- | --- |

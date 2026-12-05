@@ -335,6 +335,21 @@ struct Wrap {                       // 104 bytes
 
 To open its wrap, a device finds the entry with its own device ID (none: `not_a_recipient`), looks up the private key for `key_id` (none: `unknown_key`), and opens it (failure, or a result that isn't 32 bytes: `bad_wrap`).
 
+Log entries carry their epoch wraps whole, as above, since every device reads the whole log. An envelope splits each wrap in two (§7.1): a **recipient**, which the signed envelope lists for every device, and a **wrap body**, which travels beside it and reaches only the device it is for.
+
+```text
+struct Recipient {                  // 58 bytes
+  bytes device_id[16];
+  bytes key_id[8];                  // key_id of the recipient's current DEK
+  u16   suite = 0x0001;             // how the body is sealed
+  bytes body_hash[32];              // H("wrap-body", body)
+}
+
+body = enc[32] ‖ ct[48]             // suite 0x0001: 80 bytes
+```
+
+`enc` and `ct` are as in a `Wrap`. A list of recipients is a `vec32` whose length MUST be a multiple of 58 (else `malformed`). A receiver parses every recipient whatever its suite, since it needs the list, and opens only its own.
+
 ### 4.7 Versions and features
 
 Every receiving device advertises, in its current bundle, the highest protocol version its software supports and the optional features it has (§16.7). v0 defines version 0 and three features, `walk`, `checkin_ask` and `presence`. Three rules make later upgrades safe:
@@ -691,11 +706,16 @@ struct EnvelopeHeader {             // 88 bytes
 
 struct Envelope {
   EnvelopeHeader header;
-  vec32 wraps;                      // Wrap structs (§4.6), strictly ascending by device ID
+  vec32 recipients;                 // Recipient structs (§4.6), strictly ascending by device ID
   vec32 ciphertext;
   bytes sig[64];                    // Sign(sender DSK, "envelope", everything before sig)
 }
+
+upload = Envelope ‖ the body of each recipient, in the order of recipients
+copy   = Envelope ‖ the body of the device it is delivered to
 ```
+
+The sender posts the upload; the server keeps every body and delivers to each device a copy, the envelope with that device's body alone (§7.5), so that a device downloads one wrap whatever the size of the circle. Every device still sees the whole list of recipients, which it needs for the checks of §7.2. The signature covers each body through its hash, so the server can't change one without the receiver seeing it, and a body that matches its hash but doesn't open is the sender's doing.
 
 ### 7.2 Recipients
 
@@ -708,14 +728,14 @@ A sender MUST be a receiving device, and MUST use only devices from a log it has
 
 ```text
 message_secret = 32 random bytes, new for every envelope
-wrap info      = H("wrap", header ‖ recipient_device_id ‖ key_id)
+wrap info      = H("wrap", header ‖ device_id ‖ key_id ‖ u16(suite))      // of the recipient
 payload_key    = KDF(message_secret, "payload-key", 32)
 payload_nonce  = KDF(message_secret, "payload-nonce", 12)
-aad            = H("env-aad", header ‖ vec32(wraps))      // the envelope's bytes up to the end of wraps
+aad            = H("env-aad", header ‖ vec32(recipients)) // the envelope's bytes up to the end of recipients
 ciphertext     = AEAD-Seal(payload_key, payload_nonce, Pad(payload), aad)
 ```
 
-Each wrap seals `message_secret` (§4.6). Because `message_secret` is used for one envelope only, the derived nonce is safe.
+Each recipient's body seals `message_secret` (§4.6), and its recipient entry carries the body's hash. Because `message_secret` is used for one envelope only, the derived nonce is safe.
 
 ### 7.4 Padding
 
@@ -731,21 +751,22 @@ Before `Unpad`, the length of `x` MUST be a bucket size for envelopes, stored ob
 
 ### 7.5 Sending
 
-The sender builds the header, wraps, ciphertext and signature in that order and posts the envelope. Before storing it, the server runs §7.6 steps 1–10 with its own clock (it holds the whole log, so nothing needs fetching), and then checks that:
+The sender builds the header, the bodies and recipients, the ciphertext and the signature in that order and posts the upload. Before storing it, the server runs §7.6 steps 1–10 on the envelope with its own clock (it holds the whole log, so nothing needs fetching), and then checks that:
 
-- every wrap names a receiving device (→ `bad_wraps`), with one exception: an envelope may name a presence device if it is direct, names that device alone and comes from a phone or tablet (→ `bad_wraps`), and its `ttl_s` is exactly 86,400 (→ `bad_ttl`), so that its lifetime says nothing about what it carries;
+- after the envelope come exactly the recipients' bodies, each as long as its suite says (→ `malformed`), and each matching its recipient's `body_hash` (→ `bad_wraps`);
+- every recipient is a receiving device (→ `bad_wraps`), with one exception: an envelope may name a presence device if it is direct, names that device alone and comes from a phone or tablet (→ `bad_wraps`), and its `ttl_s` is exactly 86,400 (→ `bad_ttl`), so that its lifetime says nothing about what it carries;
 - `ttl_s` is in range (→ `bad_ttl`);
-- for a circle envelope, `log_head` is at or after the last entry that changed the circle's set of receiving devices (→ `stale_head`), and the wraps name exactly the receiving devices except the sender (→ `bad_wraps`).
+- for a circle envelope, `log_head` is at or after the last entry that changed the circle's set of receiving devices (→ `stale_head`), and the recipients are exactly the receiving devices except the sender (→ `bad_wraps`).
 
 The last check means a phone can't quietly leave someone out of its updates, and it lets silence watches count circle envelopes only (§14.1). An envelope to a presence device never asks for a wake-up, and the server counts those envelopes apart from the others (API.md). A sender that gets `stale_head` or `bad_wraps` fetches the log and builds the envelope again.
 
-Posting is idempotent: the same bytes again succeed, and different bytes for a recorded `(sender_device_id, seq)` are a `replay`. A sender MUST store a `seq` as used before it posts with it. The server keeps the envelope until `ttl_s` has passed and delivers it, with the time it received it, to the devices named in the wraps (API.md). It never needs to understand the payload.
+Posting is idempotent: the same upload again succeeds, and different bytes for a recorded `(sender_device_id, seq)` are a `replay`. A sender MUST store a `seq` as used before it posts with it. The server keeps the upload until `ttl_s` has passed and delivers to each recipient its copy, with the time it received the upload (API.md). It never needs to understand the payload.
 
 ### 7.6 Receiving
 
 A receiver with a verified log runs these checks in order; the first failure discards the envelope with the reason shown.
 
-1. Parse (§7.1, wraps length a multiple of 104, nothing left over). → `malformed`
+1. Parse the copy (§7.1): the envelope, recipients length a multiple of 58, then the body, which is what is left. → `malformed`
 2. `version == 0`, `suite == 0x0001`. → `bad_version`
 3. `kind` is 1 or 2. → `bad_kind`
 4. `circle_id` is this circle. → `wrong_circle`
@@ -754,8 +775,8 @@ A receiver with a verified log runs these checks in order; the first failure dis
 7. `log_head` is an entry hash in the receiver's log; if not, fetch new log entries first and look again. → `unknown_log_head` (see §7.7)
 8. `sent_at` is no more than 31 days (2,678,400,000 ms) before the receiver's highest time (→ `expired`) and no more than 1 day after its trusted time (→ `bad_time`) (§8.4).
 9. `(sender_device_id, seq)` has not been accepted before in this circle. → `replay`
-10. There are 1 to 255 wraps, strictly ascending by device ID. → `bad_wraps`
-11. Open the receiver's own wrap (§4.6). → `not_a_recipient`, `unknown_key` or `bad_wrap`
+10. There are 1 to 255 recipients, strictly ascending by device ID, each of suite 0x0001. → `bad_wraps`
+11. Find the receiver's own recipient (→ `not_a_recipient`); check that the body is as long as its suite says and matches `body_hash` (→ `bad_wrap_body`); look up the private key for `key_id` (→ `unknown_key`); open the body (failure, or a result that isn't 32 bytes: → `bad_wrap`).
 12. Derive the payload key and nonce; open the ciphertext. → `bad_ciphertext`
 13. Unpad. → `bad_padding`
 14. Parse the payload within the limits of §8.1: UTF-8 JSON whose top level is an object with a string `"t"`. → `bad_payload`
@@ -767,7 +788,7 @@ A device whose private state is frozen (§6.5) can't run the parts of step 15 th
 
 A presence device runs every step, with a log it follows in public mode. At step 15 it takes only what §8.2 lets it take; anything else is `not_allowed`, and it neither stores, records nor acts on it.
 
-An envelope that passes step 6 really came from the sender's device. If it then fails with `bad_wrap`, or at any of steps 12 to 15, the sender is faulty or is sending noise on purpose, which the server can't tell from real updates (§14.1). A receiver SHOULD count such failures per sender and tell the person when a device keeps producing them.
+An envelope that passes step 6 really came from the sender's device. A `bad_wrap_body` is not the sender's doing: the body reached the receiver changed, or another device's, which only the server or the network can do. If it fails with `bad_wrap`, or at any of steps 12 to 15, the sender is faulty or is sending noise on purpose, which the server can't tell from real updates (§14.1). A receiver SHOULD count such failures per sender and tell the person when a device keeps producing them.
 
 ### 7.7 Detecting a forked log
 
@@ -1361,7 +1382,7 @@ sealed  = key_id[8] ‖ enc[32] ‖ ct                     // always 2,616 bytes
 | Type | Body | The device then |
 | --- | --- | --- |
 | 1 `wake` | Empty | Connects and fetches its inbox |
-| 2 `records` | One or more delivery records (API.md §7), each `u32 length ‖ u64 received_at ‖ envelope`, where the length counts `received_at` and the envelope | Handles them as if it had fetched them. The server uses this form whenever the waiting records fit |
+| 2 `records` | One or more delivery records (API.md §7), each `u32 length ‖ u64 received_at ‖ copy`, where the length counts `received_at` and the copy, the envelope with this device's wrap body (§7.1) | Handles them as if it had fetched them. The server uses this form whenever the waiting records fit |
 | 3 `silence` | `circle_id[16] ‖ watched_device_id[16] ‖ u64 last_seen_at` | Shows the silence alert |
 
 A device MUST check `sig` against its server's key and MUST drop a push whose `sent_at` is more than 10 minutes from its trusted time (§8.4). It also drops, without telling anyone, a push that isn't 2,616 bytes, that doesn't open or unpad, whose type it doesn't know, or whose body doesn't fit its type: a `wake` with a body, `records` with none, a `silence` of another length. Every push is the same size, so the relay, Apple or a UnifiedPush distributor can't tell the types apart.
@@ -1470,6 +1491,7 @@ All prefixed with `kinfold/v0/`.
 | `epoch-commit`, `epoch-wrap` | H | 5.6 |
 | `state-hash` | H | 6.9 |
 | `wrap`, `env-aad` | H | 7.3 |
+| `wrap-body` | H | 4.6 |
 | `payload-key`, `payload-nonce` | KDF | 7.3 |
 | `envelope` | Sign | 7.1 |
 | `place-id` | H | 8.2 |
@@ -1500,8 +1522,8 @@ All prefixed with `kinfold/v0/`.
 | Log, rejected | `bad_details`, `unknown_policy`, `not_admin`, `not_member`, `not_teen`, `not_guardian`, `teen_until_not_reached`, `bad_rules`, `bad_guardians`, `bad_pause`, `unknown_pause` |
 | Log, accepted but flagged | `bad_details` |
 | Log, deferred | no reason code; the result is `deferred` |
-| Envelopes | `malformed`, `bad_version`, `bad_kind`, `wrong_circle`, `sender_not_active`, `bad_signature`, `unknown_log_head`, `expired`, `bad_time`, `replay`, `bad_wraps`, `not_a_recipient`, `unknown_key`, `bad_wrap`, `bad_ciphertext`, `bad_padding`, `bad_payload`, `not_allowed` |
-| Envelopes, server only | `bad_ttl`, also for an envelope to a presence device whose lifetime isn't 86,400 seconds; `stale_head`; and `bad_wraps` for wraps that name a device that isn't a receiving device, that name a presence device anywhere but alone in a direct envelope from a phone or tablet, or that in a circle envelope don't name every receiving device |
+| Envelopes | `malformed`, `bad_version`, `bad_kind`, `wrong_circle`, `sender_not_active`, `bad_signature`, `unknown_log_head`, `expired`, `bad_time`, `replay`, `bad_wraps`, `not_a_recipient`, `bad_wrap_body`, `unknown_key`, `bad_wrap`, `bad_ciphertext`, `bad_padding`, `bad_payload`, `not_allowed` |
+| Envelopes, server only | `bad_ttl`, also for an envelope to a presence device whose lifetime isn't 86,400 seconds; `stale_head`; `bad_wraps` for recipients that name a device that isn't a receiving device, that name a presence device anywhere but alone in a direct envelope from a phone or tablet, or that in a circle envelope don't name every receiving device, and for a body that doesn't match its hash; and `malformed` for an upload whose bodies aren't exactly as its recipients say |
 | Stored objects | `malformed`, `bad_version`, `wrong_circle`, `sender_not_active`, `bad_signature`, `unknown_log_head`, `stale_rev`, `bad_epoch`, `bad_ciphertext`, `bad_padding`, `bad_payload`, `wrong_object`, `not_allowed` |
 | Stored objects, server only | `rekey_pending`; `bad_epoch` for an epoch that isn't the current one; `stale_rev` for a revision that isn't the next one the server expects |
 
@@ -1522,8 +1544,8 @@ Every implementation applies the same limits, so that none accepts what another 
 | Guardians of a teen | 8 | `bad_details` or `bad_guardians` |
 | Stored pauses of a teen | 16; the one ending earliest is dropped | — |
 | Schedule windows | 32 | `bad_details` or `bad_rules` |
-| Wraps in an envelope | 255 | `bad_wraps` |
-| Envelope | 92,232 bytes, which follows from the other limits | A larger one fails step 10 or step 13 of §7.6; a server refuses the upload by size (API.md) |
+| Recipients of an envelope | 255 | `bad_wraps` |
+| Envelope | 80,502 bytes, which follows from the other limits; its upload 100,902 bytes and a copy 80,582 | A larger one fails step 10 or step 13 of §7.6; a server refuses the upload by size (API.md) |
 | Stored object | 65,725 bytes, which follows from the other limits | A larger one fails step 8 of §8.7; a server refuses the upload by size (API.md) |
 | A revision's `rev` on the repair path | At most 2^32 above the server's | `stale_rev` |
 | Payload | 65,535 bytes; 8 levels; strings of 4,096 bytes (a top-level `avatar`: 43,700); arrays of 256 items; whole numbers up to 2^53 − 1 either side of zero | `bad_payload` |
@@ -1559,7 +1581,7 @@ The vectors hold:
 - identities for five people, two of whom have rotated an identity key, with their chains;
 - a main log of 21 entries that uses every entry type but `REMOVE_MEMBER`, with the full state and the state hash after each;
 - 214 log cases, each a short continuation of the main log or a log of its own: every fatal reason code except the clock-dependent `bad_time`, every rejection, flagged and deferred entries, every entry type from a web, a Home Assistant and a recovery author, the retired device kind and option bit, a Home Assistant install's removal and epoch wraps that wrongly include one, the limits (an oversized entry, a 33rd member, a 9th device, a 17th pause, a 9th chain link), both sides of the limits on rules, pauses, guardians, member terms and names, wrap coverage, epoch secrets that are missing or don't match their commitment, details padding, identity chains, recovery devices, pending rekeys, guardian repair, and times at the top of the u64 range;
-- envelopes: a valid example of every payload type that travels in one, the edges of the time limits (the top of the u64 range among them) and of the payload limits (all but the avatar's, which each checker tests by hand to keep the file small), each failure of §7.6, the sender rules of §8.2, `presence` to a Home Assistant install and what the install refuses, a replay, and the server's own checks (`bad_ttl`, `stale_head`, wraps that name the wrong devices, an envelope to a presence device in the wrong shape, the same bytes posted twice);
+- envelopes, each as the upload a server checks and the copies its recipients open: a valid example of every payload type that travels in one, the edges of the time limits (the top of the u64 range among them) and of the payload limits (all but the avatar's, which each checker tests by hand to keep the file small), each failure of §7.6, bodies changed, cut short, lengthened or swapped on the way to their device, the sender rules of §8.2, `presence` to a Home Assistant install and what the install refuses, a replay, and the server's own checks (`bad_ttl`, `stale_head`, recipients that name the wrong devices, an envelope to a presence device in the wrong shape, an upload whose bodies don't match their recipients, the same bytes posted twice);
 - stored objects: places written by an adult, by a teen and by an adult changing a teen's place, a deletion, and a place written before a rekey; each failure of §8.7 in an object built to fail there and nowhere earlier; revisions one device takes in turn; and the server's own rules: exactly one more, the same bytes twice, the repair path, and a pending rekey;
 - the secrets a device keeps from a `welcome` or `refresh`: runs that start after epoch 0, items that are dropped while the rest count, `first` values that give nothing, and a head the device hasn't verified;
 - padding, approximate positions and safety codes;
@@ -1591,6 +1613,7 @@ Implementations SHOULD also be compared by differential fuzzing: random and muta
 - **Log details are one fixed size** (§5.4), so the public log doesn't show who is a teen or which rule changed.
 - **Link codes are never links, and the confirmation code is committed before it is revealed** (§10). The first rule answers the phishing that hit other apps' linked devices. The second makes six digits enough.
 - **Circle envelopes must name every receiving device, and the server checks it** (§7.5). A phone can't leave one person out, and a silence watch can count circle envelopes only.
+- **Each device downloads its own wrap** (§7.1). The signed envelope lists every recipient with a hash of its wrap body, and the server hands each body only to its device. A post-quantum wrap is over a kilobyte, so without this every device in a family would download every other device's wrap with each update; the hash keeps a server from swapping or changing a body unseen, and the list, which every device still sees, keeps the checks of §7.2 and §7.5.
 - **One wake-up value for every alert** (§14.3). The server learns that something needs attention, never what.
 - **Home Assistant sees home or away, and only from those who allow it** (§8.2). An install is a presence device: no epoch secret, no circle envelope, and nothing it can send. Kind 4, which would have received everything, is retired rather than changed, so a phone that predates the change can't link an install the old way. A `presence` goes at once only with an arrival or departure at the install's place, which is what home automations wait for, and otherwise rides with uploads a phone makes anyway; the server learns those arrivals and departures, and nothing more about places.
 - **Recovery is a device, not a backup** (§10.4). The kit holds keys that can add a phone; it holds no locations and no circle secrets, and using it is announced to everyone.
@@ -1678,4 +1701,5 @@ These apply the security review of December 2026. They become draft 0.4 together
 | Phone reports | The heartbeat flags and the events that say what keeps a position back are required, with what receivers show for each; a teen's sharing phone sends a position at least once in each silence time, the last it sent again when it has none newer, and nothing from before it last changed how it shares, and guardians alert when none comes; the times a guardian judges a `paused` heartbeat by are written down | 8.4 |
 | Recovery kit | The app warns that the kit goes only to a printer, before the print screen opens | 10.4 |
 | Server document | Its `issued_at` and `expires_at` are for people and tools; clients don't judge them | 13.1 |
-| Registries | Label `server-time` | 16.4 |
+| Envelopes | Each device gets its own wrap: the signed envelope lists recipients, each with its wrap body's hash and a suite; the bodies travel beside it, and the server delivers to each device the envelope with its own body alone. New reason `bad_wrap_body` | 4.6, 7, 14.2, 16.5, 16.6 |
+| Registries | Labels `server-time` and `wrap-body` | 16.4 |

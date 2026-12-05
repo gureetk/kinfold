@@ -3,6 +3,7 @@
 package envelope_test
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -51,8 +52,20 @@ func TestEnvelopeVectors(t *testing.T) {
 	now := tv.Num(env["receiver_now"])
 	for _, c := range tv.Arr(env["valid"]) {
 		cc := tv.Obj(c)
-		if got := check(lg, tv.Int(cc["log_seq"]), seen{}, tv.Hex(cc["raw"]), now); got != "stored" {
+		upload := tv.Upload(cc)
+		if got := check(lg, tv.Int(cc["log_seq"]), seen{}, upload, now); got != "stored" {
 			t.Errorf("valid %s: %s", tv.Str(cc["name"]), got)
+		}
+		// Each recipient gets the envelope with its own body (§7.1).
+		for _, r := range tv.Arr(cc["recipients"]) {
+			rr := tv.Obj(r)
+			want := append(tv.Hex(cc["envelope"]), tv.Hex(rr["body"])...)
+			if got := envelope.CopyFor(upload, tv.Hex(rr["device_id"])); !bytes.Equal(got, want) {
+				t.Errorf("valid %s: the copy for %s", tv.Str(cc["name"]), tv.Str(rr["device"]))
+			}
+		}
+		if envelope.CopyFor(upload, make([]byte, 16)) != nil {
+			t.Errorf("valid %s: a copy for a device it doesn't name", tv.Str(cc["name"]))
 		}
 	}
 	for _, group := range []string{"invalid", "server_rejects"} {
@@ -62,7 +75,7 @@ func TestEnvelopeVectors(t *testing.T) {
 			if s, ok := cc["server_error"].(string); ok {
 				want = s
 			}
-			if got := check(lg, tv.Int(cc["log_seq"]), seen{}, tv.Hex(cc["raw"]), now); got != want {
+			if got := check(lg, tv.Int(cc["log_seq"]), seen{}, tv.Upload(cc), now); got != want {
 				t.Errorf("%s %s: got %s, want %s", group, tv.Str(cc["name"]), got, want)
 			}
 		}
@@ -83,7 +96,7 @@ func TestTimeLimits(t *testing.T) {
 	lg := tv.MainLog(t)
 	env := tv.Obj(tv.Load(t)["envelopes"])
 	c := tv.Obj(tv.Arr(env["valid"])[0])
-	raw, sentAt := tv.Hex(c["raw"]), tv.Num(c["sent_at"])
+	raw, sentAt := tv.Upload(c), tv.Num(c["sent_at"])
 	for _, tc := range []struct {
 		now  uint64
 		want string
@@ -103,7 +116,7 @@ func FuzzCheck(f *testing.F) {
 	env := tv.Obj(tv.Load(f)["envelopes"])
 	for _, g := range []string{"valid", "invalid", "server_rejects"} {
 		for _, c := range tv.Arr(env[g]) {
-			f.Add(tv.Hex(tv.Obj(c)["raw"]))
+			f.Add(tv.Upload(tv.Obj(c)))
 		}
 	}
 	lg := tv.MainLog(f)
@@ -118,8 +131,14 @@ func FuzzCheck(f *testing.F) {
 				}
 				continue
 			}
-			if out != envelope.Store || len(e.Wraps) == 0 || len(e.Wraps) > envelope.MaxWraps {
-				t.Fatal("an impossible envelope was accepted")
+			if out != envelope.Store || len(e.Recipients) == 0 || len(e.Recipients) > envelope.MaxRecipients ||
+				len(raw) != e.End+len(e.Recipients)*envelope.BodyLen {
+				t.Fatal("an impossible upload was accepted")
+			}
+			for i, x := range e.Recipients { // every copy the server would hand out is whole
+				if c := envelope.CopyFor(raw, x.ID); !bytes.Equal(c, append(raw[:e.End:e.End], e.Body(i)...)) {
+					t.Fatal("a copy that isn't the envelope and its recipient's body")
+				}
 			}
 			rec.record(e)
 			if _, out, err := envelope.Check(lg.States[seq], lg.Upto(seq), rec, raw, now); err != nil || out != envelope.Duplicate {

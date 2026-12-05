@@ -83,7 +83,7 @@ class LogIntegrityTest {
         )
         return encode {
             u64(now)
-            bytes(env)
+            bytes(Envelope.copyFor(env, t.a.keys.deviceId)!!)
         }
     }
 
@@ -114,8 +114,8 @@ class LogIntegrityTest {
         again.sync(t.circle)
         assertNull(again.forkedBy(t.circle))
         assertNotNull(again.send(t.circle, Payloads.heartbeat(again.clock.now(), emptyList())))
-        val wrap = Envelope.parse(t.server.uploads.last()).wraps.single { it.recipient == t.b.deviceId }
-        assertTrue(wrap.keyId != t.b.keyId, "wrapped to B's new key")
+        val mine = Envelope.parse(t.server.uploads.last()).recipients.single { it.id == t.b.deviceId }
+        assertTrue(mine.keyId != t.b.keyId, "wrapped to B's new key")
     }
 
     /** The person, having checked with B, lets the phone send again. */

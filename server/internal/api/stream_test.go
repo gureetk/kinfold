@@ -123,29 +123,40 @@ func closedWith(t *testing.T, c *websocket.Conn, code websocket.StatusCode) {
 	}
 }
 
-// envelopesFor returns valid envelopes of the vectors at entry 20 that name the device, one
-// per sender and seq.
-func envelopesFor(t *testing.T, d *device) [][]byte {
-	var out [][]byte
+// envelopesFor returns the uploads of valid envelopes of the vectors at entry 20 that name the
+// device, one per sender and seq, and the copy of each that the device must get.
+func envelopesFor(t *testing.T, d *device) (uploads, copies [][]byte) {
 	seen := map[string]bool{}
 	for _, c := range tv.Arr(tv.Obj(tv.Load(t)["envelopes"])["valid"]) {
 		cc := tv.Obj(c)
 		if tv.Int(cc["log_seq"]) != 20 {
 			continue
 		}
-		raw := tv.Hex(cc["raw"])
+		raw := tv.Upload(cc)
 		env, err := envelope.Parse(raw)
 		if err != nil {
 			t.Fatal(err)
 		}
 		key := fmt.Sprintf("%x/%d", env.Sender, env.Seq)
-		if seen[key] || !slices.ContainsFunc(env.Recipients(), func(r []byte) bool { return bytes.Equal(r, d.id) }) {
+		if seen[key] || !slices.ContainsFunc(env.RecipientIDs(), func(r []byte) bool { return bytes.Equal(r, d.id) }) {
 			continue
 		}
 		seen[key] = true
-		out = append(out, raw)
+		uploads = append(uploads, raw)
+		copies = append(copies, vectorCopy(cc, d))
 	}
-	return out
+	return uploads, copies
+}
+
+// vectorCopy is the copy of a valid envelope vector that the device gets: the envelope and the
+// device's own body, as the vectors give them (PROTOCOL.md §7.1).
+func vectorCopy(c tv.V, d *device) []byte {
+	for _, r := range tv.Arr(c["recipients"]) {
+		if rr := tv.Obj(r); bytes.Equal(tv.Hex(rr["device_id"]), d.id) {
+			return append(tv.Hex(c["envelope"]), tv.Hex(rr["body"])...)
+		}
+	}
+	return nil
 }
 
 func (l *live) post(raw []byte) {
@@ -161,7 +172,7 @@ func (l *live) post(raw []byte) {
 func TestStreamRecords(t *testing.T) {
 	l := newLive(t, generous, api.StreamTimes{})
 	maya := byLabel(l.devs, "maya/phone")
-	envs := envelopesFor(t, maya)
+	envs, copies := envelopesFor(t, maya)
 	if len(envs) < 3 {
 		t.Fatalf("%d envelopes for Maya", len(envs))
 	}
@@ -169,7 +180,7 @@ func TestStreamRecords(t *testing.T) {
 	l.post(envs[1])
 
 	c, records, cursor := l.open(maya, "")
-	if len(records) != 2 || !bytes.Equal(records[0][8:], envs[0]) || !bytes.Equal(records[1][8:], envs[1]) ||
+	if len(records) != 2 || !bytes.Equal(records[0][8:], copies[0]) || !bytes.Equal(records[1][8:], copies[1]) ||
 		wire.NewReader(records[0][:8]).U64() != l.clk.Now() {
 		t.Fatalf("%d records waiting", len(records))
 	}
@@ -181,7 +192,7 @@ func TestStreamRecords(t *testing.T) {
 	// A record stored now arrives at once, with a new cursor.
 	l.post(envs[2])
 	typ, body := next(t, c)
-	if typ != 0x01 || !bytes.Equal(body[8:], envs[2]) {
+	if typ != 0x01 || !bytes.Equal(body[8:], copies[2]) {
 		t.Fatalf("live: %#x", typ)
 	}
 	typ, body = next(t, c)

@@ -48,8 +48,9 @@ func (s *seen) Digest(sender []byte, seq uint64) ([32]byte, bool) {
 
 // wakeRecipients prepares the pushes Kinfold-Wake asks for (API.md §7, §12): a records push
 // when the delivery record fits in one, otherwise a wake push, for each recipient that has no
-// stream open. Wake-ups have their own limits, which refuse the upload past them.
-func (s *Server) wakeRecipients(q *request, tx store.Tx, wake string, recipients [][]byte, raw []byte) ([]*pushJob, error) {
+// stream open. Each record carries that recipient's copy of the upload. Wake-ups have their
+// own limits, which refuse the upload past them.
+func (s *Server) wakeRecipients(q *request, tx store.Tx, wake string, recipients [][]byte, upload []byte) ([]*pushJob, error) {
 	if wake == "" {
 		return nil, nil
 	}
@@ -65,16 +66,17 @@ func (s *Server) wakeRecipients(q *request, tx store.Tx, wake string, recipients
 			}
 		}
 	}
-	ptype, body := uint8(push.Records), push.RecordsBody([][]byte{push.Record(q.now, raw)})
-	if len(body) > push.MaxBody {
-		ptype, body = push.Wake, nil
-	}
 	delivery := uint8(push.Alert)
 	if wake == "locate" {
 		delivery = push.Location
 	}
 	var jobs []*pushJob
 	for _, r := range recipients {
+		// Every copy of an upload is the same size, so every recipient gets the same type of push.
+		ptype, body := uint8(push.Records), push.RecordsBody([][]byte{push.Record(q.now, envelope.CopyFor(upload, r))})
+		if len(body) > push.MaxBody {
+			ptype, body = push.Wake, nil
+		}
 		j, err := s.preparePush(tx, r, ptype, body, delivery, push.Alert, q.now)
 		if err != nil {
 			return nil, err
@@ -114,7 +116,7 @@ func (s *Server) postEnvelope(q *request) error {
 	if wake != "" && wake != "notify" && wake != "locate" {
 		return badRequest("Kinfold-Wake is notify or locate")
 	}
-	raw, err := q.body(envelope.MaxLen)
+	raw, err := q.body(envelope.MaxUpload)
 	if err != nil {
 		return err
 	}
@@ -126,9 +128,10 @@ func (s *Server) postEnvelope(q *request) error {
 	return nil
 }
 
-// storeEnvelope checks an envelope from the session's device and stores it for circle id,
-// with the wake-up asked for: the upload call, and the stream's post message (API.md §7).
-// It answers when the envelope was received, the first time it was posted.
+// storeEnvelope checks an upload from the session's device and stores it for circle id, with
+// the wake-up asked for: the upload call, and the stream's post message (API.md §7). It
+// answers when the upload was received, the first time it was posted. The server keeps the
+// whole upload and cuts each recipient's copy from it when it delivers (envelope.CopyFor).
 func (s *Server) storeEnvelope(q *request, id []byte, wake string, raw []byte) (uint64, error) {
 	var receivedAt uint64
 	err := s.update(q, func(tx store.Tx) error {
@@ -185,7 +188,7 @@ func (s *Server) storeEnvelope(q *request, id []byte, wake string, raw []byte) (
 			return nil
 		}
 		receivedAt = q.now
-		recipients := env.Recipients()
+		recipients := env.RecipientIDs()
 		jobs, err := s.wakeRecipients(q, tx, wake, recipients, raw)
 		if err != nil {
 			return err
@@ -215,8 +218,9 @@ func firstErr(errs ...error) error {
 	return nil
 }
 
-// inbox is GET /v1/inbox?since=&limit=: delivery records, u64 received_at ‖ envelope, for
-// the circles in which the device is still an active receiving device.
+// inbox is GET /v1/inbox?since=&limit=: delivery records, u64 received_at ‖ copy, the
+// envelope with this device's own wrap body, for the circles in which the device is still an
+// active receiving device.
 func (s *Server) inbox(q *request) error {
 	since, err := cursorParam(q)
 	if err != nil {
@@ -249,7 +253,9 @@ func (s *Server) inbox(q *request) error {
 	var out []byte
 	cursor := since
 	for _, e := range envs {
-		out = wire.AppendFrame(out, wire.Concat(wire.U64(e.ReceivedAt), e.Raw))
+		if c := envelope.CopyFor(e.Raw, q.dev.ID); c != nil {
+			out = wire.AppendFrame(out, wire.Concat(wire.U64(e.ReceivedAt), c))
+		}
 		cursor = e.Seq
 	}
 	q.w.Header().Set("Kinfold-Cursor", cursorText(cursor))
