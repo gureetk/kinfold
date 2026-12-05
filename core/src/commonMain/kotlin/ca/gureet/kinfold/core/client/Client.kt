@@ -160,6 +160,14 @@ interface ClientListener {
      */
     suspend fun forked(circleId: Bytes, sender: Device) {}
 
+    /**
+     * The server's log of [circleId] has branched from the one this device verified (PROTOCOL.md
+     * §6.7): the server lost entries and took others in their place, or is showing this device
+     * another history. The device has stopped sending to the circle until the server serves the
+     * log it verified ([Client.branched]). Called once each time the mark is set.
+     */
+    suspend fun branched(circleId: Bytes) {}
+
     /** A push was dropped without telling anyone (PROTOCOL.md §14.2); the reason is only for logs. */
     suspend fun pushDropped(reason: PushReceipt.Drop) {}
 
@@ -295,6 +303,9 @@ class Client private constructor(
 
         /** Whether this device holds less of the log than it has verified, and so mustn't send. */
         val behind: Boolean get() = (top?.seq ?: -1L) > state.seq
+
+        /** Set while the server's log has branched from the one this device verified (§6.7), and kept, so that no process sends meanwhile. */
+        var branched = false
     }
 
     /** Entry [seq] of a circle's log, whose hash is [head]. */
@@ -506,12 +517,23 @@ class Client private constructor(
                 }
             }
         } finally {
-            withContext(NonCancellable) { lock.withLock { views[circleId]?.staged = null } }
+            withContext(NonCancellable) {
+                val news = lock.withLock {
+                    views[circleId]?.staged = null
+                    branchNews.toList().also { branchNews.clear() }
+                }
+                for (id in news) listener.branched(id)
+            }
         }
-        // A head the server held back, now served, ends the fork's mark; the log grew, so the app hears of it.
+        // A head the server held back, now served, ends the fork's mark, and a log that reaches
+        // this device's own again ends the branch's; the log grew, so the app hears of it.
         val now = lock.withLock {
             val v = views[circleId] ?: return
             clearForkIfKnown(v)
+            if (v.branched) {
+                v.branched = false
+                storage.delete(Names.branched(v.id))
+            }
             v.state.seq
         }
         if (now > before) {
@@ -569,11 +591,16 @@ class Client private constructor(
                 if (seq <= cur.seq) continue // a sync running alongside took it first
                 val secrets = if (staged == null || staged.secrets.isEmpty()) v.secrets else LinkedHashMap(v.secrets).apply { putAll(staged.secrets) }
                 when (val o = MemberLog.apply(p, cur, raw, secrets)) {
-                    is Outcome.Fatal -> refuse("the circle's log breaks at entry $seq: ${o.reason.code}")
+                    is Outcome.Fatal -> {
+                        // The entry after this device's own head doesn't follow it: another branch.
+                        if (o.reason == Reason.BAD_PREV_HASH && staged == null && seq == v.state.seq + 1) branch(v)
+                        refuse("the circle's log breaks at entry $seq: ${o.reason.code}")
+                    }
                     is Outcome.Applied -> {
                         if (o.state.circleId != v.id) refuse("the server served another circle's log")
                         val top = v.top
                         if (top != null && seq == top.seq && o.state.head != top.head) {
+                            branch(v)
                             refuse("the server's log of the circle has branched from the one this device verified")
                         }
                         // Before the next entry, which may need the new epoch's secret.
@@ -626,6 +653,20 @@ class Client private constructor(
         }
     }
 
+    /**
+     * Marks [v] as branched (§6.7), kept in storage so that every process of the device stops
+     * sending, and has the app told after the lock is let go. Under [lock].
+     */
+    private fun branch(v: CircleView) {
+        if (v.branched) return
+        v.branched = true
+        storage.write(Names.branched(v.id), byteArrayOf(1))
+        branchNews.add(v.id)
+    }
+
+    /** Circles newly marked as branched, for the listener, outside [lock]. */
+    private val branchNews = ArrayList<Bytes>()
+
     /** The top of [id]'s log as stored, which another process may have raised. */
     private fun readTop(id: Bytes): Top? = storage.read(Names.logTop(id))?.let { decodeTop(it) }
 
@@ -656,6 +697,7 @@ class Client private constructor(
             val v = views[circleId] ?: notMember()
             val at = server.seq
             if (at < 0 || at >= v.entries.size || LogEntry.hash(p, v.entries[at.toInt()]) != server.head) {
+                branch(v)
                 throw ClientException("the server's log of the circle has branched from this device's")
             }
             v.entries.subList(at.toInt() + 1, v.entries.size).toList()
@@ -732,7 +774,7 @@ class Client private constructor(
         lock.withLock {
             if (views.remove(id) == null) return false
             objectViews.remove(id)
-            for (name in listOf(Names.log(id), Names.logTop(id), Names.forked(id), Names.letThrough(id), Names.secrets(id), Names.replay(id), Names.objects(id), Names.objectState(id))) {
+            for (name in listOf(Names.log(id), Names.logTop(id), Names.forked(id), Names.branched(id), Names.letThrough(id), Names.secrets(id), Names.replay(id), Names.objects(id), Names.objectState(id))) {
                 storage.delete(name)
             }
             storage.write(Names.CIRCLES, frames(*views.keys.map { it.toByteArray() }.toTypedArray()))
@@ -1364,6 +1406,13 @@ class Client private constructor(
     suspend fun behind(circleId: Bytes): Boolean = lock.withLock { views[circleId]?.behind == true }
 
     /**
+     * Whether the server's log of [circleId] has branched from the one this device verified
+     * (§6.7), as when it was restored from a backup and took other entries in place of those it
+     * lost. The device sends nothing to the circle until the server serves its log again.
+     */
+    suspend fun branched(circleId: Bytes): Boolean = lock.withLock { views[circleId]?.branched == true }
+
+    /**
      * Throws [ForkedException] while [circleId] is marked as forked, and [ClientException] while
      * this device holds less of its log than it has verified: either way the membership it would
      * send to is in doubt. Under [lock].
@@ -1372,6 +1421,7 @@ class Client private constructor(
         val v = views[circleId] ?: return
         if (v.fork != null) throw ForkedException()
         if (v.behind) throw ClientException("this device holds less of the family's log than it has verified, and sends nothing until the server serves the rest")
+        if (v.branched) throw ClientException("the server's log of the family has branched from this device's, and it sends nothing until the server serves this device's")
     }
 
     /** Clears the fork's mark once the head it named is in the verified log. Under [lock]. */
@@ -1399,6 +1449,7 @@ class Client private constructor(
             val v = CircleView(id)
             storage.read(Names.secrets(id))?.let { v.secrets.putAll(decodeSecrets(it)) }
             storage.read(Names.forked(id))?.let { f -> attempt { readAll(f) { Fork(Bytes.of(bytes(16)), Bytes.of(bytes(32))) } }.getOrNull() }?.let { v.fork = it }
+            v.branched = storage.read(Names.branched(id)) != null
             storage.read(Names.letThrough(id))?.let { raw ->
                 for (i in 0 until raw.size / 32) v.letThrough.add(Bytes.of(raw.copyOfRange(i * 32, i * 32 + 32)))
             }
@@ -1627,6 +1678,9 @@ internal object Names {
 
     /** The devices and heads the person let through after a fork (§7.7), which mark none again. */
     fun letThrough(circleId: Bytes): String = "forkok-" + circleId.hex
+
+    /** Present while the server's log of the circle has branched from this device's (§6.7). */
+    fun branched(circleId: Bytes): String = "branched-" + circleId.hex
 
     fun secrets(circleId: Bytes): String = "secrets-" + circleId.hex
 

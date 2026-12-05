@@ -635,7 +635,9 @@ This keeps the rule "a teen always has at least one guardian" true even when the
 - A new member's welcome (§8.5) carries the head it was sent at; the joining device fetches and verifies the log from genesis to at least that head.
 - Servers limit how often one device may append (API.md). A junk `POLICY` entry is rejected by clients but stays in the chain, so the limit is what keeps a member from bloating the log.
 
-**Repair after a server loses entries.** A server restored from a backup holds logs that are prefixes of what clients hold. Clients keep their own verified logs and never adopt the shorter one. While the operator has switched on repair mode (API.md), a client whose verified log extends the server's re-posts the missing entries in order, and the server takes no new entries, so that a phone that has been offline since the backup can't start a second branch. The server checks each with §6.3 steps 1–9 and appends it; in repair mode `created_at` may be older than the server's clock by any amount but still MUST NOT be more than 10 minutes ahead of it. Outside repair mode, a shorter log from the server is a rollback attempt, as before. Stored objects are repaired the same way, on a path of their own (§8.7).
+**Repair after a server loses entries.** A server restored from a backup holds logs that are prefixes of what clients hold. Clients keep their own verified logs and never adopt the shorter one. While the operator has switched on repair mode (API.md), a client whose verified log extends the server's re-posts the missing entries in order, and the server takes no new entries, so that a phone that has been offline since the backup can't start a second branch. The server checks each with §6.3 steps 1–9 and appends it; in repair mode `created_at` may be older than the server's clock by any amount but still MUST NOT be more than 10 minutes ahead of it, nor more than 10 minutes after repair mode began: what the server lost was made before it was restored, so a later entry is new, and the server MUST refuse it (`bad_time`), as it refuses a `GENESIS` made after then. Outside repair mode, a shorter log from the server is a rollback attempt, as before.
+
+A device that finds the server's log branched from the one it verified (the server's entry at a `seq` the device has verified is another, or the entry after the device's head doesn't follow it) MUST stop sending to the circle and tell the person, as for a rollback, until the server serves the log the device verified. It keeps the mark across restarts, so that no part of the app sends meanwhile. The usual cause is a server restored from a backup that took new entries before every phone had put back what it lost; the operator puts the phones' log back by restoring again and repairing, and the device sends again by itself once the server serves its log. Stored objects are repaired the same way, on a path of their own (§8.7).
 
 ### 6.8 Alerts
 
@@ -1249,6 +1251,8 @@ struct ServerInfo {
 ```
 
 `GET /.well-known/kinfold` returns it (base64url, inside a JSON document; see API.md). A client MUST check it against the server key it already trusts and that `server_url` is the URL it used. A different key means a different server: the client MUST refuse to continue and say so, unless the server presents a valid move notice (§13.3).
+
+`issued_at` and `expires_at` are for people and tools that read the document, such as a monitoring check that the server still signs with its key; clients don't judge them. The document says only that the server at `server_url` holds the key the client already trusts, which an old copy says as truly as a new one, and a device's time comes from elsewhere (§8.4). A server signs the document again at least once a day, with `expires_at` 7 days after `issued_at`.
 
 A device learns its server's key from an invite, a link code, a recovery kit, or — for the first device on a server — a **setup code** printed by the server's command line:
 

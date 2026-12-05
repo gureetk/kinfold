@@ -465,8 +465,9 @@ func restore(args []string) error {
 	}
 	// The database is opened, brought to this server's schema and put in repair mode before
 	// anything in the directory is replaced, so a backup this server can't read changes nothing.
-	until := clock.System{}.Now() + min(max(*hours, 1), admin.MaxRepairHours)*3_600_000
-	if err := repairFrom(staged["kinfold.db"], until); err != nil {
+	now := clock.System{}.Now()
+	until := now + min(max(*hours, 1), admin.MaxRepairHours)*3_600_000
+	if err := repairFrom(staged["kinfold.db"], now, until); err != nil {
 		return fmt.Errorf("the backup's database: %w", err)
 	}
 	for _, suffix := range []string{"-wal", "-shm"} {
@@ -486,8 +487,8 @@ func restore(args []string) error {
 }
 
 // repairFrom opens a restored database, which brings it to this server's schema, and starts
-// repair mode in it until the given time.
-func repairFrom(path string, until uint64) error {
+// repair mode in it, from now until the given time.
+func repairFrom(path string, from, until uint64) error {
 	st, err := sqlstore.Open(path)
 	if err != nil {
 		return err
@@ -497,7 +498,7 @@ func repairFrom(path string, until uint64) error {
 		if err != nil {
 			return err
 		}
-		s.RepairUntil = until
+		s.RepairFrom, s.RepairUntil = from, until
 		return tx.PutSettings(s)
 	})
 	if cerr := st.Close(); err == nil {

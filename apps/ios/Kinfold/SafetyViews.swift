@@ -436,6 +436,16 @@ struct ForkBanner: View {
             .padding()
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.red, in: RoundedRectangle(cornerRadius: 12))
+        } else if state.branched {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("This Phone Has Stopped Sending to Your Family").font(.headline)
+                Text("Your server is showing a different history of your family than the one this phone checked. It may have been restored from an old backup and taken new changes in place of what it lost, or it may be tampering. Until it shows this phone's history again, this phone sends nothing: no location, messages, check-ins or SOS. Tell whoever runs your server, and call your family if you need them.")
+                    .font(.subheadline)
+            }
+            .foregroundStyle(.white)
+            .padding()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.red, in: RoundedRectangle(cornerRadius: 12))
         }
     }
 }

@@ -283,9 +283,16 @@ data class FamilyState(
      * nothing to the family until the server serves the rest.
      */
     val cutBack: Boolean = false,
+    /**
+     * Whether the server's log of the family has branched from the one this phone checked
+     * (PROTOCOL.md §6.7): a server restored from a backup that took new changes in place of
+     * those it lost, or one showing this phone another history. This phone sends nothing to the
+     * family until the server serves its history again.
+     */
+    val branched: Boolean = false,
 ) {
-    /** Whether this phone has stopped sending to the family: [forkedBy] or [cutBack]. */
-    val stopped: Boolean get() = forkedBy != null || cutBack
+    /** Whether this phone has stopped sending to the family: [forkedBy], [cutBack] or [branched]. */
+    val stopped: Boolean get() = forkedBy != null || cutBack || branched
 }
 
 /**
@@ -1926,6 +1933,25 @@ class Family(internal val host: FamilyHost) {
         refresh()
     }
 
+    /**
+     * The server's log of the family has branched from the one this phone checked (§6.7). The
+     * client has stopped sending, and keeps the mark until the server serves this phone's
+     * history again; the person hears of it once each time it is set.
+     */
+    suspend fun branched() {
+        log("branched")
+        addAlert(
+            AlertKind.FORKED,
+            client()?.keys?.accountId,
+            "This phone has stopped sending to your family",
+            "Your server is showing a different history of your family than the one this phone checked. " +
+                "It may have been restored from an old backup and taken new changes in place of what it lost, or it may be tampering. " +
+                "Until it shows this phone's history again, this phone sends nothing: no location, messages, check-ins or SOS. " +
+                "Tell whoever runs your server, and call your family if you need them.",
+        )
+        refresh()
+    }
+
     private fun deviceWord(kind: DeviceKind): String = when (kind) {
         DeviceKind.PHONE -> "phone"
         DeviceKind.TABLET -> "tablet"
@@ -2127,6 +2153,7 @@ class Family(internal val host: FamilyHost) {
             crashUntil = crashes.countdownUntil,
             forkedBy = forkedBy,
             cutBack = id?.let { c.behind(it) } == true,
+            branched = id?.let { c.branched(it) } == true,
             deadlines = deadlines,
         )
     }

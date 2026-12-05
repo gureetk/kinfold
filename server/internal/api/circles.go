@@ -109,6 +109,9 @@ func (s *Server) createCircle(q *request) error {
 			}
 		}
 		ns, e, err := memberlog.Append(memberlog.New(), raw, q.now, repair)
+		if err == nil && repair {
+			err = memberlog.CheckRepaired(e.CreatedAt, st.RepairFrom)
+		}
 		if err != nil {
 			return refusedEntry(err, nil)
 		}
@@ -267,6 +270,9 @@ func (s *Server) append(q *request, repairPath bool) error {
 			return err
 		}
 		ns, e, err := memberlog.Append(c.State, raw, q.now, repairPath)
+		if err == nil && repairPath {
+			err = memberlog.CheckRepaired(e.CreatedAt, st.RepairFrom)
+		}
 		if err != nil {
 			return refusedEntry(err, c.State)
 		}

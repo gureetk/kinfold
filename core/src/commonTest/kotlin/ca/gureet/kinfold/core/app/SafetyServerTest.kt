@@ -112,7 +112,7 @@ class SafetyServerTest {
     fun checkInsAndSosReachTheFamily() {
         val server = testServer() ?: return skip("no server: core/test-with-server.sh starts one")
         val code = server.spareSetupCode ?: return skip("no spare setup code: core/test-with-server.sh makes one for the JVM")
-        blocking { withTimeout(180_000) { run(server, code) } }
+        blocking { withTimeout(300_000) { run(server, code) } }
     }
 
     private suspend fun CoroutineScope.run(server: TestServer, setupCode: String) {
@@ -545,7 +545,7 @@ class SafetyServerTest {
         drive(s, 0, 6)
         assertFalse(s.family.ui.value.driving)
 
-        until { alex.notified.count { it.kind == AlertKind.SPEED || it.kind == AlertKind.PHONE_USE } == 2 }
+        untilSent(sam, s) { alex.notified.count { it.kind == AlertKind.SPEED || it.kind == AlertKind.PHONE_USE } == 2 }
         assertEquals("Sam's phone moved at 115 km/h", alex.notified.single { it.kind == AlertKind.SPEED }.title)
         assertEquals("Sam's phone was unlocked while moving", alex.notified.single { it.kind == AlertKind.PHONE_USE }.title)
         assertTrue(alex.notified.single { it.kind == AlertKind.PHONE_USE }.text.startsWith("For 30 s,"))
@@ -557,23 +557,18 @@ class SafetyServerTest {
         assertTrue(report.distM in 11_800..12_300, "${report.distM} m")
         assertEquals(listOf("Your drives go to your guardians", "Your guardians were told you used your phone while moving", "Your guardians were told: 115 km/h", "Your drive report went to your guardians"),
             sam.notified.filter { it.kind == AlertKind.DRIVE_TOLD }.map { it.title })
+        // Sam's own card says so once the phone's state catches up with the report it sent.
+        until { s.family.ui.value.drives.singleOrNull()?.sent == true }
         val mine = s.family.ui.value.drives.single()
-        assertTrue(mine.mine && mine.sent)
+        assertTrue(mine.mine)
         // Maya isn't Sam's guardian: Maya's phone drops all three unread.
         until { maya.lines.count { "\"e\":\"drive\"" in it && "\"discarded\"" in it } == 3 }
         assertTrue(maya.notified.none { it.kind == AlertKind.SPEED || it.kind == AlertKind.PHONE_USE })
         assertTrue(m.family.ui.value.drives.isEmpty())
 
-        // Sam marks it as a drive taken as a passenger: Alex's copy says so. Sam's phone may have
-        // used up its minute of envelopes (20) on the steps before: then the report waits, and
-        // goes with the drive tick in the next minute, as the app's tick would send it.
+        // Sam marks it as a drive taken as a passenger: Alex's copy says so.
         assertTrue(s.family.drives.setPassenger(mine.startMs, true))
-        if (withTimeoutOrNull(10_000) { until { a.family.ui.value.drives.single { !it.mine }.passenger } } == null) {
-            assertTrue(sam.lines.any { "telling of a drive" in it && "rate_limited" in it }, "the report waited for no reason")
-            delay(61_000)
-            s.family.drives.tick()
-            until { a.family.ui.value.drives.single { !it.mine }.passenger }
-        }
+        untilSent(sam, s) { a.family.ui.value.drives.single { !it.mine }.passenger }
 
         // Maya drives without sharing: nothing goes. Then Maya shares, without phone use.
         t = m.now().toLong() - 40 * 60_000L
@@ -1051,5 +1046,18 @@ class SafetyServerTest {
 
     private suspend fun until(condition: () -> Boolean) {
         while (!condition()) delay(100)
+    }
+
+    /**
+     * Waits for [condition], which a drive report from [h], on [phone], brings about. The phone
+     * may have used up its minute of envelopes (20) on the steps before: then the report waits,
+     * and goes with the drive tick in the next minute, as the app's tick would send it.
+     */
+    private suspend fun untilSent(phone: Phone, h: Home, condition: () -> Boolean) {
+        if (withTimeoutOrNull(10_000) { until(condition) } != null) return
+        assertTrue(phone.lines.any { "rate_limited" in it }, "the report waited for no reason")
+        delay(61_000)
+        h.family.drives.tick()
+        until(condition)
     }
 }

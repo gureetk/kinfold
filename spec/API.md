@@ -221,7 +221,7 @@ Default rate limits. The operator can change them (`kinfold limits`, §16); clie
 
 - reports `"repair": true` in the discovery document;
 - refuses normal appends with 503 `repair_mode`, so a phone that slept through the outage can't branch the log;
-- accepts, on the repair path, the entry that follows its head from any active device of the circle, whoever authored it. Steps 1 to 9 still apply. `created_at` may be any age but not more than 10 minutes ahead (spec §6.7);
+- accepts, on the repair path, the entry that follows its head from any active device of the circle, whoever authored it. Steps 1 to 9 still apply. `created_at` may be any age, but not more than 10 minutes ahead, nor more than 10 minutes after repair mode began (422 `bad_time`): what the server lost was made before it was restored (spec §6.7). Starting repair mode while it is on makes it last longer and keeps when it began;
 - accepts on `POST /v1/circles`, from any phone or tablet, the `GENESIS` of a circle the backup lost entirely, with the same rule for `created_at`. Its other entries then follow on the repair path;
 - refuses normal object writes with 503 `repair_mode`, and takes on the objects' repair path a revision from any phone or tablet of the circle, whoever wrote it, by the rules of spec §8.7 (§17).
 

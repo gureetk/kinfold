@@ -571,6 +571,33 @@ func TestRepairMode(t *testing.T) {
 	expect(t, e.octets("POST", "/v1/circles/"+b64(cid)+"/log/repair", raw14, tok), http.StatusNotFound, "not_found")
 }
 
+// What a restored server lost was made before repair mode began, so the repair path refuses an
+// entry made more than 10 minutes after that: a new one, from a device that could otherwise start
+// a second branch (spec §6.7). Starting repair again while it is on keeps when it began.
+func TestRepairTakesOnlyLostEntries(t *testing.T) {
+	e := newEnv(t, generous)
+	devs := devices(t)
+	e.register(devs)
+	cid := e.replayMainLog(devs, 13)
+	entries := tv.Arr(tv.Obj(tv.Load(t)["log"])["entries"])
+	raw := func(i int) []byte { return tv.Hex(tv.Obj(entries[i])["raw"]) }
+	repair := func(i int) *httptest.ResponseRecorder {
+		return e.octets("POST", "/v1/circles/"+b64(cid)+"/log/repair", raw(i), e.login(byLabel(devs, "maya/phone")))
+	}
+	// Entries are 10 minutes apart: 14 is made 5 minutes before repair begins, 15 five after, 16 fifteen after.
+	e.clk.Set(createdAt(raw(14)) + 5*60_000)
+	e.admin("POST", "/repair", `{"hours": 1}`)
+	e.clk.Set(createdAt(raw(20)))
+	e.admin("POST", "/repair", `{"hours": 1}`)
+	expect(t, repair(14), http.StatusCreated, "")
+	expect(t, repair(15), http.StatusCreated, "")
+	expect(t, repair(16), http.StatusUnprocessableEntity, "bad_time")
+	// Repair mode ended and begun again later takes what was made before the new start.
+	e.admin("DELETE", "/repair", ``)
+	e.admin("POST", "/repair", `{"hours": 1}`)
+	expect(t, repair(16), http.StatusCreated, "")
+}
+
 func TestInvites(t *testing.T) {
 	l := generous
 	l.PendingInvites, l.WaitingRequests = 2, 2
