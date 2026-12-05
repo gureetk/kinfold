@@ -203,13 +203,13 @@ class LogIntegrityTest {
     }
 
     /** An entry B signed and the server took, which it can then hide from A. */
-    private suspend fun hiddenEntry(t: Two): ByteArray {
-        val st = t.a.state(t.circle)!!
+    private suspend fun hiddenEntry(t: Two, on: Client = t.a, later: ULong = 0UL): ByteArray {
+        val st = on.state(t.circle)!!
         val now = t.a.clock.now()
         val header = EntryHeader(
             Protocol.VERSION, Protocol.SUITE, EntryType.UPDATE_KEY.code, t.circle, (st.seq + 1).toULong(), st.head, now, t.b.deviceId, st.epoch,
         )
-        return LogEntry.build(p, t.b.signing, header, Body.UpdateKey(t.b.rotated(p, now).bundle).encode())
+        return LogEntry.build(p, t.b.signing, header, Body.UpdateKey(t.b.rotated(p, now + later).bundle).encode())
     }
 
     /** B's SOS to A, at the head [head]. */
@@ -398,16 +398,17 @@ class LogIntegrityTest {
         t.storage.write(Names.log(t.circle), frames(*log.take(2).toTypedArray()))
         val again = assertNotNull(Client.load(p, t.server, t.storage))
 
-        // Another entry at seq 2, signed by B, and nothing after it.
-        val other = run {
-            t.server.entries.removeAt(t.server.entries.lastIndex)
-            t.server.entries.removeAt(t.server.entries.lastIndex)
-            hiddenEntry(again.let { t }).also { t.server.entries.add(it) }
-        }
-        assertFailsWith<ClientException> { again.sync(t.circle) }
+        // Another entry at seq 2, on the phone's entry 1, signed by B, and nothing after it: it
+        // verifies, and is held below the top until the page ends short of it.
+        t.server.entries.removeAt(t.server.entries.lastIndex)
+        t.server.entries.removeAt(t.server.entries.lastIndex)
+        val other = hiddenEntry(t, on = again, later = 7UL)
+        assertTrue(!other.contentEquals(log[2]))
+        t.server.entries.add(other)
+        val e = assertFailsWith<ClientException> { again.sync(t.circle) }
+        assertTrue("holds less" in (e.message ?: ""), "the branch was held, then dropped: ${e.message}")
         assertEquals(1L, again.state(t.circle)!!.seq, "the branch was dropped")
         assertEquals(2, framesIn(t.storage.read(Names.log(t.circle))!!), "and never reached the file")
-        assertTrue(other.isNotEmpty())
 
         t.server.entries.removeAt(t.server.entries.lastIndex)
         t.server.entries.addAll(log.drop(2))

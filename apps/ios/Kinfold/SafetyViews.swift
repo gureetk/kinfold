@@ -31,12 +31,14 @@ struct SosView: View {
             if let started {
                 Section {
                     Text("Started at \(Shared.timeOfDay(started))").font(.headline)
-                    if state?.mySosSent == true {
+                    if state?.stopped == true {
+                        Text(state?.mySosSent == true
+                            ? "Your family was told when it started, but this phone has stopped sending to your family, so they don't see where you are now (see the red card on the home screen). Call them."
+                            : "Your family hasn't been told: this phone has stopped sending to your family (see the red card on the home screen). Call them.").bold()
+                    } else if state?.mySosSent == true {
                         Text("Your family has been told, and sees where you are as you move.")
                     } else {
-                        Text(state?.forkedBy != nil
-                            ? "Your family hasn't been told: this phone has stopped sending to your family (see the red card on the home screen). Call them."
-                            : "Your family hasn't been told yet: Kinfold can't reach your server. It keeps trying with each new position.").bold()
+                        Text("Your family hasn't been told yet: Kinfold can't reach your server. It keeps trying with each new position.").bold()
                     }
                 }
                 .listRowBackground(Color.red.opacity(0.15))
@@ -380,7 +382,7 @@ struct CheckInView: View {
                             switch outcome {
                             case .sent: dismiss()
                             case .noPosition: problem = "Kinfold couldn't tell where you are. Check that Location Services are on, and try again outside if you can."
-                            case .notSent: problem = model.family?.forkedBy != nil
+                            case .notSent: problem = model.family?.stopped == true
                                 ? "Not sent: this phone has stopped sending to your family. Call them."
                                 : "Couldn't reach your server. Try again in a moment."
                             }
@@ -397,7 +399,8 @@ struct CheckInView: View {
 /**
  * The server seems to show this phone another history of the family than a member's device
  * (PROTOCOL.md §7.7): the phone has stopped sending to the family. Says whose device, what to do,
- * and lets the person send again once they have checked, asking first.
+ * and lets the person send again once they have checked, asking first. Or the server serves less
+ * of the family's log than it did (§6.7), and the phone sends nothing until it serves the rest.
  */
 struct ForkBanner: View {
     @EnvironmentObject private var model: Model
@@ -408,7 +411,7 @@ struct ForkBanner: View {
         if let who = state.forkedBy {
             VStack(alignment: .leading, spacing: 8) {
                 Text("This Phone Has Stopped Sending to Your Family").font(.headline)
-                Text("\(who) knows of a change to your family that your server hasn't shown this phone. Until it does, this phone sends nothing: no location, messages, check-ins or SOS, and it doesn't show what \(who) sends. Check with them in person that you both see the same people and devices in the family, and tell whoever runs your server.")
+                Text("\(who) knows of a change to your family that your server hasn't shown this phone, and your server may be hiding it. Until the server shows it, this phone sends nothing: no location, messages, check-ins or SOS, and it doesn't show what \(who) sends. Check with them in person that you both see the same people and devices in the family, and tell whoever runs your server.")
                     .font(.subheadline)
                 Button("Send Again") { asking = true }
                     .buttonStyle(.bordered)
@@ -421,8 +424,18 @@ struct ForkBanner: View {
             .confirmationDialog("Send to your family again?", isPresented: $asking, titleVisibility: .visible) {
                 Button("Send Again", role: .destructive) { model.app.sendAgain() }
             } message: {
-                Text("Only if you've checked with them in person that you both see the same people and devices, and whoever runs your server has looked. If the server is hiding a change, such as someone's removal, what this phone sends may reach someone who shouldn't see it. It stops again if a later message shows another change the server hasn't shown.")
+                Text("Only if you've checked with them in person that you both see the same people and devices, and whoever runs your server has looked. If the server is hiding a change, such as someone's removal, what this phone sends may reach someone who shouldn't see it. It stops again if a later message shows another change the server hasn't shown. This phone still won't show what they send until your server shows the change.")
             }
+        } else if state.cutBack {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("This Phone Has Stopped Sending to Your Family").font(.headline)
+                Text("Your server is showing this phone less of your family's history than it showed before. It may have lost data, or be hiding a change. Until it shows the rest, this phone sends nothing: no location, messages, check-ins or SOS. Tell whoever runs your server, and call your family if you need them.")
+                    .font(.subheadline)
+            }
+            .foregroundStyle(.white)
+            .padding()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.red, in: RoundedRectangle(cornerRadius: 12))
         }
     }
 }
@@ -437,7 +450,8 @@ struct SosBanners: View {
             Button(action: onMine) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Your SOS Is On").font(.headline)
-                    Text(state.mySosSent ? "Started at \(Shared.timeOfDay(started)). Your family has been told. Tap to end it or to call for help." : "Your family hasn't been told yet. Tap to reach someone another way.")
+                    Text(state.stopped ? "Started at \(Shared.timeOfDay(started)). This phone has stopped sending to your family. Tap to reach someone another way."
+                        : state.mySosSent ? "Started at \(Shared.timeOfDay(started)). Your family has been told. Tap to end it or to call for help." : "Your family hasn't been told yet. Tap to reach someone another way.")
                         .font(.subheadline)
                 }
                 .foregroundStyle(.white)
@@ -631,7 +645,7 @@ struct AskToCheckInSection: View {
                             } else if outcome == AskOutcome.cant {
                                 said = "Their phone can't show an ask yet."
                             } else if outcome == AskOutcome.notSent {
-                                said = model.family?.forkedBy != nil
+                                said = model.family?.stopped == true
                                     ? "Not sent: this phone has stopped sending to your family."
                                     : "Couldn't reach your server. Try again in a moment."
                             }

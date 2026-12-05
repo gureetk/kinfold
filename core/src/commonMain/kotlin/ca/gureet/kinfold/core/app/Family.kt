@@ -263,7 +263,16 @@ data class FamilyState(
      * family meanwhile; [Family.sendAgain] lets it, once the person has checked.
      */
     val forkedBy: String? = null,
-)
+    /**
+     * Whether the server is serving this phone less of the family's log than it served before
+     * (PROTOCOL.md §6.7): a rollback, or a server restored from an old backup. This phone sends
+     * nothing to the family until the server serves the rest.
+     */
+    val cutBack: Boolean = false,
+) {
+    /** Whether this phone has stopped sending to the family: [forkedBy] or [cutBack]. */
+    val stopped: Boolean get() = forkedBy != null || cutBack
+}
 
 /**
  * The family as this phone knows it, and what keeps it current: the circle, each person's name
@@ -1851,7 +1860,8 @@ class Family(internal val host: FamilyHost) {
                 AlertKind.FORKED,
                 sender.accountId,
                 "This phone has stopped sending to your family",
-                "$theirs knows of a change to your family that your server hasn't shown this phone. Until it does, this phone sends nothing: " +
+                "$theirs knows of a change to your family that your server hasn't shown this phone, and your server may be hiding it. " +
+                    "Until the server shows it, this phone sends nothing: " +
                     "no location, messages, check-ins or SOS, and it doesn't show what $theirs sends. " +
                     "Check with them in person that you both see the same people and devices in the family, and tell whoever runs your server. " +
                     "It sends again by itself once the server shows this phone that change, or you can let it from the red card on the home screen.",
@@ -2058,6 +2068,7 @@ class Family(internal val host: FamilyHost) {
             crashDetection = crashes.enabled,
             crashUntil = crashes.countdownUntil,
             forkedBy = forkedBy,
+            cutBack = id?.let { c.behind(it) } == true,
             deadlines = deadlines,
         )
     }
