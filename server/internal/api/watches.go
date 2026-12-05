@@ -177,7 +177,11 @@ func (s *Server) deleteWatch(q *request) error {
 			err = dropWatch(tx, w, q.now)
 		case watchedBy(c.State, w, q.dev.Account):
 			// Kept for 35 days, until every grant issued before now has run out (API.md §8).
-			w.Revoked, w.RevokedAt, w.NotAfter = true, q.now, q.now+watch.MaxLifeMS
+			// A grant may be dated up to 10 minutes ahead of the server's clock, so the ending
+			// counts from the later of now and the grant it ends: the same grant registered
+			// again is stale.
+			end := max(q.now, w.IssuedAt)
+			w.Revoked, w.RevokedAt, w.NotAfter = true, end, end+watch.MaxLifeMS
 			err = tx.PutWatch(w)
 		default:
 			return errForbidden

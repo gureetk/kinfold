@@ -188,7 +188,13 @@ func records(t *testing.T, s store.Store) {
 		if _, err := tx.Account(id(2)); !errors.Is(err, store.ErrNotFound) {
 			t.Errorf("a deleted account: %v", err)
 		}
-		// A challenge works once.
+		// A challenge can be read without spending it, and works once.
+		if c, err := tx.Challenge(id(10)); err != nil || !bytes.Equal(c.Device, id(4)) || c.ExpiresAt != 60 {
+			t.Errorf("challenge read: %+v %v", c, err)
+		}
+		if _, err := tx.Challenge(id(12)); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("an unknown challenge: %v", err)
+		}
 		if c, err := tx.TakeChallenge(id(10)); err != nil || !bytes.Equal(c.Device, id(4)) || c.ExpiresAt != 60 {
 			t.Errorf("challenge: %+v %v", c, err)
 		}

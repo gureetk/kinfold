@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gureetk/kinfold/server/internal/apns"
@@ -75,7 +76,8 @@ const (
 	maxAppleToken = apns.MaxDevice
 	maxEndpoint   = 1000
 	pushTimeout   = 10 * time.Second
-	maxSending    = 16 // pushes in flight at once; past that they are dropped
+	maxSending    = 32 // pushes in flight at once; past that a push is dropped, or an alert waits
+	maxPerAccount = 4  // pushes in flight, or waiting, to the devices of one account
 )
 
 func (c PushConfig) withDefaults() PushConfig {
@@ -125,6 +127,10 @@ func (s *Server) putPush(q *request) error {
 	case "webpush":
 		if s.cfg.Push.VAPID == nil {
 			return &apiError{status: http.StatusForbidden, code: "forbidden", msg: "this server has no Web Push key"}
+		}
+		// The address is looked up, for up to pushTimeout, before it is taken.
+		if ok, wait := s.limiter.allow("push/"+string(q.dev.ID), s.limits().PushPerHour, hour, q.now); !ok {
+			return rateLimited(wait)
 		}
 		if err := s.checkPushURL(q.r.Context(), in.Endpoint); err != nil {
 			return badRequest(err.Error())
@@ -221,16 +227,46 @@ func (s *Server) pushAddrs(ctx context.Context, host string) ([]netip.Addr, erro
 	return nil, addrError("the push host resolves to an address that isn't public")
 }
 
-var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+// notPublic are ranges that the netip checks below don't cover and that the server never
+// sends to: special-use IPv4 (RFC 6890) and IPv6 ranges, including the IPv4-compatible
+// form and Teredo, whose addresses can lead inside a network. The documentation ranges are
+// routed nowhere, and the tests use them as public addresses.
+var notPublic = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"), // carrier-grade NAT
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("240.0.0.0/4"), // broadcast included
+	netip.MustParsePrefix("::/96"),       // IPv4-compatible
+	netip.MustParsePrefix("100::/64"),    // discard
+	netip.MustParsePrefix("2001::/23"),   // IETF protocol assignments, Teredo among them
+	netip.MustParsePrefix("fec0::/10"),
+	netip.MustParsePrefix("64:ff9b:1::/48"), // local-use NAT64
+}
+
+// Prefixes whose IPv6 addresses carry an IPv4 address that the traffic goes on to.
+var (
+	nat64     = netip.MustParsePrefix("64:ff9b::/96")
+	sixToFour = netip.MustParsePrefix("2002::/16")
+)
 
 // publicAddr says whether the server may send to an address: not loopback, private, carrier-
-// grade NAT, link-local, unique-local, multicast or unspecified, in any form.
+// grade NAT, link-local, unique-local, multicast, unspecified or another special-use range,
+// in any form. A NAT64 or 6to4 address is judged by the IPv4 address inside it.
 func publicAddr(a netip.Addr) bool {
 	a = a.Unmap()
 	switch {
 	case !a.IsValid(), a.IsUnspecified(), a.IsLoopback(), a.IsPrivate(), a.IsLinkLocalUnicast(), a.IsLinkLocalMulticast(),
-		a.IsInterfaceLocalMulticast(), a.IsMulticast(), cgnat.Contains(a):
+		a.IsInterfaceLocalMulticast(), a.IsMulticast():
 		return false
+	case slices.ContainsFunc(notPublic, func(p netip.Prefix) bool { return p.Contains(a) }):
+		return false
+	case nat64.Contains(a):
+		b := a.As16()
+		return publicAddr(netip.AddrFrom4([4]byte(b[12:16])))
+	case sixToFour.Contains(a):
+		b := a.As16()
+		return publicAddr(netip.AddrFrom4([4]byte(b[2:6])))
 	}
 	return true
 }
@@ -240,6 +276,8 @@ func publicAddr(a netip.Addr) bool {
 // pushJob is one push on its way to one device.
 type pushJob struct {
 	reg      store.PushReg
+	account  []byte // the receiving device's account
+	ptype    uint8
 	sealed   []byte
 	sentAt   uint64
 	delivery uint8
@@ -284,7 +322,7 @@ func (s *Server) preparePush(tx store.Tx, device []byte, ptype uint8, body []byt
 	if err != nil {
 		return nil, err
 	}
-	return &pushJob{reg: reg, sealed: sealed, sentAt: now, delivery: delivery}, nil
+	return &pushJob{reg: reg, account: dev.Account, ptype: ptype, sealed: sealed, sentAt: now, delivery: delivery}, nil
 }
 
 // currentBundle is the device's newest key bundle current at now: the one it registered
@@ -313,22 +351,85 @@ func currentBundle(tx store.Tx, dev store.Device, now uint64) (identity.Bundle, 
 }
 
 // send delivers pushes in the background, each unless its device has opened a stream
-// since. Past maxSending in flight, a push is dropped: it only says "fetch".
+// since. A Web Push address is the receiving member's choice, and one that never answers
+// holds a slot for pushTimeout. So each account has at most maxPerAccount pushes in flight
+// or waiting, and its own slow addresses can't take the slots other families need. Past
+// that, or with every slot taken, a push is dropped: it only says "fetch". An alert (an
+// SOS's wake-up, say) waits up to pushTimeout for a slot instead, and a silence alert, which
+// only the server's own check makes, isn't counted against its account at all: the watcher's
+// other devices mustn't be able to crowd it out.
 func (s *Server) send(jobs []*pushJob) {
 	for _, j := range jobs {
 		if j == nil || s.streams.of(j.reg.Device) != nil {
 			continue
 		}
+		counted := j.ptype != push.Silence
+		if counted && !s.pushQuota.take(j.account) {
+			slog.Warn("too many pushes in flight to one account; one was dropped")
+			continue
+		}
+		done := func() {
+			if counted {
+				s.pushQuota.give(j.account)
+			}
+		}
+		run := func() {
+			defer done()
+			defer func() { <-s.sending }()
+			s.deliver(j)
+		}
 		select {
 		case s.sending <- struct{}{}:
-			go func() {
-				defer func() { <-s.sending }()
-				s.deliver(j)
-			}()
+			go run()
+			continue
 		default:
-			slog.Warn("too many pushes in flight; one was dropped")
 		}
+		if j.delivery != push.Alert {
+			done()
+			slog.Warn("too many pushes in flight; one was dropped")
+			continue
+		}
+		go func() {
+			timer := time.NewTimer(pushTimeout)
+			defer timer.Stop()
+			select {
+			case s.sending <- struct{}{}:
+				run()
+			case <-timer.C:
+				done()
+				slog.Warn("an alert push found no free slot in time; it was dropped")
+			}
+		}()
 	}
+}
+
+// accountPushes counts the pushes in flight, or waiting for a slot, to each account.
+type accountPushes struct {
+	mu sync.Mutex
+	n  map[string]int
+}
+
+func (a *accountPushes) take(account []byte) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.n == nil {
+		a.n = map[string]int{}
+	}
+	if a.n[string(account)] >= maxPerAccount {
+		return false
+	}
+	a.n[string(account)]++
+	return true
+}
+
+func (a *accountPushes) give(account []byte) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.n[string(account)] <= 1 {
+		delete(a.n, string(account))
+		return
+	}
+	a.n[string(account)]--
 }
 
 // FlushPushes waits, up to the timeout, until no push is in flight: at shutdown, so that

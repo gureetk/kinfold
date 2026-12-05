@@ -828,7 +828,7 @@ func consoleBase(s string) (string, error) {
 	return u.Scheme + "://" + u.Host, nil
 }
 
-var kindNames = map[int]string{1: "phone", 2: "tablet", 3: "web", 4: "home assistant", 5: "recovery kit"}
+var kindNames = map[int]string{1: "phone", 2: "tablet", 3: "web", 5: "recovery kit", 6: "home assistant"}
 
 // printMap prints a region or the coarse archive as the admin socket describes it.
 // isTerminal says whether f is a terminal, where a QR code can be drawn.

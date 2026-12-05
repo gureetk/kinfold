@@ -383,3 +383,22 @@ func envelopesFrom(t *testing.T, d *device) [][]byte {
 	}
 	return out
 }
+
+// A grant dated ahead of the server's clock, as a phone whose clock runs fast signs one,
+// can't bring back the watch it was ended with (API.md §8).
+func TestAWatchEndedStaysEndedWhenItsGrantRanAhead(t *testing.T) {
+	l := newLive(t, generous, api.StreamTimes{})
+	jordan, maya := byLabel(l.devs, "jordan/phone"), byLabel(l.devs, "maya/phone")
+	start := l.clk.Now()
+	g := grant(maya, l.cid, jordan.account, 60, start+9*minute, start+35*1440*minute) // the phone's clock runs 9 minutes fast
+	path := "/v1/circles/" + b64(l.cid) + "/watches/" + b64(maya.id)
+	if r := l.putWatch(jordan, maya, g); r.code != http.StatusNoContent {
+		t.Fatalf("register: %d", r.code)
+	}
+	l.clk.Set(start + 5*minute)
+	expect(t, l.do(call{method: "DELETE", path: path + "?watcher=" + b64(jordan.account), token: l.login(maya)}), http.StatusNoContent, "")
+	l.clk.Set(start + 10*1440*minute)
+	if r := l.putWatch(jordan, maya, g); r.code != http.StatusConflict {
+		t.Errorf("the grant the watch was ended with registered again: %d %s", r.code, r.body)
+	}
+}

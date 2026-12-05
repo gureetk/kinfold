@@ -492,10 +492,11 @@ func (s *Server) challenge(q *request) error {
 		return badRequest("device_id must be 16 bytes")
 	}
 	l := s.limits()
-	if ok, wait := s.limiter.allow("challenge/device/"+string(in.DeviceID), l.ChallengesPerDevice, minute, q.now); !ok {
+	// The address first: a key the caller picks is made only for calls the address allows.
+	if ok, wait := s.limiter.allow("challenge/address/"+s.clientAddress(q.r), l.ChallengesPerAddress, minute, q.now); !ok {
 		return rateLimited(wait)
 	}
-	if ok, wait := s.limiter.allow("challenge/address/"+s.clientAddress(q.r), l.ChallengesPerAddress, minute, q.now); !ok {
+	if ok, wait := s.limiter.allow("challenge/device/"+string(in.DeviceID), l.ChallengesPerDevice, minute, q.now); !ok {
 		return rateLimited(wait)
 	}
 	ch := s.random(32)
@@ -518,6 +519,13 @@ func (s *Server) login(q *request) error {
 		DeviceSig b64 `json:"device_sig"`
 	}
 	if err := q.json(&in); err != nil {
+		return err
+	}
+	// A challenge the server never gave is refused without the write lock, which anyone could
+	// otherwise take with made-up challenges.
+	if err := s.cfg.Store.View(func(tx store.Tx) error { _, err := tx.Challenge(in.Challenge); return err }); errors.Is(err, store.ErrNotFound) {
+		return errUnauthorized
+	} else if err != nil {
 		return err
 	}
 	token := s.random(32)

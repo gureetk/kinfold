@@ -171,7 +171,7 @@ func runMap(args []string) error {
 	// The stream is long-lived; it clears these deadlines when it takes over the connection.
 	srv := &http.Server{Addr: *listen, Handler: m.Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
 		WriteTimeout: 2 * time.Minute, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 16 << 10,
-		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
+		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13}}
 	l, err := net.Listen("tcp", *listen)
 	if err != nil {
 		return err

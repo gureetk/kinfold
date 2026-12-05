@@ -63,10 +63,10 @@ func kind(k int) string {
 		return "tablet"
 	case 3:
 		return "web"
-	case 4:
-		return "Home Assistant"
 	case 5:
 		return "recovery kit"
+	case 6:
+		return "Home Assistant"
 	}
 	return fmt.Sprintf("kind %d", k)
 }

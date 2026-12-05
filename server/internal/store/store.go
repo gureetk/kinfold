@@ -218,6 +218,8 @@ type Tx interface {
 	DeleteDevice(id []byte) error
 
 	PutChallenge(Challenge) error
+	// Challenge returns the challenge, leaving it in place.
+	Challenge(challenge []byte) (Challenge, error)
 	// TakeChallenge returns the challenge and removes it, so it works once.
 	TakeChallenge(challenge []byte) (Challenge, error)
 

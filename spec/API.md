@@ -127,6 +127,7 @@ Default rate limits. The operator can change them (`kinfold limits`, §16); clie
 | Link mailboxes with a session | 20 an hour per device | `links_per_device` |
 | Share links | 5 open per device; one update every 5 seconds | `shares_per_device`; the 5 seconds are fixed |
 | Search | 30 a minute per device | `search_per_minute` |
+| Web Push registrations | 12 an hour per device, since the server looks the address up before it takes it | `push_per_hour` |
 | Stored objects | 4,096 objects and 4 MB per account in each circle, counting each object's latest revision against the account that owns it (§17) | Fixed |
 | Stored envelopes | 512 MB per circle; the oldest are dropped first, by the sweep each minute (§15). Their replay records stay, so a dropped envelope can't be stored again | Fixed |
 

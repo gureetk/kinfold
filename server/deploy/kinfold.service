@@ -7,7 +7,8 @@
 # then: systemctl daemon-reload && systemctl enable --now kinfold
 #
 # Leave out ProtectClock=: it blocks the call the server makes to ask the kernel whether the clock
-# is synchronized, and the server then refuses to serve.
+# is synchronized, and the server then refuses to serve. Leave out MemoryDenyWriteExecute= too: the
+# SQLite driver runs SQLite as WebAssembly compiled to machine code at start.
 
 [Unit]
 Description=Kinfold server
@@ -50,6 +51,10 @@ RestrictRealtime=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+SystemCallArchitectures=native
 
 [Install]
 WantedBy=multi-user.target

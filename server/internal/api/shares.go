@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/gureetk/kinfold/server/internal/api/viewer"
 	"github.com/gureetk/kinfold/server/internal/identity"
@@ -227,38 +226,19 @@ func (s *Server) latestShare(q *request) error {
 			return badRequest("bad wait")
 		}
 	}
-	deadline := time.Now().Add(time.Duration(min(wait, MaxWaitSeconds)) * time.Second)
-	for {
-		woken := s.waits.wait("share/" + string(id)) // before reading, so no update is missed
+	return s.longPoll(q, "share/"+string(id), wait, func() (bool, error) {
 		var sh store.Share
 		err := s.cfg.Store.View(func(tx store.Tx) (err error) {
 			sh, err = shareLive(tx, id, s.cfg.Clock.Now())
 			return err
 		})
-		if err != nil {
-			return err
+		if err != nil || sh.Update == nil || sh.Seq <= after {
+			return false, err
 		}
-		if sh.Update != nil && sh.Seq > after {
-			s.stampTime(q.w)
-			writeBytes(q.w, http.StatusOK, sh.Update)
-			return nil
-		}
-		left := time.Until(deadline)
-		if left <= 0 {
-			s.stampTime(q.w)
-			q.w.WriteHeader(http.StatusNoContent)
-			return nil
-		}
-		timer := time.NewTimer(left)
-		select {
-		case <-woken:
-		case <-timer.C:
-		case <-q.r.Context().Done():
-			timer.Stop()
-			return nil
-		}
-		timer.Stop()
-	}
+		s.stampTime(q.w)
+		writeBytes(q.w, http.StatusOK, sh.Update)
+		return true, nil
+	})
 }
 
 // viewerPage is GET /s/{link_id}: the viewer page, the same for every link. A load of a
@@ -273,6 +253,10 @@ func (s *Server) viewerPage(q *request) error {
 // countView counts a view of a live link: at most 60 a minute per link, so that loading
 // the page in a loop can't flood the sharer's phone.
 func (s *Server) countView(q *request, id []byte) {
+	// Read first: a link that isn't live costs no write lock and no limiter entry.
+	if err := s.cfg.Store.View(func(tx store.Tx) error { _, err := shareLive(tx, id, q.now); return err }); err != nil {
+		return
+	}
 	if ok, _ := s.limiter.allow("view/"+string(id), 60, minute, q.now); !ok {
 		return
 	}
