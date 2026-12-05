@@ -86,7 +86,7 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
             self?.settingsChanged()
         }
         // The settings that keep sharing from working as it should: the family hears when one changes.
-        for name in [ProcessInfo.powerStateDidChangeNotification, UIApplication.backgroundRefreshStatusDidChangeNotification, Notification.Name.NSSystemTimeZoneDidChange] {
+        for name in [Notification.Name.NSProcessInfoPowerStateDidChange, UIApplication.backgroundRefreshStatusDidChangeNotification, Notification.Name.NSSystemTimeZoneDidChange] {
             _ = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 self?.settingsChanged()
             }
