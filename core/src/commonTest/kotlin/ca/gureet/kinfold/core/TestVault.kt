@@ -21,7 +21,10 @@ class TestVault : IdentityVault {
     /** False for a phone without a passcode or screen lock. */
     var canSeal = true
 
-    override fun seal(seed: ByteArray): ByteArray? = if (canSeal) byteArrayOf(MARK) + seed.reversedArray() else null
+    /** How many more times [seal] works before the phone acts as one whose lock was just turned off. */
+    var sealsLeft = Int.MAX_VALUE
+
+    override fun seal(seed: ByteArray): ByteArray? = if (canSeal && sealsLeft-- > 0) byteArrayOf(MARK) + seed.reversedArray() else null
 
     override suspend fun open(sealed: ByteArray, use: IdentityUse): ByteArray {
         refuse?.let { throw IdentityLockedException(it) }

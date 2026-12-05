@@ -63,7 +63,7 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
     private override init() {
         super.init()
         let sealer = KeychainSealer()
-        app = IosApp(dir: Shared.storageDirectory.path, sealer: sealer, vault: EnclaveVault(), ios: self, hooks: self)
+        app = IosApp(dir: Shared.storageDirectory.path, sealer: sealer, vault: EnclaveVault.forThisDevice, ios: self, hooks: self)
         if sealer.failure != 0 {
             // Without the key, nothing secret can be kept: setting up and joining fail.
             app.log(event: "keychain", keys: ["state", "status"], values: ["failed", KotlinInt(value: sealer.failure)])
@@ -506,7 +506,7 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
         showCheckIn = false
         widgetShown = nil
         let sealer = KeychainSealer()
-        app = IosApp(dir: Shared.storageDirectory.path, sealer: sealer, vault: EnclaveVault(), ios: self, hooks: self)
+        app = IosApp(dir: Shared.storageDirectory.path, sealer: sealer, vault: EnclaveVault.forThisDevice, ios: self, hooks: self)
         driving.start(app)
         let left = (try? fm.contentsOfDirectory(atPath: Shared.storageDirectory.path))?.count ?? 0
         app.log(event: "account", keys: ["state", "files_left", "keychain"], values: ["erased", KotlinInt(value: Int32(left)), KotlinInt(value: sealer.failure)])

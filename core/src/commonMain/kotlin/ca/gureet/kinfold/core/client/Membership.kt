@@ -134,8 +134,16 @@ private suspend fun Client.beforeRemoving(circleId: Bytes) {
  * This account leaves [circleId] (§6.4): every one of its devices is out, and this one forgets the
  * circle. Its removal starts no epoch and leaves a rekey pending. The only admin can't leave while
  * others remain: they make someone else an admin first ([setAdmin]).
+ *
+ * While the server's log of the circle has branched from this device's ([branched], §6.7), the
+ * device can append nothing there, so it only forgets the circle. The server still lists the account
+ * there until an admin removes it, and won't delete the account before then.
  */
 suspend fun Client.leave(circleId: Bytes) {
+    if (branched(circleId)) {
+        dropCircle(circleId)
+        return
+    }
     val me = keys.accountId
     appendEntry(circleId, syncAfter = false, leaving = true) { st, _ ->
         val header = nextHeader(st, EntryType.REMOVE_MEMBER)
@@ -148,14 +156,16 @@ suspend fun Client.leave(circleId: Bytes) {
  * Deletes this device's account from the server (API.md §5): its devices, this one among them,
  * their sessions, push registrations and watches, its invites and its share links. The account
  * leaves every circle first ([leave]); while this device knows it to be a member of one,
- * [ClientException]. A circle it was removed from doesn't count.
+ * [ClientException]. A circle it was removed from doesn't count, nor one whose log has branched
+ * from this device's ([branched]), where it can't leave: the server refuses while it lists the
+ * account there.
  *
  * When the server no longer lets this device log in, the account is taken to be gone already, as
  * it is once another of its devices deleted it: the device can reach nothing more of it either
  * way. The device is of no use after this, and the app erases what it keeps.
  */
 suspend fun Client.deleteAccount() {
-    if (circles().any { state(it)?.members?.containsKey(keys.accountId) == true }) throw ClientException("the account is still in a circle: leave it first")
+    if (circles().any { state(it)?.members?.containsKey(keys.accountId) == true && !branched(it) }) throw ClientException("the account is still in a circle: leave it first")
     try {
         authed { api.deleteAccount() }
     } catch (e: ApiException) {

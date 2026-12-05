@@ -115,7 +115,7 @@ class DeviceAsk(val kind: String, val name: String, val digits: String, val conf
  * ways in, the location engine's decisions, and the heartbeat. The rules are the core's ([Home],
  * [Family], [Motion], [sendFix]).
  */
-class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault, private val ios: IosPlatform, private val hooks: IosHooks) {
+class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private val ios: IosPlatform, private val hooks: IosHooks) {
     private val scope = MainScope()
     private val storage = FileStorage(dir, sealer, vault)
 
@@ -1279,7 +1279,7 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault, private va
             "upload" to step.upload,
         )
         // Every fix, uploaded or not, goes to drive detection; [atMs] is on the wall clock here.
-        scope.launch { home.driveFix(f, step.mode, now) }
+        scope.launch { home.driveFix(f, step.mode, now, mock) }
         if (!step.upload) return
         val details = FixDetails(headingDeg.takeIf { it >= 0 }, if (batPct >= 0) Battery(batPct, charging) else null, activityOf(step.mode, f.spdCms), mock)
         scope.launch {
@@ -1330,7 +1330,7 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault, private va
     private var keeper: Job? = null
 
     /**
-     * While the app runs: a heartbeat after [HEARTBEAT_AFTER_MS] without an upload, the profile and
+     * While the app runs: a heartbeat after [Teens.heartbeatAfterMs] without an upload, the profile and
      * watch grants kept up, the records written, and a stream that stayed down too long started again.
      */
     private fun keepGoing() {
@@ -1341,7 +1341,7 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault, private va
                 val c = home.client ?: continue
                 if (c.circles().isEmpty()) continue
                 val now = monotonicMillis()
-                if (hooks.sharing() && (sentMs == 0L || now - sentMs >= HEARTBEAT_AFTER_MS)) {
+                if (hooks.sharing() && (sentMs == 0L || now - sentMs >= family.teens.heartbeatAfterMs())) {
                     if (home.sendHeartbeat(null, "quiet", via())) sentMs = monotonicMillis()
                 }
                 if (!up && downSinceMs != 0L && now - downSinceMs >= STREAM_STUCK_MS) restart("down too long")
@@ -1391,9 +1391,6 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault, private va
     companion object {
         /** How often the stream pings: often enough to notice a dead connection, rarely enough to let the radio sleep. */
         const val PING_MS = 240_000L
-
-        /** A heartbeat goes up after this long without any upload: well inside the server's 35 minutes. */
-        const val HEARTBEAT_AFTER_MS = 25 * 60_000L
 
         const val STREAM_STUCK_MS = 10 * 60_000L
 

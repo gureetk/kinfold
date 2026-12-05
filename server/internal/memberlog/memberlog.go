@@ -637,6 +637,16 @@ func CheckTime(createdAt, now uint64, repair bool) error {
 	return nil
 }
 
+// CheckRepaired is the repair path's further check (§6.7): what a restored server lost was
+// made before repair mode began at from (ms), so an entry made more than 10 minutes after
+// that is new, and is refused as bad_time.
+func CheckRepaired(createdAt, from uint64) error {
+	if createdAt > from && createdAt-from > ClockSkewMS {
+		return fatal("bad_time")
+	}
+	return nil
+}
+
 // ---- the public state as the test vectors write it (vectors/README.md) ----
 
 // PublicJSON is the public state in the form of the vectors' state_after, without the

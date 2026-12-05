@@ -362,7 +362,8 @@ func (a *Admin) patchLimits(r *http.Request) (int, any, error) {
 }
 
 // startRepair switches repair mode on after a restore (API.md §6); it ends by itself
-// after at most 72 hours.
+// after at most 72 hours. Started again while it is on, it lasts longer but keeps when it
+// began, which bounds the entries it takes.
 func (a *Admin) startRepair(r *http.Request) (int, any, error) {
 	var in struct {
 		Hours uint64 `json:"hours"`
@@ -379,7 +380,11 @@ func (a *Admin) startRepair(r *http.Request) (int, any, error) {
 		if st, err = tx.Settings(); err != nil {
 			return err
 		}
-		st.RepairUntil = a.Clock.Now() + in.Hours*hour
+		now := a.Clock.Now()
+		if now >= st.RepairUntil {
+			st.RepairFrom = now
+		}
+		st.RepairUntil = now + in.Hours*hour
 		return tx.PutSettings(st)
 	})
 	if err == nil && a.Notify != nil {

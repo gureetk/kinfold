@@ -11,10 +11,12 @@ import kotlinx.coroutines.sync.withLock
  * key or joining a family, so the device can ask then; its own keys go on working while it is
  * locked in a pocket.
  *
- * A device with no passcode or screen lock has nothing to ask with. There [seal] gives null, the
- * key is kept like the device's other keys, and the client seals it as soon as the device has a
- * lock ([Client.sealIdentity]). The apps ask for a lock before adding a device, making a kit or
- * replacing the key, so those steps never run on a key kept that way.
+ * A device with no passcode or screen lock has nothing to ask with, so a phone or tablet can't
+ * set up, join, link or recover without one ([requireLock], §4.1). Where the lock goes during
+ * such a step, [seal] gives null, the key is kept like the device's other keys, and the client
+ * seals it as soon as the device has a lock again ([Client.sealIdentity]). The apps ask for a
+ * lock before adding a device, making a kit or replacing the key, so those steps never run on a
+ * key kept that way.
  */
 interface IdentityVault {
     /**
@@ -29,14 +31,32 @@ interface IdentityVault {
      */
     suspend fun open(sealed: ByteArray, use: IdentityUse): ByteArray
 
+    /**
+     * Whether a new identity key must be sealed (§4.1): true on a phone or tablet. False only for
+     * [NONE], and for an app's test build in an emulator, which has no hardware key to seal with.
+     */
+    val needsLock: Boolean get() = true
+
     companion object {
         /** No vault: the identity key is kept like the device's other keys. Tests use it, and devices without a person. */
         val NONE: IdentityVault = object : IdentityVault {
             override fun seal(seed: ByteArray): ByteArray? = null
 
+            override val needsLock: Boolean get() = false
+
             override suspend fun open(sealed: ByteArray, use: IdentityUse): ByteArray = throw IdentityLockedException(IdentityLockedException.Why.LOST)
         }
     }
+}
+
+/**
+ * Throws [IdentityLockedException] (`NO_LOCK`) where this vault [needsLock] and can't seal: a
+ * phone or tablet without a passcode or screen lock, which may not set up, join, link or recover
+ * (§4.1). Setting up, joining and recovering call it before anything else, and a new phone being
+ * linked before it reads the code, so that nothing is half done when it says no.
+ */
+internal fun IdentityVault.requireLock() {
+    if (needsLock && seal(ByteArray(32)) == null) throw IdentityLockedException(IdentityLockedException.Why.NO_LOCK)
 }
 
 /** What the identity key is opened for, so that the device's check can say. */

@@ -1,6 +1,6 @@
 # Kinfold protocol, version 0
 
-**Status:** draft 0.3, November 2026. Not stable: anything here may change before 1.0, and v0 makes no promise of compatibility with later versions. Draft 0.3 applies the November 2026 design review; Appendix D lists what changed since draft 0.2. The test vectors and the three reference implementations in the repository implement this draft (§17).
+**Status:** draft 0.3, November 2026. Not stable: anything here may change before 1.0, and v0 makes no promise of compatibility with later versions. Draft 0.3 applies the November 2026 design review; Appendix D lists what changed since draft 0.2, and Appendix E what has changed since, on the way to draft 0.4. The test vectors and the three reference implementations in the repository implement this draft with those changes (§17).
 **License:** [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Test vectors: CC0 1.0.
 **Labels:** every domain-separation label starts with `kinfold/v0/` (one constant in the reference implementation).
 
@@ -31,6 +31,7 @@ This document specifies the bytes that Kinfold apps, servers and web devices exc
 - Appendix B. Open questions
 - Appendix C. Implementation notes
 - Appendix D. Changes since draft 0.2
+- Appendix E. Changes after draft 0.3
 
 ---
 
@@ -57,6 +58,8 @@ The server is never given: positions, names, avatars, places, chat, check-ins, S
 - A direct envelope that asks for a wake-up with `notify` is either a `welcome`, right after someone joins or adds a device, or a request to check in (§8.2). So the server sees who asks whom to check in, and roughly when the person asked answers, since a check-in is an alert too.
 - Device features (§16.7) show which phones can follow a safe walk, and which can be asked to check in.
 - An envelope to a Home Assistant install is a `presence` (§8.2), and which phones send them shows who lets the install see them. A phone sends one at once only with an arrival at or departure from the install's place, and otherwise once every 15 minutes beside an upload it makes anyway. So a `presence` right after an alert, off that rhythm, tells the server that someone came to or left that place, usually the family's home. The install connects from the home's own network, so the server also learns that address.
+
+- A web device's map draws from tiles it fetches from the server (API.md §13), so the server sees which area the map shows. When the map moves by itself, to follow the circle or show one person, it MUST show whole blocks: the zoom-11 tiles that hold the positions, fitted in the map and no closer, so that every position inside a block fetches the same tiles. A block is about 20 km across at the equator and about 13 km at latitude 49°. So the server still learns which block each person in view is in, and, from when the map moves, roughly when someone in view crosses into another block. A person who zooms in further shows the server the smaller area they look at. Phones draw from regions they downloaded whole, and show the server nothing this way.
 
 A Home Assistant install learns the public log, as the server has it, and `presence` from those who allow it (§15).
 
@@ -231,6 +234,7 @@ The first device creates the IK when the account is created. Linking a phone or 
 **Storage.** Private keys are stored sealed by the device's security hardware where it has any (the Secure Enclave on iPhone; StrongBox or the TEE on Android) and are excluded from backups. This document requires that they never leave the device except as stated here, and two things more:
 
 - The DSK and DEK have to work while the phone is locked in a pocket. The IK does not: it is needed only to link a device, join a circle, make a recovery kit or rotate the identity. A phone or tablet MUST seal the IK under a hardware key that asks for the device passcode or biometrics on every use.
+- So a phone or tablet without a passcode or screen lock MUST NOT set up an account, join a circle with a new account, be linked to an account (§10, direction 1) or recover one with a kit (§10.4). The app asks for a lock first, and checks before it reads a code or asks the server anything, so that nothing is left half done. A lock turned off during one of those steps leaves the IK kept like the device's other keys, and the device seals it as soon as there is a lock again. A lock removed later makes the platform delete the hardware key, and the sealed IK with it: the device goes on seeing and sharing with its circles, and the steps that need the IK tell the person to use another of their phones, or to replace the key (§6.4, `ROTATE_IDENTITY`), which gives this device the new one.
 - A device whose security hardware can hold an Ed25519 key without exporting it MAY keep its DSK there instead of sealing it.
 
 **After a loss.** Removing a lost or stolen phone from a circle removes its device key, not its knowledge of the IK. Apps MUST offer to rotate the identity key (§6.4, `ROTATE_IDENTITY`) whenever a phone or tablet is removed as lost.
@@ -631,7 +635,9 @@ This keeps the rule "a teen always has at least one guardian" true even when the
 - A new member's welcome (§8.5) carries the head it was sent at; the joining device fetches and verifies the log from genesis to at least that head.
 - Servers limit how often one device may append (API.md). A junk `POLICY` entry is rejected by clients but stays in the chain, so the limit is what keeps a member from bloating the log.
 
-**Repair after a server loses entries.** A server restored from a backup holds logs that are prefixes of what clients hold. Clients keep their own verified logs and never adopt the shorter one. While the operator has switched on repair mode (API.md), a client whose verified log extends the server's re-posts the missing entries in order, and the server takes no new entries, so that a phone that has been offline since the backup can't start a second branch. The server checks each with §6.3 steps 1–9 and appends it; in repair mode `created_at` may be older than the server's clock by any amount but still MUST NOT be more than 10 minutes ahead of it. Outside repair mode, a shorter log from the server is a rollback attempt, as before. Stored objects are repaired the same way, on a path of their own (§8.7).
+**Repair after a server loses entries.** A server restored from a backup holds logs that are prefixes of what clients hold. Clients keep their own verified logs and never adopt the shorter one. While the operator has switched on repair mode (API.md), a client whose verified log extends the server's re-posts the missing entries in order, and the server takes no new entries, so that a phone that has been offline since the backup can't start a second branch. The server checks each with §6.3 steps 1–9 and appends it; in repair mode `created_at` may be older than the server's clock by any amount but still MUST NOT be more than 10 minutes ahead of it, nor more than 10 minutes after repair mode began: what the server lost was made before it was restored, so a later entry is new, and the server MUST refuse it (`bad_time`). A `GENESIS` made after then is a new circle, which waits for repair mode to end (`repair_mode`). These bounds hold only for honest clocks: a member's phone writes whatever `created_at` it likes, so it can still slip a new entry in during repair mode. What keeps the circle whole is the branch rule below: a phone whose verified log the server's no longer extends stops sending and tells the person. Outside repair mode, a shorter log from the server is a rollback attempt, as before.
+
+A device that finds the server's log branched from the one it verified (the server's entry at a `seq` the device has verified is another, or the entry after the device's head doesn't follow it) MUST stop sending to the circle and tell the person, as for a rollback, until the server serves the log the device verified. It keeps the mark across restarts, so that no part of the app sends meanwhile. The usual cause is a server restored from a backup that took new entries before every phone had put back what it lost; the operator puts the phones' log back by restoring again and repairing, and the device sends again by itself once the server serves its log. Meanwhile it can't append, so a person who leaves the circle from it only makes the device forget the circle. Stored objects are repaired the same way, on a path of their own (§8.7).
 
 ### 6.8 Alerts
 
@@ -746,7 +752,7 @@ A receiver with a verified log runs these checks in order; the first failure dis
 5. The sender is a receiving device **at the receiver's current head**; if the receiver doesn't know the sender, it fetches new log entries first and looks again. → `sender_not_active`
 6. `sig` verifies under the sender's DSK (§3.3). → `bad_signature`
 7. `log_head` is an entry hash in the receiver's log; if not, fetch new log entries first and look again. → `unknown_log_head` (see §7.7)
-8. `sent_at` is no more than 31 days (2,678,400,000 ms) before the receiver's clock (→ `expired`) and no more than 1 day after it (→ `bad_time`).
+8. `sent_at` is no more than 31 days (2,678,400,000 ms) before the receiver's highest time (→ `expired`) and no more than 1 day after its trusted time (→ `bad_time`) (§8.4).
 9. `(sender_device_id, seq)` has not been accepted before in this circle. → `replay`
 10. There are 1 to 255 wraps, strictly ascending by device ID. → `bad_wraps`
 11. Open the receiver's own wrap (§4.6). → `not_a_recipient`, `unknown_key` or `bad_wrap`
@@ -755,7 +761,7 @@ A receiver with a verified log runs these checks in order; the first failure dis
 14. Parse the payload within the limits of §8.1: UTF-8 JSON whose top level is an object with a string `"t"`. → `bad_payload`
 15. The sender may send this payload type, in this kind of envelope (§8.2). → `not_allowed`
 
-Only after all of these succeed does the receiver record `(sender_device_id, seq)` and act on the payload. It MUST remember each recorded pair for at least 31 days after the envelope's `sent_at`; with step 8, that bounds the replay record to about 32 days of envelopes without ever letting an old one back in. A second copy of an envelope it has already accepted is dropped silently, not reported. A receiver MUST NOT let an envelope with a lower `seq` replace state set by a higher one from the same sender (for example a newer position); older envelopes can still fill in history.
+Only after all of these succeed does the receiver record `(sender_device_id, seq)` and act on the payload. It MUST remember each recorded pair until its highest time (§8.4) is at least 31 days after the envelope's `sent_at`, and MAY keep it a little longer; with step 8, judged by the same time, that bounds the replay record to about 32 days of envelopes without ever letting an old one back in. A second copy of an envelope it has already accepted is dropped silently, not reported. A receiver MUST NOT let an envelope with a lower `seq` replace state set by a higher one from the same sender (for example a newer position); older envelopes can still fill in history.
 
 A device whose private state is frozen (§6.5) can't run the parts of step 15 that need roles. It holds such payloads until it has caught up.
 
@@ -869,7 +875,9 @@ A grid alone leaks: the reported cell changes at the moment a phone crosses a gr
 
 ### 8.4 Pausing, trusted time and heartbeats
 
-**Trusted time.** A device stores the latest server time it has received (every API response carries one) together with its own monotonic clock reading at that moment. Its trusted time is that server time plus the monotonic time elapsed since. After a restart, when the monotonic clock has started again, it is the later of the wall clock and the stored server time, until the server is next heard from. Pauses and schedule windows are judged by trusted time only, so changing a phone's clock neither brings an old pause back to life nor opens a window early. A device reports a `clock` event and flag when its wall clock is more than 10 minutes from trusted time or the person changes it by hand, and a `tz` event when its time zone setting changes.
+**Trusted time.** A device stores the latest server time it has taken together with its own monotonic clock reading at that moment. Its trusted time is that server time plus the monotonic time elapsed since. Every API response carries a server time, but only a login's is signed (§13.2). A device takes an unsigned server time only when it is later than its trusted time, and a signed one also when it is earlier by more than a minute (less is how long the answer took), so nobody without the server key can set a device's trusted time back, and the server can only by signing a time. A device stores its trusted time for its next start. After a restart, when the monotonic clock has started again, trusted time is the later of the wall clock and the stored time, until the server is next heard from; the first unsigned time after it is still not taken below the stored time, nor below the stored highest time (below). A device never takes a time of 2^63 ms or more, signed or not, and trusted time stops there rather than wrapping. Pauses and schedule windows are judged by trusted time only, so changing a phone's clock neither brings an old pause back to life nor opens a window early.
+
+**Highest time.** A device also keeps, in storage, the highest time it has held on the server's signature: a signed server time plus the monotonic time elapsed since it was taken, never lowered, and kept as the later of what each of its processes has seen. It judges `expired` (§7.6 step 8) and the replay record by it, so a pair leaves the record only once an envelope as old would be `expired`, whatever any clock says later, and a server that moves its clock can't deliver an old envelope again. An unsigned time never raises it, so an answer forged without the server key can't make a device take every envelope for an old one. A server whose clock ran ahead while it signed times leaves its devices taking envelopes as older by as much, until real time passes that point; an operator MUST keep the server's clock synchronised (API.md §2). Web devices run code their server serves (§12) and MAY judge by trusted time instead. A device reports a `clock` event and flag when its wall clock is more than 10 minutes from trusted time or the person changes it by hand, and a `tz` event when its time zone setting changes.
 
 **Heartbeat flags.** `flags` holds exactly one of `sharing`, `paused`, `approx`, and any of:
 
@@ -884,6 +892,21 @@ A grid alone leaks: the reported cell changes at the moment a phone crosses a gr
 | `tz_unknown` | The device doesn't know the time zone its rules name |
 | `locked_out` | The device is missing an epoch secret (§6.5) |
 
+**What phones report.** A phone or tablet MUST set each of `loc_off`, `perm_low`, `precise_off`, `bg_off`, `saver` and `clock` in its heartbeats while it holds, as far as its operating system lets an app learn it, and MUST send an `evt` (§8.2) as soon as one comes on, with `k` the flag's name (`saver_on` for `saver`). It MUST also send `saver_off` when battery saver goes off, `tz` when its time zone setting changes, `mock` when its positions start coming from a simulated source, `stopped` before its person turns sharing off in the app, and `resume` when they turn it on again. A heartbeat says what holds now; an event says when it changed, and wakes the family's phones (§14.3). A `loc` from a simulated source carries `mock`.
+
+**What receivers show.** A client MUST show each person what their phones last reported, until a later report says otherwise: the flags of the latest heartbeat, `stopped` until `resume`, and a position that came with `mock` as simulated. It alerts on events as below, but not on one whose `ts` is an hour or more before its trusted time, and at most once in 15 minutes for each person and `k`:
+
+| `k` | On the phone of a teen's guardian | On everyone else's |
+| --- | --- | --- |
+| `stopped`, `loc_off` | A notification | In the alert list, without a notification |
+| `perm_low`, `precise_off`, `bg_off`, `clock`, `mock` | A notification | Nothing beyond the person's status |
+| `resume` | In the alert list, without a notification | In the alert list, without a notification |
+| `saver_on`, `saver_off`, `tz` | In the alert list, without a notification | Nothing beyond the person's status |
+
+A phone whose stock app was changed can leave all of these out, which is why guardians also time positions (below).
+
+**Positions while sharing.** While a teen's phone or tablet shares, exactly or approximately, and its rules set `silence_alert_min`, it MUST send a `loc` at least once in each `silence_alert_min`, and SHOULD send it at least 10 minutes before the silence time is up, or with every heartbeat where the silence time is too short for that, so that one waiting for a connection still arrives in time. That is the newest fix it took while sharing, if it is newer than the last it sent. Otherwise, as for a phone lying still that the operating system gives no new fix, it sends again the position it last sent, with that position's own `ts`, so that it never presents an old fix as new, and a heartbeat with it, which carries the battery and flags of now. No fix taken before the phone last changed how it shares (a pause or an approximate window began or ended, or the person chose) goes up after the change, whether it went up before or not, nor one taken when its rules or schedule had it paused, or, while it shares exactly, approximate: nothing taken while paused goes later, nothing taken while approximate goes exactly, and nothing from before a pause stands in for a position after it. A change the phone finds only later, after a pause or window ran to its end, dates from that end. A safe walk (§8.2) shares exactly what was taken during it, and nothing from before it. While it has no fix it may send, the phone asks the operating system for one, at most once between two heartbeats, and sends heartbeats until one comes. While approximate, a position goes only as its cell (§8.3).
+
 **Pausing (teens).**
 
 1. The teen's phone sends `pause_req`.
@@ -891,7 +914,9 @@ A grid alone leaks: the reported cell changes at the moment a phone crosses a gr
 3. The teen's phone verifies the entry through the log, pauses from `start` to `end` by trusted time, and meanwhile sends `hb` heartbeats flagged `paused` with the `pause_id`, so silence alerts keep working.
 4. Inside a schedule window (`pause_mode` 2), the teen's phone may pause without asking; its heartbeats are flagged `paused` with no `pause_id`.
 
-**Guardians check for themselves.** A guardian's client MUST accept a teen's `paused` or `approx` heartbeat as honest only if, by the guardian's own trusted time, a stored pause of that kind is in force or a schedule window of that kind is open. Otherwise it MUST show a tamper alert. A guardian's client also records when it last accepted a `loc` or `hb` from each of a teen's phones (all of §7.6 passed) and alerts when that passes the teen's `silence_alert_min`, whether or not the server's silence watch fires (§14.1). Envelopes that arrive but can't be opened don't count, so a phone can't keep a watch quiet by uploading noise.
+**Guardians check for themselves.** A guardian's client MUST accept a teen's `paused` or `approx` heartbeat or `loc` as honest only if a stored pause of that kind is in force, or a schedule window of that kind is open, at one of these times: the envelope's `received_at`, or up to 2 minutes before it, for the way through the server; or the teen's `ts`, if that is at most 10 minutes before `received_at`, for a heartbeat that waited for a connection. `received_at` is the server's word, and the 10 minutes the teen's to claim; a server or a changed app gains at most those minutes. Otherwise it MUST show a tamper alert, at most once an hour for each teen. A guardian's client also records when it last accepted a `loc`, `hb` or `sos` from each of a teen's phones (all of §7.6 passed) and alerts when that passes the teen's `silence_alert_min`, whether or not the server's silence watch fires (§14.1). Envelopes that arrive but can't be opened don't count, so a phone can't keep a watch quiet by uploading noise. In recording when it accepted something, here and below, a guardian's client takes a `received_at` later than its trusted time as its trusted time, so that a server can't keep these alerts quiet for good with one time far ahead.
+
+A heartbeat flagged `sharing` passes all of that while saying nothing of where the phone is. So a guardian's client also records the `received_at` of the newest position it accepted from each of a teen's phones (a `loc`, an `sos` update, or a heartbeat flagged `paused`, which stands in for one), and MUST alert when that is more than `silence_alert_min` plus 15 minutes ago while the phone's latest `loc` or `hb` says `sharing` or `approx`, and something from it reached the server more than `silence_alert_min` plus 15 minutes after that position (a phone that went quiet sooner is the silence alert's to tell), once for each position: "Sam's phone sends no position". A heartbeat that holds none of `sharing`, `paused` and `approx` counts here as `sharing`, so a changed app can't keep this check quiet with heartbeats that say nothing. The 15 minutes cover a phone that waits for a connection.
 
 Adults pause on their own: their phones simply send `hb` flagged `paused`.
 
@@ -1157,7 +1182,7 @@ struct RecoveryKit {
 code = "KFR0" ‖ b64u(RecoveryKit)   // printed or written down; never kept on a phone, a server or a cloud drive
 ```
 
-- **Making one.** The phone creates the recovery signing key, signs a kind-5 certificate for it, appends `ADD_RECOVERY` to every circle the account is in, registers the recovery device with the server, shows the code once for printing, and then forgets the recovery key. An account has at most one recovery device; making a new kit removes the old one first, and an app removes a recovery device only after the same check. The phone keeps the recovery device's certificate, so when it joins another circle later it adds the recovery device there too.
+- **Making one.** The phone creates the recovery signing key, signs a kind-5 certificate for it, appends `ADD_RECOVERY` to every circle the account is in, registers the recovery device with the server, shows the code once for printing, and then forgets the recovery key. The system's print screen also offers to save the page as a PDF, to a file or to a cloud drive, and an app can't take those choices away. So before it opens, the app MUST say in plain words that the kit goes only to a printer, and why: a saved copy lets whoever gets into that device or account add a device to this one. An account has at most one recovery device; making a new kit removes the old one first, and an app removes a recovery device only after the same check. The phone keeps the recovery device's certificate, so when it joins another circle later it adds the recovery device there too.
 - **Using one.** A new phone scans the kit in its own scanner (§10.1 applies), logs in to the server as the recovery device, and for each circle the account is in: verifies the log, appends `ADD_DEVICE` for its own new keys with a certificate signed by the kit's identity key, and, if the person says the old phone is lost, `REMOVE_DEVICE` for it — creating the new epoch itself when the account is an admin (§6.4). It then asks the circle for the epoch secrets it lacks (`refresh_req`, §8.5). Every member is told that a recovery kit was used (§6.8).
 - **Afterwards** the phone SHOULD offer to rotate the identity key and make a new kit, since the old kit and any lost phone both know the old key.
 - **What it can't do.** A recovery device receives nothing and holds no epoch secrets, so the kit reads nothing by itself. Whoever holds it can add a device that will, which every member is told about. And a recovered phone can read earlier log details only once another member's phone answers its refresh request: in a circle of one, recovery means starting a new circle.
@@ -1227,6 +1252,8 @@ struct ServerInfo {
 
 `GET /.well-known/kinfold` returns it (base64url, inside a JSON document; see API.md). A client MUST check it against the server key it already trusts and that `server_url` is the URL it used. A different key means a different server: the client MUST refuse to continue and say so, unless the server presents a valid move notice (§13.3).
 
+`issued_at` and `expires_at` are for people and tools that read the document, such as a monitoring check that the server still signs with its key; clients don't judge them. The document says only that the server at `server_url` holds the key the client already trusts, which an old copy says as truly as a new one, and a device's time comes from elsewhere (§8.4). A server signs the document again at least once a day, with `expires_at` 7 days after `issued_at`.
+
 A device learns its server's key from an invite, a link code, a recovery kit, or — for the first device on a server — a **setup code** printed by the server's command line:
 
 ```text
@@ -1255,15 +1282,17 @@ It is built as one person's half of a safety code is (§11), under its own label
 ### 13.2 Login
 
 ```text
-1. client → server   device_id
+1. client → server   device_id, nonce (16 random bytes)
 2. server → client   challenge (32 random bytes), expires_at,
-                     challenge_sig = Sign(server key, "auth-challenge", challenge ‖ device_id ‖ u64(expires_at))
-3. client            checks challenge_sig against the trusted server key
+                     challenge_sig = Sign(server key, "auth-challenge", challenge ‖ device_id ‖ u64(expires_at)),
+                     server_time,
+                     time_sig = Sign(server key, "server-time", nonce ‖ u64(server_time))
+3. client            checks challenge_sig against the trusted server key, and time_sig if it sent a nonce
 4. client → server   device_sig = Sign(DSK, "auth", server_key ‖ challenge ‖ device_id)
 5. server → client   a short-lived session token
 ```
 
-Including `server_key` stops a malicious server from relaying a device's login signature to a different server. A challenge lives at most 60 seconds and is used once; the server answers step 1 the same way whether or not it knows the device. The server accepts logins only from devices registered with it; a device removed from a circle loses access to that circle's envelopes and mailboxes at once, and keeps only the right to read the log up to the entry that removed it (API.md), so that it can verify its own removal.
+Including `server_key` stops a malicious server from relaying a device's login signature to a different server. `time_sig` is a **signed server time**: the server's clock when it answered, bound to a nonce the device chose for this request, so it can't be one recorded earlier. A device uses it only as §8.4 says. Phones and tablets MUST send a nonce; a web device runs code its server serves (§12) and MAY leave it out, and the server then leaves `server_time` and `time_sig` out. A challenge lives at most 60 seconds and is used once; the server answers step 1 the same way whether or not it knows the device. The server accepts logins only from devices registered with it; a device removed from a circle loses access to that circle's envelopes and mailboxes at once, and keeps only the right to read the log up to the entry that removed it (API.md), so that it can verify its own removal.
 
 ### 13.3 Moving a server or changing its key
 
@@ -1364,7 +1393,7 @@ The relay opens the capability, checks `relay_sig` against the server key inside
 
 ## 15. Security considerations
 
-- **Server compromise.** A malicious server can drop, delay or reorder envelopes and refuse appends, but can't forge entries (signatures), add a device to an account (identity-key signature), add a member (admin's signature plus the invitee's consent), read details or payloads, or replay envelopes (sequence numbers). It can try to fork the log; `log_head` in envelopes exposes forks (§7.7), and safety codes expose swapped keys. It can also keep silence alerts from firing (§14.1) and read what passes through a share link (§12).
+- **Server compromise.** A malicious server can drop, delay or reorder envelopes and refuse appends, but can't forge entries (signatures), add a device to an account (identity-key signature), add a member (admin's signature plus the invitee's consent), read details or payloads, or replay envelopes (sequence numbers, and a highest time that only its signature raises, §8.4). It can try to fork the log; `log_head` in envelopes exposes forks (§7.7), and safety codes expose swapped keys. It can also keep silence alerts from firing (§14.1) and read what passes through a share link (§12).
 - **Metadata.** The server sees and can infer what §1.2 lists. Padding hides payload types and the content of log details; it doesn't hide relationships, rhythm or IP addresses.
 - **Malicious members.** A member who knows the epoch secret can read the circle's private settings — by design, every member can see who is a teen and their rules. A non-admin can't change membership. A non-guardian's policy changes are rejected by every honest client. Undecryptable details can't break the log (§6.2). A member can't grow the circle past the limits of §16.6, publish a key that stops others sending (§3.5), write a signature that only some phones accept (§3.3), or act through a web, Home Assistant or recovery device beyond the table in §6.3. An admin can add or remove anyone; that is what admin means.
 - **Removed members** stop receiving new envelopes as soon as senders process the removal, can't read details written after it (a removal they authored themselves creates no secret, and nothing encrypted can be written until an admin rekeys), and are cut off by the server. Envelopes they received before removal remain readable to them.
@@ -1374,9 +1403,9 @@ The relay opens the capability, checks `relay_sig` against the server key inside
 - **Identity keys.** A phone that held the IK still knows it after being removed. Rotation (§6.4) retires the old key in every circle that sees the entry; elsewhere the old key can still be shown, which is why clients remember retired keys (§6.8).
 - **Home Assistant installs** hold no epoch secret, and get only `presence` from the people who allow them (§8.2). They still read the log in public mode, as the server does: every member's account ID, device kinds and admin flag, when people and devices join and leave, and who writes `POLICY` entries, from which they can guess who guards whom. That holds for people who never allowed them too. Whoever takes an install, or its backups, learns whether those who allowed it are home, and when they arrive and leave, until anyone in the family removes it. Removing it needs no new epoch, since it never held a secret.
 - **Recovery kits** hold an identity key in the clear on paper. Whoever finds one can add a device to that account, with an alert to every member, until the kit is replaced. It is optional for that reason.
-- **Teen rules** are enforced by the teen's own phone and checked by everyone else's. The code is open, so a teen can build an app that ignores the rules; moving to it means new keys, which every guardian sees as a new device. After that the protocol guarantees notice, not obedience: a silence watch per phone, envelopes that must reach every device, guardians' own timers, and their checks on `paused` heartbeats (§8.4, §14.1). Nothing detects a phone left at home.
+- **Teen rules** are enforced by the teen's own phone and checked by everyone else's. The code is open, so a teen can build an app that ignores the rules; moving to it means new keys, which every guardian sees as a new device. After that the protocol guarantees notice, not obedience: a silence watch per phone, envelopes that must reach every device, guardians' own timers for anything and for positions, and their checks on `paused` heartbeats (§8.4, §14.1). Nothing detects a phone left at home, or positions a changed app makes up.
 - **Clocks.** `created_at` comes from the author's clock. An honest server holds it to ±10 minutes; a malicious one can accept any date, and so can let a teen's `END_TEEN` through early. Clients SHOULD alert guardians when a teen-authored `END_TEEN` is dated ahead of their own clock. Teen phones judge pauses by trusted time (§8.4), not the wall clock.
-- **Who runs the server.** The server is trusted to be available, to keep time and to fire silence watches. The person who runs it SHOULD be a guardian, and never someone under teen rules.
+- **Who runs the server.** The server is trusted to be available, to keep time and to fire silence watches. Its time reaches devices unsigned on every answer and signed at login; only a signed time sets a device's clock back (§8.4), so someone who can answer for the server's address without its key can move a device's clock forward, which drops envelopes as dropping them would, but never back. The person who runs it SHOULD be a guardian, and never someone under teen rules.
 - **Stored objects** (§8.7). The server keeps only the latest revision of each, so it can hold a newer one back from a device that joins later, as it can hold back envelopes; a device that holds a revision refuses a lower one. That `rev` grows by exactly one is the server's rule, which devices can't see: a dishonest server and a member together can still set an object's `rev` so high that nobody can write it again. And a server that holds a removal back from one adult's phone can get that phone to accept a revision the removed device wrote, and later to rewrite it as its own; such a server could already keep that phone sending envelopes to the removed person.
 - **Unusual keys and signatures** are settled by §3.3 and §3.5, so they can't be used to make honest devices disagree or to block sending.
 - **Post-quantum.** v0 is classical only. Suite 0x0002 is reserved for X-Wing (ML-KEM-768 + X25519) HPKE once enough phones support it.
@@ -1457,7 +1486,7 @@ All prefixed with `kinfold/v0/`.
 | `server-fingerprint` | iterated SHA-512 prefix | 13.1 |
 | `share-id` | H | 12 |
 | `share-key` | KDF | 12 |
-| `server-info`, `auth-challenge`, `auth`, `server-move` | Sign | 13 |
+| `server-info`, `auth-challenge`, `server-time`, `auth`, `server-move` | Sign | 13 |
 | `watch-grant` | Sign | 14.1 |
 | `push` | H | 14.2 |
 | `push-sig`, `relay-push` | Sign | 14.2, 14.4 |
@@ -1534,7 +1563,7 @@ The vectors hold:
 - stored objects: places written by an adult, by a teen and by an adult changing a teen's place, a deletion, and a place written before a rekey; each failure of §8.7 in an object built to fail there and nowhere earlier; revisions one device takes in turn; and the server's own rules: exactly one more, the same bytes twice, the repair path, and a pending rekey;
 - the secrets a device keeps from a `welcome` or `refresh`: runs that start after epoch 0, items that are dropped while the rest count, `first` values that give nothing, and a head the device hasn't verified;
 - padding, approximate positions and safety codes;
-- an invite with its join request and both join results; linking in both directions, for a Home Assistant install and after a rotation, with requests the existing device must refuse, one of the retired kind among them; recovery kits; a setup code; server moves; a share link; the server's identity document, its key's fingerprint and a login;
+- an invite with its join request and both join results; linking in both directions, for a Home Assistant install and after a rotation, with requests the existing device must refuse, one of the retired kind among them; recovery kits; a setup code; server moves; a share link; the server's identity document, its key's fingerprint and a login with its signed time;
 - watch grants, valid and not; a push of each type and pushes a device drops; a relay signature.
 
 | Implementation | MUST pass |
@@ -1635,3 +1664,18 @@ Draft 0.3 applies the design review of November 2026. Nothing from draft 0.2 can
 | Push | One sealed, signed, fixed-size format; wake-up values; relay capability bound to the server's key | 14.2–14.4 |
 | Home Assistant | Kind 4 and option bit 1 retired; kind 6, a presence device that gets only `presence` and never an epoch secret; option bit 2 and the `presence` feature; `homes` in `profile` | 1.2, 1.3, 4.7, 6.4, 7.2, 7.5, 8.2, 10.1, 10.3, 16 |
 | Registries | Device kind 5; new labels and reason codes; limits; options and features | 16 |
+
+## Appendix E. Changes after draft 0.3
+
+These apply the security review of December 2026. They become draft 0.4 together with the post-quantum suite. They don't work with draft 0.3 in either direction: a phone that follows them refuses a server whose login answer carries no signed time, and a teen's guardians, if their phones follow them, are alerted about a teen's phone that doesn't send a position in each silence time. No family runs draft 0.3, so nothing is migrated.
+
+| Area | Change | Section |
+| --- | --- | --- |
+| Web map | Moves by itself only to whole zoom-11 blocks, so the tiles it fetches tell the server no more than the block | 1.2 |
+| Keys | No setup, join, link or recovery on a phone or tablet without a screen lock | 4.1 |
+| Repair | The repair path takes only what was made before repair mode began, and a new circle waits for it to end; a phone whose verified log the server's no longer extends stops sending until it does | 6.7 |
+| Time | A login answers a nonce with a signed server time; trusted time steps back only on one and never wraps; a highest time, raised only on the server's signature, judges `expired` and the replay record | 7.6, 8.4, 13.2, 15 |
+| Phone reports | The heartbeat flags and the events that say what keeps a position back are required, with what receivers show for each; a teen's sharing phone sends a position at least once in each silence time, the last it sent again when it has none newer, and nothing from before it last changed how it shares, and guardians alert when none comes; the times a guardian judges a `paused` heartbeat by are written down | 8.4 |
+| Recovery kit | The app warns that the kit goes only to a printer, before the print screen opens | 10.4 |
+| Server document | Its `issued_at` and `expires_at` are for people and tools; clients don't judge them | 13.1 |
+| Registries | Label `server-time` | 16.4 |

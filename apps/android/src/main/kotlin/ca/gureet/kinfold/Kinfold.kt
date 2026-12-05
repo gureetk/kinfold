@@ -104,7 +104,7 @@ object Kinfold {
     fun init(app: Application) {
         context = app
         // Before any activity starts, so that the vault knows which one is in front.
-        identityVault = KeystoreIdentityVault(app)
+        identityVault = KeystoreIdentityVault(app, needsLock = !isTestBuild)
         prefs = app.getSharedPreferences("kinfold", Context.MODE_PRIVATE)
         log = EventLog(File(app.filesDir, "logs"), if (isTestBuild) { line -> Log.i("kinfold", line) } else null) { now() }
         Notifications.channels(app)

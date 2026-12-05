@@ -8,6 +8,8 @@ The two apps work the same way. Most screens are under **More**, at the top of t
 
 ## Getting in
 
+Kinfold needs your phone to have a passcode or screen lock before you set up, join, add the phone to your account or use a recovery kit. It keeps your account's key behind that lock, so that only you can add a phone, make a recovery kit or agree to join a family. Without one, the first screen asks you to set it. If you later remove the lock, the phone deletes that key: it still sees and shares with your family, but to add a device or make a kit you then use another of your phones, or replace the key.
+
 ### The first phone
 
 Whoever runs the server makes a setup code for the first phone. It is a QR code, with the same code as text beginning `KFS0`. On that phone, open Kinfold, choose **Set up a new family**, and scan the code or type it. Give your name and the family's name, which are encrypted like everything else. You are now the family's first member and its admin.

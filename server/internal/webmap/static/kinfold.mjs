@@ -2264,6 +2264,13 @@ export const signChallenge = (serverSigner, challenge, deviceId, expiresAt) =>
   sign(serverSigner, 'auth-challenge', challengeData(challenge, deviceId, expiresAt));
 export const verifyChallenge = (serverKey, challenge, deviceId, expiresAt, sig) =>
   verify(serverKey, 'auth-challenge', challengeData(challenge, deviceId, expiresAt), sig);
+// A signed server time (§13.2): the server's clock as it answered, bound to the device's nonce.
+export const timeData = (nonce, serverTime) => {
+  if (nonce.length !== 16) throw new Error('a nonce is 16 bytes');
+  return concat(nonce, u64(serverTime));
+};
+export const signTime = (serverSigner, nonce, serverTime) => sign(serverSigner, 'server-time', timeData(nonce, serverTime));
+export const verifyTime = (serverKey, nonce, serverTime, sig) => verify(serverKey, 'server-time', timeData(nonce, serverTime), sig);
 export const signLogin = (dskSigner, serverKey, challenge, deviceId) =>
   sign(dskSigner, 'auth', concat(serverKey, challenge, deviceId));
 export const verifyLogin = (dskPub, serverKey, challenge, deviceId, sig) =>

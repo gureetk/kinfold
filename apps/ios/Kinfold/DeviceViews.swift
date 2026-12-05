@@ -35,6 +35,19 @@ enum Presence {
     static func hasLock() -> Bool {
         LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: nil)
     }
+
+    /**
+     * Whether this phone may set up, join, be added or recover: each needs a passcode, which keeps
+     * the account's key (PROTOCOL.md §4.1). The simulator has no Secure Enclave to keep it in
+     * ([EnclaveVault.forThisDevice]), so the rule can't apply there.
+     */
+    static func canStart() -> Bool {
+        #if targetEnvironment(simulator)
+        return true
+        #else
+        return hasLock()
+        #endif
+    }
 }
 
 /** Why a new identity key, wherever it is offered (PROTOCOL.md §4.1 and §10.4); [hasKit] if the account has a recovery kit. */
@@ -569,6 +582,7 @@ struct AddWebView: View {
 struct RecoveryKitView: View {
     let kit: String
     let done: () -> Void
+    @State private var warning = false
 
     var body: some View {
         NavigationStack {
@@ -582,7 +596,7 @@ struct RecoveryKitView: View {
                     Text("Anyone who has it can add a phone to your account, and your family would be told. Print it on paper: don't save it as a PDF or photograph it.")
                 }
                 Section {
-                    Button("Print") { KitPrinter.printKit(kit) }
+                    Button("Print") { warning = true }
                 } footer: {
                     Text("This kit isn't shown again. If you lose it, make a new one: this one then stops working.")
                 }
@@ -591,6 +605,15 @@ struct RecoveryKitView: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done", action: done) }
             }
+        }
+        // The print screen can save a PDF or share the page to Files and other apps, and an app
+        // can't take that away, so the person hears first why a kit goes only to a printer
+        // (PROTOCOL.md §10.4).
+        .alert("Print on paper only", isPresented: $warning) {
+            Button("Choose a printer") { KitPrinter.printKit(kit) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The next screen can also save the page as a PDF, or share it to Files, iCloud Drive or another app. Don't choose those: anyone who gets into that phone, computer or account could use a saved copy to add a phone to yours. Choose a printer.")
         }
         .interactiveDismissDisabled()
         .modifier(HiddenInSwitcher())

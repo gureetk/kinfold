@@ -222,6 +222,7 @@ class MainActivity : ComponentActivity() {
         BackHandler(enabled = stack.size > 1) { back() }
         when (screen) {
             Screen.Start -> StartScreen(
+                resumed = resumed,
                 onSetUp = { go(Screen.SetUpScan) },
                 onJoin = { go(Screen.JoinScan) },
                 onLink = { go(Screen.LinkScan) },

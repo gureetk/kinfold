@@ -48,7 +48,7 @@ Section numbers written "spec §…" point into PROTOCOL.md. Where the two docum
 | P+K | A phone or tablet, or the account's recovery device |
 
 - **Circle access.** A call that names a circle succeeds only for an active device of that circle at the server's current head (with one exception in §6). Everyone else gets 404, the same answer as for a circle that doesn't exist.
-- **Server time.** Every response carries `Kinfold-Time`, the server's clock in milliseconds as the response goes out: for a call that waits (`wait`), when the wait ended, not when the call came in. Devices build their trusted time on it (spec §8.4).
+- **Server time.** Every response carries `Kinfold-Time`, the server's clock in milliseconds as the response goes out: for a call that waits (`wait`), when the wait ended, not when the call came in. Devices build their trusted time on it, forward only, and on the signed time a login gives (§5), the only one that sets a device's clock back (spec §8.4).
 - **API revision.** Clients send `Kinfold-Api: 1` with every call under `/v1/`. A server that no longer supports a client's revision answers 426; a call without the header, or naming a revision above the discovery document's `api.max`, gets 400 `bad_request`.
 - **Posting twice is safe.** Every call that stores a protocol object succeeds again when the same bytes are sent again, with the answer the first call got. Clients retry after a lost reply without changing anything. An envelope is checked again before it counts as a repeat (spec §7.6 steps 1 to 8), so one that has since expired, or whose sender has since left, is refused like any other.
 - **No cross-origin access.** The server sends no CORS headers. The browser map talks to `kinfold-web`, which forwards its requests and sets the headers a browser can't, such as `Authorization` on a WebSocket.
@@ -83,7 +83,7 @@ Errors are JSON: `{"error": "<code>", "message": "<text for developers>"}` plus 
 | 422 | a reason code from spec §16.5 | A protocol object was read and refused: `bad_signature`, `stale_head`, `bad_wraps` and so on. For log entries and envelopes the answer carries the circle's current `seq` and `head`, so the sender can see how far behind it is |
 | 426 | `update_required` | The client's API revision is too old. Carries `api_min` |
 | 429 | `rate_limited` | Too many requests. Carries a `Retry-After` header |
-| 503 | `repair_mode` | A normal log append or object write while the server is in repair mode (§6) |
+| 503 | `repair_mode` | A normal log append or object write, or a new circle, while the server is in repair mode (§6) |
 | 503 | `unavailable` | The server is starting, stopping, or its clock isn't synchronized; or the search add-on isn't answering (§13) |
 
 A server whose clock isn't synchronized MUST NOT answer anything but `/healthz`: a wrong `Kinfold-Time` would mislead every phone.
@@ -177,7 +177,7 @@ Default rate limits. The operator can change them (`kinfold limits`, §16); clie
 | `POST /v1/devices` | P+K | Frames: `DeviceCert`, `KeyBundle` (left out for a recovery device) | `201 {"device_id"}` |
 | `DELETE /v1/devices/{device_id}` | P+K, or the device itself | — | 204. Its sessions, push registration and watches end |
 | `GET /v1/circles` | any | — | `[{"circle_id", "seq", "head"}]` for every circle the account is in |
-| `POST /v1/auth/challenge` | — | `{"device_id"}` | `{"challenge", "expires_at", "challenge_sig"}` |
+| `POST /v1/auth/challenge` | — | `{"device_id", "nonce"}` | `{"challenge", "expires_at", "challenge_sig", "server_time", "time_sig"}` |
 | `POST /v1/auth/session` | — | `{"device_id", "challenge", "device_sig"}` | `{"token", "expires_at"}` |
 | `DELETE /v1/auth/session` | any | — | 204 |
 
@@ -189,7 +189,7 @@ Default rate limits. The operator can change them (`kinfold limits`, §16); clie
 
 **Deleting an account** removes its devices, sessions, registrations, watches, invites and share links. The app first leaves every circle. The server holds nothing readable to export; the app exports what the phone itself holds.
 
-**Login** follows spec §13.2. A challenge lives 60 seconds and works once: the first attempt that names it uses it up, whether or not it succeeds. The challenge call answers the same way for a device the server has never seen. A session lasts at most 24 hours, is bound to one device, and ends at once when the device is deregistered. Being removed from a circle doesn't end a session; it ends that circle's access (§6).
+**Login** follows spec §13.2. A challenge lives 60 seconds and works once: the first attempt that names it uses it up, whether or not it succeeds. The challenge call answers the same way for a device the server has never seen. `nonce` is 16 bytes, base64url; with it, the answer carries `server_time`, the server's clock in milliseconds as it answered, and `time_sig` over the nonce and that time, which devices use as spec §8.4 says. A web device may leave `nonce` out, and the answer then carries neither. A `nonce` of another length is 400 `bad_request`. A session lasts at most 24 hours, is bound to one device, and ends at once when the device is deregistered. Being removed from a circle doesn't end a session; it ends that circle's access (§6).
 
 **Idle web devices.** A web device that hasn't logged in for 31 days, counted from its last login or its registration, is deregistered at its next successful login instead of getting a session: the answer is 401 `device_idle`, and its sessions, push registration and watches end as for `DELETE /v1/devices`. Its keys sit in a browser on a computer that others may use, so the limit doesn't rest on the page, which removes itself after 30 days by the server's clock, or on the computer's clock. The day between them covers a session that began before the page was last used. The account's phones still see the device in each circle's log until one of them removes it.
 
@@ -221,8 +221,8 @@ Default rate limits. The operator can change them (`kinfold limits`, §16); clie
 
 - reports `"repair": true` in the discovery document;
 - refuses normal appends with 503 `repair_mode`, so a phone that slept through the outage can't branch the log;
-- accepts, on the repair path, the entry that follows its head from any active device of the circle, whoever authored it. Steps 1 to 9 still apply. `created_at` may be any age but not more than 10 minutes ahead (spec §6.7);
-- accepts on `POST /v1/circles`, from any phone or tablet, the `GENESIS` of a circle the backup lost entirely, with the same rule for `created_at`. Its other entries then follow on the repair path;
+- accepts, on the repair path, the entry that follows its head from any active device of the circle, whoever authored it. Steps 1 to 9 still apply. `created_at` may be any age, but not more than 10 minutes ahead, nor more than 10 minutes after repair mode began (422 `bad_time`): what the server lost was made before it was restored (spec §6.7). Starting repair mode while it is on makes it last longer and keeps when it began;
+- accepts on `POST /v1/circles`, from any phone or tablet, the `GENESIS` of a circle the backup lost entirely, made no more than 10 minutes after repair mode began, as on the repair path. Its other entries then follow on the repair path. A `GENESIS` made later is a new circle and gets 503 `repair_mode`;
 - refuses normal object writes with 503 `repair_mode`, and takes on the objects' repair path a revision from any phone or tablet of the circle, whoever wrote it, by the rules of spec §8.7 (§17).
 
 Phones notice on their own: an envelope whose `log_head` the server doesn't know is refused with `unknown_log_head` and the server's `seq`, and a phone that holds more of the log than that re-posts what is missing. Once a circle's log is repaired, the phone lists its objects and re-posts the revisions the server lacks. Repair mode ends when the operator switches it off, or by itself after 72 hours. Outside repair mode the repair path answers 404.
@@ -472,7 +472,7 @@ The relay and Apple see the delivery type. Neither sees what kind of alert it is
 
 - **Regions.** A region's `id` is 1 to 32 lower-case letters, digits and hyphens. `bbox` is west, south, east and north in degrees and, with `minzoom` and `maxzoom`, comes from the file's PMTiles header. `size` is in bytes, and `sha256` is the file's SHA-256 in base64url. The region's file has that value in quotes as its `ETag`. When the operator replaces a region, its URL stays and its `sha256` changes.
 - **Download whole regions; never browse them.** A request for part of a map file shows the server what is on someone's screen, and with it where family members are. Apps download a region once, check its hash, and draw from the file on the phone. They MUST NOT read a region over the network tile by tile. To hold apps to that, the server answers only whole-file requests and open-ended ranges (`Range: bytes=N-`, used to resume a download) on region files; any other `Range` is 400 `bad_request`, and an offset at or past the end is 416. `If-Range` and `ETag` are supported: an app resumes with `If-Range` set to the `ETag` it started with, and gets the whole new file if the region was replaced meanwhile.
-- **The exception is the browser.** A web device can't hold a region, so the operator MAY allow closed ranges on region files for web devices (`web_tile_ranges` in discovery). The app's settings and the web map both say what that shows the server.
+- **The exception is the browser.** A web device can't hold a region, so the operator MAY allow closed ranges on region files for web devices (`web_tile_ranges` in discovery). The app's settings and the web map both say what that shows the server. Whichever file it reads, the web map moves by itself only to whole blocks of tiles (spec §1.2).
 - **The coarse archive** covers the same area to zoom 13 at most and needs no session. It answers any range. The share viewer uses it, and so does the web map unless the operator allows more.
 - **Search** takes `{"q": "…", "lang": "en", "limit": 5}` and optionally `"near": [lat, lon]`, and returns `{"results": [{"name", "address", "lat", "lon"}]}`. The server passes the text to the search add-on and logs nothing. Apps SHOULD send the centre of the downloaded region as `near`, never the phone's position. The server does see the text of every search, which is why search is an add-on a family can leave out.
 - **Search fields.**

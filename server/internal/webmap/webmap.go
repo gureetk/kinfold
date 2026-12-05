@@ -39,7 +39,7 @@ import (
 // it to; the map's files come from the share viewer (package viewer).
 //
 //go:embed static/index.html static/webmap.css static/app.js static/device.mjs static/family.mjs
-//go:embed static/familymap.mjs static/store.mjs static/qr.mjs static/kinfold.mjs static/kinfold.mjs.LICENSE.txt
+//go:embed static/familymap.mjs static/blocks.mjs static/store.mjs static/qr.mjs static/kinfold.mjs static/kinfold.mjs.LICENSE.txt
 var static embed.FS
 
 const (

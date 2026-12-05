@@ -354,7 +354,7 @@ fun SosBanners(family: FamilyState, nowMs: Long, onMine: () -> Unit) {
 fun ForkBanner(family: FamilyState) {
     val who = family.forkedBy
     if (who == null) {
-        if (family.cutBack) CutBackBanner()
+        if (family.cutBack) CutBackBanner() else if (family.branched) BranchedBanner()
         return
     }
     val scope = rememberCoroutineScope()
@@ -401,6 +401,23 @@ private fun CutBackBanner() {
             Text(
                 "Your server is showing this phone less of your family's history than it showed before. It may have lost data, or be hiding a change. " +
                     "Until it shows the rest, this phone sends nothing: no location, messages, check-ins or SOS. Tell whoever runs your server, and call your family if you need them.",
+            )
+        }
+    }
+}
+
+@Composable
+private fun BranchedBanner() {
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("This phone has stopped sending to your family", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Your server is showing a different history of your family than the one this phone checked. It may have been restored from an old backup " +
+                    "and taken new changes in place of what it lost, or it may be tampering. Until it shows this phone's history again, this phone sends nothing: " +
+                    "no location, messages, check-ins or SOS. Tell whoever runs your server, and call your family if you need them.",
             )
         }
     }

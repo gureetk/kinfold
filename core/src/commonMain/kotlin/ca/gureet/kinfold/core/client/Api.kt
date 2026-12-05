@@ -77,7 +77,8 @@ class Discovery(
     val move: ByteArray?,
 )
 
-class Challenge(val challenge: ByteArray, val expiresAt: ULong, val sig: ByteArray)
+/** A login challenge, and the server's time signed for the device's nonce when it sent one (§13.2). */
+class Challenge(val challenge: ByteArray, val expiresAt: ULong, val sig: ByteArray, val serverTime: ULong? = null, val timeSig: ByteArray? = null)
 
 class SessionToken(val token: ByteArray, val expiresAt: ULong)
 
@@ -195,12 +196,15 @@ class ServerApi(private val transport: Transport, val url: String, private val c
         return if (r.status == 204) null else r.body
     }
 
-    suspend fun challenge(deviceId: Bytes): Challenge {
-        val o = obj(call("POST", "/v1/auth/challenge", jsonOf("device_id" to b64(deviceId)), JSON, auth = false))
+    suspend fun challenge(deviceId: Bytes, nonce: ByteArray? = null): Challenge {
+        val body = if (nonce == null) jsonOf("device_id" to b64(deviceId)) else jsonOf("device_id" to b64(deviceId), "nonce" to Base64Url.encode(nonce))
+        val o = obj(call("POST", "/v1/auth/challenge", body, JSON, auth = false))
         return Challenge(
             bytesOf(o, "challenge") ?: malformedAnswer("challenge"),
             time(o, "expires_at") ?: malformedAnswer("challenge"),
             bytesOf(o, "challenge_sig") ?: malformedAnswer("challenge"),
+            time(o, "server_time"),
+            bytesOf(o, "time_sig"),
         )
     }
 

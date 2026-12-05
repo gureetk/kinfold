@@ -283,9 +283,16 @@ data class FamilyState(
      * nothing to the family until the server serves the rest.
      */
     val cutBack: Boolean = false,
+    /**
+     * Whether the server's log of the family has branched from the one this phone checked
+     * (PROTOCOL.md §6.7): a server restored from a backup that took new changes in place of
+     * those it lost, or one showing this phone another history. This phone sends nothing to the
+     * family until the server serves its history again.
+     */
+    val branched: Boolean = false,
 ) {
-    /** Whether this phone has stopped sending to the family: [forkedBy] or [cutBack]. */
-    val stopped: Boolean get() = forkedBy != null || cutBack
+    /** Whether this phone has stopped sending to the family: [forkedBy], [cutBack] or [branched]. */
+    val stopped: Boolean get() = forkedBy != null || cutBack || branched
 }
 
 /**
@@ -689,17 +696,40 @@ class Family(internal val host: FamilyHost) {
      */
     suspend fun deleteAccount() {
         val c = client() ?: return
-        c.circles().firstOrNull()?.let { id ->
-            // A phone removed from the family keeps its log, which ends at the removal.
-            if (c.state(id)?.members?.containsKey(c.keys.accountId) == true) {
-                c.leave(id)
-                log("circle", "state" to "left", "circle" to b64(id))
+        try {
+            val id = c.circles().firstOrNull()
+            if (id != null && c.branched(id)) {
+                // A phone whose log has branched (§6.7) can append nothing, so it can't take the
+                // account out of the family: it asks the server first, which refuses until an
+                // admin has removed the account, and forgets the family only once it is gone.
+                deleteOnServer(c)
+                forgetFamily(c)
+            } else {
+                id?.let {
+                    // A phone removed from the family keeps its log, which ends at the removal.
+                    if (c.state(it)?.members?.containsKey(c.keys.accountId) == true) {
+                        c.leave(it)
+                        log("circle", "state" to "left", "circle" to b64(it))
+                    }
+                    forgetFamily(c)
+                }
+                deleteOnServer(c)
             }
-            forgetFamily(c)
+            log("account", "state" to "deleted")
+        } finally {
+            refresh()
         }
-        c.deleteAccount()
-        log("account", "state" to "deleted")
-        refresh()
+    }
+
+    private suspend fun deleteOnServer(c: Client) {
+        try {
+            c.deleteAccount()
+        } catch (e: ApiException) {
+            // The server still lists the account in a family: one whose log has branched from
+            // this phone's, or that this phone forgot when it left one then.
+            if (e.error == "still_member") throw ClientException(STILL_LISTED)
+            throw e
+        }
     }
 
     /**
@@ -1146,7 +1176,8 @@ class Family(internal val host: FamilyHost) {
         openLinks = null
         log("link", "state" to "made", "lasts_min" to lastsMs / 60_000, "open" to links(c).size)
         val first = when (teens.sharingNow().precision) {
-            Precision.EXACT -> at?.let { it to "exact" }
+            // A fix from before the phone last changed how it shares doesn't go (§8.4).
+            Precision.EXACT -> at?.takeIf { teens.mayGo(it.ts, Precision.EXACT) }?.let { it to "exact" }
             Precision.APPROX -> lock.withLock {
                 rec.approx.reported?.let { cell -> Seen(rec.approx.sentAt, cell.lat, cell.lon, Approx.MIN_ACCURACY_M.toLong(), null, null, null) to "approx" }
             }
@@ -1458,7 +1489,7 @@ class Family(internal val host: FamilyHost) {
         val approx = p.string("prec") == "approx"
         history.add(from.hex, listOf(Point(ts, lat, lon, acc, approx)) + if (approx) emptyList() else earlier(p))
         status(d, ts, if (approx) "approx" else "sharing")
-        teens.heardFrom(d, if (approx) Precision.APPROX else Precision.EXACT, ts)
+        teens.heardFrom(d, if (approx) Precision.APPROX else Precision.EXACT, ts, position = true)
         phone.position(d, ts, mock)
         log(
             "position",
@@ -1522,7 +1553,9 @@ class Family(internal val host: FamilyHost) {
         val flags = (d.payload.fields["flags"] as? Json.Arr)?.items?.mapNotNull { (it as? Json.Str)?.value } ?: emptyList()
         val sharing = listOf("paused", "approx", "sharing").firstOrNull { it in flags }
         status(d, ts, sharing)
-        teens.heardFrom(d, Precision.entries.firstOrNull { it.flag == sharing }, ts)
+        // A heartbeat that says none of the three counts, for a teen's guardians, as `sharing` (§8.4):
+        // otherwise a changed app could keep every check quiet with heartbeats that say nothing.
+        teens.heardFrom(d, Precision.entries.firstOrNull { it.flag == sharing } ?: Precision.EXACT, ts)
         phone.heartbeat(d, flags, ts)
         refresh()
     }
@@ -1631,6 +1664,8 @@ class Family(internal val host: FamilyHost) {
             }
         } ?: return
         place(d, pos)
+        // A guardian counts an SOS update as a position (§8.4): a phone in an SOS sends no other.
+        teens.heardFrom(d, null, pos.ts, position = true)
         log("sos", "state" to state, "from" to b64(d.sender.id), "age_ms" to d.openedAt.toLong() - pos.ts, "change" to change)
         val name = nameOrSomeone(from)
         when (change) {
@@ -1926,6 +1961,25 @@ class Family(internal val host: FamilyHost) {
         refresh()
     }
 
+    /**
+     * The server's log of the family has branched from the one this phone checked (§6.7). The
+     * client has stopped sending, and keeps the mark until the server serves this phone's
+     * history again; the person hears of it once each time it is set.
+     */
+    suspend fun branched() {
+        log("branched")
+        addAlert(
+            AlertKind.FORKED,
+            client()?.keys?.accountId,
+            "This phone has stopped sending to your family",
+            "Your server is showing a different history of your family than the one this phone checked. " +
+                "It may have been restored from an old backup and taken new changes in place of what it lost, or it may be tampering. " +
+                "Until it shows this phone's history again, this phone sends nothing: no location, messages, check-ins or SOS. " +
+                "Tell whoever runs your server, and call your family if you need them.",
+        )
+        refresh()
+    }
+
     private fun deviceWord(kind: DeviceKind): String = when (kind) {
         DeviceKind.PHONE -> "phone"
         DeviceKind.TABLET -> "tablet"
@@ -2127,6 +2181,7 @@ class Family(internal val host: FamilyHost) {
             crashUntil = crashes.countdownUntil,
             forkedBy = forkedBy,
             cutBack = id?.let { c.behind(it) } == true,
+            branched = id?.let { c.branched(it) } == true,
             deadlines = deadlines,
         )
     }
@@ -2234,6 +2289,10 @@ class Family(internal val host: FamilyHost) {
 
         /** An SOS with nothing new from it for this long is no longer shown as going on. */
         const val SOS_LASTS_MS = 12 * 3_600_000L
+
+        /** Why the account can't be deleted while the server still lists it in a family this phone has forgotten. */
+        const val STILL_LISTED = "Your family's server still lists you in your family, and this phone can't take you out of it. " +
+            "Ask an admin to remove you, then delete your account again."
 
         /** A share link's updates go at most this often: the server's 5 seconds (API.md §11), with room for the network. */
         const val LINK_EVERY_MS = Shares.EVERY_MS + 500

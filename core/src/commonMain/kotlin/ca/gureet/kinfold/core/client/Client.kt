@@ -160,6 +160,14 @@ interface ClientListener {
      */
     suspend fun forked(circleId: Bytes, sender: Device) {}
 
+    /**
+     * The server's log of [circleId] has branched from the one this device verified (PROTOCOL.md
+     * §6.7): the server lost entries and took others in their place, or is showing this device
+     * another history. The device has stopped sending to the circle until the server serves the
+     * log it verified ([Client.branched]). Called once each time the mark is set.
+     */
+    suspend fun branched(circleId: Bytes) {}
+
     /** A push was dropped without telling anyone (PROTOCOL.md §14.2); the reason is only for logs. */
     suspend fun pushDropped(reason: PushReceipt.Drop) {}
 
@@ -295,6 +303,9 @@ class Client private constructor(
 
         /** Whether this device holds less of the log than it has verified, and so mustn't send. */
         val behind: Boolean get() = (top?.seq ?: -1L) > state.seq
+
+        /** Set while the server's log has branched from the one this device verified (§6.7), and kept, so that no process sends meanwhile. */
+        var branched = false
     }
 
     /** Entry [seq] of a circle's log, whose hash is [head]. */
@@ -383,10 +394,18 @@ class Client private constructor(
         val renewed = loginLock.withLock {
             val current = api.token
             if (!force && current != null && current !== stale && !sessionEnding()) return@withLock false
-            val ch = api.challenge(keys.deviceId)
+            val nonce = p.random(Login.NONCE_SIZE)
+            val ch = api.challenge(keys.deviceId, nonce)
             if (!Login.isChallengeSigned(p, serverKey, ch.challenge, keys.deviceId, ch.expiresAt, ch.sig)) {
                 throw ClientException("the server's login challenge isn't signed by its key")
             }
+            // The server's time, signed for this login's nonce: the only time that sets trusted
+            // time back, and what raises the highest time (§8.4).
+            val signedTime = ch.serverTime
+            if (signedTime == null || ch.timeSig == null || !Login.isTimeSigned(p, serverKey, nonce, signedTime, ch.timeSig)) {
+                throw ClientException("the server's login answer has no time signed by its key")
+            }
+            clock.observeSigned(signedTime)
             val s = api.session(keys.deviceId, ch.challenge, Login.deviceSig(p, keys.signing, serverKey, ch.challenge, keys.deviceId))
             api.token = s.token
             sessionExpiresAt = s.expiresAt
@@ -498,12 +517,22 @@ class Client private constructor(
                 }
             }
         } finally {
-            withContext(NonCancellable) { lock.withLock { views[circleId]?.staged = null } }
+            withContext(NonCancellable) {
+                val news = lock.withLock {
+                    views[circleId]?.staged = null
+                    branchNews.toList().also { branchNews.clear() }
+                }
+                for (id in news) listener.branched(id)
+            }
         }
-        // A head the server held back, now served, ends the fork's mark; the log grew, so the app hears of it.
+        // A head the server held back, now served, ends the fork's mark, and a log that reaches
+        // this device's own again ends the branch's; the log grew, so the app hears of it.
         val now = lock.withLock {
             val v = views[circleId] ?: return
             clearForkIfKnown(v)
+            // Whoever set the mark, this process or another (an iPhone's extension), the log is whole again.
+            v.branched = false
+            storage.delete(Names.branched(v.id))
             v.state.seq
         }
         if (now > before) {
@@ -561,11 +590,16 @@ class Client private constructor(
                 if (seq <= cur.seq) continue // a sync running alongside took it first
                 val secrets = if (staged == null || staged.secrets.isEmpty()) v.secrets else LinkedHashMap(v.secrets).apply { putAll(staged.secrets) }
                 when (val o = MemberLog.apply(p, cur, raw, secrets)) {
-                    is Outcome.Fatal -> refuse("the circle's log breaks at entry $seq: ${o.reason.code}")
+                    is Outcome.Fatal -> {
+                        // The entry after this device's own head doesn't follow it: another branch.
+                        if (o.reason == Reason.BAD_PREV_HASH && staged == null && seq == v.state.seq + 1) branch(v)
+                        refuse("the circle's log breaks at entry $seq: ${o.reason.code}")
+                    }
                     is Outcome.Applied -> {
                         if (o.state.circleId != v.id) refuse("the server served another circle's log")
                         val top = v.top
                         if (top != null && seq == top.seq && o.state.head != top.head) {
+                            branch(v)
                             refuse("the server's log of the circle has branched from the one this device verified")
                         }
                         // Before the next entry, which may need the new epoch's secret.
@@ -612,11 +646,30 @@ class Client private constructor(
                 v.staged = null
                 Caught.AHEAD
             }
-            cur.head != page.head -> refuse("the server reports a head the log it served doesn't have")
+            cur.head != page.head -> {
+                // Nothing new, the same length, and another head: the server holds another entry
+                // where this device holds its own (§6.7).
+                if (!served) branch(v)
+                refuse("the server's log of the circle has branched from this device's, or reports a head the log it served doesn't have")
+            }
             top != null && top.seq > cur.seq -> refuse("the server holds less of the circle's log than this device verified")
             else -> Caught.UP
         }
     }
+
+    /**
+     * Marks [v] as branched (§6.7), kept in storage so that every process of the device stops
+     * sending, and has the app told after the lock is let go. Under [lock].
+     */
+    private fun branch(v: CircleView) {
+        if (v.branched) return
+        v.branched = true
+        storage.write(Names.branched(v.id), byteArrayOf(1))
+        branchNews.add(v.id)
+    }
+
+    /** Circles newly marked as branched, for the listener, outside [lock]. */
+    private val branchNews = ArrayList<Bytes>()
 
     /** The top of [id]'s log as stored, which another process may have raised. */
     private fun readTop(id: Bytes): Top? = storage.read(Names.logTop(id))?.let { decodeTop(it) }
@@ -648,6 +701,7 @@ class Client private constructor(
             val v = views[circleId] ?: notMember()
             val at = server.seq
             if (at < 0 || at >= v.entries.size || LogEntry.hash(p, v.entries[at.toInt()]) != server.head) {
+                branch(v)
                 throw ClientException("the server's log of the circle has branched from this device's")
             }
             v.entries.subList(at.toInt() + 1, v.entries.size).toList()
@@ -724,7 +778,7 @@ class Client private constructor(
         lock.withLock {
             if (views.remove(id) == null) return false
             objectViews.remove(id)
-            for (name in listOf(Names.log(id), Names.logTop(id), Names.forked(id), Names.letThrough(id), Names.secrets(id), Names.replay(id), Names.objects(id), Names.objectState(id))) {
+            for (name in listOf(Names.log(id), Names.logTop(id), Names.forked(id), Names.branched(id), Names.letThrough(id), Names.secrets(id), Names.replay(id), Names.objects(id), Names.objectState(id))) {
                 storage.delete(name)
             }
             storage.write(Names.CIRCLES, frames(*views.keys.map { it.toByteArray() }.toTypedArray()))
@@ -1094,7 +1148,7 @@ class Client private constructor(
     /** §7.6 for one envelope of a circle the device is in, keeping the replay record; null for any other circle. */
     private suspend fun open(circleId: Bytes, raw: ByteArray): Receipt? {
         val v = views[circleId] ?: return null
-        val receipt = Envelopes.open(p, raw, v.state, keys.deviceId, keys.hpkeKeys, v.replay, clock.now())
+        val receipt = Envelopes.open(p, raw, v.state, keys.deviceId, keys.hpkeKeys, v.replay, clock.now(), clock.highest())
         if (v.replay.added.isNotEmpty()) {
             storage.append(Names.replay(circleId), concat(*v.replay.added.toTypedArray()))
             v.replay.added.clear()
@@ -1193,12 +1247,26 @@ class Client private constructor(
     /** The `seq` this device holds of [circleId]'s log, or null if it isn't a member. */
     internal suspend fun heldSeq(circleId: Bytes): Long? = lock.withLock { views[circleId]?.state?.seq }
 
-    /** Keeps the latest server time for the next run (§8.4), at most once a minute. */
+    /** Keeps the latest server time and the highest time for the next run (§8.4), at most once a minute. */
     internal suspend fun saveClock() {
         val now = monotonicMillis()
         if (clockSavedAt != Long.MIN_VALUE && now - clockSavedAt < CLOCK_SAVE_MS) return
         clockSavedAt = now
-        lock.withLock { storage.write(Names.CLOCK, encode { u64(clock.lastServerTime) }) }
+        lock.withLock { writeClock() }
+    }
+
+    /**
+     * Writes the clock's times, keeping the later highest time of this process and of any other
+     * that wrote since (an iPhone's extensions), and takes that one in.
+     */
+    private fun writeClock() {
+        storage.update(Names.CLOCK) { raw ->
+            raw?.let { readClock(it).second }?.let { clock.raiseHighest(it) }
+            encode {
+                u64(clock.lastServerTime)
+                u64(clock.highestToSave())
+            }
+        }
     }
 
     // ---- the stream ----
@@ -1342,6 +1410,13 @@ class Client private constructor(
     suspend fun behind(circleId: Bytes): Boolean = lock.withLock { views[circleId]?.behind == true }
 
     /**
+     * Whether the server's log of [circleId] has branched from the one this device verified
+     * (§6.7), as when it was restored from a backup and took other entries in place of those it
+     * lost. The device sends nothing to the circle until the server serves its log again.
+     */
+    suspend fun branched(circleId: Bytes): Boolean = lock.withLock { views[circleId]?.branched == true }
+
+    /**
      * Throws [ForkedException] while [circleId] is marked as forked, and [ClientException] while
      * this device holds less of its log than it has verified: either way the membership it would
      * send to is in doubt. Under [lock].
@@ -1350,6 +1425,9 @@ class Client private constructor(
         val v = views[circleId] ?: return
         if (v.fork != null) throw ForkedException()
         if (v.behind) throw ClientException("this device holds less of the family's log than it has verified, and sends nothing until the server serves the rest")
+        // Another process (an iPhone's extension) may have set the mark since this one loaded.
+        if (!v.branched && storage.read(Names.branched(v.id)) != null) v.branched = true
+        if (v.branched) throw ClientException("the server's log of the family has branched from this device's, and it sends nothing until the server serves this device's")
     }
 
     /** Clears the fork's mark once the head it named is in the verified log. Under [lock]. */
@@ -1377,6 +1455,7 @@ class Client private constructor(
             val v = CircleView(id)
             storage.read(Names.secrets(id))?.let { v.secrets.putAll(decodeSecrets(it)) }
             storage.read(Names.forked(id))?.let { f -> attempt { readAll(f) { Fork(Bytes.of(bytes(16)), Bytes.of(bytes(32))) } }.getOrNull() }?.let { v.fork = it }
+            v.branched = storage.read(Names.branched(id)) != null
             storage.read(Names.letThrough(id))?.let { raw ->
                 for (i in 0 until raw.size / 32) v.letThrough.add(Bytes.of(raw.copyOfRange(i * 32, i * 32 + 32)))
             }
@@ -1437,9 +1516,14 @@ class Client private constructor(
         return MemberLog.apply(p, before, raw, v.secrets) is Outcome.Applied
     }
 
-    /** The replay record, without pairs older than the record must keep; written back without them. */
+    /**
+     * The replay record, without pairs older than the record must keep by the highest time
+     * (§8.4); written back without them. The highest time is stored first, so that no later
+     * process judges by a lower one an envelope whose pair is gone.
+     */
     private fun loadReplay(v: CircleView) {
-        val now = clock.now()
+        writeClock()
+        val now = clock.highest()
         storage.update(Names.replay(v.id)) { raw ->
             if (raw == null) return@update null
             val kept = ArrayList<ByteArray>()
@@ -1486,6 +1570,9 @@ class Client private constructor(
         /** Devices other than the one that removed an object's author put it back within a minute (§8.7). */
         const val REWRITE_WITHIN_MS = 60_000L
 
+        /** The stored clock: `u64 last_server_time ‖ u64 highest`, or the first alone as written before the highest time. */
+        private fun readClock(raw: ByteArray): Pair<ULong, ULong> = readAll(raw) { u64() to (if (remaining >= 8) u64() else 0UL) }
+
         /** `sender[16] ‖ u64 seq ‖ u64 sent_at`. */
         private const val REPLAY_ENTRY = 32
 
@@ -1503,8 +1590,8 @@ class Client private constructor(
             val server = storage.read(Names.SERVER) ?: return null
             val device = storage.read(Names.DEVICE) ?: return null
             val (url, key) = readAll(server) { utf8() to Bytes.of(bytes(32)) }
-            val saved = storage.read(Names.CLOCK)?.let { readAll(it) { u64() } } ?: 0UL
-            return Client(p, transport, storage, TrustedClock(saved), url, key, DeviceKeys.decode(p, device)).also { it.loadState() }
+            val (saved, highest) = storage.read(Names.CLOCK)?.let { readClock(it) } ?: (0UL to 0UL)
+            return Client(p, transport, storage, TrustedClock(saved, savedHighest = highest), url, key, DeviceKeys.decode(p, device)).also { it.loadState() }
         }
 
         /**
@@ -1546,6 +1633,7 @@ class Client private constructor(
 
         private suspend fun create(p: Primitives, transport: Transport, storage: Storage, url: String, key: Bytes, token: Bytes, kind: DeviceKind, ikSeed: ByteArray): Client {
             check(storage.read(Names.DEVICE) == null) { "this storage already holds a device" }
+            storage.identityVault.requireLock()
             if (!url.startsWith("https://") || url.endsWith("/")) throw ClientException("a server's address is https, without a trailing slash")
             val clock = TrustedClock()
             // The server's identity first, and its time with it: the new bundle must be current by the server's clock.
@@ -1596,6 +1684,9 @@ internal object Names {
 
     /** The devices and heads the person let through after a fork (§7.7), which mark none again. */
     fun letThrough(circleId: Bytes): String = "forkok-" + circleId.hex
+
+    /** Present while the server's log of the circle has branched from this device's (§6.7). */
+    fun branched(circleId: Bytes): String = "branched-" + circleId.hex
 
     fun secrets(circleId: Bytes): String = "secrets-" + circleId.hex
 

@@ -87,10 +87,23 @@ final class KeychainSealer: NSObject, IosSealer {
  * Enclave with that check. Turning the passcode off deletes the key, and with it the sealed
  * identity key. Only the app has a vault: the extensions never use the identity key.
  *
- * Without a passcode, or a Secure Enclave (the simulator), [seal] gives nil and the core keeps
- * the identity key as it keeps the phone's other keys.
+ * Without a passcode [seal] gives nil, and the core won't set up, join, link or recover (§4.1). A
+ * passcode turned off during such a step leaves the identity key kept as the phone's other keys
+ * are, until the core can seal it.
  */
 final class EnclaveVault: NSObject, IosIdentityVault {
+    /**
+     * The vault for the app: none in the simulator, which has no Secure Enclave, so that tests
+     * there keep the identity key as the phone's other keys are.
+     */
+    static var forThisDevice: EnclaveVault? {
+        #if targetEnvironment(simulator)
+        return nil
+        #else
+        return EnclaveVault()
+        #endif
+    }
+
     private static let tag = Data("ca.gureet.kinfold.identity-vault".utf8)
     private static let algorithm: SecKeyAlgorithm = .eciesEncryptionCofactorVariableIVX963SHA256AESGCM
     /** A sealed identity key: this byte, then the Security framework's ECIES ciphertext. */

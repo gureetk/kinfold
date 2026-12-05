@@ -71,17 +71,19 @@ class ClientTest {
         // From then on the wall clock doesn't count, whatever the person sets it to.
         wall = 0L
         assertEquals(102_500UL, clock.now())
-        assertEquals(100_000UL, clock.lastServerTime)
+        // What is saved for the next process is trusted time now, not the server time it counts from.
+        assertEquals(102_500UL, clock.lastServerTime)
         assertTrue(clock.hasHeard)
     }
 
     /**
      * A time heard behind trusted time, from an answer that took longer to be read than the last,
-     * never sets it back: a phone's reports must carry times that only go forward. One more than a
-     * minute behind means the server's clock went back, and is followed.
+     * never sets it back: a phone's reports must carry times that only go forward. An unsigned time
+     * never sets it back at all; a signed one more than a minute behind means the server's clock
+     * went back, and is followed (PROTOCOL.md §8.4).
      */
     @Test
-    fun trustedTimeNeverStepsBackForALateAnswer() {
+    fun trustedTimeStepsBackOnlyOnASignedTime() {
         var mono = 0L
         val clock = TrustedClock(monotonic = { mono }, wall = { 0L })
         clock.observe(100_000UL)
@@ -89,12 +91,64 @@ class ClientTest {
         assertEquals(101_000UL, clock.now())
         clock.observe(100_700UL) // left the server earlier, read late
         assertEquals(101_000UL, clock.now())
-        assertEquals(100_000UL, clock.lastServerTime)
+        assertEquals(101_000UL, clock.lastServerTime)
         clock.observe(101_200UL)
         assertEquals(101_200UL, clock.now())
         mono += 1_000
         clock.observe(102_200UL - 60_001UL)
+        assertEquals(102_200UL, clock.now(), "an unsigned time never sets it back")
+        clock.observeSigned(102_200UL - 30_000UL)
+        assertEquals(102_200UL, clock.now(), "a signed one less than a minute behind is a late answer")
+        clock.observeSigned(102_200UL - 60_001UL)
         assertEquals(42_199UL, clock.now())
+
+        // A new process, which has heard nothing yet, takes no unsigned time behind the one saved.
+        val next = TrustedClock(saved = 500_000UL, monotonic = { mono }, wall = { 0L })
+        next.observe(400_000UL)
+        assertEquals(500_000UL, next.now(), "the first unsigned time is no way back")
+        assertFalse(next.hasHeard)
+        next.observe(600_000UL)
+        assertEquals(600_000UL, next.now())
+        // Nor one behind the highest time saved, which another process may have saved since.
+        val later = TrustedClock(saved = 500_000UL, monotonic = { mono }, wall = { 0L }, savedHighest = 700_000UL)
+        later.observe(600_000UL)
+        assertFalse(later.hasHeard, "an unsigned time behind the highest saved")
+        later.observe(800_000UL)
+        assertEquals(800_000UL, later.now())
+
+        // A time past 2^63 is never taken, and adding the time since can't wrap around.
+        val edge = TrustedClock(monotonic = { mono }, wall = { 0L })
+        edge.observe(ULong.MAX_VALUE)
+        assertFalse(edge.hasHeard)
+        edge.observe(Long.MAX_VALUE.toULong() - 10UL)
+        mono += 1_000
+        assertEquals(Long.MAX_VALUE.toULong(), edge.now(), "it stops at the last time")
+        edge.observe(5_000UL)
+        assertEquals(Long.MAX_VALUE.toULong(), edge.now(), "and an unsigned time still can't set it back")
+    }
+
+    /**
+     * The highest time rises only on a signed time and the monotonic time since, never falls, and
+     * is kept from one process to the next as the later of what each saw.
+     */
+    @Test
+    fun theHighestTimeRisesOnlyOnTheServersSignature() {
+        var mono = 0L
+        val clock = TrustedClock(monotonic = { mono }, wall = { 0L }, savedHighest = 50_000UL)
+        assertEquals(50_000UL, clock.highest())
+        clock.observe(10_000_000UL)
+        assertEquals(50_000UL, clock.highest(), "an unsigned time doesn't raise it")
+        clock.observeSigned(100_000UL)
+        assertEquals(100_000UL, clock.highest())
+        mono += 5_000
+        assertEquals(105_000UL, clock.highest())
+        clock.observeSigned(40_000UL)
+        assertEquals(40_000UL, clock.now(), "trusted time follows the signed step back")
+        assertEquals(105_000UL, clock.highest(), "the highest time doesn't")
+        clock.raiseHighest(90_000UL)
+        assertEquals(105_000UL, clock.highest())
+        clock.raiseHighest(200_000UL)
+        assertEquals(200_000UL, clock.highestToSave())
     }
 
     @Test

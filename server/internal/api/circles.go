@@ -112,6 +112,11 @@ func (s *Server) createCircle(q *request) error {
 		if err != nil {
 			return refusedEntry(err, nil)
 		}
+		// In repair mode the server takes back only circles it lost, made before then: a new
+		// one waits for repair mode to end.
+		if repair && memberlog.CheckRepaired(e.CreatedAt, st.RepairFrom) != nil {
+			return &apiError{status: http.StatusServiceUnavailable, code: "repair_mode", msg: "the server is in repair mode"}
+		}
 		// The founder is the session's device and account, except when a phone re-posts a
 		// circle that a restored server lost (repair mode).
 		if !repair && (!bytes.Equal(e.Author, q.dev.ID) || ns.Member(q.dev.Account) == nil) {
@@ -267,6 +272,9 @@ func (s *Server) append(q *request, repairPath bool) error {
 			return err
 		}
 		ns, e, err := memberlog.Append(c.State, raw, q.now, repairPath)
+		if err == nil && repairPath {
+			err = memberlog.CheckRepaired(e.CreatedAt, st.RepairFrom)
+		}
 		if err != nil {
 			return refusedEntry(err, c.State)
 		}

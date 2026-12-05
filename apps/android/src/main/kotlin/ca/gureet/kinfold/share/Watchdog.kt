@@ -10,8 +10,9 @@ import android.os.SystemClock
 import ca.gureet.kinfold.Kinfold
 
 /**
- * The watchdog: an alarm every 15 minutes that Android delivers even in Doze, though no more often
- * than it allows there. It wakes the service, which logs the phone's state and sends a heartbeat
+ * The watchdog: an alarm every 15 minutes, or more often on a teen's phone whose silence time
+ * needs it ([everyMs]), that Android delivers even in Doze, though no more often than it allows
+ * there. It wakes the service, which logs the phone's state and sends a heartbeat
  * if nothing has gone up for a while; and if the service was stopped, from the task manager say,
  * it starts it again. Android allows that from the background because the person exempted the app
  * from battery optimization, and refuses it otherwise, which the log shows.
@@ -26,10 +27,13 @@ class Watchdog : BroadcastReceiver() {
 
     companion object {
         private const val AT = "at"
-        const val EVERY_MS = 15 * 60_000L
+
+        /** The alarm's period, from the core ([ca.gureet.kinfold.core.app.Teens.keepaliveEveryMs]), which the service sets on each visit. */
+        @Volatile
+        var everyMs = 15 * 60_000L
 
         fun schedule(context: Context) {
-            val at = SystemClock.elapsedRealtime() + EVERY_MS
+            val at = SystemClock.elapsedRealtime() + everyMs
             val am = context.getSystemService(AlarmManager::class.java)
             am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pending(context, at))
         }

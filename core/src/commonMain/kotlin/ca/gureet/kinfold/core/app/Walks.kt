@@ -151,6 +151,9 @@ class Walks internal constructor(private val f: Family) {
         return !w.ended && nowMs < w.untilMs + OVER_AFTER_MS
     }
 
+    /** When the person's own walk started, if one is under way. */
+    internal fun startedMs(): Long? = rec.mine?.takeIf { !it.ended }?.startedMs
+
     /**
      * What the clock brings: the person's own walk past its end asks them whether they are there,
      * and shares at the live rate; someone else's walk past its end, once the inbox has been fetched

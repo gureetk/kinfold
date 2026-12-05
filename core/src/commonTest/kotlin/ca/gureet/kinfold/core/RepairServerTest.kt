@@ -13,6 +13,7 @@ import ca.gureet.kinfold.core.client.createCircle
 import ca.gureet.kinfold.core.client.invite
 import ca.gureet.kinfold.core.client.join
 import ca.gureet.kinfold.core.client.joinAsks
+import ca.gureet.kinfold.core.client.leave
 import ca.gureet.kinfold.core.client.removeMember
 import ca.gureet.kinfold.core.client.setAdmin
 import ca.gureet.kinfold.core.client.storedObject
@@ -28,6 +29,7 @@ import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -50,6 +52,10 @@ class RepairServerTest {
 
         override suspend fun failed(what: String, error: Throwable) {
             seen.add("$what: $error")
+        }
+
+        override suspend fun branched(circleId: Bytes) {
+            seen.add("branched")
         }
     }
 
@@ -118,6 +124,24 @@ class RepairServerTest {
         assertTrue("less of the circle's log" in rollback.message!!, rollback.message)
         assertEquals(404, assertFailsWith<ApiException> { a.sync(second) }.status)
         assertEquals(after.head, a.state(circle)!!.head, "A keeps its own log")
+        assertFalse(a.branched(circle), "a shorter log of the same history isn't a branch")
+
+        // C slept since the backup, and leaves on the server's log: another entry where A holds
+        // the lost ones. A says the server's log has branched from its own, and sends nothing.
+        c.leave(circle)
+        val branch = assertFailsWith<ClientException> { a.sync(circle) }
+        assertTrue("branched" in branch.message!!, branch.message)
+        assertTrue(a.branched(circle))
+        assertEquals(listOf("branched"), aSaw.seen.filter { it == "branched" })
+        assertFailsWith<ClientException> { a.send(circle, Payloads.loc(a.clock.now(), 492_827_000, -1_231_207_000, 10)) }
+        assertFailsWith<ClientException> { a.sync(circle) }
+        assertEquals(1, aSaw.seen.count { it == "branched" }, "told once")
+        assertEquals(after.head, a.state(circle)!!.head, "A keeps its own log")
+
+        // A, on the losing side, can still leave: it forgets the circle, and appends nothing.
+        a.leave(circle)
+        assertTrue(circle !in a.circles())
+        assertFalse(a.branched(circle))
     }
 
     /** A device of a new account that joins [circle] through [a]'s invite. */

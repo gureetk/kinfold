@@ -571,6 +571,33 @@ func TestRepairMode(t *testing.T) {
 	expect(t, e.octets("POST", "/v1/circles/"+b64(cid)+"/log/repair", raw14, tok), http.StatusNotFound, "not_found")
 }
 
+// What a restored server lost was made before repair mode began, so the repair path refuses an
+// entry made more than 10 minutes after that: a new one, from a device that could otherwise start
+// a second branch (spec §6.7). Starting repair again while it is on keeps when it began.
+func TestRepairTakesOnlyLostEntries(t *testing.T) {
+	e := newEnv(t, generous)
+	devs := devices(t)
+	e.register(devs)
+	cid := e.replayMainLog(devs, 13)
+	entries := tv.Arr(tv.Obj(tv.Load(t)["log"])["entries"])
+	raw := func(i int) []byte { return tv.Hex(tv.Obj(entries[i])["raw"]) }
+	repair := func(i int) *httptest.ResponseRecorder {
+		return e.octets("POST", "/v1/circles/"+b64(cid)+"/log/repair", raw(i), e.login(byLabel(devs, "maya/phone")))
+	}
+	// Entries are 10 minutes apart: 14 is made 5 minutes before repair begins, 15 five after, 16 fifteen after.
+	e.clk.Set(createdAt(raw(14)) + 5*60_000)
+	e.admin("POST", "/repair", `{"hours": 1}`)
+	e.clk.Set(createdAt(raw(20)))
+	e.admin("POST", "/repair", `{"hours": 1}`)
+	expect(t, repair(14), http.StatusCreated, "")
+	expect(t, repair(15), http.StatusCreated, "")
+	expect(t, repair(16), http.StatusUnprocessableEntity, "bad_time")
+	// Repair mode ended and begun again later takes what was made before the new start.
+	e.admin("DELETE", "/repair", ``)
+	e.admin("POST", "/repair", `{"hours": 1}`)
+	expect(t, repair(16), http.StatusCreated, "")
+}
+
 func TestInvites(t *testing.T) {
 	l := generous
 	l.PendingInvites, l.WaitingRequests = 2, 2
@@ -690,6 +717,37 @@ func TestInvitesEndWithTheInviter(t *testing.T) {
 // A refused upload counts against the limits like an accepted one: checking it costs
 // signature verifications. A log entry posted again is known by its bytes and doesn't count;
 // an envelope posted again is checked again and does.
+// In repair mode a phone puts back a circle the backup lost entirely, made before repair mode
+// began; a GENESIS made after then is a new circle, which waits for repair mode to end (API.md §6).
+func TestRepairTakesOnlyLostCircles(t *testing.T) {
+	genesis := tv.Hex(tv.Obj(tv.Arr(tv.Obj(tv.Load(t)["log"])["entries"])[0])["raw"])
+	for _, c := range []struct {
+		name   string
+		began  uint64 // when repair mode began, as minutes after or before the GENESIS
+		before bool
+		status int
+		code   string
+	}{
+		{"lost", 15, false, http.StatusCreated, ""},
+		{"new", 20, true, http.StatusServiceUnavailable, "repair_mode"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t, generous)
+			devs := devices(t)
+			e.register(devs)
+			at := createdAt(genesis)
+			if c.before {
+				e.clk.Set(at - c.began*60_000)
+			} else {
+				e.clk.Set(at + c.began*60_000)
+			}
+			e.admin("POST", "/repair", `{"hours": 1}`)
+			e.clk.Set(at + 16*60_000)
+			expect(t, e.octets("POST", "/v1/circles", genesis, e.login(byLabel(devs, "maya/phone"))), c.status, c.code)
+		})
+	}
+}
+
 func TestRefusalsCount(t *testing.T) {
 	t.Run("log", func(t *testing.T) {
 		l := generous

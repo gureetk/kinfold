@@ -45,6 +45,7 @@ enum class Label(purpose: String) {
     SHARE_KEY("share-key"),
     SERVER_INFO("server-info"),
     AUTH_CHALLENGE("auth-challenge"),
+    SERVER_TIME("server-time"),
     AUTH("auth"),
     SERVER_MOVE("server-move"),
     WATCH_GRANT("watch-grant"),

@@ -425,3 +425,29 @@ func TestAnIdleWebBrowserIsDeregistered(t *testing.T) {
 		t.Error("the idle browser is still registered")
 	}
 }
+
+// A login answers a device's nonce with the server's time, signed (spec §13.2, §8.4); without
+// a nonce, as from a web device, it signs no time, and a nonce of another size is refused.
+func TestALoginSignsTheServersTimeForANonce(t *testing.T) {
+	e := newEnv(t, api.Limits{})
+	e.clk.Set(1_800_000_000_123)
+	id := bytes.Repeat([]byte{7}, 16)
+	nonce := bytes.Repeat([]byte{9}, 16)
+	ch := decode(t, e.json("POST", "/v1/auth/challenge", map[string]string{"device_id": b64(id), "nonce": b64(nonce)}, nil))
+	at, ok := ch["server_time"].(float64)
+	if !ok || uint64(at) != 1_800_000_000_123 {
+		t.Fatalf("server_time %v", ch["server_time"])
+	}
+	sig, _ := wire.DecodeB64u(ch["time_sig"].(string))
+	if !kcrypto.Verify(e.srv.ServerKey(), "server-time", wire.Concat(nonce, wire.U64(1_800_000_000_123)), sig) {
+		t.Error("time_sig doesn't verify over the nonce and the time")
+	}
+	plain := decode(t, e.json("POST", "/v1/auth/challenge", map[string]string{"device_id": b64(id)}, nil))
+	if _, has := plain["time_sig"]; has {
+		t.Error("a time was signed without a nonce")
+	}
+	if _, has := plain["server_time"]; has {
+		t.Error("server_time without a nonce")
+	}
+	expect(t, e.json("POST", "/v1/auth/challenge", map[string]string{"device_id": b64(id), "nonce": b64(nonce[:15])}, nil), http.StatusBadRequest, "bad_request")
+}

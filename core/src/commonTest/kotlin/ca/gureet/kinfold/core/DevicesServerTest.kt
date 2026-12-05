@@ -288,10 +288,21 @@ class DevicesServerTest {
         withTimeout(WAIT_MS) { while (Bytes.of(a.keys.identityPub) != latest) if (a.fetchInbox() == 0) delay(200) }
         assertTrue(a.keys.identitySealed)
 
-        // A phone without a lock keeps the key as it is, and seals it once it has one.
+        // §4.1: a phone without a lock can't set up, join, recover or be linked, and says so
+        // before it reads the code or asks the server anything.
         val plainVault = TestVault().apply { canSeal = false }
-        val c = Client.setUp(p, transport, VaultStorage(plainVault), assertNotNull(Regex("KFS0[A-Za-z0-9_-]*").find(admin(listOf("setup")))?.value))
+        val setup = assertNotNull(Regex("KFS0[A-Za-z0-9_-]*").find(admin(listOf("setup")))?.value)
+        val noLock = assertFailsWith<IdentityLockedException> { Client.setUp(p, transport, VaultStorage(plainVault), setup) }
+        assertEquals(IdentityLockedException.Why.NO_LOCK, noLock.why)
+        assertEquals(IdentityLockedException.Why.NO_LOCK, assertFailsWith<IdentityLockedException> { DeviceLink.start(p, transport, VaultStorage(plainVault), "not read", "B") }.why)
+        assertEquals(IdentityLockedException.Why.NO_LOCK, assertFailsWith<IdentityLockedException> { Client.recover(p, transport, VaultStorage(plainVault), "not read", othersLost = false) }.why)
+        // A lock turned off during setup leaves the key as it is, sealed once there is a lock again.
+        plainVault.canSeal = true
+        plainVault.sealsLeft = 1
+        val c = Client.setUp(p, transport, VaultStorage(plainVault), setup)
         assertFalse(c.keys.identitySealed)
+        plainVault.canSeal = false
+        plainVault.sealsLeft = Int.MAX_VALUE
         assertFalse(c.sealIdentity())
         plainVault.canSeal = true
         assertTrue(c.sealIdentity())

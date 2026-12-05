@@ -76,7 +76,10 @@ TTL_MIN, TTL_MAX = 60, 2_592_000
 
 
 def _common_checks(raw: bytes, state, now: int, seen) -> dict:
-    """Section 7.6 steps 1-10, shared by receivers and servers."""
+    """Section 7.6 steps 1-10, shared by receivers and servers.
+
+    A device judges `expired` by its highest time and `bad_time` by its trusted time (section 8.4);
+    `now` stands for both, as it does in the vectors, which hold one clock for the receiver."""
     try:
         env = parse_envelope(raw)                                         # 1
     except DecodeError:

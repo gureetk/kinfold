@@ -37,7 +37,7 @@ import kotlinx.coroutines.runBlocking
 /**
  * Sharing: a foreground service of type `location` that keeps the connection to the server open
  * (API.md §7), uploads fixes as [Locator] and [Motion] decide, sends a heartbeat when nothing else
- * has gone up for a while, and answers live-view requests. [Watchdog] wakes it every 15 minutes and
+ * has gone up for a while, and answers live-view requests. [Watchdog] wakes it every 15 minutes, or as often as a teen's silence time needs, and
  * starts it again if it was stopped. Its notification tells the person their location is shared.
  * Everything it does goes to the log as times, delays and states, never positions.
  */
@@ -120,6 +120,8 @@ class SharingService : Service() {
             it.start()
             if (Kinfold.sosActive) it.liveUntilEnded(Family.SOS_LASTS_MS)
         }
+        // As often as a teen's silence time needs from the first visit, not only from the second.
+        Watchdog.everyMs = Kinfold.family.teens.keepaliveEveryMs()
         Watchdog.schedule(this)
         log.write("state", *Probes.state(this))
         settings("start")
@@ -152,7 +154,7 @@ class SharingService : Service() {
         if (step.upload) upload(fix, step, location)
         // Every fix, uploaded or not, goes to drive detection.
         scope.launch {
-            Kinfold.home.driveFix(fix, step.mode, SystemClock.elapsedRealtime())
+            Kinfold.home.driveFix(fix, step.mode, SystemClock.elapsedRealtime(), Locator.isMock(location))
             driving?.changed()
         }
         update()
@@ -228,7 +230,13 @@ class SharingService : Service() {
                 *Probes.state(this),
             )
             if (Kinfold.loadClient()?.circles()?.firstOrNull() == null) return
-            if (sentMs == 0L || now - sentMs >= HEARTBEAT_AFTER_MS) heartbeat("quiet")
+            // A teen's silence time may need the watchdog more often than every 15 minutes.
+            val every = Kinfold.family.teens.keepaliveEveryMs()
+            if (every != Watchdog.everyMs) {
+                Watchdog.everyMs = every
+                Watchdog.schedule(this)
+            }
+            if (sentMs == 0L || Kinfold.family.teens.heartbeatDue(now - sentMs)) heartbeat("quiet")
             if (!Connection.connected.value && down != 0L && now - down >= STREAM_STUCK_MS) Connection.restart("down too long")
             Kinfold.family.maintain("keepalive")
             Kinfold.family.flush()
@@ -261,9 +269,6 @@ class SharingService : Service() {
         const val AT = "at"
         const val KEEPALIVE = "keepalive"
         private const val OWNER = "service"
-
-        /** A heartbeat goes up after this long without any upload: well inside the server's 35 minutes. */
-        const val HEARTBEAT_AFTER_MS = 25 * 60_000L
 
         /** A stream down this long is started again, which resets its backoff. */
         const val STREAM_STUCK_MS = 10 * 60_000L

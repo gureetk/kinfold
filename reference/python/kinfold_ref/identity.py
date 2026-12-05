@@ -312,6 +312,13 @@ def challenge_sig(server_seed: bytes, challenge: bytes, dev_id: bytes, expires_a
     return sign(server_seed, "auth-challenge", challenge + dev_id + u64(expires_at))
 
 
+def time_sig(server_seed: bytes, nonce: bytes, server_time: int) -> bytes:
+    """A signed server time (section 13.2): the server's clock as it answered, bound to the device's nonce."""
+    if len(nonce) != 16:
+        raise ValueError("a nonce is 16 bytes")
+    return sign(server_seed, "server-time", nonce + u64(server_time))
+
+
 def auth_sig(dsk_seed: bytes, server_key: bytes, challenge: bytes, dev_id: bytes) -> bytes:
     return sign(dsk_seed, "auth", server_key + challenge + dev_id)
 

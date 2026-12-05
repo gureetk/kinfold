@@ -42,12 +42,15 @@ import kotlin.coroutines.resumeWithException
  * operation. Sealing uses the public half, in Conscrypt, so it asks nobody and works in the
  * background; opening shows the system's prompt over the app, which must be in front.
  *
- * The key needs a screen lock. Without one [seal] gives null, and the core keeps the identity key
- * as it keeps the phone's other keys, until there is one. Android destroys the key if the screen
- * lock is removed, and with it the sealed identity key: [open] then says it's lost. A new
- * fingerprint doesn't.
+ * The key needs a screen lock, and so does setting up, joining, being added or recovering (§4.1):
+ * the core asks [seal] first and stops if it gives null. Where the lock is removed during such a
+ * step, the core keeps the identity key as it keeps the phone's other keys, until there is one
+ * again. Android destroys the key if the screen lock is removed, and with it the sealed identity
+ * key: [open] then says it's lost. A new fingerprint doesn't.
+ *
+ * [needsLock] is false only in a test build, which runs in an emulator without a screen lock.
  */
-class KeystoreIdentityVault(app: Application, private val alias: String = "kinfold-identity") : IdentityVault {
+class KeystoreIdentityVault(app: Application, override val needsLock: Boolean = true, private val alias: String = "kinfold-identity") : IdentityVault {
     private val keyguard = app.getSystemService(KeyguardManager::class.java)
 
     /** The activity in front, which the prompt shows over; null while the app is in the background. */

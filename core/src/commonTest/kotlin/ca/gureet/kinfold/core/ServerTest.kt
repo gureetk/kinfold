@@ -24,6 +24,7 @@ import ca.gureet.kinfold.core.wire.toHex
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlin.test.fail
@@ -113,6 +114,15 @@ class ServerTest {
         }
         assertSignedAgain(v.hex("challenge_sig"), p.sign(server, Label.AUTH_CHALLENGE, Login.challengeSigned(challenge, deviceId, expiresAt)), "challenge_sig") {
             Login.isChallengeSigned(p, serverKey, challenge, deviceId, expiresAt, it)
+        }
+        // The server's time, signed for the device's nonce (§13.2).
+        val nonce = v.hex("nonce")
+        val serverTime = v.get("server_time").asLong.toULong()
+        assertTrue(Login.isTimeSigned(p, serverKey, nonce, serverTime, v.hex("time_sig")))
+        assertFalse(Login.isTimeSigned(p, serverKey, nonce, serverTime + 1UL, v.hex("time_sig")))
+        assertFalse(Login.isTimeSigned(p, serverKey, nonce.copyOf(15), serverTime, v.hex("time_sig")))
+        assertSignedAgain(v.hex("time_sig"), p.sign(server, Label.SERVER_TIME, Login.timeSigned(nonce, serverTime)), "time_sig") {
+            Login.isTimeSigned(p, serverKey, nonce, serverTime, it)
         }
     }
 
