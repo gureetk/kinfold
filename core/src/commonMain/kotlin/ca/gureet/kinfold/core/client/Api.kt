@@ -50,7 +50,7 @@ open class ClientException(message: String, cause: Throwable? = null) : Exceptio
  * The device has stopped sending to a circle: the server seems to show it a different history of
  * the circle from a member's (PROTOCOL.md §7.7). See [ClientListener.forked].
  */
-class ForkedException : ClientException("the server may be tampering with the family: this device has stopped sending to it")
+class ForkedException : ClientException("this device has stopped sending to the family: another device knows of a change to it that the server hasn't shown this one")
 
 /** The discovery document (API.md §4). Nothing in it counts until [serverInfo] has been checked. */
 class Discovery(

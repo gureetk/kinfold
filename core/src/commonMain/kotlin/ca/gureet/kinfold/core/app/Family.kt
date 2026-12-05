@@ -1837,23 +1837,24 @@ class Family(internal val host: FamilyHost) {
     suspend fun forked(sender: Device) {
         val key = b64(sender.id)
         val told = lock.withLock {
-            (rec.forkTold == key).also {
+            (key in rec.forkTold).also {
                 if (!it) {
-                    rec.forkTold = key
+                    rec.forkTold.add(key)
                     save()
                 }
             }
         }
         log("forked", "device" to key, "told" to !told)
         if (!told) {
-            val name = nameOrSomeone(sender.accountId)
+            val theirs = "${nameOrSomeone(sender.accountId)}'s ${deviceWord(sender.kind)}"
             addAlert(
                 AlertKind.FORKED,
                 sender.accountId,
-                "Your family's server may be tampering with it",
-                "$name's ${deviceWord(sender.kind)} has a part of the family's history that the server won't show this phone, so the two may see different families. " +
-                    "This phone has stopped sending your location and messages to the family. Compare safety codes with $name in person, and tell whoever runs your server. " +
-                    "It sends again by itself once the server shows the missing part, or you can let it from the red card on the home screen.",
+                "This phone has stopped sending to your family",
+                "$theirs knows of a change to your family that your server hasn't shown this phone. Until it does, this phone sends nothing: " +
+                    "no location, messages, check-ins or SOS, and it doesn't show what $theirs sends. " +
+                    "Check with them in person that you both see the same people and devices in the family, and tell whoever runs your server. " +
+                    "It sends again by itself once the server shows this phone that change, or you can let it from the red card on the home screen.",
             )
         }
         refresh()
@@ -1990,8 +1991,8 @@ class Family(internal val host: FamilyHost) {
         val forkedDevice = id?.let { c.forkedBy(it) }
         if (forkedDevice == null) {
             lock.withLock {
-                if (rec.forkTold != null) {
-                    rec.forkTold = null
+                if (rec.forkTold.isNotEmpty()) {
+                    rec.forkTold.clear()
                     save()
                 }
             }
@@ -2308,8 +2309,8 @@ internal class Records {
     /** When each device whose state hash differed from this one's was last alerted (§6.9), by device ID. */
     val differsAt = HashMap<String, Long>()
 
-    /** The device a fork was last told for (§7.7), until the fork ends, so that it is told once. */
-    var forkTold: String? = null
+    /** The devices a fork was told for (§7.7), until the fork ends, so that each is told once. */
+    val forkTold = HashSet<String>()
 
     fun encode(): ByteArray {
         val o = LinkedHashMap<String, Json>()
@@ -2355,7 +2356,7 @@ internal class Records {
         changesCircle?.let { o["changes"] = Json.Arr(listOf(Json.Str(it), Json.Num(changesSeq))) }
         o["retired_keys"] = Json.Arr(retiredKeys.sorted().map { Json.Str(it) })
         o["differs_at"] = Json.Obj(differsAt.mapValues { Json.Num(it.value) })
-        forkTold?.let { o["fork_told"] = Json.Str(it) }
+        if (forkTold.isNotEmpty()) o["fork_told"] = Json.Arr(forkTold.sorted().map { Json.Str(it) })
         mySos?.let { m ->
             o["my_sos"] = Json.Arr(
                 listOf(
@@ -2433,7 +2434,7 @@ internal class Records {
             }
             arr(o.fields["retired_keys"])?.forEach { (it as? Json.Str)?.let { s -> r.retiredKeys.add(s.value) } }
             (o.fields["differs_at"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.differsAt[k] = it } }
-            r.forkTold = (o.fields["fork_told"] as? Json.Str)?.value
+            (o.fields["fork_told"] as? Json.Arr)?.items?.forEach { (it as? Json.Str)?.value?.let(r.forkTold::add) }
             arr(o.fields["my_sos"])?.let { a ->
                 val n = a.map { (it as? Json.Num)?.value }
                 val delivered = (a.getOrNull(1) as? Json.Bool)?.value ?: false

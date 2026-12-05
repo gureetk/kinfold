@@ -20,6 +20,9 @@ import ca.gureet.kinfold.core.client.admit
 import ca.gureet.kinfold.core.client.createCircle
 import ca.gureet.kinfold.core.client.frames
 import ca.gureet.kinfold.core.client.invite
+import ca.gureet.kinfold.core.client.leave
+import ca.gureet.kinfold.core.client.removeMember
+import ca.gureet.kinfold.core.client.setAdmin
 import ca.gureet.kinfold.core.crypto.Label
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.crypto.SigningKey
@@ -342,6 +345,111 @@ class LogIntegrityTest {
         t.server.teasing = true
         assertFailsWith<ClientException> { t.a.sync(t.circle) }
         assertEquals(1, t.server.logGets)
+    }
+
+    /** While forked, the phone posts nothing to the log either, but it may still leave. */
+    @Test
+    fun aForkedPhoneWritesNothingToTheLogButMayLeave() = runBlocking<Unit> {
+        val t = two()
+        t.a.setAdmin(t.circle, t.b.accountId, true) // so that A, not the only admin, may leave
+        val hidden = hiddenEntry(t)
+        t.server.entries.add(hidden)
+        t.server.serve = 3
+        t.a.receive(sosFromB(t, LogEntry.hash(p, hidden)))
+        val posted = t.server.entries.size
+        assertFailsWith<ForkedException> { t.a.removeMember(t.circle, t.b.accountId) }
+        assertEquals(posted, t.server.entries.size, "nothing was posted")
+        t.a.leave(t.circle)
+        assertEquals(posted + 1, t.server.entries.size, "the leave was posted")
+        assertNull(t.a.state(t.circle))
+    }
+
+    /** A phone whose log holds less than it verified sends nothing until the server serves the rest. */
+    @Test
+    fun aPhoneBehindWhatItVerifiedSendsNothing() = runBlocking<Unit> {
+        val t = two()
+        t.server.entries.add(hiddenEntry(t))
+        t.a.sync(t.circle)
+        t.storage.write(Names.log(t.circle), frames(*t.a.entries(t.circle).take(2).toTypedArray()))
+        val again = assertNotNull(Client.load(p, t.server, t.storage))
+        val uploads = t.server.uploads.size
+        assertFailsWith<ClientException> { again.send(t.circle, Payloads.heartbeat(again.clock.now(), emptyList())) }
+        assertFailsWith<ClientException> { again.removeMember(t.circle, t.b.accountId) }
+        assertEquals(uploads, t.server.uploads.size)
+        again.sync(t.circle)
+        assertNotNull(again.send(t.circle, Payloads.heartbeat(again.clock.now(), emptyList())))
+    }
+
+    /**
+     * Below the top it verified, a phone takes a branch into its log's file only once the branch
+     * reaches the top: one that ends short of it, or differs there, is dropped, and the real log
+     * is taken afterwards.
+     */
+    @Test
+    fun aBranchThatEndsBelowTheTopNeverReachesTheFile() = runBlocking<Unit> {
+        val t = two()
+        val real = listOf(hiddenEntry(t))
+        t.server.entries.addAll(real)
+        t.a.sync(t.circle)
+        t.server.entries.add(hiddenEntry(t))
+        t.a.sync(t.circle)
+        assertEquals(3L, t.a.state(t.circle)!!.seq)
+        val log = t.a.entries(t.circle)
+        t.storage.write(Names.log(t.circle), frames(*log.take(2).toTypedArray()))
+        val again = assertNotNull(Client.load(p, t.server, t.storage))
+
+        // Another entry at seq 2, signed by B, and nothing after it.
+        val other = run {
+            t.server.entries.removeAt(t.server.entries.lastIndex)
+            t.server.entries.removeAt(t.server.entries.lastIndex)
+            hiddenEntry(again.let { t }).also { t.server.entries.add(it) }
+        }
+        assertFailsWith<ClientException> { again.sync(t.circle) }
+        assertEquals(1L, again.state(t.circle)!!.seq, "the branch was dropped")
+        assertEquals(2, framesIn(t.storage.read(Names.log(t.circle))!!), "and never reached the file")
+        assertTrue(other.isNotEmpty())
+
+        t.server.entries.removeAt(t.server.entries.lastIndex)
+        t.server.entries.addAll(log.drop(2))
+        again.sync(t.circle)
+        assertEquals(3L, again.state(t.circle)!!.seq)
+        assertEquals(4, framesIn(t.storage.read(Names.log(t.circle))!!))
+    }
+
+    /** Two entries at one seq in the log's file, as two processes served differently would leave: the next start marks a fork. */
+    @Test
+    fun twoHistoriesInTheFileMarkAFork() = runBlocking<Unit> {
+        val t = two()
+        t.server.entries.add(hiddenEntry(t))
+        t.a.sync(t.circle)
+        val st = t.a.state(t.circle)!!
+        val now = t.a.clock.now()
+        val header = EntryHeader(Protocol.VERSION, Protocol.SUITE, EntryType.UPDATE_KEY.code, t.circle, 2UL, t.a.entries(t.circle)[1].let { LogEntry.hash(p, it) },
+            now, t.b.deviceId, st.epoch)
+        val other = LogEntry.build(p, t.b.signing, header, Body.UpdateKey(t.b.rotated(p, now + 1UL).bundle).encode())
+        t.storage.append(Names.log(t.circle), frames(other))
+        val again = assertNotNull(Client.load(p, t.server, t.storage))
+        assertEquals(t.b.deviceId, again.forkedBy(t.circle))
+        assertFailsWith<ForkedException> { again.send(t.circle, Payloads.heartbeat(again.clock.now(), emptyList())) }
+    }
+
+    /** Let through, the same device naming the same head marks no fork again; the listener hears of it once. */
+    @Test
+    fun aHeadLetThroughMarksNoForkAgain() = runBlocking<Unit> {
+        val t = two()
+        val hidden = hiddenEntry(t)
+        t.server.entries.add(hidden)
+        t.server.serve = 2
+        t.a.receive(sosFromB(t, LogEntry.hash(p, hidden)))
+        t.a.sendAgain(t.circle)
+        t.a.receive(sosFromB(t, LogEntry.hash(p, hidden)))
+        assertNull(t.a.forkedBy(t.circle))
+        assertEquals(1, t.saw.forked.size)
+        // Over a restart too.
+        val again = assertNotNull(Client.load(p, t.server, t.storage))
+        again.listener = t.saw
+        again.receive(sosFromB(t, LogEntry.hash(p, hidden)))
+        assertNull(again.forkedBy(t.circle))
     }
 
     private fun framesIn(data: ByteArray): Int = ca.gureet.kinfold.core.client.framesLenient(data).size

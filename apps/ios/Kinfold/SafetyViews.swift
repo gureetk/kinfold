@@ -34,7 +34,9 @@ struct SosView: View {
                     if state?.mySosSent == true {
                         Text("Your family has been told, and sees where you are as you move.")
                     } else {
-                        Text("Your family hasn't been told yet: Kinfold can't reach your server. It keeps trying with each new position.").bold()
+                        Text(state?.forkedBy != nil
+                            ? "Your family hasn't been told: this phone has stopped sending to your family (see the red card on the home screen). Call them."
+                            : "Your family hasn't been told yet: Kinfold can't reach your server. It keeps trying with each new position.").bold()
                     }
                 }
                 .listRowBackground(Color.red.opacity(0.15))
@@ -378,7 +380,9 @@ struct CheckInView: View {
                             switch outcome {
                             case .sent: dismiss()
                             case .noPosition: problem = "Kinfold couldn't tell where you are. Check that Location Services are on, and try again outside if you can."
-                            case .notSent: problem = "Couldn't reach your server. Try again in a moment."
+                            case .notSent: problem = model.family?.forkedBy != nil
+                                ? "Not sent: this phone has stopped sending to your family. Call them."
+                                : "Couldn't reach your server. Try again in a moment."
                             }
                         }
                     }
@@ -403,8 +407,8 @@ struct ForkBanner: View {
     var body: some View {
         if let who = state.forkedBy {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Your Family's Server May Be Tampering With It").font(.headline)
-                Text("\(who) has a part of the family's history that the server won't show this phone. This phone has stopped sending your location and messages until it does. Compare safety codes with them in person, and tell whoever runs your server.")
+                Text("This Phone Has Stopped Sending to Your Family").font(.headline)
+                Text("\(who) knows of a change to your family that your server hasn't shown this phone. Until it does, this phone sends nothing: no location, messages, check-ins or SOS, and it doesn't show what \(who) sends. Check with them in person that you both see the same people and devices in the family, and tell whoever runs your server.")
                     .font(.subheadline)
                 Button("Send Again") { asking = true }
                     .buttonStyle(.bordered)
@@ -417,7 +421,7 @@ struct ForkBanner: View {
             .confirmationDialog("Send to your family again?", isPresented: $asking, titleVisibility: .visible) {
                 Button("Send Again", role: .destructive) { model.app.sendAgain() }
             } message: {
-                Text("Only if you've compared safety codes with them and they match, and whoever runs your server has looked. If the server is tampering, what this phone sends may reach someone who shouldn't see it.")
+                Text("Only if you've checked with them in person that you both see the same people and devices, and whoever runs your server has looked. If the server is hiding a change, such as someone's removal, what this phone sends may reach someone who shouldn't see it. It stops again if a later message shows another change the server hasn't shown.")
             }
         }
     }
@@ -627,7 +631,9 @@ struct AskToCheckInSection: View {
                             } else if outcome == AskOutcome.cant {
                                 said = "Their phone can't show an ask yet."
                             } else if outcome == AskOutcome.notSent {
-                                said = "Couldn't reach your server. Try again in a moment."
+                                said = model.family?.forkedBy != nil
+                                    ? "Not sent: this phone has stopped sending to your family."
+                                    : "Couldn't reach your server. Try again in a moment."
                             }
                         }
                     }

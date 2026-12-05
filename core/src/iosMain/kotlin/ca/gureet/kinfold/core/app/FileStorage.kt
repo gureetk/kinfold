@@ -153,6 +153,12 @@ class FileStorage(private val dir: String, private val sealer: IosSealer, vault:
         fm.removeItemAtPath(path(name), null)
     }
 
+    /** Read, changed and written under the lock that [append] takes, so that no addition by another process is lost. */
+    override fun update(name: String, change: (ByteArray?) -> ByteArray?) {
+        path(name)
+        locked(name) { super.update(name, change) }
+    }
+
     /**
      * The counter, read and written under an exclusive lock on a file of its own, which the app
      * and its extensions all take: the counter itself is replaced whole on each write, and a lock

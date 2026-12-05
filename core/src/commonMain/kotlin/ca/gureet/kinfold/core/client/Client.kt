@@ -274,6 +274,21 @@ class Client private constructor(
 
         /** Set while the server seems to show this device another history than a member's (§7.7). */
         var fork: Fork? = null
+
+        /** Marks the person let through with [sendAgain]: a device and the head it named, which mark no fork again. */
+        val letThrough = HashSet<Pair<Bytes, Bytes>>()
+
+        /**
+         * Entries verified while the log held less than [top], kept out of the log's file until the
+         * one at [top] matches it: a branch that ends below the top never reaches the file.
+         */
+        val unwritten = ArrayList<ByteArray>()
+
+        /** The state before the first of [unwritten], to go back to if the branch doesn't reach [top]. */
+        var written: CircleState? = null
+
+        /** Whether this device holds less of the log than it has verified, and so mustn't send. */
+        val behind: Boolean get() = (top?.seq ?: -1L) > state.seq
     }
 
     /** Entry [seq] of a circle's log, whose hash is [head]. */
@@ -514,6 +529,8 @@ class Client private constructor(
      * this device has verified (§6.7), even if the log's file has lost it since.
      */
     private suspend fun applyPage(v: CircleView, page: LogPage, after: Long): Caught {
+        // Another process (an iPhone's extension) may have verified more since this one loaded.
+        readTop(v.id)?.let { stored -> if (stored.seq > (v.top?.seq ?: -1L)) v.top = stored }
         var served = false
         for (raw in page.entries) {
             val seq = try {
@@ -524,17 +541,32 @@ class Client private constructor(
             if (seq > after) served = true
             if (seq <= v.state.seq) continue // a sync running alongside took it first
             when (val o = MemberLog.apply(p, v.state, raw, v.secrets)) {
-                is Outcome.Fatal -> throw ClientException("the circle's log breaks at entry $seq: ${o.reason.code}")
+                is Outcome.Fatal -> {
+                    unwind(v)
+                    throw ClientException("the circle's log breaks at entry $seq: ${o.reason.code}")
+                }
                 is Outcome.Applied -> {
-                    if (o.state.circleId != v.id) throw ClientException("the server served another circle's log")
+                    if (o.state.circleId != v.id) {
+                        unwind(v)
+                        throw ClientException("the server served another circle's log")
+                    }
                     val top = v.top
                     if (top != null && seq == top.seq && o.state.head != top.head) {
+                        unwind(v)
                         throw ClientException("the server's log of the circle has branched from the one this device verified")
                     }
                     val epoch = v.state.epoch
+                    if (top != null && seq < top.seq) {
+                        // Below the top: held until the entry at the top shows this is the branch verified.
+                        if (v.unwritten.isEmpty()) v.written = v.state
+                        v.unwritten.add(raw)
+                    } else {
+                        storage.append(Names.log(v.id), frames(*v.unwritten.toTypedArray(), raw))
+                        v.unwritten.clear()
+                        v.written = null
+                    }
                     v.state = o.state
                     v.entries.add(raw)
-                    storage.append(Names.log(v.id), frames(raw))
                     // Before the next entry, which may need the new epoch's secret.
                     if (o.state.epoch > epoch && o.state.epoch !in v.secrets) takeWrap(v, raw)
                 }
@@ -542,10 +574,7 @@ class Client private constructor(
         }
         if (v.state.seq > (v.top?.seq ?: -1L)) {
             v.top = Top(v.state.seq, v.state.head)
-            storage.write(Names.logTop(v.id), encode {
-                u64(v.state.seq.toULong())
-                bytes(v.state.head)
-            })
+            writeTop(v.id, v.top!!)
         }
         val top = v.top
         return when {
@@ -553,8 +582,39 @@ class Client private constructor(
             v.state.seq < page.seq -> if (!served) throw ClientException("the server reports entries it doesn't serve") else Caught.MORE
             v.state.seq > page.seq -> Caught.AHEAD
             v.state.head != page.head -> throw ClientException("the server reports a head the log it served doesn't have")
-            top != null && top.seq > v.state.seq -> throw ClientException("the server holds less of the circle's log than this device verified")
+            top != null && top.seq > v.state.seq -> {
+                unwind(v)
+                throw ClientException("the server holds less of the circle's log than this device verified")
+            }
             else -> Caught.UP
+        }
+    }
+
+    /** Drops the entries held below the top, which turned out not to reach it. Under [lock]. */
+    private fun unwind(v: CircleView) {
+        val before = v.written ?: return
+        repeat(v.unwritten.size) { v.entries.removeAt(v.entries.lastIndex) }
+        v.state = before
+        v.unwritten.clear()
+        v.written = null
+    }
+
+    /** The top of [id]'s log as stored, which another process may have raised. */
+    private fun readTop(id: Bytes): Top? = storage.read(Names.logTop(id))?.let { decodeTop(it) }
+
+    private fun decodeTop(raw: ByteArray): Top? = attempt { readAll(raw) { Top(u64().toLong(), Bytes.of(bytes(32))) } }.getOrNull()
+
+    /** Stores [top], unless what is stored is higher already: the top is never lowered. */
+    private fun writeTop(id: Bytes, top: Top) {
+        storage.update(Names.logTop(id)) { stored ->
+            if ((stored?.let { decodeTop(it) }?.seq ?: -1L) >= top.seq) {
+                null
+            } else {
+                encode {
+                    u64(top.seq.toULong())
+                    bytes(top.head)
+                }
+            }
         }
     }
 
@@ -633,7 +693,7 @@ class Client private constructor(
         lock.withLock {
             if (views.remove(id) == null) return false
             objectViews.remove(id)
-            for (name in listOf(Names.log(id), Names.logTop(id), Names.forked(id), Names.secrets(id), Names.replay(id), Names.objects(id), Names.objectState(id))) {
+            for (name in listOf(Names.log(id), Names.logTop(id), Names.forked(id), Names.letThrough(id), Names.secrets(id), Names.replay(id), Names.objects(id), Names.objectState(id))) {
                 storage.delete(name)
             }
             storage.write(Names.CIRCLES, frames(*views.keys.map { it.toByteArray() }.toTypedArray()))
@@ -681,11 +741,14 @@ class Client private constructor(
     internal suspend fun appendEntry(
         circleId: Bytes,
         syncAfter: Boolean = true,
+        leaving: Boolean = false,
         build: suspend (CircleState, Map<Long, ByteArray>) -> ByteArray,
     ): ByteArray {
         repeat(APPEND_TRIES) {
             val raw = lock.withLock {
                 val v = views[circleId] ?: notMember()
+                // A device may always leave; nothing else goes on a membership in doubt (§7.7).
+                if (!leaving) checkCanSend(circleId)
                 build(v.state, v.secrets).also { checkOwn(v, it) }
             }
             try {
@@ -824,7 +887,7 @@ class Client private constructor(
     private suspend fun seal(circleId: Bytes, payload: Json.Obj, to: Collection<Bytes>?, ttlS: Long, wake: Wake?): ByteArray? {
         val v = views[circleId] ?: notMember()
         if (v.state.device(keys.deviceId) == null) throw ClientException("this device is no longer in the circle")
-        checkNotForked(circleId)
+        checkCanSend(circleId)
         val presence = to?.singleOrNull()?.let { v.state.device(it) }?.takeIf { it.kind.isPresence }
         val recipients = if (to == null) {
             Envelopes.circleRecipients(v.state, keys.deviceId)
@@ -902,7 +965,7 @@ class Client private constructor(
      */
     suspend fun fetchInbox(): Int {
         var count = 0
-        while (true) {
+        repeat(MAX_LIST_PAGES) {
             val since = lock.withLock { cursor }
             val page = authed { api.inbox(since) }
             for (record in page.records) {
@@ -910,8 +973,9 @@ class Client private constructor(
                 count++
             }
             page.cursor?.let { saveCursor(it) }
-            if (!page.more || page.records.isEmpty()) return count
+            if (!page.more || page.records.isEmpty() || page.cursor == since) return count
         }
+        return count // the rest comes with the next fetch
     }
 
     /**
@@ -1180,6 +1244,8 @@ class Client private constructor(
 
     internal fun storageWrite(name: String, data: ByteArray) = storage.write(name, data)
 
+    internal fun storageUpdate(name: String, change: (ByteArray?) -> ByteArray?) = storage.update(name, change)
+
     internal fun storageDelete(name: String) = storage.delete(name)
 
     internal fun storageAppend(name: String, data: ByteArray) = storage.append(name, data)
@@ -1196,18 +1262,21 @@ class Client private constructor(
     internal suspend fun markForked(circleId: Bytes, sender: Bytes, head: Bytes) {
         val device = lock.withLock {
             val v = views[circleId] ?: return
-            if (v.state.hasEntry(head)) return
+            if (v.state.hasEntry(head) || (sender to head) in v.letThrough) return
             val device = v.state.device(sender) ?: return
-            if (v.fork == null) {
-                v.fork = Fork(sender, head)
-                storage.write(Names.forked(circleId), encode {
-                    bytes(sender)
-                    bytes(head)
-                })
-            }
+            if (v.fork == null) setFork(v, Fork(sender, head))
             device
         }
         listener.forked(circleId, device)
+    }
+
+    /** Marks [v] as forked, here and in storage. Under [lock]. */
+    private fun setFork(v: CircleView, fork: Fork) {
+        v.fork = fork
+        storage.write(Names.forked(v.id), encode {
+            bytes(fork.device)
+            bytes(fork.head)
+        })
     }
 
     /** The ID of the device whose history differs from what the server shows this device, while [circleId] is marked as forked. */
@@ -1215,18 +1284,28 @@ class Client private constructor(
 
     /**
      * Lets this device send to [circleId] again after a fork was noted, once the person has
-     * checked with the device named that they see the same family. The next envelope that names
-     * a head the server won't serve marks it again.
+     * checked with the device named that they see the same family. That device naming the same
+     * head marks no fork again; a later head it or another device names, which the server won't
+     * serve either, does.
      */
     suspend fun sendAgain(circleId: Bytes) = lock.withLock {
         val v = views[circleId] ?: return@withLock
+        val f = v.fork ?: return@withLock
+        v.letThrough.add(f.device to f.head)
+        storage.write(Names.letThrough(circleId), concat(*v.letThrough.map { (d, h) -> concat(d.toByteArray(), h.toByteArray()) }.toTypedArray()))
         v.fork = null
         storage.delete(Names.forked(circleId))
     }
 
-    /** Throws [ForkedException] while [circleId] is marked as forked. Under [lock]. */
-    internal fun checkNotForked(circleId: Bytes) {
-        if (views[circleId]?.fork != null) throw ForkedException()
+    /**
+     * Throws [ForkedException] while [circleId] is marked as forked, and [ClientException] while
+     * this device holds less of its log than it has verified: either way the membership it would
+     * send to is in doubt. Under [lock].
+     */
+    internal fun checkCanSend(circleId: Bytes) {
+        val v = views[circleId] ?: return
+        if (v.fork != null) throw ForkedException()
+        if (v.behind) throw ClientException("this device holds less of the family's log than it has verified, and sends nothing until the server serves the rest")
     }
 
     /** Clears the fork's mark once the head it named is in the verified log. Under [lock]. */
@@ -1243,6 +1322,9 @@ class Client private constructor(
      * Reads back everything a previous run kept. A circle's log keeps the longest start that
      * verifies, never less: an entry added twice, as by an iPhone's app and its extension, is
      * skipped, and bytes a crash cut short are dropped, and the file is written again without them.
+     * Another entry at a seq the log holds already, or a log that holds another entry than the
+     * one at the top this device verified, means the server showed two histories: the circle is
+     * marked as forked (§7.7).
      */
     private suspend fun loadState() {
         cursor = storage.read(Names.CURSOR)?.decodeToString()
@@ -1250,6 +1332,11 @@ class Client private constructor(
         for (id in ids.filter { it.size == 16 }.map { Bytes.of(it) }) {
             val v = CircleView(id)
             storage.read(Names.secrets(id))?.let { v.secrets.putAll(decodeSecrets(it)) }
+            storage.read(Names.forked(id))?.let { f -> attempt { readAll(f) { Fork(Bytes.of(bytes(16)), Bytes.of(bytes(32))) } }.getOrNull() }?.let { v.fork = it }
+            storage.read(Names.letThrough(id))?.let { raw ->
+                for (i in 0 until raw.size / 48) v.letThrough.add(Bytes.of(raw.copyOfRange(i * 48, i * 48 + 16)) to Bytes.of(raw.copyOfRange(i * 48 + 16, i * 48 + 48)))
+            }
+            var conflict: Fork? = null
             val data = storage.read(Names.log(id)) ?: ByteArray(0)
             val kept = framesLenient(data)
             var whole = kept.sumOf { 4 + it.size } == data.size
@@ -1257,6 +1344,9 @@ class Client private constructor(
                 val seq = attempt { LogEntry.parse(raw).header.seq.toLong() }.getOrNull()
                 if (seq != null && seq <= v.state.seq) {
                     whole = false
+                    // The same entry twice is harmless; another at a seq already taken is the server showing two histories.
+                    val hash = LogEntry.hash(p, raw)
+                    if (!v.state.hasEntry(hash) && conflict == null) conflict = Fork(LogEntry.parse(raw).header.author, hash)
                     continue
                 }
                 val o = MemberLog.apply(p, v.state, raw, v.secrets)
@@ -1267,9 +1357,25 @@ class Client private constructor(
                 v.state = o.state
                 v.entries.add(raw)
             }
-            if (!whole) storage.write(Names.log(id), frames(*v.entries.toTypedArray()))
-            storage.read(Names.logTop(id))?.let { t -> attempt { readAll(t) { Top(u64().toLong(), Bytes.of(bytes(32))) } }.getOrNull() }?.let { v.top = it }
-            storage.read(Names.forked(id))?.let { f -> attempt { readAll(f) { Fork(Bytes.of(bytes(16)), Bytes.of(bytes(32))) } }.getOrNull() }?.let { v.fork = it }
+            if (!whole) {
+                // Written back with whatever another process added since it was read, and only if
+                // nothing else changed it meanwhile.
+                val clean = frames(*v.entries.toTypedArray())
+                storage.update(Names.log(id)) { now ->
+                    if (now != null && now.size >= data.size && now.copyOfRange(0, data.size).contentEquals(data)) {
+                        clean + now.copyOfRange(data.size, now.size)
+                    } else {
+                        null
+                    }
+                }
+            }
+            v.top = readTop(id)
+            // The log reaches the top this device verified but holds another entry there.
+            val top = v.top
+            if (conflict == null && top != null && top.seq <= v.state.seq && !v.state.hasEntry(top.head)) {
+                conflict = v.entries.getOrNull(top.seq.toInt())?.let { Fork(LogEntry.parse(it).header.author, top.head) }
+            }
+            conflict?.let { if (v.fork == null) setFork(v, it) }
             loadReplay(v)
             views[id] = v
         }
@@ -1277,19 +1383,21 @@ class Client private constructor(
 
     /** The replay record, without pairs older than the record must keep; written back without them. */
     private fun loadReplay(v: CircleView) {
-        val raw = storage.read(Names.replay(v.id)) ?: return
         val now = clock.now()
-        val kept = ArrayList<ByteArray>()
-        val r = Reader(raw)
-        while (r.remaining >= REPLAY_ENTRY) {
-            val entry = r.bytes(REPLAY_ENTRY)
-            val (sender, seq, sentAt) = readAll(entry) { Triple(Bytes.of(bytes(16)), u64(), u64()) }
-            if (sentAt > now || now - sentAt < REPLAY_KEEP_MS) {
-                v.replay.seen[sender to seq] = sentAt
-                kept.add(entry)
+        storage.update(Names.replay(v.id)) { raw ->
+            if (raw == null) return@update null
+            val kept = ArrayList<ByteArray>()
+            val r = Reader(raw)
+            while (r.remaining >= REPLAY_ENTRY) {
+                val entry = r.bytes(REPLAY_ENTRY)
+                val (sender, seq, sentAt) = readAll(entry) { Triple(Bytes.of(bytes(16)), u64(), u64()) }
+                if (sentAt > now || now - sentAt < REPLAY_KEEP_MS) {
+                    v.replay.seen[sender to seq] = sentAt
+                    kept.add(entry)
+                }
             }
+            if (kept.size * REPLAY_ENTRY == raw.size) null else concat(*kept.toTypedArray())
         }
-        if (kept.size * REPLAY_ENTRY != raw.size) storage.write(Names.replay(v.id), concat(*kept.toTypedArray()))
     }
 
     private fun notMember(): Nothing = throw ClientException("this device isn't a member of the circle")
@@ -1311,6 +1419,9 @@ class Client private constructor(
 
         private const val CLOCK_SAVE_MS = 60_000L
         private const val APPEND_TRIES = 3
+
+        /** The most pages one listing of the inbox or of a circle's objects asks for; the rest comes with the next. */
+        internal const val MAX_LIST_PAGES = 200
 
         /** A device asks for missing secrets at most every 10 minutes; a phone answers within 5 seconds (§8.5). */
         const val REFRESH_ASK_EVERY_MS = 600_000L
@@ -1426,6 +1537,9 @@ internal object Names {
 
     /** Present while the server seems to show this device another history of the circle than a member's (§7.7). */
     fun forked(circleId: Bytes): String = "forked-" + circleId.hex
+
+    /** The devices and heads the person let through after a fork (§7.7), which mark none again. */
+    fun letThrough(circleId: Bytes): String = "forkok-" + circleId.hex
 
     fun secrets(circleId: Bytes): String = "secrets-" + circleId.hex
 

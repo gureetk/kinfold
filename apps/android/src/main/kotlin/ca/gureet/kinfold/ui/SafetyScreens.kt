@@ -129,7 +129,14 @@ fun SosScreen(family: FamilyState, onBack: () -> Unit) {
                     if (family.mySosSent) {
                         Text("Your family has been told, and sees where you are as you move.")
                     } else {
-                        Text("Your family hasn't been told yet: Kinfold can't reach your server. It keeps trying with each new position.", fontWeight = FontWeight.Bold)
+                        Text(
+                            if (family.forkedBy != null) {
+                                "Your family hasn't been told: this phone has stopped sending to your family (see the red card on the home screen). Call them."
+                            } else {
+                                "Your family hasn't been told yet: Kinfold can't reach your server. It keeps trying with each new position."
+                            },
+                            fontWeight = FontWeight.Bold,
+                        )
                     }
                 }
             }
@@ -280,7 +287,11 @@ fun CheckInDialog(onDismiss: () -> Unit) {
                             onDismiss()
                         }
                         Safety.Outcome.NO_POSITION -> problem = "Kinfold couldn't tell where you are. Check that location is on, and try again outside if you can."
-                        Safety.Outcome.NOT_SENT -> problem = "Couldn't reach your server. Try again in a moment."
+                        Safety.Outcome.NOT_SENT -> problem = if (Kinfold.family.ui.value.forkedBy != null) {
+                            "Not sent: this phone has stopped sending to your family. Call them."
+                        } else {
+                            "Couldn't reach your server. Try again in a moment."
+                        }
                     }
                 }
             }) { Text(if (problem != null) "Try again" else "Check in") }
@@ -339,11 +350,11 @@ fun ForkBanner(family: FamilyState) {
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Your family's server may be tampering with it", style = MaterialTheme.typography.titleMedium)
+            Text("This phone has stopped sending to your family", style = MaterialTheme.typography.titleMedium)
             Text(
-                "$who has a part of the family's history that the server won't show this phone. " +
-                    "This phone has stopped sending your location and messages until it does. " +
-                    "Compare safety codes with them in person, and tell whoever runs your server.",
+                "$who knows of a change to your family that your server hasn't shown this phone. " +
+                    "Until it does, this phone sends nothing: no location, messages, check-ins or SOS, and it doesn't show what $who sends. " +
+                    "Check with them in person that you both see the same people and devices in the family, and tell whoever runs your server.",
             )
             OutlinedButton(onClick = { asking = true }) { Text("Send again") }
         }
@@ -352,7 +363,7 @@ fun ForkBanner(family: FamilyState) {
         AlertDialog(
             onDismissRequest = { asking = false },
             title = { Text("Send to your family again?") },
-            text = { Text("Only if you've compared safety codes with them and they match, and whoever runs your server has looked. If the server is tampering, what this phone sends may reach someone who shouldn't see it.") },
+            text = { Text("Only if you've checked with them in person that you both see the same people and devices, and whoever runs your server has looked. If the server is hiding a change, such as someone's removal, what this phone sends may reach someone who shouldn't see it. It stops again if a later message shows another change the server hasn't shown.") },
             confirmButton = {
                 TextButton(onClick = {
                     asking = false

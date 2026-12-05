@@ -28,6 +28,17 @@ interface Storage {
     fun delete(name: String)
 
     /**
+     * Replaces [name]'s content with what [change] makes of it (null if there is none), as one
+     * step: where other processes share the files, as an iPhone's app extensions share the app's,
+     * no write or addition by another lands between the read and the write, and none is lost.
+     * [change] returning null leaves the content as it is. Storage used by one process at a time
+     * can keep this default.
+     */
+    fun update(name: String, change: (ByteArray?) -> ByteArray?) {
+        change(read(name))?.let { write(name, it) }
+    }
+
+    /**
      * What seals the identity key that the device's keys (`device`) hold (PROTOCOL.md §4.1).
      * It belongs with the storage because it decides how one of the stored keys is kept.
      */
