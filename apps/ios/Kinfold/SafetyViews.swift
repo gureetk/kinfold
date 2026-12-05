@@ -446,6 +446,17 @@ struct ForkBanner: View {
             .padding()
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.red, in: RoundedRectangle(cornerRadius: 12))
+        } else if state.postQuantum == PostQuantum.lost {
+            // §4.4: a phone that had post-quantum keys and lost them can't renew its keys.
+            VStack(alignment: .leading, spacing: 8) {
+                Text("This Phone Can No Longer Use Post-Quantum Encryption").font(.headline)
+                Text(PostQuantumWords.shared.explain(pq: PostQuantum.lost))
+                    .font(.subheadline)
+            }
+            .foregroundStyle(.white)
+            .padding()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.orange, in: RoundedRectangle(cornerRadius: 12))
         }
     }
 }
