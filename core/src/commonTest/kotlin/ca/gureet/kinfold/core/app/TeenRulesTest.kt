@@ -155,19 +155,22 @@ class TeenRulesTest {
 
     /**
      * A guardian's position check (§8.4): a teen's device that keeps talking and says it shares,
-     * but sends no position for a silence time and 15 minutes, gets one alert for that position.
+     * and is still talking a silence time and 15 minutes after its last position, gets one alert
+     * for that position. One that went quiet soon after it is the silence alert's to tell.
      */
     @Test
     fun aSharingPhoneWithoutPositionsIsNoticed() {
         val hour = 3_600_000L
         val grace = Teens.POSITION_GRACE_MS
         val pos = 1_000_000L
-        assertTrue(Teens.sendsNoPosition("sharing", pos + hour, pos, pos + hour + grace + 1, hour, null))
-        assertTrue(Teens.sendsNoPosition("approx", pos + hour, pos, pos + hour + grace + 1, hour, null))
-        assertFalse(Teens.sendsNoPosition("sharing", pos + hour, pos, pos + hour + grace, hour, null), "not yet")
-        assertFalse(Teens.sendsNoPosition("paused", pos + hour, pos, pos + 3 * hour, hour, null), "a pause sends none")
+        val overdue = pos + hour + grace + 1
+        assertTrue(Teens.sendsNoPosition("sharing", overdue, pos, overdue, hour, null))
+        assertTrue(Teens.sendsNoPosition("approx", overdue, pos, overdue + hour, hour, null))
+        assertFalse(Teens.sendsNoPosition("sharing", overdue - 1, pos, overdue, hour, null), "not yet")
+        assertFalse(Teens.sendsNoPosition("paused", pos + 3 * hour, pos, pos + 3 * hour, hour, null), "a pause sends none")
         assertFalse(Teens.sendsNoPosition("sharing", pos, pos, pos + 3 * hour, hour, null), "nothing since: the silence alert covers it")
-        assertFalse(Teens.sendsNoPosition("sharing", pos + hour, pos, pos + 3 * hour, hour, pos), "once for each position")
+        assertFalse(Teens.sendsNoPosition("sharing", pos + 1_000, pos, pos + 3 * hour, hour, null), "a heartbeat with the last position, then nothing")
+        assertFalse(Teens.sendsNoPosition("sharing", pos + 3 * hour, pos, pos + 3 * hour, hour, pos), "once for each position")
     }
 
     /**

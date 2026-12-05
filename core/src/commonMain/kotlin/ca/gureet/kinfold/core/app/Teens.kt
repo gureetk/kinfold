@@ -192,21 +192,51 @@ class Teens internal constructor(private val f: Family) {
         val precision = sharingNow().precision
         if (silence <= 0 || precision == Precision.PAUSED) return null
         val nowMs = now()
-        val (sent, sentAt, since) = f.lock.withLock {
+        val (sent, sentAt) = f.lock.withLock {
             val t = f.rec.teens
-            Triple(t.sentFix?.let { Taken(it, t.sentApprox, resend = true) }, t.sentAt, minOf(t.sharedSince, nowMs))
+            t.sentFix?.let { Taken(it, t.sentApprox, resend = true) } to t.sentAt
         }
         if (!positionDue(silence * 60_000L, sentAt, nowMs, heartbeatAfterMs(silence))) return null
-        return Due(pick(latestFix, sent, since, exact = precision == Precision.EXACT))
+        val latest = latestFix?.takeIf { mayGo(it.fix.ts, precision) }
+        return Due(pick(latest, sent?.takeIf { mayGo(it.fix.ts, precision) }, 0L, exact = precision == Precision.EXACT))
     }
 
     /**
-     * When this phone last changed how it shares ([TeenRec.sharedSince]): no fix taken before then
-     * goes up. Never later than now, should trusted time have stepped back since.
+     * Whether a fix taken at [ts] may go up while the phone shares at [now] (§8.4): not if it was
+     * taken before the phone last changed how it shares ([TeenRec.sharedSince]), or before a safe
+     * walk that shares exactly what was otherwise held back; nor if the rules or schedule had the
+     * phone paused at [ts], or, while it shares exactly, sharing approximately then, which catches
+     * a pause or window the phone never looked at while it lasted. A safe walk under way at [ts]
+     * shared exactly, whatever they said.
      */
-    internal suspend fun sharedSince(): Long {
+    internal suspend fun mayGo(ts: Long, now: Precision): Boolean {
+        if (now == Precision.PAUSED) return false
         val nowMs = now()
-        return minOf(f.lock.withLock { f.rec.teens.sharedSince }, nowMs)
+        val walked = f.walks.sharedExactlyAt(ts)
+        val mine = here()?.mine
+        val (since, then) = f.lock.withLock {
+            val t = f.rec.teens
+            var since = minOf(t.sharedSince, nowMs)
+            if (t.shared != Precision.EXACT.wire && f.walks.sharingExactly(nowMs)) since = maxOf(since, f.walks.startedMs() ?: since)
+            val then = if (mine != null && mine.role == Role.TEEN) TeenRules.effective(mine, f.rec.precision, t.choiceAt, ts) else f.adultSharing(ts)
+            since to then.precision
+        }
+        if (ts < since) return false
+        if (walked) return true
+        return then != Precision.PAUSED && !(now == Precision.EXACT && then == Precision.APPROX)
+    }
+
+    /** When this phone last asked the system for a fix it owes ([FRESH_FIX_MS]), by trusted time. */
+    @Volatile
+    private var askedAt = 0L
+
+    /** Whether to ask the system for a fix now: at most once in each time between heartbeats, so that a phone with none to send doesn't keep its location on. */
+    internal suspend fun askForFix(): Boolean {
+        val nowMs = now()
+        val every = heartbeatAfterMs()
+        if (askedAt != 0L && nowMs >= askedAt && nowMs - askedAt < every) return false
+        askedAt = nowMs
+        return true
     }
 
     /**
@@ -265,6 +295,11 @@ class Teens internal constructor(private val f: Family) {
      */
     private fun startAfresh(e: TeenRules.Effective, nowMs: Long) {
         val t = f.rec.teens
+        // Noted while trusted time ran ahead: it would hold back every fix until time caught up.
+        if (t.sharedSince > nowMs) {
+            t.sharedSince = nowMs
+            f.saveSoon()
+        }
         if (t.shared == e.precision.wire) {
             if (t.sharedUntil != e.until) {
                 t.sharedUntil = e.until
@@ -549,10 +584,10 @@ class Teens internal constructor(private val f: Family) {
             val dev = Family.b64(d.sender.id)
             // The server's word, but never later than now: a time far ahead would keep both checks quiet for good.
             val at = minOf(d.receivedAt.toLong(), nowMs)
-            t.lastFrom[dev] = maxOf(t.lastFrom[dev] ?: 0L, at)
+            t.lastFrom[dev] = maxOf(minOf(t.lastFrom[dev] ?: 0L, nowMs), at)
             // A paused phone owes no position: the next is due a silence time after it shares again.
-            if (position || precision == Precision.PAUSED) t.posFrom[dev] = maxOf(t.posFrom[dev] ?: 0L, at)
-            if (precision != null && at >= (t.saidAt[dev] ?: 0L)) {
+            if (position || precision == Precision.PAUSED) t.posFrom[dev] = maxOf(minOf(t.posFrom[dev] ?: 0L, nowMs), at)
+            if (precision != null && at >= minOf(t.saidAt[dev] ?: 0L, nowMs)) {
                 t.saidAt[dev] = at
                 t.said[dev] = precision.flag
             }
@@ -685,6 +720,13 @@ class Teens internal constructor(private val f: Family) {
                 for (dev in teen.devices.values) {
                     if (!dev.kind.isPhoneOrTablet) continue
                     val key = Family.b64(dev.id)
+                    // A time ahead of trusted time, kept before such times were capped, would keep both checks quiet.
+                    for (times in listOf(t.lastFrom, t.posFrom, t.saidAt)) {
+                        if ((times[key] ?: 0L) > nowMs) {
+                            times[key] = nowMs
+                            changed = true
+                        }
+                    }
                     val last = t.lastFrom[key]
                     if (last == null) {
                         // Never heard from here: from now.
@@ -908,7 +950,7 @@ class Teens internal constructor(private val f: Family) {
          * no alert was for that `loc` yet ([alertedFor]).
          */
         fun sendsNoPosition(said: String?, lastFrom: Long, posFrom: Long, nowMs: Long, afterMs: Long, alertedFor: Long?): Boolean =
-            said != Precision.PAUSED.flag && lastFrom > posFrom && nowMs - posFrom > afterMs + POSITION_GRACE_MS && alertedFor != posFrom
+            said != Precision.PAUSED.flag && lastFrom - posFrom > afterMs + POSITION_GRACE_MS && nowMs >= lastFrom && alertedFor != posFrom
     }
 }
 

@@ -43,7 +43,7 @@ suspend fun Home.sendFix(fix: Fix, prev: List<Fix>, elapsedNowMs: Long, details:
     val id = c.circles().firstOrNull() ?: return false
     val now = c.clock.now()
     fun ts(f: Fix): ULong = now - (elapsedNowMs - f.atMs).coerceAtLeast(0).toULong()
-    val seen = Seen(ts(fix).toLong(), fix.latE7, fix.lonE7, fix.accM, details.battery?.pct?.toLong(), details.battery?.charging, details.activity)
+    val seen = Seen(ts(fix).toLong(), fix.latE7, fix.lonE7, fix.accM, details.battery?.pct?.toLong(), details.battery?.charging, details.activity, mock = details.mock)
     // During an SOS each fix goes up exact, whatever the precision (§8.2 `sos`).
     // Share links get each fix as precisely as the phone shares, SOS or not (§12).
     if (family.sosOn()) {
@@ -59,13 +59,12 @@ suspend fun Home.sendFix(fix: Fix, prev: List<Fix>, elapsedNowMs: Long, details:
     val precision = family.teens.sharingNow().precision
     // Nothing taken before the phone last changed how it shares goes up after it (§8.4): a fix
     // taken while paused never goes, and one taken while approximate never goes exactly.
-    val since = family.teens.sharedSince()
-    if (precision != Precision.PAUSED && seen.ts < since) {
+    if (precision != Precision.PAUSED && !family.teens.mayGo(seen.ts, precision)) {
         log("upload", listOf("type" to "loc", "sent" to false, "why" to "before_change"))
         family.mine(seen)
         return false
     }
-    val earlier = prev.filter { ts(it).toLong() >= since }
+    val earlier = prev.filter { family.teens.mayGo(ts(it).toLong(), precision) }
     when (precision) {
         // Paused: nothing goes up but heartbeats that say so (§8.4).
         Precision.PAUSED -> {
@@ -86,7 +85,7 @@ suspend fun Home.sendFix(fix: Fix, prev: List<Fix>, elapsedNowMs: Long, details:
             val payload = Payloads.loc(ts(fix), cell.lat, cell.lon, maxOf(fix.accM, Approx.MIN_ACCURACY_M.toLong()), prec = "approx", extra = extra)
             val sent = upload(c, id, "loc", payload, via, listOf("age_ms" to elapsedNowMs - fix.atMs, "prec" to "approx"))
             if (sent) {
-                family.teens.positionSent(Seen(seen.ts, cell.lat, cell.lon, maxOf(fix.accM, Approx.MIN_ACCURACY_M.toLong()), null, null, null), approx = true)
+                family.teens.positionSent(Seen(seen.ts, cell.lat, cell.lon, maxOf(fix.accM, Approx.MIN_ACCURACY_M.toLong()), null, null, null, mock = details.mock), approx = true)
                 mocked(c, id, details.mock, via)
             }
             family.linkFix(seen, cell)
@@ -135,7 +134,7 @@ suspend fun Home.sendHeartbeat(battery: Battery?, why: String, via: String): Boo
             val taken = due.taken
             if (taken != null) {
                 sendLatest(c, id, taken, battery, via)
-            } else {
+            } else if (family.teens.askForFix()) {
                 log("position", listOf("state" to "wanted"))
                 family.onLive?.invoke(Teens.FRESH_FIX_MS)
             }
