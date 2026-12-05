@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -20,6 +21,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -520,7 +522,31 @@ fun RecoveryKitScreen(code: String, onDone: () -> Unit) {
     NoScreenshots()
     val activity = LocalContext.current as? Activity
     var printer by remember { mutableStateOf<WebView?>(null) }
+    var warning by remember { mutableStateOf(false) }
     DisposableEffect(Unit) { onDispose { printer?.destroy() } }
+    if (warning) {
+        // Android's print screen offers Save as PDF and cloud drives, and an app can't take them
+        // away, so the person hears first why a kit goes only to a printer (PROTOCOL.md §10.4).
+        AlertDialog(
+            onDismissRequest = { warning = false },
+            title = { Text("Print on paper only") },
+            text = {
+                Text(
+                    "The next screen also offers Save as PDF, and drives such as Google Drive. Don't choose those: " +
+                        "anyone who gets into that phone, computer or account could use a saved copy to add a phone to yours. " +
+                        "Choose a printer.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    warning = false
+                    printer?.destroy()
+                    activity?.let { a -> Guard.printKit(a, code) { printer = it } }
+                }) { Text("Choose a printer") }
+            },
+            dismissButton = { TextButton(onClick = { warning = false }) { Text("Cancel") } },
+        )
+    }
     Page("Your recovery kit", onDone) {
         Text("Print this and keep it somewhere safe, as you would a passport. If you lose your phones, it lets a new phone into your account.")
         QrImage(code, "Your recovery kit, as a QR code")
@@ -530,10 +556,7 @@ fun RecoveryKitScreen(code: String, onDone: () -> Unit) {
         )
         Button(
             enabled = activity != null,
-            onClick = {
-                printer?.destroy()
-                activity?.let { a -> Guard.printKit(a, code) { printer = it } }
-            },
+            onClick = { warning = true },
             modifier = Modifier.fillMaxWidth(),
         ) { Text("Print") }
         OutlinedButton(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text("Done") }
