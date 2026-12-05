@@ -190,7 +190,7 @@ object Linking {
         payload: ByteArray,
     ): ByteArray {
         val lid = linkId(p, secret)
-        val suite = if (newBundle.pq && p.hasXWing) Protocol.SUITE_XWING else Protocol.SUITE
+        val suite = if (newBundle.pq && p.xwingReady()) Protocol.SUITE_XWING else Protocol.SUITE
         val sealed = p.seal(suite, newBundle.dekPub.toByteArray(), newBundle.pqPub.toByteArray(), responseInfo(p, lid, newDeviceId, suite), payload)
         val body = encode {
             u8(Protocol.VERSION)

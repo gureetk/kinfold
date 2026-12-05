@@ -5,6 +5,8 @@ import ca.gureet.kinfold.core.crypto.DeviceKey
 import ca.gureet.kinfold.core.crypto.HpkeKey
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.crypto.SigningKey
+import ca.gureet.kinfold.core.crypto.XWingKeyPair
+import ca.gureet.kinfold.core.crypto.XWingSelfTest
 import ca.gureet.kinfold.core.identity.DeviceCert
 import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.core.identity.IdentityChain
@@ -14,17 +16,33 @@ import ca.gureet.kinfold.core.wire.Bytes
 import ca.gureet.kinfold.core.wire.Reader
 import ca.gureet.kinfold.core.wire.encode
 import ca.gureet.kinfold.core.wire.malformed
+import kotlin.coroutines.cancellation.CancellationException
 
 /** A device's own keys before it has a certificate: see [DeviceKeys.half]. */
-internal class Half(internal val dskSeed: ByteArray, internal val dekPrivate: ByteArray, val dskPub: ByteArray, val bundle: KeyBundle)
+internal class Half(
+    internal val dskSeed: ByteArray,
+    internal val dekPrivate: ByteArray,
+    val dskPub: ByteArray,
+    val bundle: KeyBundle,
+    /** The X-Wing key [bundle] publishes, if it has one. */
+    internal val pq: XWingKeyPair? = null,
+) {
+    /** The keys that open what is sealed to [bundle], such as the linking phone's response. */
+    internal suspend fun deviceKey(p: Primitives): DeviceKey =
+        DeviceKey(p.crypto.x25519(dekPrivate), pq?.let { p.crypto.xwing?.key(it.seed, it.publicKey) })
+}
 
 /**
  * A device's keys and the documents made from them (PROTOCOL.md §4): its account's identity key
  * and the chain that ties it to the account's first one (§4.3), its own signing and encryption
  * keys, its certificate and its key bundle, and the encryption keys its earlier bundles published,
  * which it keeps for a while to open what was wrapped to them (§4.5). The private keys are seeds the platform turns into keys (`Crypto.ed25519`,
- * `Crypto.x25519`); [encode] holds them, so whatever stores it must protect it like the keys
+ * `Crypto.x25519`, `XWing.key`); [encode] holds them, so whatever stores it must protect it like the keys
  * themselves.
+ *
+ * A device whose platform passes the X-Wing self-test (§4.4, [Primitives.xwingReady]) puts an
+ * X-Wing key in every bundle beside its X25519 key, so post-quantum wraps reach it with nothing
+ * for its person to choose. Once a bundle has one, every later bundle must ([rotated]).
  *
  * The identity key's seed is held sealed by the platform's [IdentityVault] (§4.1), which asks for
  * the person on every use, or as it is where the device has no passcode or screen lock: then it
@@ -36,6 +54,8 @@ class DeviceKeys private constructor(
     private val ikSealed: ByteArray,
     private val dskSeed: ByteArray,
     private val dekPrivate: ByteArray,
+    /** The X-Wing key [bundle] publishes, if it has one. */
+    private val pq: XWingKeyPair?,
     val cert: DeviceCert,
     val bundle: KeyBundle,
     /** The public half of the account's identity key, which signs certificates and join consents. */
@@ -44,6 +64,8 @@ class DeviceKeys private constructor(
     val signing: SigningKey,
     /** The device's encryption key (DEK), the one its bundle publishes. */
     val encryption: HpkeKey,
+    /** The X-Wing key beside it, where the bundle has one and this platform can use it. */
+    val encryptionPq: HpkeKey?,
     val accountId: Bytes,
     val deviceId: Bytes,
     val keyId: Bytes,
@@ -57,16 +79,23 @@ class DeviceKeys private constructor(
      * wrapped to it has run out, 30 days at most after the last moment it was current in a log
      * this device holds, [lastCurrentAt] (§4.5).
      */
-    class Retired internal constructor(internal val dekPrivate: ByteArray, val key: HpkeKey, val keyId: Bytes, val lastCurrentAt: ULong)
+    class Retired internal constructor(
+        internal val dekPrivate: ByteArray,
+        val key: HpkeKey,
+        val keyId: Bytes,
+        val lastCurrentAt: ULong,
+        internal val pq: XWingKeyPair? = null,
+        val pqKey: HpkeKey? = null,
+    )
 
     /**
      * The device's encryption keys by key ID, for opening envelopes and pushes: the current one and
-     * the retired ones. Each is X25519 alone: this device publishes no X-Wing key yet (§4.4).
+     * the retired ones, each with its X-Wing key where its bundle had one (§4.4).
      */
     val hpkeKeys: Map<Bytes, DeviceKey>
         get() = LinkedHashMap<Bytes, DeviceKey>().also { m ->
-            m[keyId] = DeviceKey(encryption)
-            for (r in retired) if (r.keyId !in m) m[r.keyId] = DeviceKey(r.key)
+            m[keyId] = DeviceKey(encryption, encryptionPq)
+            for (r in retired) if (r.keyId !in m) m[r.keyId] = DeviceKey(r.key, r.pqKey)
         }
 
     /** Whether the identity key is sealed under the platform's vault, which asks for the person on every use. */
@@ -81,7 +110,7 @@ class DeviceKeys private constructor(
     /** These keys with the identity key's seed, which [seed] holds, sealed by [vault]: the same object if it can't seal. */
     internal fun sealedBy(vault: IdentityVault, seed: ByteArray): DeviceKeys {
         val sealed = vault.seal(seed) ?: return this
-        return DeviceKeys(kind, byteArrayOf(SEALED) + sealed, dskSeed, dekPrivate, cert, bundle, identityPub, signing, encryption, accountId, deviceId, keyId, retired, chain)
+        return DeviceKeys(kind, byteArrayOf(SEALED) + sealed, dskSeed, dekPrivate, pq, cert, bundle, identityPub, signing, encryption, encryptionPq, accountId, deviceId, keyId, retired, chain)
     }
 
     /** Everything, private keys included, in a form [decode] reads. */
@@ -92,28 +121,47 @@ class DeviceKeys private constructor(
         bytes(identityPub)
         bytes(dskSeed)
         bytes(dekPrivate)
+        flag(pq != null)
+        pq?.let { bytes(it.seed) }
         bytes(cert.encode())
         bytes(bundle.encode())
         u8(retired.size)
         for (r in retired) {
             bytes(r.dekPrivate)
             u64(r.lastCurrentAt)
+            flag(r.pq != null)
+            r.pq?.let {
+                bytes(it.seed)
+                bytes(it.publicKey)
+            }
         }
         vec16(chain.encode())
     }
 
     /**
-     * A new encryption key, and a bundle for it that starts at the trusted time [now] (an hour
-     * back, for clocks) and lasts two weeks (§4.5). The current key is retired, last current
-     * [now]. The device publishes the bundle with `UPDATE_KEY` in every circle it is in.
+     * A new encryption key, with a new X-Wing key beside it where the platform passes the
+     * self-test, and a bundle for them that starts at the trusted time [now] (an hour back, for
+     * clocks) and lasts two weeks (§4.5). The current keys are retired, last current [now]. The
+     * device publishes the bundle with `UPDATE_KEY` in every circle it is in.
+     *
+     * A device whose bundle has an X-Wing key must keep one (§4.4): if its platform no longer
+     * passes the self-test, this throws [PostQuantumLostException], and the device has to be
+     * removed and added again.
      */
     suspend fun rotated(p: Primitives, now: ULong): DeviceKeys {
+        val pq = newPqKey(p)
+        if (bundle.pq && pq == null) throw PostQuantumLostException()
         val dekPrivate = p.random(32)
         val dek = p.crypto.x25519(dekPrivate)
         val notBefore = if (now > BUNDLE_BACKDATE_MS) now - BUNDLE_BACKDATE_MS else 0UL
-        val bundle = KeyBundle.sign(p, signing, accountId, dek.publicKey, notBefore, notBefore + ROTATED_LIFE_MS, features = FEATURES)
-        val kept = retired + Retired(this.dekPrivate, encryption, keyId, now)
-        return DeviceKeys(kind, ikSealed, dskSeed, dekPrivate, cert, bundle, identityPub, signing, dek, accountId, deviceId, bundle.keyId(p), kept.takeLast(MAX_RETIRED), chain)
+        val bundle = KeyBundle.sign(
+            p, signing, accountId, dek.publicKey, notBefore, notBefore + ROTATED_LIFE_MS, features = FEATURES, pqPub = pq?.publicKey ?: ByteArray(0),
+        )
+        val kept = retired + Retired(this.dekPrivate, encryption, keyId, now, this.pq, encryptionPq)
+        return DeviceKeys(
+            kind, ikSealed, dskSeed, dekPrivate, pq, cert, bundle, identityPub, signing, dek, pqKeyOf(p, pq), accountId, deviceId, bundle.keyId(p),
+            kept.takeLast(MAX_RETIRED), chain,
+        )
     }
 
     /**
@@ -130,7 +178,10 @@ class DeviceKeys private constructor(
         }
         val newCert = DeviceCert.issue(p, ik, accountId, signing.publicKey, kind, now)
         if (!newChain.provesAccountOf(p, newCert)) malformed()
-        return DeviceKeys(kind, sealedOf(vault, newIkSeed), dskSeed, dekPrivate, newCert, bundle, ik.publicKey, signing, encryption, accountId, deviceId, keyId, retired, newChain)
+        return DeviceKeys(
+            kind, sealedOf(vault, newIkSeed), dskSeed, dekPrivate, pq, newCert, bundle, ik.publicKey, signing, encryption, encryptionPq, accountId, deviceId, keyId,
+            retired, newChain,
+        )
     }
 
     /**
@@ -146,7 +197,7 @@ class DeviceKeys private constructor(
             when {
                 r.keyId in stillCurrent -> if (now > r.lastCurrentAt && now - r.lastCurrentAt >= MARK_EVERY_MS) {
                     changed = true
-                    kept.add(Retired(r.dekPrivate, r.key, r.keyId, now))
+                    kept.add(Retired(r.dekPrivate, r.key, r.keyId, now, r.pq, r.pqKey))
                 } else {
                     kept.add(r)
                 }
@@ -155,12 +206,13 @@ class DeviceKeys private constructor(
             }
         }
         if (!changed) return this
-        return DeviceKeys(kind, ikSealed, dskSeed, dekPrivate, cert, bundle, identityPub, signing, encryption, accountId, deviceId, keyId, kept, chain)
+        return DeviceKeys(kind, ikSealed, dskSeed, dekPrivate, pq, cert, bundle, identityPub, signing, encryption, encryptionPq, accountId, deviceId, keyId, kept, chain)
     }
 
     companion object {
-        /** 4 since the identity key can be sealed; 3 held its seed as it is, 2 no chain either, and 1 no retired keys either. */
-        private const val FORMAT = 4
+        /** 5 since a device can have X-Wing keys; 4 had none, 3 held the identity key's seed as it is, 2 no chain either, and 1 no retired keys either. */
+        private const val FORMAT = 5
+        private const val FORMAT_WITHOUT_XWING = 4
         private const val FORMAT_PLAIN_IDENTITY = 3
         private const val FORMAT_WITHOUT_CHAIN = 2
         private const val FORMAT_WITHOUT_RETIRED = 1
@@ -187,6 +239,33 @@ class DeviceKeys private constructor(
         /** The optional features this core's devices have (§16.7): it follows safe walks, shows requests to check in, and knows presence devices. */
         const val FEATURES = KeyBundle.FEATURE_WALK or KeyBundle.FEATURE_CHECKIN_ASK or KeyBundle.FEATURE_PRESENCE
 
+        /**
+         * A new X-Wing key for the next bundle, or null where the platform has none or fails the
+         * self-test (§4.4), with the platform's own X-Wing first, then the new key itself.
+         */
+        internal suspend fun newPqKey(p: Primitives): XWingKeyPair? {
+            if (!p.xwingReady()) return null
+            return try {
+                checkNotNull(p.crypto.xwing).generate().takeIf { XWingSelfTest.passes(p.crypto, it) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        /** [pq] as a key that opens, or null where there is none or the platform can't use it. */
+        private suspend fun pqKeyOf(p: Primitives, pq: XWingKeyPair?): HpkeKey? {
+            if (pq == null) return null
+            return try {
+                p.crypto.xwing?.key(pq.seed, pq.publicKey)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        }
+
         /** How long a new bundle is good for: the most §4.4 allows, starting an hour back to allow for clocks. */
         private const val BUNDLE_LIFE_MS: ULong = KeyBundle.MAX_LIFE_MS
         private const val BUNDLE_BACKDATE_MS: ULong = 3_600_000UL
@@ -203,11 +282,14 @@ class DeviceKeys private constructor(
             val ik = p.crypto.ed25519(ikSeed)
             val dsk = p.crypto.ed25519(dskSeed)
             val dek = p.crypto.x25519(dekPrivate)
+            val pq = newPqKey(p)
             val accountId = Ids.account(p, ik.publicKey)
             val cert = DeviceCert.issue(p, ik, accountId, dsk.publicKey, kind, now)
             val notBefore = if (now > BUNDLE_BACKDATE_MS) now - BUNDLE_BACKDATE_MS else 0UL
-            val bundle = KeyBundle.sign(p, dsk, accountId, dek.publicKey, notBefore, notBefore + BUNDLE_LIFE_MS, features = FEATURES)
-            return build(p, kind, sealedOf(vault, ikSeed), ik.publicKey, dskSeed, dekPrivate, cert, bundle, emptyList(), IdentityChain.EMPTY)
+            val bundle = KeyBundle.sign(
+                p, dsk, accountId, dek.publicKey, notBefore, notBefore + BUNDLE_LIFE_MS, features = FEATURES, pqPub = pq?.publicKey ?: ByteArray(0),
+            )
+            return build(p, kind, sealedOf(vault, ikSeed), ik.publicKey, dskSeed, dekPrivate, pq?.seed, cert, bundle, emptyList(), IdentityChain.EMPTY)
         }
 
         /**
@@ -219,7 +301,7 @@ class DeviceKeys private constructor(
             val ik = p.crypto.ed25519(ikSeed)
             val half = half(p, accountOf(p, ik.publicKey, chain), now)
             val cert = DeviceCert.issue(p, ik, half.bundle.accountId, half.dskPub, kind, now)
-            return build(p, kind, sealedOf(vault, ikSeed), ik.publicKey, half.dskSeed, half.dekPrivate, cert, half.bundle, emptyList(), chain)
+            return build(p, kind, sealedOf(vault, ikSeed), ik.publicKey, half.dskSeed, half.dekPrivate, half.pq?.seed, cert, half.bundle, emptyList(), chain)
         }
 
         /** The account an identity key belongs to, by its chain: the first key's hash (§4.2). */
@@ -228,17 +310,21 @@ class DeviceKeys private constructor(
 
         /**
          * The keys a device being linked to [accountId] makes before it knows the identity key
-         * (§10.2 step 2): its signing and encryption keys and a bundle for them, without a
-         * certificate, which the phone linking it signs.
+         * (§10.2 step 2): its signing and encryption keys, with an X-Wing key where the platform
+         * passes the self-test, and a bundle for them, without a certificate, which the phone
+         * linking it signs.
          */
         internal suspend fun half(p: Primitives, accountId: Bytes, now: ULong): Half {
             val dskSeed = p.random(32)
             val dekPrivate = p.random(32)
             val dsk = p.crypto.ed25519(dskSeed)
             val dek = p.crypto.x25519(dekPrivate)
+            val pq = newPqKey(p)
             val notBefore = if (now > BUNDLE_BACKDATE_MS) now - BUNDLE_BACKDATE_MS else 0UL
-            val bundle = KeyBundle.sign(p, dsk, accountId, dek.publicKey, notBefore, notBefore + BUNDLE_LIFE_MS, features = FEATURES)
-            return Half(dskSeed, dekPrivate, dsk.publicKey, bundle)
+            val bundle = KeyBundle.sign(
+                p, dsk, accountId, dek.publicKey, notBefore, notBefore + BUNDLE_LIFE_MS, features = FEATURES, pqPub = pq?.publicKey ?: ByteArray(0),
+            )
+            return Half(dskSeed, dekPrivate, dsk.publicKey, bundle, pq)
         }
 
         /**
@@ -246,11 +332,11 @@ class DeviceKeys private constructor(
          * sent, the identity key sealed by [vault]; `malformed` if they don't fit.
          */
         internal suspend fun whole(p: Primitives, kind: DeviceKind, ikSeed: ByteArray, chain: IdentityChain, half: Half, cert: DeviceCert, vault: IdentityVault): DeviceKeys =
-            build(p, kind, sealedOf(vault, ikSeed), p.crypto.ed25519(ikSeed).publicKey, half.dskSeed, half.dekPrivate, cert, half.bundle, emptyList(), chain)
+            build(p, kind, sealedOf(vault, ikSeed), p.crypto.ed25519(ikSeed).publicKey, half.dskSeed, half.dekPrivate, half.pq?.seed, cert, half.bundle, emptyList(), chain)
 
         /**
-         * Keys from [encode], or from a format before the identity key could be sealed, the chain
-         * or retired keys were kept; `malformed` if [data] isn't such a record. An identity key
+         * Keys from [encode], or from a format before X-Wing keys, before the identity key could be
+         * sealed, or the chain or retired keys were kept; `malformed` if [data] isn't such a record. An identity key
          * kept as it is stays so until [Client.sealIdentity] seals it.
          */
         suspend fun decode(p: Primitives, data: ByteArray): DeviceKeys {
@@ -260,7 +346,7 @@ class DeviceKeys private constructor(
             val kind = DeviceKind.of(r.u8()) ?: malformed()
             val ikSealed: ByteArray
             val ikPub: ByteArray
-            if (format == FORMAT) {
+            if (format >= FORMAT_WITHOUT_XWING) {
                 ikSealed = r.vec16()
                 ikPub = r.bytes(32)
                 if (ikSealed.isEmpty() || (ikSealed[0] != PLAIN && ikSealed[0] != SEALED)) malformed()
@@ -271,13 +357,21 @@ class DeviceKeys private constructor(
             }
             val dskSeed = r.bytes(32)
             val dekPrivate = r.bytes(32)
+            val pqSeed = if (format == FORMAT && r.flag()) r.bytes(32) else null
             val cert = DeviceCert.read(r)
             val bundle = KeyBundle.read(r)
-            val retired = ArrayList<Pair<ByteArray, ULong>>()
-            if (format != FORMAT_WITHOUT_RETIRED) repeat(r.u8()) { retired.add(r.bytes(32) to r.u64()) }
+            val retired = ArrayList<Kept>()
+            if (format != FORMAT_WITHOUT_RETIRED) {
+                repeat(r.u8()) {
+                    val seed = r.bytes(32)
+                    val at = r.u64()
+                    val pq = if (format == FORMAT && r.flag()) XWingKeyPair(r.bytes(32), r.bytes(XWING_PUBLIC_KEY)) else null
+                    retired.add(Kept(seed, at, pq))
+                }
+            }
             val chain = if (format >= FORMAT_PLAIN_IDENTITY) IdentityChain.parse(r.vec16()) else IdentityChain.EMPTY
             r.finish()
-            return build(p, kind, ikSealed, ikPub, dskSeed, dekPrivate, cert, bundle, retired, chain)
+            return build(p, kind, ikSealed, ikPub, dskSeed, dekPrivate, pqSeed, cert, bundle, retired, chain)
         }
 
         private suspend fun build(
@@ -287,9 +381,10 @@ class DeviceKeys private constructor(
             ikPub: ByteArray,
             dskSeed: ByteArray,
             dekPrivate: ByteArray,
+            pqSeed: ByteArray?,
             cert: DeviceCert,
             bundle: KeyBundle,
-            retired: List<Pair<ByteArray, ULong>>,
+            retired: List<Kept>,
             chain: IdentityChain,
         ): DeviceKeys {
             // A seed kept as it is must be the key's; a sealed one is checked when it is opened.
@@ -301,13 +396,23 @@ class DeviceKeys private constructor(
             if (cert.accountId != accountId || cert.dskPub != Bytes.of(dsk.publicKey) || bundle.dekPub != Bytes.of(dek.publicKey)) {
                 malformed()
             }
+            // An X-Wing seed goes with a bundle that has an X-Wing key, whose public key the bundle holds.
+            if ((pqSeed != null) != bundle.pq) malformed()
+            val pq = pqSeed?.let { XWingKeyPair(it, bundle.pqPub.toByteArray()) }
             // The chain ends in this key, and the certificate is under it (§4.3).
             if (cert.ikPub != Bytes.of(ikPub) || !chain.provesAccountOf(p, cert)) malformed()
-            val old = retired.map { (seed, at) ->
-                val key = p.crypto.x25519(seed)
-                Retired(seed, key, Ids.key(p, key.publicKey), at)
+            val old = retired.map { k ->
+                val key = p.crypto.x25519(k.dekPrivate)
+                Retired(k.dekPrivate, key, Ids.key(p, key.publicKey, k.pq?.publicKey ?: ByteArray(0)), k.lastCurrentAt, k.pq, pqKeyOf(p, k.pq))
             }
-            return DeviceKeys(kind, ikSealed, dskSeed, dekPrivate, cert, bundle, ikPub.copyOf(), dsk, dek, accountId, deviceId, bundle.keyId(p), old, chain)
+            return DeviceKeys(
+                kind, ikSealed, dskSeed, dekPrivate, pq, cert, bundle, ikPub.copyOf(), dsk, dek, pqKeyOf(p, pq), accountId, deviceId, bundle.keyId(p), old, chain,
+            )
         }
+
+        /** A retired key as kept: its X25519 key, when it was last current, and its X-Wing key if it had one. */
+        private class Kept(val dekPrivate: ByteArray, val lastCurrentAt: ULong, val pq: XWingKeyPair?)
+
+        private const val XWING_PUBLIC_KEY = 1216
     }
 }

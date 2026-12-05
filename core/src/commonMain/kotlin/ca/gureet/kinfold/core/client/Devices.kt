@@ -2,7 +2,6 @@
 package ca.gureet.kinfold.core.client
 
 import ca.gureet.kinfold.core.ProtocolException
-import ca.gureet.kinfold.core.crypto.DeviceKey
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.crypto.SigningKey
 import ca.gureet.kinfold.core.identity.DeviceCert
@@ -317,7 +316,7 @@ class DeviceLink private constructor(
     suspend fun finish(listener: ClientListener = ClientListener.NONE, adopted: suspend (Client) -> Unit = {}): Client? {
         val msg = waitSlot("response", link.expiresAt + DeviceLinks.GRACE_MS) ?: return null
         val obj = try {
-            Linking.openResponse(p, link.secret, checkNotNull(link.accountId), checkNotNull(link.ikPub), msg, DeviceKey(p.crypto.x25519(half.dekPrivate)), Bytes.of(half.dskPub), kind)
+            Linking.openResponse(p, link.secret, checkNotNull(link.accountId), checkNotNull(link.ikPub), msg, half.deviceKey(p), Bytes.of(half.dskPub), kind)
         } catch (e: RendezvousException) {
             throw ClientException("the other phone's answer doesn't check out (${e.message})")
         }
