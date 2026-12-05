@@ -444,6 +444,15 @@ class SafetyServerTest {
         assertTrue(s.sendHeartbeat(null, "test", "test"))
         until { samOn(a)?.phone?.isEmpty() == true }
 
+        // With a fix taken since its last position, the heartbeat goes as a position (§8.4). The
+        // fix is two minutes old, older than the positions that come next, so it changes no dot.
+        val elapsed = 10_000_000L
+        s.driveFix(Fix(elapsed - 120_000L, 492_840_000, -1_231_207_000, 12, null), Mode.STILL, elapsed)
+        assertTrue(s.sendHeartbeat(null, "test", "test"))
+        assertTrue(sam.lines.any { "\"type\":\"loc\"" in it && "\"why\":\"position_due\"" in it }, "the heartbeat went as a position")
+        assertTrue(s.sendHeartbeat(null, "test", "test"))
+        assertEquals(1, sam.lines.count { "\"why\":\"position_due\"" in it }, "and not again until the next is due")
+
         // Sam adds a tablet, as a teen may, and both of Sam's devices send a position, the
         // tablet's the newer. A teen's devices are never merged (plan §5): Alex and Maya each see
         // a dot for each device, named as its profile names it, and the phone's dot stays.
@@ -477,7 +486,7 @@ class SafetyServerTest {
         // Sam's phone hears the tablet too, but never takes its position for its own: an SOS or
         // a new place from the phone uses where the phone is.
         until { samOn(s)?.seen?.latE7 == 492_860_000L }
-        assertEquals(null, s.family.ui.value.myPosition)
+        assertEquals(492_840_000L, s.family.ui.value.myPosition?.latE7, "still the phone's own last fix")
         s.family.mine(Seen(s.now().toLong(), 492_870_000, -1_231_207_000, 10, null, null, null))
         assertEquals(492_870_000L, s.family.ui.value.myPosition?.latE7)
 

@@ -1458,7 +1458,7 @@ class Family(internal val host: FamilyHost) {
         val approx = p.string("prec") == "approx"
         history.add(from.hex, listOf(Point(ts, lat, lon, acc, approx)) + if (approx) emptyList() else earlier(p))
         status(d, ts, if (approx) "approx" else "sharing")
-        teens.heardFrom(d, if (approx) Precision.APPROX else Precision.EXACT, ts)
+        teens.heardFrom(d, if (approx) Precision.APPROX else Precision.EXACT, ts, position = true)
         phone.position(d, ts, mock)
         log(
             "position",

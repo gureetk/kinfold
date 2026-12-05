@@ -115,6 +115,16 @@ class Teens internal constructor(private val f: Family) {
     @Volatile
     private var streamUpAt = 0L
 
+    /** The newest fix this phone took, sent or not, and the `ts` and trusted time of the last `loc` it sent (§8.4 positions while sharing). */
+    @Volatile
+    private var latestFix: Seen? = null
+
+    @Volatile
+    private var locTs = 0L
+
+    @Volatile
+    private var locSentAt = 0L
+
     private class Here(val c: Client, val id: Bytes, val st: CircleState) {
         val me: Bytes get() = c.keys.accountId
         val mine: Member? get() = st.members[me]
@@ -137,6 +147,38 @@ class Teens internal constructor(private val f: Family) {
     internal suspend fun guards(account: Bytes): Boolean = here()?.guards(account) == true
 
     // ---- how a teen's phone shares ----
+
+    /** The phone took [fix], whether it goes up or not. */
+    internal fun fixTaken(fix: Seen) {
+        if (fix.ts > (latestFix?.ts ?: 0L)) latestFix = fix
+    }
+
+    /** A `loc` carrying a fix made at [ts] went up. */
+    internal fun positionSent(ts: Long) {
+        locSentAt = now()
+        if (ts > locTs) locTs = ts
+    }
+
+    /**
+     * A fix to send as a `loc` in place of a heartbeat (§8.4 positions while sharing): on a teen's
+     * phone that shares and whose rules set a silence time, when its last `loc` went up nearly that
+     * long ago and it has taken a newer fix since. Null otherwise: then a heartbeat goes.
+     */
+    internal suspend fun positionDue(): Seen? {
+        val h = here() ?: return null
+        val mine = h.mine?.takeIf { it.role == Role.TEEN } ?: return null
+        val after = (mine.rules?.silenceAlertMin ?: 0).toLong() * 60_000L
+        if (after == 0L || sharingNow().precision == Precision.PAUSED) return null
+        val fix = latestFix ?: return null
+        return fix.takeIf { positionDue(after, fix.ts, locTs, locSentAt, now()) }
+    }
+
+    /**
+     * How long a phone goes without an upload before it sends a heartbeat: 25 minutes, or for a
+     * teen's phone whose rules set a shorter silence time, 5 minutes inside it, so that neither the
+     * silence alert nor the position check (§8.4) goes off while it sits still.
+     */
+    suspend fun heartbeatAfterMs(): Long = heartbeatAfterMs(here()?.mine?.takeIf { it.role == Role.TEEN }?.rules?.silenceAlertMin ?: 0)
 
     /**
      * How this phone shares now (§8.4). An adult's as they chose, or as their own schedule says
@@ -434,7 +476,7 @@ class Teens internal constructor(private val f: Family) {
      * pause or an open window allows, by this phone's own clock, or a tamper alert shows, at most
      * hourly for each teen (§8.4).
      */
-    internal suspend fun heardFrom(d: Delivery, precision: Precision?, ts: Long) {
+    internal suspend fun heardFrom(d: Delivery, precision: Precision?, ts: Long, position: Boolean = false) {
         val h = here() ?: return
         val teen = h.teen(d.sender.accountId)?.takeIf { h.me in it.guardians } ?: return
         val nowMs = now()
@@ -443,7 +485,13 @@ class Teens internal constructor(private val f: Family) {
         val alert = f.lock.withLock {
             val t = f.rec.teens
             val dev = Family.b64(d.sender.id)
-            t.lastFrom[dev] = maxOf(t.lastFrom[dev] ?: 0L, d.receivedAt.toLong())
+            val at = d.receivedAt.toLong()
+            t.lastFrom[dev] = maxOf(t.lastFrom[dev] ?: 0L, at)
+            if (position) t.posFrom[dev] = maxOf(t.posFrom[dev] ?: 0L, at)
+            if (precision != null && at >= (t.saidAt[dev] ?: 0L)) {
+                t.saidAt[dev] = at
+                t.said[dev] = precision.flag
+            }
             f.saveSoon()
             if (honest) return@withLock false
             val last = t.tamperAt[key]
@@ -562,6 +610,7 @@ class Teens internal constructor(private val f: Family) {
         val nowMs = now()
         if (up == 0L || nowMs - up < QUIET_SETTLE_MS) return
         val quiet = ArrayList<Pair<Member, DeviceKind>>()
+        val noPosition = ArrayList<Pair<Member, DeviceKind>>()
         f.lock.withLock {
             val t = f.rec.teens
             var changed = false
@@ -579,6 +628,16 @@ class Teens internal constructor(private val f: Family) {
                         changed = true
                         continue
                     }
+                    // Talking, and saying it shares, but no position for too long (§8.4).
+                    val pos = t.posFrom[key]
+                    if (pos == null) {
+                        t.posFrom[key] = nowMs
+                        changed = true
+                    } else if (sendsNoPosition(t.said[key], last, pos, nowMs, after, t.positionFor[key])) {
+                        t.positionFor[key] = pos
+                        changed = true
+                        noPosition.add(teen to dev.kind)
+                    }
                     if (nowMs - last <= after || t.quietFor[key] == last) continue
                     t.quietFor[key] = last
                     changed = true
@@ -586,6 +645,18 @@ class Teens internal constructor(private val f: Family) {
                 }
             }
             if (changed) f.save()
+        }
+        for ((teen, kind) in noPosition) {
+            val name = f.nameOrSomeone(teen.accountId)
+            val what = if (kind == DeviceKind.TABLET) "tablet" else "phone"
+            val minutes = teen.rules?.silenceAlertMin ?: 0
+            f.log("no_position", "kind" to what, "after_min" to minutes)
+            f.addAlert(
+                AlertKind.QUIET,
+                teen.accountId,
+                "$name's $what sends no position",
+                "It says it shares, but no position has come from it for more than ${Family.minutes(minutes + (POSITION_GRACE_MS / 60_000L).toInt())}. Location may be off for Kinfold, or the app may have been changed.",
+            )
         }
         for ((teen, kind) in quiet) {
             val name = f.nameOrSomeone(teen.accountId)
@@ -641,6 +712,8 @@ class Teens internal constructor(private val f: Family) {
             val devices = h.st.members.values.filter { Family.b64(it.accountId) in guarded }.flatMap { it.devices.keys }.map { Family.b64(it) }.toSet()
             changed = t.lastFrom.keys.retainAll(devices) or changed
             changed = t.quietFor.keys.retainAll(devices) or changed
+            for (m in listOf(t.posFrom, t.positionFor, t.saidAt)) changed = m.keys.retainAll(devices) or changed
+            changed = t.said.keys.retainAll(devices) or changed
             changed = t.tamperAt.keys.retainAll(guarded) or changed
             if (changed) f.save()
         }
@@ -711,6 +784,36 @@ class Teens internal constructor(private val f: Family) {
 
         /** How long the stream must be up before a guardian's own silence check counts: what waited comes first. */
         const val QUIET_SETTLE_MS = 2 * 60_000L
+
+        /** A guardian alerts when a teen's newest position is this much older than their silence time (§8.4). */
+        const val POSITION_GRACE_MS = 15 * 60_000L
+
+        /** A teen's phone sends a new position this long before its silence time is up. */
+        const val POSITION_EARLY_MS = 10 * 60_000L
+
+        /** How long a phone goes without an upload before a heartbeat, unless a teen's silence time is shorter. */
+        const val HEARTBEAT_AFTER_MS = 25 * 60_000L
+
+        /** [heartbeatAfterMs] for a teen whose rules set [silenceMin] (0 for an adult, or none). */
+        fun heartbeatAfterMs(silenceMin: Int): Long =
+            if (silenceMin <= 0) HEARTBEAT_AFTER_MS else minOf(HEARTBEAT_AFTER_MS, maxOf(silenceMin * 60_000L - 5 * 60_000L, 5 * 60_000L))
+
+        /**
+         * Whether a teen's phone, whose silence time is [afterMs], sends a fix made at [fixTs] now:
+         * the fix is newer than the last it sent ([sentTs]), and that went up ([sentAt], 0 for not
+         * in this process) at least [POSITION_EARLY_MS] less than a silence time ago.
+         */
+        fun positionDue(afterMs: Long, fixTs: Long, sentTs: Long, sentAt: Long, nowMs: Long): Boolean =
+            afterMs > 0 && fixTs > sentTs && (sentAt == 0L || nowMs - sentAt >= afterMs - POSITION_EARLY_MS)
+
+        /**
+         * Whether a guardian alerts that a teen's device sends no position (§8.4): it last said
+         * [said], something from it reached the server at [lastFrom] after its newest `loc` at
+         * [posFrom], that is more than a silence time ([afterMs]) and [POSITION_GRACE_MS] ago, and
+         * no alert was for that `loc` yet ([alertedFor]).
+         */
+        fun sendsNoPosition(said: String?, lastFrom: Long, posFrom: Long, nowMs: Long, afterMs: Long, alertedFor: Long?): Boolean =
+            said != Precision.PAUSED.flag && lastFrom > posFrom && nowMs - posFrom > afterMs + POSITION_GRACE_MS && alertedFor != posFrom
     }
 }
 
@@ -733,6 +836,16 @@ internal class TeenRec {
 
     /** A guardian's: the [lastFrom] that each quiet alert was for, by device ID. */
     val quietFor = HashMap<String, Long>()
+
+    /** A guardian's: when each teen phone's last accepted `loc` reached the server, by device ID. */
+    val posFrom = HashMap<String, Long>()
+
+    /** A guardian's: the [posFrom] that each "no position" alert was for, by device ID. */
+    val positionFor = HashMap<String, Long>()
+
+    /** A guardian's: how each teen phone last said it shares, and when that reached the server, by device ID. */
+    val said = HashMap<String, String>()
+    val saidAt = HashMap<String, Long>()
 
     /** A guardian's: when each teen's last tamper alert was, by account ID. */
     val tamperAt = HashMap<String, Long>()
@@ -757,6 +870,10 @@ internal class TeenRec {
             "told" to (told?.let { Json.Str(it) } ?: Json.Null),
             "last_from" to Json.Obj(lastFrom.mapValues { Json.Num(it.value) }),
             "quiet_for" to Json.Obj(quietFor.mapValues { Json.Num(it.value) }),
+            "pos_from" to Json.Obj(posFrom.mapValues { Json.Num(it.value) }),
+            "position_for" to Json.Obj(positionFor.mapValues { Json.Num(it.value) }),
+            "said" to Json.Obj(said.mapValues { Json.Str(it.value) }),
+            "said_at" to Json.Obj(saidAt.mapValues { Json.Num(it.value) }),
             "tamper_at" to Json.Obj(tamperAt.mapValues { Json.Num(it.value) }),
             "guarded" to Json.Arr(guarded.sorted().map { Json.Str(it) }),
         ),
@@ -788,6 +905,10 @@ internal class TeenRec {
             r.told = o.string("told")
             (o.fields["last_from"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.lastFrom[k] = it } }
             (o.fields["quiet_for"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.quietFor[k] = it } }
+            (o.fields["pos_from"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.posFrom[k] = it } }
+            (o.fields["position_for"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.positionFor[k] = it } }
+            (o.fields["said"] as? Json.Obj)?.fields?.forEach { (k, v) -> (v as? Json.Str)?.let { r.said[k] = it.value } }
+            (o.fields["said_at"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.saidAt[k] = it } }
             (o.fields["tamper_at"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.tamperAt[k] = it } }
             ((o.fields["guarded"] as? Json.Arr)?.items ?: emptyList()).forEach { (it as? Json.Str)?.let { s -> r.guarded.add(s.value) } }
             return r

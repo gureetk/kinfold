@@ -151,4 +151,40 @@ class TeenRulesTest {
         assertFalse(TeenRules.termsOk(terms(r = rules(pauseMode = 3)), monday), "rules out of range")
         assertFalse(TeenRules.termsOk(terms(r = rules(tz = "", windows = arrayOf(Window(1, 1, 0, 60)))), monday), "a schedule without a zone")
     }
+
+    /**
+     * A guardian's position check (§8.4): a teen's device that keeps talking and says it shares,
+     * but sends no position for a silence time and 15 minutes, gets one alert for that position.
+     */
+    @Test
+    fun aSharingPhoneWithoutPositionsIsNoticed() {
+        val hour = 3_600_000L
+        val grace = Teens.POSITION_GRACE_MS
+        val pos = 1_000_000L
+        assertTrue(Teens.sendsNoPosition("sharing", pos + hour, pos, pos + hour + grace + 1, hour, null))
+        assertTrue(Teens.sendsNoPosition("approx", pos + hour, pos, pos + hour + grace + 1, hour, null))
+        assertFalse(Teens.sendsNoPosition("sharing", pos + hour, pos, pos + hour + grace, hour, null), "not yet")
+        assertFalse(Teens.sendsNoPosition("paused", pos + hour, pos, pos + 3 * hour, hour, null), "a pause sends none")
+        assertFalse(Teens.sendsNoPosition("sharing", pos, pos, pos + 3 * hour, hour, null), "nothing since: the silence alert covers it")
+        assertFalse(Teens.sendsNoPosition("sharing", pos + hour, pos, pos + 3 * hour, hour, pos), "once for each position")
+    }
+
+    /**
+     * A teen's sharing phone sends a new fix at least once in each silence time, in place of a
+     * heartbeat, and its heartbeats come often enough for the shortest silence times (§8.4).
+     */
+    @Test
+    fun aTeensPhoneSendsAPositionInEachSilenceTime() {
+        val hour = 3_600_000L
+        val early = Teens.POSITION_EARLY_MS
+        assertTrue(Teens.positionDue(hour, 2_000, 1_000, 0, 10 * hour), "nothing sent yet in this process")
+        assertTrue(Teens.positionDue(hour, 2_000, 1_000, hour, 2 * hour - early))
+        assertFalse(Teens.positionDue(hour, 2_000, 1_000, hour, 2 * hour - early - 1), "the last went up recently")
+        assertFalse(Teens.positionDue(hour, 1_000, 1_000, hour, 3 * hour), "no fix newer than the last it sent")
+        assertFalse(Teens.positionDue(0, 2_000, 1_000, 0, 3 * hour), "no silence time")
+        assertEquals(25 * 60_000L, Teens.heartbeatAfterMs(0))
+        assertEquals(25 * 60_000L, Teens.heartbeatAfterMs(60))
+        assertEquals(20 * 60_000L, Teens.heartbeatAfterMs(25))
+        assertEquals(10 * 60_000L, Teens.heartbeatAfterMs(15))
+    }
 }

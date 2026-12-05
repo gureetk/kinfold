@@ -228,7 +228,7 @@ class SharingService : Service() {
                 *Probes.state(this),
             )
             if (Kinfold.loadClient()?.circles()?.firstOrNull() == null) return
-            if (sentMs == 0L || now - sentMs >= HEARTBEAT_AFTER_MS) heartbeat("quiet")
+            if (sentMs == 0L || now - sentMs >= Kinfold.family.teens.heartbeatAfterMs()) heartbeat("quiet")
             if (!Connection.connected.value && down != 0L && now - down >= STREAM_STUCK_MS) Connection.restart("down too long")
             Kinfold.family.maintain("keepalive")
             Kinfold.family.flush()
@@ -261,9 +261,6 @@ class SharingService : Service() {
         const val AT = "at"
         const val KEEPALIVE = "keepalive"
         private const val OWNER = "service"
-
-        /** A heartbeat goes up after this long without any upload: well inside the server's 35 minutes. */
-        const val HEARTBEAT_AFTER_MS = 25 * 60_000L
 
         /** A stream down this long is started again, which resets its backoff. */
         const val STREAM_STUCK_MS = 10 * 60_000L

@@ -26,6 +26,7 @@ suspend fun Home.driveFix(fix: Fix, mode: Mode, elapsedNowMs: Long) {
     val ts = c.clock.now().toLong() - (elapsedNowMs - fix.atMs).coerceAtLeast(0)
     // A live view during a drive keeps the engine out of its driving mode; the speed still tells.
     val fast = mode == Mode.DRIVING || (mode == Mode.LIVE && (fix.spdCms ?: 0) >= Motion.DRIVING_CMS)
+    family.teens.fixTaken(Seen(ts, fix.latE7, fix.lonE7, fix.accM, null, null, null))
     family.drives.fix(ts, fix.latE7, fix.lonE7, fix.accM, fix.spdCms, fast)
     if (family.drives.driving) family.crashes.fix(ts, fix.latE7, fix.lonE7, fix.accM, fix.spdCms)
 }
@@ -74,7 +75,10 @@ suspend fun Home.sendFix(fix: Fix, prev: List<Fix>, elapsedNowMs: Long, details:
             if (details.mock) extra["mock"] = Json.Bool(true)
             val payload = Payloads.loc(ts(fix), cell.lat, cell.lon, maxOf(fix.accM, Approx.MIN_ACCURACY_M.toLong()), prec = "approx", extra = extra)
             val sent = upload(c, id, "loc", payload, via, listOf("age_ms" to elapsedNowMs - fix.atMs, "prec" to "approx"))
-            if (sent) mocked(c, id, details.mock, via)
+            if (sent) {
+                family.teens.positionSent(seen.ts)
+                mocked(c, id, details.mock, via)
+            }
             family.linkFix(seen, cell)
             return sent
         }
@@ -94,7 +98,10 @@ suspend fun Home.sendFix(fix: Fix, prev: List<Fix>, elapsedNowMs: Long, details:
     }
     val payload = Payloads.loc(ts(fix), fix.latE7, fix.lonE7, fix.accM, extra = extra)
     val sent = upload(c, id, "loc", payload, via, listOf("age_ms" to elapsedNowMs - fix.atMs, "prev" to prev.size))
-    if (sent) mocked(c, id, details.mock, via)
+    if (sent) {
+        family.teens.positionSent(seen.ts)
+        mocked(c, id, details.mock, via)
+    }
     family.mine(seen)
     family.linkFix(seen, null)
     return sent
@@ -109,6 +116,9 @@ suspend fun Home.sendFix(fix: Fix, prev: List<Fix>, elapsedNowMs: Long, details:
 suspend fun Home.sendHeartbeat(battery: Battery?, why: String, via: String): Boolean {
     val c = loadClient() ?: return false
     val id = c.circles().firstOrNull() ?: return false
+    // A teen's sharing phone sends a new position at least once in each silence time (§8.4):
+    // when one is due and the phone has a fix newer than the last it sent, that goes instead.
+    if (!family.sosOn()) family.teens.positionDue()?.let { fix -> if (sendLatest(c, id, fix, battery, via)) return true }
     val extra = LinkedHashMap<String, Json>()
     battery?.let {
         extra["bat"] = Json.Num(it.pct.toLong())
@@ -123,6 +133,34 @@ suspend fun Home.sendHeartbeat(battery: Battery?, why: String, via: String): Boo
     if (!family.sosOn()) now.addTo(extra)
     val sent = upload(c, id, "hb", Payloads.heartbeat(c.clock.now(), flags, extra), via, listOf("why" to why, "flag" to flags.first()))
     if (sent && !family.sosOn()) family.teens.told(now)
+    return sent
+}
+
+/**
+ * Sends [fix], the newest the phone took, as a `loc` in place of a heartbeat: exactly, or as its
+ * grid cell while approximate, if the approximate limits allow one now (§8.3). True once the
+ * server has it.
+ */
+private suspend fun Home.sendLatest(c: Client, id: Bytes, fix: Seen, battery: Battery?, via: String): Boolean {
+    val extra = LinkedHashMap<String, Json>()
+    battery?.let {
+        extra["bat"] = Json.Num(it.pct.toLong())
+        extra["chg"] = Json.Bool(it.charging)
+    }
+    val ts = fix.ts.toULong()
+    val sent = when (family.teens.sharingNow().precision) {
+        Precision.PAUSED -> return false
+        Precision.APPROX -> {
+            val cell = family.approxCell(fix) ?: return false
+            val payload = Payloads.loc(ts, cell.lat, cell.lon, maxOf(fix.accM, Approx.MIN_ACCURACY_M.toLong()), prec = "approx", extra = extra)
+            upload(c, id, "loc", payload, via, listOf("why" to "position_due", "prec" to "approx"))
+        }
+        Precision.EXACT -> upload(c, id, "loc", Payloads.loc(ts, fix.latE7, fix.lonE7, fix.accM, extra = extra), via, listOf("why" to "position_due"))
+    }
+    if (sent) {
+        family.teens.positionSent(fix.ts)
+        family.mine(fix.copy(bat = battery?.pct?.toLong(), charging = battery?.charging))
+    }
     return sent
 }
 
