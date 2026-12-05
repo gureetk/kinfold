@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 package ca.gureet.kinfold.core
 
-import ca.gureet.kinfold.core.crypto.HpkeKey
+import ca.gureet.kinfold.core.crypto.DeviceKey
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.envelope.Envelope
 import ca.gureet.kinfold.core.envelope.EnvelopeHeader
@@ -26,11 +26,12 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
- * The `envelopes` and `approx` vectors (PROTOCOL.md §7, §8): every valid envelope opened by each
- * recipient, every invalid one refused for the vector's reason, the server's checks, replays, and a
- * device whose private state is frozen.
+ * The `envelopes` and `approx` vectors (PROTOCOL.md §7, §8), and the envelopes of `post_quantum`
+ * (§17): every valid envelope opened by each recipient, every invalid one refused for the vector's
+ * reason, the server's checks, replays, and a device whose private state is frozen.
  */
 class EnvelopeTest {
     private val crypto = platformCrypto()
@@ -178,6 +179,80 @@ class EnvelopeTest {
         }
     }
 
+    /**
+     * The post-quantum envelopes against their own log: mixed suites, refused downgrades, broken
+     * X-Wing bodies, and X25519 bodies a receiver takes but a server refuses. A platform without
+     * X-Wing skips opening suite 0x0002 bodies, as §17 allows, and checks everything else.
+     */
+    @Test
+    fun postQuantum() = sync {
+        val pq = Vectors.group("post_quantum").getAsJsonObject("envelopes")
+        val pqNow = pq.get("receiver_now").asLong.toULong()
+        val valid = pq.list("valid")
+        assertEquals(listOf("mixed", "classical_sender", "all_xwing"), valid.map { it.str("name") })
+        var opened = 0
+        for (t in valid) {
+            val name = t.str("name")
+            val state = pqStateAt(t.int("log_seq"))
+            val upload = uploadOf(t)
+            val env = Envelope.parse(t.hex("envelope"))
+            val want = objOf(t.getAsJsonObject("payload"))
+            val senderPq = checkNotNull(state.device(env.header.sender)).pq
+            for (r in t.list("recipients")) {
+                val id = Bytes.of(r.hex("device_id"))
+                val suite = env.recipients.single { it.id == id }.suite
+                val receiver = checkNotNull(state.device(id))
+                assertEquals(Protocol.wrapSuite(senderPq, receiver.pq), suite, "$name -> ${r.str("device")}: the suite")
+                assertEquals(Protocol.bodySize(suite), r.hex("body").size, "$name -> ${r.str("device")}: the body")
+                assertContentEquals(copyOf(t, r), Envelope.copyFor(upload, id), "$name: the copy for ${r.str("device")}")
+                if (suite == Protocol.SUITE_XWING && !p.hasXWing) continue
+                val got = Envelopes.open(p, copyOf(t, r), state, id, keys(r.getAsJsonObject("keys")), MemoryReplayRecord(), pqNow)
+                assertIs<Receipt.Accepted>(got, "$name -> ${r.str("device")}: ${(got as? Receipt.Refused)?.reason}")
+                assertEquals(want, got.payload, "$name -> ${r.str("device")}")
+                opened++
+            }
+            assertNull(Envelopes.serverRefusal(p, upload, state, pqNow), "$name: a server stores it")
+            assertEquals(t.bool("rebuild"), env.recipients.all { it.suite == Protocol.SUITE }, "$name: rebuild")
+            // Sealed again here, with each recipient's suite, where this platform can make them all.
+            if (t.bool("rebuild") || p.hasXWing) {
+                val sender = devices.getValue(t.str("sender"))
+                val again = Envelope.seal(
+                    p, crypto.ed25519(sender.hex("dsk_seed")), env.header, env.recipients.map { checkNotNull(state.device(it.id)) },
+                    t.hex("payload_bytes"), senderPq,
+                )
+                assertEquals(upload.size, again.size, "$name: sealed again, size")
+                assertNull(Envelopes.serverRefusal(p, again, state, pqNow), "$name: sealed again, a server stores it")
+                for (r in t.list("recipients")) {
+                    val copy = checkNotNull(Envelope.copyFor(again, Bytes.of(r.hex("device_id"))))
+                    val got = Envelopes.open(p, copy, state, Bytes.of(r.hex("device_id")), keys(r.getAsJsonObject("keys")), MemoryReplayRecord(), pqNow)
+                    assertEquals(want, assertIs<Receipt.Accepted>(got, "$name: sealed again -> ${r.str("device")}").payload)
+                }
+            }
+        }
+        assertTrue(opened >= 5, "the X25519 bodies open everywhere")
+
+        val invalid = pq.list("invalid")
+        assertEquals(6, invalid.size)
+        for (t in invalid) {
+            val name = t.str("name")
+            val state = pqStateAt(t.int("log_seq"))
+            val got = Envelopes.open(p, t.hex("copy"), state, Bytes.of(t.hex("receiver_device_id")), keys(t.getAsJsonObject("receiver_keys")), MemoryReplayRecord(), pqNow)
+            assertEquals(t.str("error"), (got as? Receipt.Refused)?.reason?.code, name)
+            val serverError = t.get("server_error").takeUnless { it.isJsonNull }?.asString
+            assertEquals(serverError, Envelopes.serverRefusal(p, t.hex("upload"), state, pqNow)?.code, "$name (server)")
+        }
+
+        val rejects = pq.list("server_rejects")
+        assertEquals(listOf("grace", "before_sender_key"), rejects.map { it.str("name") })
+        for (t in rejects) {
+            val name = t.str("name")
+            val state = pqStateAt(t.int("log_seq"))
+            assertEquals(t.str("server_error"), Envelopes.serverRefusal(p, t.hex("upload"), state, pqNow)?.code, "$name (server)")
+            val got = Envelopes.open(p, t.hex("copy"), state, Bytes.of(t.hex("receiver_device_id")), keys(t.getAsJsonObject("receiver_keys")), MemoryReplayRecord(), pqNow)
+            assertEquals(objOf(t.getAsJsonObject("payload")), assertIs<Receipt.Accepted>(got, "$name: the receiver opens it").payload, name)
+        }
+    }
+
     /** A circle envelope built from the log as it stands is one a server stores, at either log position. */
     @Test
     fun circleEnvelopeFromTheLog() = sync {
@@ -246,11 +321,18 @@ class EnvelopeTest {
     private suspend fun open(raw: ByteArray, state: CircleState, me: ByteArray, keys: JsonObject, record: ReplayRecord = MemoryReplayRecord()): Receipt =
         Envelopes.open(p, raw, state, Bytes.of(me), keys(keys), record, now)
 
-    private suspend fun keys(o: JsonObject): Map<Bytes, HpkeKey> =
-        o.entrySet().associate { (kid, sk) -> Bytes.of(hexBytes(kid)) to crypto.x25519(hexBytes(sk.asString)) }
+    private suspend fun keys(o: JsonObject): Map<Bytes, DeviceKey> =
+        o.entrySet().associate { (kid, sk) -> Bytes.of(hexBytes(kid)) to DeviceKey.of(crypto, hexBytes(sk.asString)) }
 
     /** The main log through [seq], with every epoch secret: the receiver's log in these vectors. */
     private suspend fun stateAt(seq: Int): CircleState =
         states.getOrPut(seq) { MemberLog.replay(p, entries.take(seq + 1).map { it.hex("raw") }, secrets).first }
+
+    /** The post-quantum log through [seq], with every epoch secret. */
+    private suspend fun pqStateAt(seq: Int): CircleState {
+        val log = Vectors.group("post_quantum").getAsJsonObject("log")
+        val keys = log.getAsJsonObject("epoch_secrets").entrySet().associate { it.key.toLong() to hexBytes(it.value.asString) }
+        return MemberLog.replay(p, log.list("entries").take(seq + 1).map { it.hex("raw") }, keys).first
+    }
 
 }

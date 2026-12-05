@@ -12,6 +12,7 @@ import ca.gureet.kinfold.core.client.ServerApi
 import ca.gureet.kinfold.core.client.StreamChange
 import ca.gureet.kinfold.core.client.TrustedClock
 import ca.gureet.kinfold.core.client.join
+import ca.gureet.kinfold.core.crypto.DeviceKey
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.envelope.Envelope
 import ca.gureet.kinfold.core.envelope.Envelopes
@@ -251,7 +252,7 @@ class HomeAssistantServerTest {
         }
 
         suspend fun response(): Json.Obj =
-            Linking.openResponse(p, secret, account, ikPub, slot("response"), p.crypto.x25519(half.dekPrivate), dskPub, DeviceKind.HOME_ASSISTANT)
+            Linking.openResponse(p, secret, account, ikPub, slot("response"), DeviceKey(p.crypto.x25519(half.dekPrivate)), dskPub, DeviceKind.HOME_ASSISTANT)
 
         suspend fun login(serverKey: Bytes) {
             val id = Ids.device(p, dskPub.toByteArray())
@@ -265,7 +266,7 @@ class HomeAssistantServerTest {
         suspend fun open(record: ByteArray, phone: Client, circle: Bytes, me: Bytes): Json.Obj {
             val raw = record.copyOfRange(8, record.size)
             assertEquals(Envelopes.PRESENCE_TTL_S, Envelope.parse(raw).header.ttlS)
-            val keys = mapOf(half.bundle.keyId(p) to p.crypto.x25519(half.dekPrivate))
+            val keys = mapOf(half.bundle.keyId(p) to DeviceKey(p.crypto.x25519(half.dekPrivate)))
             val receipt = Envelopes.open(p, raw, phone.state(circle)!!, me, keys, MemoryReplayRecord(), clock.now())
             return assertNotNull(receipt as? Receipt.Accepted, "accepted: $receipt").payload
         }

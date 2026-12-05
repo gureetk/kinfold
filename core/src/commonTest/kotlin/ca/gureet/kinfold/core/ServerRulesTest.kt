@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 package ca.gureet.kinfold.core
 
-import ca.gureet.kinfold.core.crypto.HpkeKey
+import ca.gureet.kinfold.core.crypto.DeviceKey
 import ca.gureet.kinfold.core.crypto.Label
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.log.CircleState
@@ -175,10 +175,10 @@ class ServerRulesTest {
     private val me = Bytes.of(wake.hex("device_id"))
     private val pushNow = wake.get("now").asLong.toULong()
 
-    private suspend fun myKeys(): Map<Bytes, HpkeKey> =
-        wake.getAsJsonObject("keys").entrySet().associate { (kid, sk) -> Bytes.of(hexOf(kid)) to crypto.x25519(hexOf(sk.asString)) }
+    private suspend fun myKeys(): Map<Bytes, DeviceKey> =
+        wake.getAsJsonObject("keys").entrySet().associate { (kid, sk) -> Bytes.of(hexOf(kid)) to DeviceKey.of(crypto, hexOf(sk.asString)) }
 
-    private suspend fun myDek(): ByteArray = myKeys().values.single().publicKey
+    private suspend fun myDek(): ByteArray = myKeys().values.single().x25519.publicKey
 
     /** A push signed by this device's server and sealed to it. */
     private suspend fun push(type: Int, body: ByteArray = ByteArray(0), sentAt: ULong = pushNow): ByteArray =
@@ -191,10 +191,10 @@ class ServerRulesTest {
         return concat(keyId.toByteArray(), sealed.enc, sealed.ciphertext)
     }
 
-    private suspend fun open(sealed: ByteArray, keys: Map<Bytes, HpkeKey>? = null): PushReceipt =
+    private suspend fun open(sealed: ByteArray, keys: Map<Bytes, DeviceKey>? = null): PushReceipt =
         Pushes.open(p, sealed, me, keys ?: myKeys(), serverKey, pushNow)
 
-    private suspend fun drop(sealed: ByteArray, keys: Map<Bytes, HpkeKey>? = null): Drop? = (open(sealed, keys) as? PushReceipt.Dropped)?.reason
+    private suspend fun drop(sealed: ByteArray, keys: Map<Bytes, DeviceKey>? = null): Drop? = (open(sealed, keys) as? PushReceipt.Dropped)?.reason
 
     @Test
     fun pushes() = sync {

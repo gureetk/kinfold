@@ -96,13 +96,13 @@ Sizes that every implementation must agree on are in spec §16.6. The API adds t
 
 | Body | Limit |
 | --- | --- |
-| Log entry | 65,536 bytes |
-| Envelope upload | 100,902 bytes: the envelope and every recipient's wrap body; the envelope within it, 80,502 |
+| Log entry | 327,680 bytes |
+| Envelope upload | 378,342 bytes: the envelope and every recipient's wrap body; the envelope within it, 80,502 |
 | JSON body | 16 KB |
 | Account registration | 4 KB |
-| Device registration | 1 KB |
-| Join request, join result | 4 KB |
-| Link slot | 1 KB; the `response` slot 256 KB |
+| Device registration | 4 KB |
+| Join request, join result | 8 KB |
+| Link slot | 4 KB; the `response` slot 256 KB |
 | Share update | 2 KB |
 | Search text | 256 bytes |
 | Log page | 1,024 entries or 4 MB, whichever comes first |

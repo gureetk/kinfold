@@ -2,6 +2,7 @@
 package ca.gureet.kinfold.core.client
 
 import ca.gureet.kinfold.core.ProtocolException
+import ca.gureet.kinfold.core.crypto.DeviceKey
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.crypto.SigningKey
 import ca.gureet.kinfold.core.identity.DeviceCert
@@ -250,7 +251,7 @@ private suspend fun Client.confirmLink(ask: LinkAsk, seed: ByteArray, ik: Signin
         fields["confirm"] = Json.Str(Base64Url.encode(Linking.linkConfirm(p, offer.link.secret)))
         fields["circles"] = Json.Arr(answers)
         val payload = Json.Obj(fields)
-        val response = Linking.response(p, offer.link.secret, keys.signing, keys.cert, req.bundle.dekPub.toByteArray(), newId, payload.encode())
+        val response = Linking.response(p, offer.link.secret, keys.signing, keys.cert, req.bundle, newId, payload.encode())
         authed { api.putLinkSlot(offer.linkId, "response", response) }
     } catch (e: Exception) {
         if (e !is CancellationException) takeBack(newId, added)
@@ -316,7 +317,7 @@ class DeviceLink private constructor(
     suspend fun finish(listener: ClientListener = ClientListener.NONE, adopted: suspend (Client) -> Unit = {}): Client? {
         val msg = waitSlot("response", link.expiresAt + DeviceLinks.GRACE_MS) ?: return null
         val obj = try {
-            Linking.openResponse(p, link.secret, checkNotNull(link.accountId), checkNotNull(link.ikPub), msg, p.crypto.x25519(half.dekPrivate), Bytes.of(half.dskPub), kind)
+            Linking.openResponse(p, link.secret, checkNotNull(link.accountId), checkNotNull(link.ikPub), msg, DeviceKey(p.crypto.x25519(half.dekPrivate)), Bytes.of(half.dskPub), kind)
         } catch (e: RendezvousException) {
             throw ClientException("the other phone's answer doesn't check out (${e.message})")
         }
@@ -669,7 +670,7 @@ private class RecoverySteps(
         val header = header(st, EntryType.REMOVE_DEVICE)
         val (commit, wraps) = if (st.members[keys.accountId]?.admin == true) {
             val secret = p.random(32)
-            Details.epochCommit(p, st.epoch + 1, secret) to EpochWraps.seal(p, header, st.receivingDevices().filter { it.id != deviceId }, secret)
+            Details.epochCommit(p, st.epoch + 1, secret) to EpochWraps.seal(p, st, header, st.receivingDevices().filter { it.id != deviceId }, secret)
         } else {
             NO_EPOCH
         }

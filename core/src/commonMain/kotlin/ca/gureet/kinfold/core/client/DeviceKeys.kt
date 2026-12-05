@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 package ca.gureet.kinfold.core.client
 
+import ca.gureet.kinfold.core.crypto.DeviceKey
 import ca.gureet.kinfold.core.crypto.HpkeKey
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.crypto.SigningKey
@@ -58,11 +59,14 @@ class DeviceKeys private constructor(
      */
     class Retired internal constructor(internal val dekPrivate: ByteArray, val key: HpkeKey, val keyId: Bytes, val lastCurrentAt: ULong)
 
-    /** The device's encryption keys by key ID, for opening envelopes and pushes: the current one and the retired ones. */
-    val hpkeKeys: Map<Bytes, HpkeKey>
-        get() = LinkedHashMap<Bytes, HpkeKey>().also { m ->
-            m[keyId] = encryption
-            for (r in retired) if (r.keyId !in m) m[r.keyId] = r.key
+    /**
+     * The device's encryption keys by key ID, for opening envelopes and pushes: the current one and
+     * the retired ones. Each is X25519 alone: this device publishes no X-Wing key yet (§4.4).
+     */
+    val hpkeKeys: Map<Bytes, DeviceKey>
+        get() = LinkedHashMap<Bytes, DeviceKey>().also { m ->
+            m[keyId] = DeviceKey(encryption)
+            for (r in retired) if (r.keyId !in m) m[r.keyId] = DeviceKey(r.key)
         }
 
     /** Whether the identity key is sealed under the platform's vault, which asks for the person on every use. */

@@ -132,7 +132,7 @@ func FuzzCheck(f *testing.F) {
 				continue
 			}
 			if out != envelope.Store || len(e.Recipients) == 0 || len(e.Recipients) > envelope.MaxRecipients ||
-				len(raw) != e.End+len(e.Recipients)*envelope.BodyLen {
+				len(raw) > envelope.MaxUpload {
 				t.Fatal("an impossible upload was accepted")
 			}
 			for i, x := range e.Recipients { // every copy the server would hand out is whole

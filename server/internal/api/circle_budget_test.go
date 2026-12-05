@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/gureetk/kinfold/server/internal/api"
+	"github.com/gureetk/kinfold/server/internal/identity"
 	"github.com/gureetk/kinfold/server/internal/memberlog"
 	"github.com/gureetk/kinfold/server/internal/store"
 	"github.com/gureetk/kinfold/server/internal/wire"
@@ -56,7 +57,7 @@ func TestAFullCircleStillTakesARemovalAndARekey(t *testing.T) {
 	devs := state().ReceivingDevices(nil)
 	sort.Slice(devs, func(i, j int) bool { return bytes.Compare(devs[i].ID, devs[j].ID) < 0 })
 	for _, d := range devs {
-		wraps = append(wraps, wire.Concat(d.ID, d.Bundle.KeyID(), make([]byte, memberlog.WrapLen-24))...)
+		wraps = append(wraps, memberlog.Wrap{DeviceID: d.ID, KeyID: d.Bundle.KeyID(), Suite: identity.Suite, Body: make([]byte, 80)}.Bytes()...)
 	}
 	if code := post(jphone, memberlog.Rekey, wire.Concat(bytes.Repeat([]byte{7}, 32), wire.Vec32(wraps))); code != http.StatusCreated {
 		t.Errorf("a rekey in a full circle: %d, want 201", code)

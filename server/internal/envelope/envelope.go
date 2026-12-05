@@ -21,15 +21,15 @@ const (
 	Direct = 2
 
 	HeaderLen     = 88
-	RecipientLen  = 58 // device_id, key_id, suite, body_hash (§4.6)
-	BodyLen       = 80 // a wrap body of suite 0x0001
+	RecipientLen  = 58   // device_id, key_id, suite, body_hash (§4.6)
+	MaxBody       = 1168 // the longest wrap body: suite 0x0002's
 	MaxRecipients = 255
 	// MaxLen, MaxUpload and MaxCopy follow from the other limits (§16.6): an envelope, the
 	// envelope with every recipient's body, and the envelope with one. A server refuses a
 	// larger upload by size.
 	MaxLen    = 80_502
-	MaxUpload = MaxLen + MaxRecipients*BodyLen
-	MaxCopy   = MaxLen + BodyLen
+	MaxUpload = MaxLen + MaxRecipients*MaxBody
+	MaxCopy   = MaxLen + MaxBody
 
 	MaxAgeMS   = 31 * identity.DayMS // sent_at at most 31 days before the clock
 	MaxAheadMS = identity.DayMS      // and at most a day after it
@@ -70,6 +70,7 @@ type Envelope struct {
 	LogHead    []byte
 	Recipients []Recipient
 	Sig        []byte
+	bodies     [][]byte // set by Check: each recipient's body, cut from the upload
 }
 
 // Parse is step 1 of §7.6 on the envelope at the start of an upload: the framing and a list of
@@ -93,24 +94,40 @@ func Parse(raw []byte) (*Envelope, error) {
 	return e, nil
 }
 
-// Body returns the i-th recipient's body in an upload that passed Check, where every body is of
-// suite 0x0001.
-func (e *Envelope) Body(i int) []byte {
-	at := e.End + i*BodyLen
-	return e.Raw[at : at+BodyLen]
+// splitBodies cuts the bodies after the envelope, each as long as its recipient's suite says
+// (§7.5). False unless they are exactly that: every suite known, nothing missing, nothing after.
+func (e *Envelope) splitBodies() ([][]byte, bool) {
+	bodies := make([][]byte, 0, len(e.Recipients))
+	at := e.End
+	for _, x := range e.Recipients {
+		n, known := identity.BodyLen(x.Suite)
+		if !known || len(e.Raw)-at < n {
+			return nil, false
+		}
+		bodies = append(bodies, e.Raw[at:at+n])
+		at += n
+	}
+	return bodies, at == len(e.Raw)
 }
+
+// Body returns the i-th recipient's body in an upload that passed Check.
+func (e *Envelope) Body(i int) []byte { return e.bodies[i] }
 
 // CopyFor cuts from a stored upload what the server delivers to one of its recipients: the
 // envelope with that device's body alone (§7.1, §7.5). It returns nil for a device the upload
-// doesn't name, or bytes that aren't an upload that passed Check.
+// doesn't name, or bytes that aren't an upload whose bodies are as its recipients say.
 func CopyFor(upload, device []byte) []byte {
 	e, err := Parse(upload)
-	if err != nil || len(upload) != e.End+len(e.Recipients)*BodyLen {
+	if err != nil {
+		return nil
+	}
+	bodies, ok := e.splitBodies()
+	if !ok {
 		return nil
 	}
 	for i, x := range e.Recipients {
 		if bytes.Equal(x.ID, device) {
-			return wire.Concat(upload[:e.End], e.Body(i))
+			return wire.Concat(upload[:e.End], bodies[i])
 		}
 	}
 	return nil
@@ -195,15 +212,16 @@ func Check(s *memberlog.State, heads Heads, seen Seen, raw []byte, now uint64) (
 	// that it can cut the copies; exactly one body for each; and each matching the hash the sender
 	// signed, so that every copy it hands out opens as it was signed.
 	for _, x := range e.Recipients {
-		if x.Suite != identity.Suite {
+		if _, known := identity.BodyLen(x.Suite); !known {
 			return nil, 0, refuse("bad_wraps")
 		}
 	}
-	if len(raw) != e.End+len(e.Recipients)*BodyLen {
+	bodies, ok := e.splitBodies()
+	if !ok {
 		return nil, 0, refuse("malformed")
 	}
 	for i, x := range e.Recipients {
-		if !bytes.Equal(kcrypto.H("wrap-body", e.Body(i)), x.BodyHash) {
+		if !bytes.Equal(kcrypto.H("wrap-body", bodies[i]), x.BodyHash) {
 			return nil, 0, refuse("bad_wrap_body")
 		}
 	}
@@ -240,6 +258,14 @@ func Check(s *memberlog.State, heads Heads, seen Seen, raw []byte, now uint64) (
 			}
 		}
 	}
+	// Last, the suite §4.6 requires of each body, by the current bundles: a server never stores a
+	// suite 0x0001 body for a device that should have had suite 0x0002, nor the reverse.
+	for _, x := range e.Recipients {
+		if x.Suite != identity.WrapSuite(d.PQ(), s.Device(x.ID).PQ()) {
+			return nil, 0, refuse("bad_wraps")
+		}
+	}
+	e.bodies = bodies
 	return e, Store, nil
 }
 

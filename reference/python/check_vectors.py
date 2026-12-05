@@ -10,6 +10,7 @@ import hashlib
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -20,7 +21,8 @@ from kinfold_ref import objects as ob  # noqa: E402
 from kinfold_ref import push as ps  # noqa: E402
 from kinfold_ref import rendezvous as rv  # noqa: E402
 from kinfold_ref.crypto import (aead_seal, ed25519_key_invalid, ed25519_public, hkdf_expand, hkdf_extract,  # noqa: E402
-                                hpke_open, hpke_setup_sender, verify, verify_raw, x25519_key_invalid, x25519_public)
+                                hpke_open, hpke_setup_sender, verify, verify_raw, x25519_key_invalid, x25519_public,
+                                xwing_key_invalid, xwing_open, xwing_public)
 from kinfold_ref.encoding import Reader, b64u, pad_to, unb64u, unpad, vec16  # noqa: E402
 
 v = json.load(open(sys.argv[1]))
@@ -90,9 +92,11 @@ for name, p in v["identities"].items():
               and cert.account_id == acc and cert.ik_pub == ik_pub and idn.chain_proves(cert, chain))
         for k in d["deks"]:
             check("identities", d["label"] + " dek", x25519_public(hx(k["sk"])).hex() == k["pub"]
-                  and idn.key_id(hx(k["pub"])).hex() == k["key_id"])
-            dek_sk[hx(k["key_id"])] = hx(k["sk"])
-            dek_pub[hx(k["key_id"])] = hx(k["pub"])
+                  and (k["pq_seed"] == "" or xwing_public(hx(k["pq_seed"])).hex() == k["pq_pub"])
+                  and idn.key_id(hx(k["pub"]), hx(k["pq_pub"])).hex() == k["key_id"])
+            dek_sk[hx(k["key_id"])] = hx(k["sk"]) + hx(k["pq_seed"])       # the private key for a key ID
+            dek_pub[hx(k["key_id"])] = SimpleNamespace(dek_pub=hx(k["pub"]), pq_pub=hx(k["pq_pub"]),
+                                                       key_id=hx(k["key_id"]))
         for b in d["bundles"]:
             bu = idn.read_bundle(Reader(hx(b)))
             check("identities", d["label"] + " bundle", idn.bundle_ok(bu, dsk_pub, acc))
@@ -125,9 +129,9 @@ def run(state, pstate, entry, secs, tag):
     if "new_epoch_secret" in entry and res != "fatal":
         e = lg.parse_entry(raw)
         body = lg.parse_body(e.type, e.body_bytes)
-        for rid, kid, enc_, ct in body["wraps"]:
-            info = lg.epoch_wrap_info(e.circle_id, e.seq, e.prev_hash, entry["new_epoch"], rid, kid)
-            got = hpke_open(enc_, dek_sk[kid], info, b"", ct)
+        for rid, kid, suite, wbody in body["wraps"]:
+            info = lg.epoch_wrap_info(e.circle_id, e.seq, e.prev_hash, entry["new_epoch"], rid, kid, suite)
+            got = idn.open_body(suite, wbody, dek_sk[kid], info)
             check("log", f"{tag} epoch wrap", got == hx(entry["new_epoch_secret"])
                   and lg.epoch_commit(entry["new_epoch"], got) == body["commit"])
     if "terms_commit" in entry and res != "fatal":
@@ -213,7 +217,7 @@ for t in E["valid"]:
     env = ev.parse_envelope(envelope)
     hdr = ev.env_header(t["kind"], state.circle_id, hx(devices[t["sender"]]["device_id"]), t["seq"], t["sent_at"],
                         t["ttl_s"], hx(t["log_head"]))
-    recips = [(rid, dek_pub[kid]) for rid, kid, _, _ in env["recipients"]]
+    recips = [(rid, dek_pub[kid], suite) for rid, kid, suite, _ in env["recipients"]]
     rebuilt, bodies = ev.build_envelope(hx(devices[t["sender"]]["dsk_seed"]), hdr, recips, hx(t["payload_bytes"]),
                                         hx(t["message_secret"]), lambda rid: hx(t["wrap_ikm"][rid.hex()]))
     check("envelopes", f"{t['name']} rebuild",
@@ -481,8 +485,8 @@ for name, r in I["join_result"].items():
     check("invite", f"join result {name}", got["outcome"] == r["outcome"] and got["head"].hex() == r["head"])
 
 # --- device linking ------------------------------------------------------------------------------------
-for name in ("from_existing", "from_new", "from_existing_rotated"):
-    D = v["device_link"][name]
+def check_link(name, D, log_raws, log_secrets):
+    """One exchange; its ADD_DEVICE entry is in the log log_raws, whose epoch secrets are log_secrets."""
     lk = rv.parse_link(hx(D["link"]))
     secret = lk["secret"]
     check("link", f"{name} ids", lk["direction"] == D["direction"] and rv.link_id(secret).hex() == D["link_id"]
@@ -506,6 +510,18 @@ for name in ("from_existing", "from_new", "from_existing_rotated"):
                                  hx(nd["dsk_pub"]), nd["kind"], who["account_id"])
     check("link", f"{name} response", resp == json.loads(D["response_payload"]) and unb64u(resp["cert"]) == hx(nd["cert"])
           and ("ik" in resp) == (lk["direction"] == rv.LINK_FROM_EXISTING))
+    # 10.3: every epoch up to the circle's current one when the device was added, each matching the log;
+    # none for a presence device
+    at = next(i for i, raw in enumerate(log_raws) if lg.parse_entry(raw).type == lg.ADD_DEVICE and hx(nd["cert"]) in raw)
+    state = lg.replay(log_raws, log_secrets, upto=at)[0]
+    epochs = [unb64u(x) for c in resp["circles"] for x in c["epochs"]]
+    want = 0 if nd["kind"] == idn.HOME_ASSISTANT else state.epoch + 1
+    check("link", f"{name} epochs", len(epochs) == want
+          and all(lg.epoch_commit(i, x) == state.commits[i] for i, x in enumerate(epochs)))
+
+
+for name in ("from_existing", "from_new", "from_new_home_assistant", "from_existing_rotated"):
+    check_link(name, v["device_link"][name], raws, secrets)
 for t in v["device_link"]["refused"]:
     check("link", "refused: " + t["name"], refused(
         lambda: rv.open_link_request(hx(t["secret"]), t["direction"], hx(t["account_id"]), hx(t["commit_message"]),
@@ -565,8 +581,8 @@ for t in PU["valid"]:
     check("push", t["name"], got["type"] == t["type"] and got["sent_at"] == t["sent_at"]
           and len(hx(t["sealed"])) == ps.PUSH_SEALED)
     kid = hx(t["sealed"])[:8]
-    check("push", t["name"] + " rebuild", ps.seal_push(hx(t["push"]), hx(t["device_id"]), dek_pub[kid],
-                                                       hx(t["ikm"])) == hx(t["sealed"]))
+    check("push", t["name"] + " rebuild", ps.seal_push(hx(t["push"]), hx(t["device_id"]), dek_pub[kid].dek_pub,
+                                                       hx(t["ikm"]), dek_pub[kid].pq_pub) == hx(t["sealed"]))
     if t["type"] == ps.RECORDS:
         check("push", t["name"] + " records", ps.records_body(got["records"]) == hx(t["body"]))
     if t["type"] == ps.SILENCE:
@@ -580,6 +596,66 @@ RL = PU["relay"]
 args = (hx(PU["server_key"]), hx(RL["capability"]), hx(RL["sealed"]), RL["sent_at"])
 check("push", "relay signature", ps.relay_sig_ok(*args, RL["delivery"], hx(RL["sig"]))
       and not any(ps.relay_sig_ok(*args, d, hx(RL["sig"])) for d in (1, 2, 3) if d != RL["delivery"]))
+
+
+# --- post-quantum (suite 0x0002) ----------------------------------------------------------------------
+PQ = v["post_quantum"]
+for k in PQ["xwing_keys"]:
+    check("pq", "key " + k["name"], xwing_key_invalid(hx(k["pub"])) == k["invalid"])
+T = PQ["self_test"]
+check("pq", "self-test", xwing_public(hx(T["seed"])) == hx(T["pub"])
+      and xwing_open(hx(T["enc"]), hx(T["seed"]), hx(T["info"]), hx(T["ct"])) == hx(T["secret"]))
+QL = PQ["log"]
+q_secrets = {int(k): hx(x) for k, x in QL["epoch_secrets"].items()}
+q_raws = [hx(e["raw"]) for e in QL["entries"]]
+st, pst = lg.State(), lg.State()
+for e in QL["entries"]:
+    st, pst = run(st, pst, e, q_secrets, f"pq seq {e['seq']}")
+check("pq", "circle_id", st.circle_id.hex() == QL["circle_id"] and st.seq == QL["final_seq"])
+for c in QL["cases"]:
+    s0, p0 = lg.replay(q_raws, q_secrets, upto=c["base_seq"])[0], lg.replay(q_raws, None, upto=c["base_seq"])[0]
+    secs = {**q_secrets, **{int(k): hx(x) for k, x in c.get("new_epoch_secrets", {}).items()}}
+    for e in c["entries"]:
+        s0, p0 = run(s0, p0, e, secs, "pq " + c["name"])
+QE = PQ["envelopes"]
+q_states = {}
+
+
+def q_state(seq):
+    if seq not in q_states:
+        q_states[seq] = lg.replay(q_raws, q_secrets, upto=seq)[0]
+    return q_states[seq]
+
+
+for t in QE["valid"]:
+    state, envelope = q_state(t["log_seq"]), hx(t["envelope"])
+    upload = envelope + b"".join(hx(r["body"]) for r in t["recipients"])
+    for r in t["recipients"]:
+        check("pq", f"{t['name']} -> {r['device']}",
+              client(copy_of(t, r), state, hx(r["device_id"]), keys(r["keys"])) == t["payload"])
+        check("pq", f"{t['name']} copy for {r['device']}", ev.copy_for(upload, hx(r["device_id"])) == copy_of(t, r))
+    check("pq", f"{t['name']} server", server(upload, state) is None)
+    if t["rebuild"]:            # X25519 bodies only: an X-Wing seal can't be made again (3.5)
+        env = ev.parse_envelope(envelope)
+        hdr = ev.env_header(t["kind"], state.circle_id, hx(devices[t["sender"]]["device_id"]), t["seq"],
+                            t["sent_at"], t["ttl_s"], hx(t["log_head"]))
+        recips = [(rid, dek_pub[kid], suite) for rid, kid, suite, _ in env["recipients"]]
+        rebuilt, bodies = ev.build_envelope(hx(devices[t["sender"]]["dsk_seed"]), hdr, recips,
+                                            hx(t["payload_bytes"]), hx(t["message_secret"]),
+                                            lambda rid: hx(t["wrap_ikm"][rid.hex()]))
+        check("pq", f"{t['name']} rebuild", rebuilt == envelope and bodies == [hx(r["body"]) for r in t["recipients"]])
+for t in QE["invalid"]:
+    state = q_state(t["log_seq"])
+    check("pq", t["name"], client(hx(t["copy"]), state, hx(t["receiver_device_id"]), keys(t["receiver_keys"]))
+          == t["error"])
+    check("pq", t["name"] + " server", server(hx(t["upload"]), state) == t["server_error"])
+for t in QE["server_rejects"]:
+    state = q_state(t["log_seq"])
+    check("pq", t["name"] + " server", server(hx(t["upload"]), state) == t["server_error"])
+    check("pq", t["name"] + " client",
+          client(hx(t["copy"]), state, hx(t["receiver_device_id"]), keys(t["receiver_keys"])) == t["payload"])
+check_link("pq", PQ["device_link"], q_raws, q_secrets)
+check("pq", "link suite", hx(PQ["device_link"]["response"])[17 + idn.CERT_LEN:19 + idn.CERT_LEN] == b"\x00\x02")
 
 for g, n in counts.items():
     print(f"{g:12} {n:4} checks")

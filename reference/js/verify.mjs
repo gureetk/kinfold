@@ -89,6 +89,15 @@ if (!signsDeterministically) {
     + 'against the vector up to its signature, at the end, and its new signature must verify.');
 }
 
+// Suite 0x0002 needs WebCrypto's X-Wing (Node 26.10 or later). Without it, the checks that seal or
+// open with X-Wing are skipped and counted, and everything else runs; KINFOLD_REQUIRE_XWING=1 turns
+// a missing X-Wing into a failure. X-Wing seals take fresh randomness, so nothing sealed with it is
+// rebuilt byte for byte: it is sealed afresh and must open, and pass the checks the vector passes.
+const XWING = K.xwingAvailable();
+const REQUIRE_XWING = process.env?.KINFOLD_REQUIRE_XWING === '1';
+let xwingSkipped = 0;
+const skipXWing = what => { xwingSkipped++; return what; };
+
 /**
  * Checks `again`, which this platform has just signed, against a vector's bytes, `want` in hex. Where
  * signatures repeat, they are the same bytes. Where they don't, they are the same up to the last
@@ -110,7 +119,7 @@ const people = new Map();          // name -> person
 const personOfAccount = new Map(); // account_id hex -> person
 const devices = new Map();         // label -> device
 const devicesById = new Map();     // device_id hex -> device
-const dekByKeyId = new Map();      // key_id hex -> { sk, pub, key_id, device, imported }
+const dekByKeyId = new Map();      // key_id hex -> { sk, pub, pq_seed, pq_pub, key_id, device, imported }
 
 /** The signer for one of a person's identity keys, past or current. */
 const ikSignerFor = (person, ikPubHex) => person.ikSigners[person.ik_pubs.indexOf(ikPubHex)];
@@ -173,20 +182,28 @@ for (const [pname, p] of Object.entries(V.identities)) {
       check(`${d.label} has an encryption key unless it is a recovery device`, (d.kind === K.KIND.RECOVERY) === (d.deks.length === 0));
       for (const [i, k] of d.deks.entries()) {
         checkEq(`${d.label} dek[${i}] pub from sk`, toHex(await K.x25519PublicFromPrivate(X(k.sk))), k.pub);
-        checkEq(`${d.label} dek[${i}] key_id`, toHex(await K.keyIdOf(X(k.pub))), k.key_id);
+        checkEq(`${d.label} dek[${i}] key_id = H(key-id, pub ‖ pq_pub)`, toHex(await K.keyIdOf(X(k.pub), X(k.pq_pub))), k.key_id);
         const imported = await K.importDecryptionKey(X(k.sk), X(k.pub));
         check(`${d.label} dek[${i}] JWK import`, !!imported);
+        if (k.pq_seed) {
+          check(`${d.label} dek[${i}] X-Wing key is valid (§3.5)`, !K.xwingKeyInvalid(X(k.pq_pub)));
+          if (XWING) {
+            checkEq(`${d.label} dek[${i}] pq_pub from pq_seed`, toHex(await K.xwingPublicFromSeed(X(k.pq_seed))), k.pq_pub);
+            imported.pq = await K.importXWingKey(X(k.pq_seed));
+          } else skipXWing();
+        }
         dekByKeyId.set(k.key_id, { ...k, device: dev, imported });
       }
       for (const [i, hexBundle] of d.bundles.entries()) {
         const b = K.parseKeyBundle(X(hexBundle));
         checkEq(`${d.label} bundle[${i}] fields`,
-          { version: b.version, suite: b.suite, account_id: b.account_id, device_id: b.device_id, dek_pub: b.dek_pub },
-          { version: 0, suite: 1, account_id: p.account_id, device_id: d.device_id, dek_pub: d.deks[i]?.pub });
+          { version: b.version, suite: b.suite, account_id: b.account_id, device_id: b.device_id, dek_pub: b.dek_pub, pq_pub: b.pq_pub },
+          { version: 0, suite: 1, account_id: p.account_id, device_id: d.device_id, dek_pub: d.deks[i]?.pub, pq_pub: d.deks[i]?.pq_pub });
+        checkEq(`${d.label} bundle[${i}] length`, b.raw.length, b.pq_pub.length ? K.BUNDLE_PQ_LEN : K.BUNDLE_LEN);
         check(`${d.label} bundle[${i}] valid for device`, await K.keyBundleValidFor(b, X(d.dsk_pub), X(p.account_id)));
         await checkSignedAgain(`${d.label} bundle[${i}] rebuilt`,
           await K.buildKeyBundle(dev.signer, { account_id: b.account_id, dek_pub: b.dek_pub, not_before: b.not_before,
-            not_after: b.not_after, proto_max: b.proto_max, features: b.features }),
+            not_after: b.not_after, proto_max: b.proto_max, features: b.features, pq_pub: b.pq_pub }),
           hexBundle, async again => K.keyBundleValidFor(K.parseKeyBundle(again), X(d.dsk_pub), X(p.account_id)));
       }
     });
@@ -194,11 +211,15 @@ for (const [pname, p] of Object.entries(V.identities)) {
 }
 
 async function keysFor(map) {
-  // receiver key tables: key_id hex -> { key, pub }, imported through JWK
+  // receiver key tables: key_id hex -> { key, pub } imported through JWK, and pq: { key } where the private
+  // key is 64 bytes, the X25519 key and then the X-Wing seed (vectors/README.md)
   const keys = new Map();
-  for (const [kid, sk] of Object.entries(map)) {
-    const pub = dekByKeyId.get(kid)?.pub ? X(dekByKeyId.get(kid).pub) : await K.x25519PublicFromPrivate(X(sk));
-    keys.set(kid, await K.importDecryptionKey(X(sk), pub));
+  for (const [kid, hex] of Object.entries(map)) {
+    const sk = X(hex);
+    const pub = dekByKeyId.get(kid)?.pub ? X(dekByKeyId.get(kid).pub) : await K.x25519PublicFromPrivate(sk.slice(0, 32));
+    const k = await K.importDecryptionKey(sk.slice(0, 32), pub);
+    if (sk.length === 64 && XWING) k.pq = await K.importXWingKey(sk.slice(32));
+    keys.set(kid, k);
   }
   return keys;
 }
@@ -466,7 +487,7 @@ for (const { tag, ent } of epochEntries) {
       if (!check(`${tag} wrap for ${did}: key_id is one of that device's DEKs`, dek && dek.device.device_id === did)) continue;
       check(`${tag} no wrap goes to a recovery device`, dek.device.kind !== K.KIND.RECOVERY);
       const opened = await K.openWrap(b.wraps, w.recipient_device_id, new Map([[dek.key_id, dek.imported]]),
-        x => K.epochWrapInfo(e.circle_id, e.seq, e.prev_hash, e.epoch + 1, x.recipient_device_id, x.key_id));
+        x => K.epochWrapInfo(e.circle_id, e.seq, e.prev_hash, e.epoch + 1, x.recipient_device_id, x.key_id, x.suite));
       checkEq(`${tag} ${dek.device.label} opens its wrap`, opened.secret ? toHex(opened.secret) : opened.error, ent.new_epoch_secret);
       if (opened.secret) {
         checkEq(`${tag} ${dek.device.label} secret matches epoch_commit`,
@@ -508,10 +529,13 @@ for (const [i, ent] of L.entries.entries()) {
       const idx = dev.deks.findIndex(k => k.pub === toHex(dekPub));
       return X(dev.bundles[idx]);
     };
-    const epochWraps = async required => K.sealWraps(
-      required.map(d => ({ device_id: d.device_id, key_id: d.key_id, dek_pub: d.dek_pub, ikmE: X(ent.wrap_ikm[toHex(d.device_id)]) })),
-      X(ent.new_epoch_secret),
-      r => K.epochWrapInfo(e.circle_id, e.seq, e.prev_hash, e.epoch + 1, r.device_id, r.key_id));
+    const epochWraps = async required => {
+      const senderPq = K.authorPq(st, K.findDevice(st, X(author.device_id)).device);
+      return K.sealWraps(
+        required.map(d => ({ ...d, suite: K.wrapSuite(senderPq, K.hasPq(d)), ikmE: X(ent.wrap_ikm[toHex(d.device_id)]) })),
+        X(ent.new_epoch_secret),
+        r => K.epochWrapInfo(e.circle_id, e.seq, e.prev_hash, e.epoch + 1, r.device_id, r.key_id, r.suite));
+    };
     // Epoch secrets go to the receiving devices (kinds 1 to 4); a recovery device has no key.
     const receiving = K.receivingDevices(st);
     let nb;
@@ -640,10 +664,7 @@ for (const ev of V.envelopes.valid) {
       checkEq(`${ev.name} ${rcp.device} padded length`, res.padded.length, ev.padded_length);
     }
     // Byte-exact rebuild (§3.5 "seal" check: fixed message secret and HPKE ephemeral keys).
-    const recipients = env.recipients.map(x => {
-      const f = K.findDevice(st, x.device_id);
-      return { device_id: f.device.device_id, key_id: f.device.key_id, dek_pub: f.device.dek_pub, ikmE: X(ev.wrap_ikm[toHex(x.device_id)]) };
-    });
+    const recipients = env.recipients.map(x => ({ ...K.findDevice(st, x.device_id).device, suite: x.suite, ikmE: X(ev.wrap_ikm[toHex(x.device_id)]) }));
     const rebuilt = await K.sealEnvelope({
       header: { kind: ev.kind, circle_id: X(L.circle_id), sender_device_id: X(sender.device_id), seq: ev.seq, sent_at: ev.sent_at, ttl_s: ev.ttl_s, log_head: X(ev.log_head) },
       recipients, payload: X(ev.payload_bytes), signer: sender.signer, messageSecret: X(ev.message_secret),
@@ -972,10 +993,9 @@ await attempt('invite', async () => {
 // Device linking
 // ---------------------------------------------------------------------------
 
-group('device_link');
-for (const vname of ['from_existing', 'from_new', 'from_new_home_assistant', 'from_existing_rotated']) {
+/** One device_link exchange, `D`, whose ADD_DEVICE entry is in the log `logV` with the states after each of its entries. */
+async function checkLink(vname, D, logV, logStates) {
   await attempt(`device_link.${vname}`, async () => {
-    const D = V.device_link[vname];
     const T = s => `${vname}: ${s}`;
     const existing = devices.get(D.existing_device);
     const fresh = devices.get(D.new_device);
@@ -1036,13 +1056,24 @@ for (const vname of ['from_existing', 'from_new', 'from_new_home_assistant', 'fr
     check(T('the kind fits the direction: phones and tablets scan, browsers and Home Assistant show'),
       link.direction === 1 ? K.isPhoneOrTablet(rq.device_kind) : rq.device_kind === K.KIND.WEB || K.isPresenceKind(rq.device_kind));
 
-    const dekPub = await K.x25519PublicFromPrivate(X(D.new_device_dek_sk));
-    checkEq(T('new_device_dek_sk is the key in the request bundle'), toHex(dekPub), toHex(K.parseKeyBundle(rq.bundle).dek_pub));
-    const me = { dsk_pub: rq.dsk_pub, device_kind: rq.device_kind, dek: await K.importDecryptionKey(X(D.new_device_dek_sk), dekPub) };
+    // The new device's private key: X25519, then for a bundle with an X-Wing key its seed.
+    const sk = X(D.new_device_dek_sk);
+    const dekPub = await K.x25519PublicFromPrivate(sk.slice(0, 32));
+    const reqBundle = K.parseKeyBundle(rq.bundle);
+    checkEq(T('new_device_dek_sk is the key in the request bundle'), toHex(dekPub), toHex(reqBundle.dek_pub));
+    checkEq(T('new_device_dek_sk holds an X-Wing seed exactly when the request bundle has an X-Wing key'), sk.length, reqBundle.pq_pub.length ? 64 : 32);
+    const me = { dsk_pub: rq.dsk_pub, device_kind: rq.device_kind, dek: await K.importDecryptionKey(sk.slice(0, 32), dekPub) };
+    const resp = K.parseLinkResponse(X(D.response));
+    checkEq(T('response suite (§10.3)'), resp.suite, Number(D.suite ?? K.SUITE));
+    checkEq(T('X-Wing exactly when the request bundle has an X-Wing key'), resp.suite === K.SUITE_XWING, K.hasPq(reqBundle));
+    if (resp.suite === K.SUITE_XWING) {
+      if (!XWING) return skipXWing();
+      me.dek.pq = await K.importXWingKey(sk.slice(32));
+      checkEq(T('the X-Wing seed is the key in the request bundle'), toHex(await K.xwingPublicFromSeed(sk.slice(32))), toHex(reqBundle.pq_pub));
+    }
     const res = await K.openLinkResponse(X(D.response), link.secret, me, who);
     check(T('response passes the new device\'s checks'), res.ok, res.failures.join(', '));
     checkEq(T('response plaintext = response_payload'), res.plaintext ? new TextDecoder().decode(res.plaintext) : null, D.response_payload);
-    const resp = K.parseLinkResponse(X(D.response));
     checkEq(T('sender_cert is the existing device\'s certificate'), toHex(resp.sender_cert.raw), existing.cert);
     checkEq(T('response cert is the new device\'s certificate'), res.cert ? toHex(res.cert.raw) : null, fresh.cert);
     if (link.direction === 1) {
@@ -1054,13 +1085,13 @@ for (const vname of ['from_existing', 'from_new', 'from_new_home_assistant', 'fr
     }
     // "fetches each circle's log, finds its ADD_DEVICE entry and checks each epoch secret against the log"
     const circles = res.payload?.circles ?? [];
-    checkEq(T('response lists the one circle'), circles.map(c => toHex(K.b64uDecode(c.id))), [L.circle_id]);
-    const addIdx = L.entries.findIndex(en => {
+    checkEq(T('response lists the one circle'), circles.map(c => toHex(K.b64uDecode(c.id))), [logV.circle_id]);
+    const addIdx = logV.entries.findIndex(en => {
       const p = parseEntry(X(en.raw));
       return p.e.type === K.ENTRY.ADD_DEVICE && toHex(p.b.cert.raw) === fresh.cert && toHex(p.b.bundle.raw) === toHex(rq.bundle);
     });
     if (check(T('the log has the ADD_DEVICE entry with this cert and the request bundle'), addIdx >= 0)) {
-      const at = mainStates[addIdx].client;
+      const at = logStates[addIdx].client;
       for (const c of circles) {
         for (const [ep, s] of c.epochs.entries()) {
           checkEq(T(`epoch ${ep} secret from the response matches the log`), toHex(await K.epochCommit(ep, K.b64uDecode(s))), at.commits.get(ep) ? toHex(at.commits.get(ep)) : null);
@@ -1072,14 +1103,31 @@ for (const vname of ['from_existing', 'from_new', 'from_new_home_assistant', 'fr
     }
     const rebuilt = await K.sealLinkResponse({
       lid, senderCert: X(existing.cert), senderSigner: existing.signer, newDeviceId: X(fresh.device_id),
-      newDekPub: dekPub, payload: utf8(D.response_payload), ikmE: X(D.response_ikm),
+      newDekPub: dekPub, newPqPub: reqBundle.pq_pub, suite: resp.suite, payload: utf8(D.response_payload), ikmE: X(D.response_ikm),
     });
-    await checkSignedAgain(T('response rebuilt byte-for-byte'), rebuilt, D.response,
-      async b => (await K.openLinkResponse(b, link.secret, me, who)).ok);
+    if (resp.suite === K.SUITE) {
+      await checkSignedAgain(T('response rebuilt byte-for-byte'), rebuilt, D.response,
+        async b => (await K.openLinkResponse(b, link.secret, me, who)).ok);
+    } else {
+      const again = await K.openLinkResponse(rebuilt, link.secret, me, who);
+      check(T('a response sealed afresh with X-Wing opens'), again.ok && new TextDecoder().decode(again.plaintext) === D.response_payload,
+        again.failures?.join(', '));
+      const classical = { ...me, dek: { key: me.dek.key, pub: me.dek.pub } };
+      check(T('without its X-Wing key the new device can\'t open it'), !(await K.openLinkResponse(X(D.response), link.secret, classical, who)).ok);
+    }
     // The same response is refused by a device expecting another identity key.
     const wrong = await K.openLinkResponse(X(D.response), link.secret, me, { account_id: who.account_id, ik_pub: X(people.get('maya').ik_pub) });
     check(T('response refused when the identity key is not the expected one'), !wrong.ok);
+    // A suite other than the two is malformed (§10.3).
+    const r = X(D.response), at = 1 + 16 + K.CERT_LEN;
+    r[at] = 0; r[at + 1] = 3;
+    check(T('a response of suite 3 is malformed'), throws(() => K.parseLinkResponse(r)));
   });
+}
+
+group('device_link');
+for (const vname of ['from_existing', 'from_new', 'from_new_home_assistant', 'from_existing_rotated']) {
+  await checkLink(vname, V.device_link[vname], L, mainStates);
 }
 for (const t of V.device_link.refused) {
   await attempt(`device_link refused ${t.name}`, async () => {
@@ -1253,8 +1301,9 @@ await attempt('push', async () => {
     const kid = toHex(sealed.slice(0, 8));
     // Sealed again for the same device and opened as a device opens it, which checks the signature.
     await checkSignedAgain(`${t.name} push rebuilt (server signature over device_id ‖ push)`, await K.buildPush(server, X(t.device_id), t.type, t.sent_at, X(t.body)), t.push,
-      async b => (await K.openPush(await K.sealPush(b, X(t.device_id), X(dekByKeyId.get(kid).pub), X(t.ikm)), X(t.device_id), await keysFor(t.keys), serverKey, t.now)).ok);
-    checkEq(`${t.name} sealed rebuilt byte-for-byte`, toHex(await K.sealPush(X(t.push), X(t.device_id), X(dekByKeyId.get(kid).pub), X(t.ikm))), t.sealed);
+      async b => (await K.openPush(await K.sealPush(b, X(t.device_id), X(dekByKeyId.get(kid).pub), X(t.ikm), X(dekByKeyId.get(kid).pq_pub)), X(t.device_id), await keysFor(t.keys), serverKey, t.now)).ok);
+    checkEq(`${t.name} sealed rebuilt byte-for-byte`,
+      toHex(await K.sealPush(X(t.push), X(t.device_id), X(dekByKeyId.get(kid).pub), X(t.ikm), X(dekByKeyId.get(kid).pq_pub))), t.sealed);
     if (t.type === K.PUSH.RECORDS) {
       checkEq(`${t.name} records re-serialized`,
         toHex(concat(...got.records.map(r => K.vec32(concat(K.u64(r.received_at), r.copy))))), t.body);
@@ -1317,7 +1366,7 @@ await attempt('fresh round trips', async () => {
   const buildRekey = async dev => {
     const hdr = { type: K.ENTRY.REKEY, circle_id: st.circle_id, seq: st.seq + 1n, prev_hash: st.head, created_at: 1793808420000n, author: X(dev.device_id), epoch: st.epoch };
     const wr = await K.sealWraps(K.receivingDevices(st), secret,
-      r => K.epochWrapInfo(hdr.circle_id, hdr.seq, hdr.prev_hash, hdr.epoch + 1, r.device_id, r.key_id));
+      r => K.epochWrapInfo(hdr.circle_id, hdr.seq, hdr.prev_hash, hdr.epoch + 1, r.device_id, r.key_id, r.suite));
     return { hdr, raw: await K.buildEntry(hdr, K.serializeEntryBody(K.ENTRY.REKEY, { epoch_commit: await K.epochCommit(st.epoch + 1, secret), wraps: wr }), dev.signer) };
   };
   const { hdr: header, raw: rekey } = await buildRekey(jordan);
@@ -1331,7 +1380,7 @@ await attempt('fresh round trips', async () => {
   checkEq('fresh REKEY outcome (client, public)', [rc.result, rp.result, rc.state.epoch], ['accepted', 'accepted', st.epoch + 1]);
   for (const d of K.receivingDevices(st)) {
     const o = await K.openWrap(rc.body.wraps, d.device_id, keysOf(d),
-      w => K.epochWrapInfo(header.circle_id, header.seq, header.prev_hash, header.epoch + 1, w.recipient_device_id, w.key_id));
+      w => K.epochWrapInfo(header.circle_id, header.seq, header.prev_hash, header.epoch + 1, w.recipient_device_id, w.key_id, w.suite));
     check(`fresh epoch wrap opened by ${devicesById.get(toHex(d.device_id)).label}`, o.secret && bytesEqual(o.secret, secret), o.error);
   }
   // A rename by Jordan in the new epoch, details sealed with a random nonce.
@@ -1470,6 +1519,189 @@ await attempt('missing secrets', async () => {
 });
 
 // ---------------------------------------------------------------------------
+// Post-quantum: suite 0x0002, X-Wing (§3.5, §4.4, §4.6, §6.4, §7.5, §7.6, §10.3)
+// ---------------------------------------------------------------------------
+
+group('post_quantum');
+const PQ = V.post_quantum;
+if (REQUIRE_XWING) check('this platform has X-Wing (KINFOLD_REQUIRE_XWING=1)', XWING);
+for (const t of PQ.xwing_keys) checkEq(`X-Wing key ${t.name} (${t.description}) invalid`, K.xwingKeyInvalid(X(t.pub)), t.invalid);
+await attempt('self-test', async () => {
+  // §4.4: open a known wrap, then seal to the key and open again.
+  const t = PQ.self_test;
+  check('the self-test key is valid', !K.xwingKeyInvalid(X(t.pub)));
+  checkEq('the self-test wrap is 1,120 + 48 bytes', [X(t.enc).length, X(t.ct).length], [K.XWING_ENC_LEN, 48]);
+  if (!XWING) return skipXWing();
+  checkEq('the self-test key from its seed', toHex(await K.xwingPublicFromSeed(X(t.seed))), t.pub);
+  const key = await K.importXWingKey(X(t.seed));
+  const opened = await K.xwingOpen(X(t.enc), key, X(t.info), X(t.ct));
+  checkEq('the self-test wrap opens to its secret', opened ? toHex(opened) : null, t.secret);
+  const fresh = await K.xwingSeal(X(t.pub), X(t.info), X(t.secret));
+  const again = await K.xwingOpen(fresh.enc, key, X(t.info), fresh.ct);
+  checkEq('a fresh seal to the self-test key opens again', again ? toHex(again) : null, t.secret);
+  check('a fresh seal takes fresh randomness', !bytesEqual(fresh.enc, X(t.enc)));
+  check('under another info it does not open', await K.xwingOpen(X(t.enc), key, concat(X(t.info), K.u8(0)), X(t.ct)) === null);
+  const bad = X(t.enc);
+  bad.fill(0, K.XWING_ENC_LEN - 32);
+  check('an enc whose X25519 half is zero does not open', await K.xwingOpen(bad, key, X(t.info), X(t.ct)) === null);
+});
+
+const PQL = PQ.log;
+const pqSecrets = new Map(Object.entries(PQL.epoch_secrets).map(([k, v]) => [Number(k), X(v)]));
+const pqStates = [];
+const pqPre = [];
+{
+  let states = { client: K.emptyState(), pub: K.emptyState() };
+  for (const [i, ent] of PQL.entries.entries()) {
+    pqPre.push(states);
+    checkEq(`pq entry ${i} seq`, ent.seq, i);
+    const r = await attempt(`pq entry ${i}`, () => checkEntry(`pq entry ${i} (${ent.description})`, ent, states, pqSecrets));
+    if (r) states = { client: r.client, pub: r.pub };
+    pqStates.push(states);
+  }
+  const final = pqStates.at(-1).client;
+  checkEq('pq final_seq', Number(final.seq), PQL.final_seq);
+  checkEq('pq circle_id', toHex(final.circle_id), PQL.circle_id);
+  for (const [ep, secret] of pqSecrets) {
+    checkEq(`pq epoch ${ep} secret matches the log's commitment`, toHex(await K.epochCommit(ep, secret)), toHex(final.commits.get(ep) ?? new Uint8Array()));
+  }
+  check('the pq log ends locked: bit 3 set, and every device with a bundle has an X-Wing key',
+    (final.options & K.OPTION.PQ_ONLY) && K.activeDevices(final).every(d => !d.bundle || K.hasPq(d)));
+}
+for (const c of PQL.cases) {
+  await attempt(`pq case ${c.name}`, async () => {
+    let states = { ...pqStates[c.base_seq] };
+    for (const [i, ent] of c.entries.entries()) {
+      const r = await checkEntry(`pq case ${c.name} [${i}] (${c.description})`, ent, states, pqSecrets);
+      states = { client: r.client, pub: r.pub };
+    }
+  });
+}
+// Each epoch's wraps: every recipient opens its own. Wraps of suite 0x0001 are also rebuilt byte for
+// byte; a list with X-Wing wraps is sealed afresh, and the entry built with it must be accepted.
+for (const [i, ent] of PQL.entries.entries()) {
+  if (!('new_epoch_secret' in ent)) continue;
+  await attempt(`pq entry ${i} wraps`, async () => {
+    const e = K.parseEntryFraming(X(ent.raw));
+    const b = K.parseEntryBody(e.type, e.body);
+    const st = pqPre[i].client;
+    const author = devices.get(ent.author);
+    const senderPq = K.authorPq(st, K.findDevice(st, X(author.device_id)).device);
+    const info = w => K.epochWrapInfo(e.circle_id, e.seq, e.prev_hash, e.epoch + 1, w.recipient_device_id ?? w.device_id, w.key_id, w.suite);
+    checkEq(`pq entry ${i}: wrap_ikm holds the X25519 wraps`, Object.keys(ent.wrap_ikm).sort(),
+      b.wraps.filter(w => w.suite === K.SUITE).map(w => toHex(w.recipient_device_id)));
+    for (const w of b.wraps) {
+      const dek = dekByKeyId.get(toHex(w.key_id));
+      const f = K.findDevice(st, w.recipient_device_id);
+      checkEq(`pq entry ${i} wrap to ${dek?.device.label}: its suite follows from both bundles (§4.6)`, w.suite, K.wrapSuite(senderPq, K.hasPq(f?.device)));
+      if (w.suite === K.SUITE_XWING && !XWING) { skipXWing(); continue; }
+      const opened = await K.openWrap(b.wraps, w.recipient_device_id, new Map([[dek.key_id, dek.imported]]), info);
+      checkEq(`pq entry ${i}: ${dek.device.label} opens its suite ${w.suite} wrap`, opened.secret ? toHex(opened.secret) : opened.error, ent.new_epoch_secret);
+    }
+    const ikm = id => (ent.wrap_ikm[toHex(id)] ? X(ent.wrap_ikm[toHex(id)]) : undefined);
+    const required = b.wraps.map(w => ({ ...K.findDevice(st, w.recipient_device_id).device, suite: w.suite, ikmE: ikm(w.recipient_device_id) }));
+    if (b.wraps.every(w => w.suite === K.SUITE)) {
+      const again = await K.sealWraps(required, X(ent.new_epoch_secret), info);
+      checkEq(`pq entry ${i}: X25519 wraps rebuilt byte-for-byte`, toHex(K.serializeWraps(again)), toHex(K.serializeWraps(b.wraps)));
+      return;
+    }
+    if (!XWING) return skipXWing();
+    const wraps = await K.sealWraps(required, X(ent.new_epoch_secret), info);
+    const header = { type: e.type, circle_id: e.circle_id, seq: e.seq, prev_hash: e.prev_hash, created_at: e.created_at, author: e.author, epoch: e.epoch };
+    const rebuilt = await K.buildEntry(header, K.serializeEntryBody(e.type, { ...b, wraps }), author.signer);
+    const rp = await K.processEntry(pqPre[i].pub, rebuilt, { mode: 'public' });
+    checkEq(`pq entry ${i}: sealed afresh, X-Wing wraps included, the entry is accepted`, [rp.result, rp.reason], ['accepted', null]);
+    for (const w of wraps) {
+      const dek = dekByKeyId.get(toHex(w.key_id));
+      const o = await K.openWrap(wraps, w.recipient_device_id, new Map([[dek.key_id, dek.imported]]), info);
+      checkEq(`pq entry ${i}: ${dek.device.label} opens its fresh suite ${w.suite} wrap`, o.secret ? toHex(o.secret) : o.error, ent.new_epoch_secret);
+    }
+  });
+}
+
+const PQE = PQ.envelopes;
+const pqReceiver = async (logSeq, deviceId, keyMap) =>
+  ({ state: pqStates[logSeq].client, now: PQE.receiver_now, deviceId: X(deviceId), keys: await keysFor(keyMap), replay: K.newReplayRecord() });
+const pqServer = logSeq => ({ state: pqStates[logSeq].pub, now: PQE.receiver_now, replay: K.newReplayRecord() });
+for (const ev of PQE.valid) {
+  await attempt(`pq envelope ${ev.name}`, async () => {
+    const st = pqStates[ev.log_seq].client;
+    const upload = uploadOf(ev);
+    checkEq(`pq ${ev.name} stored by the server (§7.5)`, serverOutcome(await K.serverCheckEnvelope(pqServer(ev.log_seq), upload)), 'stored');
+    const sender = devices.get(ev.sender);
+    const senderDev = K.findDevice(st, X(sender.device_id)).device;
+    const env = K.parseEnvelope(X(ev.envelope));
+    checkEq(`pq ${ev.name} recipients, in the envelope's order`, env.recipients.map(x => toHex(x.device_id)), ev.recipients.map(r => r.device_id));
+    for (const x of env.recipients) {
+      checkEq(`pq ${ev.name} to ${toHex(x.device_id)}: the suite §4.6 requires`, x.suite,
+        K.wrapSuite(K.hasPq(senderDev), K.hasPq(K.findDevice(st, x.device_id).device)));
+    }
+    checkEq(`pq ${ev.name}: rebuild says whether every body is X25519`, ev.rebuild, env.recipients.every(x => x.suite === K.SUITE));
+    for (const [j, rcp] of ev.recipients.entries()) {
+      checkEq(`pq ${ev.name} the server's copy for ${rcp.device}`, toHex(K.copyFor(upload, X(rcp.device_id))), toHex(copyOf(ev, rcp)));
+      if (env.recipients[j].suite === K.SUITE_XWING && !XWING) { skipXWing(); continue; }
+      const res = await K.receiveEnvelope(await pqReceiver(ev.log_seq, rcp.device_id, rcp.keys), copyOf(ev, rcp));
+      if (check(`pq ${ev.name} opened by ${rcp.device}`, res.ok, res.error)) checkEq(`pq ${ev.name} ${rcp.device} payload`, res.payload, ev.payload);
+    }
+    const header = { kind: ev.kind, circle_id: X(PQL.circle_id), sender_device_id: X(sender.device_id), seq: ev.seq, sent_at: ev.sent_at,
+      ttl_s: ev.ttl_s, log_head: X(ev.log_head) };
+    const ikm = id => (ev.wrap_ikm[toHex(id)] ? X(ev.wrap_ikm[toHex(id)]) : undefined);
+    const recipients = env.recipients.map(x => ({ ...K.findDevice(st, x.device_id).device, ikmE: ikm(x.device_id) }));
+    const seal = messageSecret => K.sealEnvelope({ header, recipients, payload: X(ev.payload_bytes), signer: sender.signer,
+      senderPq: K.hasPq(senderDev), messageSecret });
+    if (ev.rebuild) {
+      const rebuilt = await seal(X(ev.message_secret));
+      checkEq(`pq ${ev.name} bodies rebuilt byte-for-byte`, rebuilt.bodies.map(b => toHex(b.body)), ev.recipients.map(r => r.body));
+      await checkSignedAgain(`pq ${ev.name} rebuilt byte-for-byte`, rebuilt.envelope, ev.envelope, async b => {
+        const v = K.parseEnvelope(b);
+        return K.verify(sender.signer.pub, 'envelope', v.signed, v.sig);
+      });
+      return;
+    }
+    if (!XWING) return skipXWing();
+    // Sealed afresh: each recipient's suite follows from the bundles, the server stores it, and every recipient opens it.
+    const fresh = await seal(K.randomBytes(32));
+    checkEq(`pq ${ev.name} sealed afresh: the same suites`, K.parseEnvelope(fresh.envelope).recipients.map(x => x.suite), env.recipients.map(x => x.suite));
+    checkEq(`pq ${ev.name} sealed afresh: stored by the server`, serverOutcome(await K.serverCheckEnvelope(pqServer(ev.log_seq), fresh.upload)), 'stored');
+    for (const rcp of ev.recipients) {
+      const res = await K.receiveEnvelope(await pqReceiver(ev.log_seq, rcp.device_id, rcp.keys), K.copyFor(fresh.upload, X(rcp.device_id)));
+      check(`pq ${ev.name} sealed afresh: opened by ${rcp.device}`, res.ok && canon(res.payload) === canon(ev.payload), res.error);
+    }
+  });
+}
+for (const ev of PQE.invalid) {
+  await attempt(`pq invalid envelope ${ev.name}`, async () => {
+    checkEq(`pq invalid ${ev.name}: server outcome`, serverOutcome(await K.serverCheckEnvelope(pqServer(ev.log_seq), X(ev.upload))), ev.server_error ?? 'stored');
+    // A refusal before the body is opened needs no X-Wing; one that comes from opening an X-Wing body does.
+    const mine = K.parseEnvelope(X(ev.copy)).recipients.find(x => toHex(x.device_id) === ev.receiver_device_id);
+    if (mine?.suite === K.SUITE_XWING && ev.error === 'bad_wrap' && !XWING) return skipXWing();
+    const res = await K.receiveEnvelope(await pqReceiver(ev.log_seq, ev.receiver_device_id, ev.receiver_keys), X(ev.copy));
+    checkEq(`pq invalid ${ev.name} (${ev.description})`, outcome(res), ev.error);
+  });
+}
+for (const ev of PQE.server_rejects) {
+  await attempt(`pq server_rejects ${ev.name}`, async () => {
+    checkEq(`pq server_rejects ${ev.name} (${ev.description}): server`, serverOutcome(await K.serverCheckEnvelope(pqServer(ev.log_seq), X(ev.upload))), ev.server_error);
+    const res = await K.receiveEnvelope(await pqReceiver(ev.log_seq, ev.receiver_device_id, ev.receiver_keys), X(ev.copy));
+    if (check(`pq server_rejects ${ev.name}: ${ev.receiver} still opens it`, res.ok, res.error)) checkEq(`pq server_rejects ${ev.name}: payload`, res.payload, ev.payload);
+  });
+}
+await attempt('pq downgrade edges', async () => {
+  // §7.6 step 11 by hand, on two devices with X-Wing keys.
+  const st = pqStates[PQL.final_seq].client;
+  const [a, b] = K.receivingDevices(st).filter(d => K.hasPq(d));
+  const day = K.PQ_GRACE_MS;
+  const max = (x, y) => (x > y ? x : y);
+  checkEq('X25519 within a day of the receiver\'s key: allowed', K.suiteRefusal(K.SUITE, a, b, max(a.pq_from, b.pq_from + day - 1n)),
+    a.pq_from >= b.pq_from + day ? 'downgraded' : null);
+  checkEq('X25519 a day after both keys: downgraded', K.suiteRefusal(K.SUITE, a, b, max(a.pq_from, b.pq_from) + day), 'downgraded');
+  checkEq('X25519 sent before the sender had its key: allowed', K.suiteRefusal(K.SUITE, a, b, a.pq_from - 1n), null);
+  checkEq('X-Wing between two devices with X-Wing keys: allowed', K.suiteRefusal(K.SUITE_XWING, a, b, max(a.pq_from, b.pq_from) + day), null);
+  checkEq('X-Wing to a device without one: bad_wraps', K.suiteRefusal(K.SUITE_XWING, a, { ...b, pq_pub: new Uint8Array(0) }, a.pq_from), 'bad_wraps');
+});
+await checkLink('post_quantum.device_link', PQ.device_link, PQL, pqStates);
+
+// ---------------------------------------------------------------------------
 // Summary
 // ---------------------------------------------------------------------------
 
@@ -1482,6 +1714,7 @@ for (const [name, g] of groups) {
   console.log(`${name.padEnd(20)} ${String(g.pass).padStart(4)} passed  ${g.fail ? `${g.fail} FAILED` : ''}`);
 }
 console.log(`${'total'.padEnd(20)} ${String(totalPass).padStart(4)} passed  ${totalFail ? `${totalFail} FAILED` : ''}`);
+if (!XWING) notes.push(`This platform has no X-Wing in WebCrypto, so ${xwingSkipped} checks that seal or open with suite 0x0002 were skipped (Node 26.10 or later has it).`);
 if (notes.length) console.log('\n' + notes.map(n => `note: ${n}`).join('\n'));
 if (totalFail) {
   console.log('\nFailures:');

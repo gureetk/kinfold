@@ -2,7 +2,7 @@
 package ca.gureet.kinfold.core.rendezvous
 
 import ca.gureet.kinfold.core.Protocol
-import ca.gureet.kinfold.core.crypto.HpkeKey
+import ca.gureet.kinfold.core.crypto.DeviceKey
 import ca.gureet.kinfold.core.crypto.Label
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.crypto.SigningKey
@@ -174,24 +174,29 @@ object Linking {
     }
 
     /**
-     * The response (§10.3): [payload], the JSON of §10.3, sealed to the new device's key [newDekPub]
-     * and signed by the existing device, whose certificate is [senderCert].
+     * The response (§10.3): [payload], the JSON of §10.3, sealed to the keys of the new device's
+     * bundle from its request, [newBundle], and signed by the existing device, whose certificate is
+     * [senderCert]. Suite 0x0002 when that bundle has an X-Wing key and this platform has X-Wing,
+     * since what it carries (the identity key, every epoch secret) is the most a recording could
+     * hold; suite 0x0001 otherwise.
      */
     suspend fun response(
         p: Primitives,
         secret: Bytes,
         sender: SigningKey,
         senderCert: DeviceCert,
-        newDekPub: ByteArray,
+        newBundle: KeyBundle,
         newDeviceId: Bytes,
         payload: ByteArray,
     ): ByteArray {
         val lid = linkId(p, secret)
-        val sealed = p.seal(newDekPub, responseInfo(p, lid, newDeviceId), payload)
+        val suite = if (newBundle.pq && p.hasXWing) Protocol.SUITE_XWING else Protocol.SUITE
+        val sealed = p.seal(suite, newBundle.dekPub.toByteArray(), newBundle.pqPub.toByteArray(), responseInfo(p, lid, newDeviceId, suite), payload)
         val body = encode {
             u8(Protocol.VERSION)
             bytes(lid)
             bytes(senderCert.encode())
+            u16(suite)
             bytes(sealed.enc)
             vec32(sealed.ciphertext)
         }
@@ -209,7 +214,7 @@ object Linking {
         account: Bytes,
         ikPub: Bytes,
         msg: ByteArray,
-        dek: HpkeKey,
+        dek: DeviceKey,
         dskPub: Bytes,
         kind: DeviceKind,
     ): Json.Obj {
@@ -219,10 +224,11 @@ object Linking {
                 val version = u8()
                 val id = Bytes.of(bytes(16))
                 val sender = DeviceCert.read(this)
-                val enc = bytes(32)
+                val suite = u16()
+                val enc = bytes(Protocol.encSize(suite) ?: malformed())
                 val ct = vec32()
                 bytes(64)
-                Response(version, id, sender, enc, ct)
+                Response(version, id, sender, suite, enc, ct)
             }
         }
         if (parsed.version != Protocol.VERSION || parsed.linkId != lid) refuse(Failure.WRONG_LINK)
@@ -234,7 +240,7 @@ object Linking {
             refuse(Failure.BAD_SIGNATURE)
         }
         val myId = Ids.device(p, dskPub.toByteArray())
-        val pt = dek.open(parsed.enc, responseInfo(p, lid, myId), parsed.ct) ?: refuse(Failure.BAD_CIPHERTEXT)
+        val pt = dek.open(parsed.suite, parsed.enc, responseInfo(p, lid, myId, parsed.suite), parsed.ct) ?: refuse(Failure.BAD_CIPHERTEXT)
         val obj = Json.parseObject(pt, Json.Limits.MESSAGE) ?: refuse(Failure.MALFORMED)
         if (obj.string("confirm") != Base64Url.encode(linkConfirm(p, secret))) refuse(Failure.BAD_CONFIRM)
         val mine = parsing { DeviceCert.parse(field(obj, "cert") ?: malformed()) }
@@ -249,8 +255,9 @@ object Linking {
         return obj
     }
 
-    private suspend fun responseInfo(p: Primitives, lid: Bytes, deviceId: Bytes): ByteArray =
-        p.h(Label.LINK_INFO, lid.toByteArray(), deviceId.toByteArray())
+    /** info = H("link-info", link_id ‖ new_device_id ‖ u16(suite)). */
+    private suspend fun responseInfo(p: Primitives, lid: Bytes, deviceId: Bytes, suite: Int): ByteArray =
+        p.h(Label.LINK_INFO, lid.toByteArray(), deviceId.toByteArray(), encode { u16(suite) })
 
     /** A base64url string field, decoded; null if it is missing, not a string or not base64url. */
     private fun field(obj: Json.Obj, name: String): ByteArray? = obj.string(name)?.let { Base64Url.decode(it) }
@@ -266,5 +273,5 @@ object Linking {
 
     private data class Parsed(val dskPub: Bytes, val kind: Int, val bundle: KeyBundle, val name: String)
 
-    private class Response(val version: Int, val linkId: Bytes, val sender: DeviceCert, val enc: ByteArray, val ct: ByteArray)
+    private class Response(val version: Int, val linkId: Bytes, val sender: DeviceCert, val suite: Int, val enc: ByteArray, val ct: ByteArray)
 }

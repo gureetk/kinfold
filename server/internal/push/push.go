@@ -57,14 +57,15 @@ func Build(server ed25519.PrivateKey, recipient []byte, ptype uint8, sentAt uint
 // Info is the HPKE info of a push: H("push", device_id ‖ key_id).
 func Info(deviceID, keyID []byte) []byte { return kcrypto.H("push", deviceID, keyID) }
 
-// Seal pads a Push to 2,560 bytes and seals it to the device's encryption key with a
-// fresh ephemeral key: key_id[8] ‖ enc[32] ‖ ct, 2,616 bytes.
-func Seal(p, deviceID, dek []byte) ([]byte, error) {
+// Seal pads a Push to 2,560 bytes and seals it to the device's X25519 key with a fresh
+// ephemeral key: key_id[8] ‖ enc[32] ‖ ct, 2,616 bytes. A push is always suite 0x0001, even to
+// a device with an X-Wing key, whose key ID it still names (§14.2).
+func Seal(p, deviceID []byte, b identity.Bundle) ([]byte, error) {
 	if len(p) >= PlainLen {
 		return nil, ErrBody
 	}
-	kid := identity.KeyID(dek)
-	enc, ct, err := kcrypto.Seal(dek, Info(deviceID, kid), wire.PadTo(p, PlainLen))
+	kid := b.KeyID()
+	enc, ct, err := kcrypto.Seal(b.DEK, Info(deviceID, kid), wire.PadTo(p, PlainLen))
 	if err != nil {
 		return nil, err
 	}

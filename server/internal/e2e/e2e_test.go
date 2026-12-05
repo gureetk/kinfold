@@ -2,7 +2,8 @@
 
 // Package e2e drives a whole server through its HTTP API with two clients built on the
 // Python reference (testdata/clients.py): registration from a setup code, a circle, an
-// invite and a join, and an envelope each way, fetched and opened. It needs a Python with
+// invite and a join, an envelope each way, fetched and opened, and a lock to post-quantum with
+// a rekey, all sealed with X-Wing since both clients have X-Wing keys. It needs a Python with
 // reference/python/requirements.txt installed in KINFOLD_PYTHON, and is skipped without one.
 package e2e_test
 

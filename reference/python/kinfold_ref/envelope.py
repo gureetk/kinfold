@@ -3,9 +3,10 @@
 import hashlib
 import json
 
-from .crypto import SUITE, VERSION, H, aead_open, aead_seal, ed25519_public, hpke_open, hpke_seal, kdf, sign, verify
+from .crypto import SUITE, SUITE_XWING, VERSION, H, aead_open, aead_seal, ed25519_public, kdf, sign, verify
 from .encoding import BUCKETS, MAX_PAYLOAD, DecodeError, Reader, pad, u8, u16, u32, u64, unb64u, unpad, vec32
-from .identity import PHONE, PRESENCE_KINDS, RECEIVING_KINDS, TABLET, WEB, key_id, strictly_ascending
+from .identity import (BODY_LEN, DAY_MS, PHONE, PRESENCE_KINDS, RECEIVING_KINDS, TABLET, WEB, open_body, seal_body,
+                       strictly_ascending, wrap_suite)
 from .log import TEEN, epoch_commit
 from .push import GRANT_LEN, parse_watch_grant
 
@@ -13,7 +14,7 @@ CIRCLE, DIRECT = 1, 2
 ENV_HEADER_LEN = 88
 MAX_RECIPIENTS = 255
 RECIPIENT_LEN = 58
-BODY_LEN = {SUITE: 80}             # a wrap body's length by the suite its recipient names (4.6)
+PQ_GRACE_MS = DAY_MS               # a sender's log may be this far behind a receiver's X-Wing key (7.6)
 __all__ = ["BUCKETS", "MAX_PAYLOAD", "pad", "unpad"]      # re-exported: section 7.4 lives in encoding.py
 
 
@@ -42,14 +43,14 @@ def payload_keys(message_secret: bytes):
     return kdf(message_secret, "payload-key", 32), kdf(message_secret, "payload-nonce", 12)
 
 
-def seal_bodies(hdr, recipients, message_secret, ikm_fn) -> list:
-    """recipients: (device_id, dek_pub) pairs. Returns (device_id, key_id, suite, body) tuples
+def seal_bodies(hdr, recipients, message_secret, ikm_fn, xwing_seal=None) -> list:
+    """recipients: (device_id, bundle, suite) tuples. Returns (device_id, key_id, suite, body) tuples
     sorted by device ID, each body sealing message_secret to its device (4.6, 7.3)."""
     out = []
-    for rid, pub in sorted(recipients):
-        kid = key_id(pub)
-        enc, ct = hpke_seal(pub, wrap_info(hdr, rid, kid), b"", message_secret, ikm_fn(rid))
-        out.append((rid, kid, SUITE, enc + ct))
+    for rid, bundle, suite in sorted(recipients, key=lambda x: x[0]):
+        kid = bundle.key_id
+        body = seal_body(suite, bundle, wrap_info(hdr, rid, kid, suite), message_secret, ikm_fn(rid), xwing_seal)
+        out.append((rid, kid, suite, body))
     return out
 
 
@@ -69,10 +70,10 @@ def assemble(sender_dsk_seed: bytes, hdr: bytes, recips: bytes, ct: bytes) -> by
     return signed + sign(sender_dsk_seed, "envelope", signed)
 
 
-def build_envelope(sender_dsk_seed, hdr, recipients, payload: bytes, message_secret, ikm_fn):
+def build_envelope(sender_dsk_seed, hdr, recipients, payload: bytes, message_secret, ikm_fn, xwing_seal=None):
     """Returns (envelope, bodies), the bodies in the envelope's order. The upload is
     envelope + b"".join(bodies); a recipient's copy is envelope + its body (7.1)."""
-    sealed = seal_bodies(hdr, recipients, message_secret, ikm_fn)
+    sealed = seal_bodies(hdr, recipients, message_secret, ikm_fn, xwing_seal)
     recips = recipients_blob(sealed)
     envelope = assemble(sender_dsk_seed, hdr, recips, seal_payload(hdr, recips, pad(payload), message_secret))
     return envelope, [s[3] for s in sealed]
@@ -170,7 +171,18 @@ def _common_checks(raw: bytes, state, now: int, seen) -> dict:
     return env
 
 
-def open_wrap_body(env: dict, me: bytes, my_keys: dict):
+def suite_refusal(suite: int, sender, receiver, sent_at: int):
+    """The suite the log allows for one receiver's body, as that receiver judges it (7.6):
+    None, "bad_wraps" or "downgraded". sender and receiver are Devices in its log."""
+    both = sender.pq and receiver is not None and receiver.pq
+    if suite == SUITE_XWING:
+        return None if both else "bad_wraps"
+    if both and sent_at >= sender.pq_from and sent_at - receiver.pq_from >= PQ_GRACE_MS:
+        return "downgraded"                       # the sender's log was a day behind the receiver's key
+    return None
+
+
+def open_wrap_body(env: dict, state, me: bytes, my_keys: dict):
     """Step 11 of 7.6 on a parsed copy. Returns (message_secret or None, reason or None)."""
     mine = [x for x in env["recipients"] if x[0] == me]
     if not mine:
@@ -178,13 +190,16 @@ def open_wrap_body(env: dict, me: bytes, my_keys: dict):
     rid, kid, suite, digest = mine[0]
     if suite not in BODY_LEN:
         return None, "bad_wrap"                   # the sender signed a suite this device doesn't support
+    why = suite_refusal(suite, env["sender_device"], state.device(me), env["sent_at"])
+    if why:
+        return None, why
     body = env["rest"]
     if len(body) != BODY_LEN[suite] or body_hash(body) != digest:
         return None, "bad_wrap_body"
     sk = my_keys.get(kid)
     if sk is None:
         return None, "unknown_key"
-    secret = hpke_open(body[:32], sk, wrap_info(env["header"], rid, kid, suite), b"", body[32:])
+    secret = open_body(suite, body, sk, wrap_info(env["header"], rid, kid, suite))
     if secret is None or len(secret) != 32:
         return None, "bad_wrap"
     return secret, None
@@ -194,12 +209,12 @@ def open_envelope(raw: bytes, state, me: bytes, my_keys: dict, seen: set, now: i
     """Validate and decrypt the copy of an envelope delivered to device `me` (section 7.6).
 
     state: the receiver's log State (with its private fields); my_keys: key_id ->
-    X25519 private key; seen: (sender_device_id, seq) pairs already accepted, updated
+    private key (the X25519 key, then for a bundle with an X-Wing key its seed); seen: (sender_device_id, seq) pairs already accepted, updated
     on success; now: the receiver's clock (ms). Returns the payload; raises EnvelopeError,
     or Held when the payload has to wait for this device's private state (6.5).
     """
     env = _common_checks(raw, state, now, seen)
-    secret, why = open_wrap_body(env, me, my_keys)                                                  # 11
+    secret, why = open_wrap_body(env, state, me, my_keys)                                           # 11
     if secret is None:
         raise EnvelopeError(why)
     key, nonce = payload_keys(secret)
@@ -259,6 +274,9 @@ def server_check(raw: bytes, state, now: int, seen: dict) -> str:
             raise EnvelopeError("stale_head")
         if set(named) != receiving - {env["sender"]}:
             raise EnvelopeError("bad_wraps")      # a circle envelope names every receiving device
+    sender_pq = env["sender_device"].pq
+    if any(x[2] != wrap_suite(sender_pq, state.device(x[0]).pq) for x in recips):
+        raise EnvelopeError("bad_wraps")          # the suite 4.6 requires, by the server's current bundles
     seen[(env["sender"], env["seq"])] = digest
     return "stored"
 

@@ -40,7 +40,13 @@ object Options {
 
     /** Home Assistant installs; set only once every receiving device has the `presence` feature (§4.7). */
     const val HOME_ASSISTANT: Long = 0x4
-    const val DEFINED: Long = WEB or HOME_ASSISTANT
+
+    /**
+     * Every device must have an X-Wing key, so every wrap is suite 0x0002 (§4.6). Set only while every
+     * active device with a bundle has one; setting it leaves a rekey pending (§6.4).
+     */
+    const val PQ_ONLY: Long = 0x8
+    const val DEFINED: Long = WEB or HOME_ASSISTANT or PQ_ONLY
 }
 
 /**
@@ -209,7 +215,15 @@ object MemberLog {
         }
 
         suspend fun newDevice(cert: DeviceCert, bundle: KeyBundle?, addedBy: Bytes): Device =
-            Device(cert.deviceId(p), cert.accountId, cert.dskPub, checkNotNull(cert.kind), bundle, bundle?.keyId(p), addedBy)
+            Device(
+                cert.deviceId(p), cert.accountId, cert.dskPub, checkNotNull(cert.kind), bundle, bundle?.keyId(p), addedBy,
+                bundle?.takeIf { it.pq }?.notBefore,
+            )
+
+        /** While option bit 3 is set, a new member or device needs an X-Wing key (§6.4). */
+        fun pqRequired(bundle: KeyBundle) {
+            if (s.options and Options.PQ_ONLY != 0L && !bundle.pq) fatal(Reason.PQ_REQUIRED)
+        }
 
         suspend fun bundleOk(bundle: KeyBundle, cert: DeviceCert): Boolean =
             bundle.isValidFor(p, cert.dskPub, cert.accountId) && bundle.isCurrentAt(h.createdAt)
@@ -240,6 +254,7 @@ object MemberLog {
             if (!c.isWellFormed(p) || !b.chain.provesAccountOf(p, c)) fatal(Reason.BAD_CERT)
             if (c.kind != DeviceKind.PHONE && c.kind != DeviceKind.TABLET) fatal(Reason.KIND_NOT_ALLOWED)
             if (!bundleOk(b.bundle, c)) fatal(Reason.BAD_BUNDLE)
+            pqRequired(b.bundle)
             if (c.accountId in s.members || s.members.values.any { it.ikPub == c.ikPub }) fatal(Reason.ALREADY_MEMBER)
             if (s.device(c.deviceId(p)) != null) fatal(Reason.DEVICE_ACTIVE)
             if (b.inviteId in s.usedInvites) fatal(Reason.INVITE_REUSED)
@@ -308,6 +323,7 @@ object MemberLog {
             if (!allowed) fatal(Reason.KIND_NOT_ALLOWED)
             if (authorMember.devices.size >= MAX_DEVICES) fatal(Reason.TOO_MANY_DEVICES)
             if (!bundleOk(b.bundle, c)) fatal(Reason.BAD_BUNDLE)
+            pqRequired(b.bundle)
             if (s.device(c.deviceId(p)) != null) fatal(Reason.DEVICE_ACTIVE)
             val d = newDevice(c, b.bundle, authorAccount)
             authorMember.devices[d.id] = d
@@ -343,10 +359,15 @@ object MemberLog {
         suspend fun updateKey(b: Body.UpdateKey) {
             val d = checkNotNull(s.device(h.author))
             val bundle = b.bundle
-            if (!bundle.isValidFor(p, d.dskPub, d.accountId) || !bundle.isCurrentAt(h.createdAt) || bundle.keyId(p) == d.keyId) {
+            if (!bundle.isValidFor(p, d.dskPub, d.accountId) ||
+                !bundle.isCurrentAt(h.createdAt) ||
+                bundle.keyId(p) == d.keyId ||
+                (d.pq && !bundle.pq) // once a device has an X-Wing key, it keeps one
+            ) {
                 fatal(Reason.BAD_BUNDLE)
             }
-            s.members.getValue(d.accountId).devices[d.id] = Device(d.id, d.accountId, d.dskPub, d.kind, bundle, bundle.keyId(p), d.addedBy)
+            val pqFrom = if (bundle.pq && !d.pq) bundle.notBefore else d.pqFrom
+            s.members.getValue(d.accountId).devices[d.id] = Device(d.id, d.accountId, d.dskPub, d.kind, bundle, bundle.keyId(p), d.addedBy, pqFrom)
         }
 
         fun rekey(b: Body.Rekey) {
@@ -366,6 +387,9 @@ object MemberLog {
         fun setOptions(b: Body.SetOptions) {
             if (!authorMember.admin) fatal(Reason.NOT_ADMIN)
             if (b.options and Options.DEFINED.inv() != 0L) fatal(Reason.BAD_OPTIONS)
+            val locks = b.options and Options.PQ_ONLY != 0L
+            if (locks && s.activeDevices().any { it.bundle != null && !it.pq }) fatal(Reason.BAD_OPTIONS)
+            if (locks && s.options and Options.PQ_ONLY == 0L) s.rekeyPending = true // the next secret never travels under X25519 alone
             s.options = b.options
         }
 
@@ -450,12 +474,21 @@ object MemberLog {
             }
         }
 
-        /** Wrap coverage (§6.4): one wrap per device of the set, ascending, each to its current key. */
+        /**
+         * Wrap coverage (§6.4): one wrap per device of the set, ascending, each to its current key,
+         * with the suite §4.6 requires between the author and that device and a body as long as
+         * that suite says.
+         */
         fun checkWraps(wraps: List<Wrap>, devices: List<Device>) {
-            val expected = devices.associate { it.id to it.keyId }
+            val expected = devices.associateBy { it.id }
+            val senderPq = s.authorPq(checkNotNull(s.device(h.author)))
             val ids = wraps.map { it.recipient }
             val ascending = ids.zipWithNext().all { (a, b) -> a < b }
-            if (!ascending || ids.size != expected.size || wraps.any { expected[it.recipient] != it.keyId }) fatal(Reason.BAD_WRAPS)
+            val fits = wraps.all { w ->
+                val d = expected[w.recipient]
+                d != null && d.keyId == w.keyId && w.suite == Protocol.wrapSuite(senderPq, d.pq) && w.bodyFits
+            }
+            if (!ascending || ids.size != expected.size || !fits) fatal(Reason.BAD_WRAPS)
         }
 
         fun noEpoch(commit: Bytes, wraps: List<Wrap>) {

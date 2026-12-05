@@ -34,17 +34,17 @@ const (
 
 // Limits (§16.6) and sizes (§5).
 const (
-	MaxEntry       = 65_536
+	MaxEntry       = 327_680
 	HeaderLen      = 88
 	DetailsLen     = 540
-	WrapLen        = 104
 	MaxMembers     = 32
 	MaxDevices     = 8
-	OptionsDefined = OptWeb | OptHomeAssistant
+	OptionsDefined = OptWeb | OptHomeAssistant | OptPQOnly
 
 	// Circle options (§16.7). Bit 1, which allowed the retired kind 4, is no longer defined.
 	OptWeb           = 0x1 // web devices may be added
 	OptHomeAssistant = 0x4 // Home Assistant installs may be added, once every receiving device knows them (§4.7)
+	OptPQOnly        = 0x8 // every device added must have an X-Wing key, so every wrap is suite 0x0002 (§4.6)
 
 	// ClockSkewMS is how far created_at may be from the server's clock (§6.7).
 	ClockSkewMS = 600_000
@@ -105,6 +105,19 @@ func ParseEntry(raw []byte) (*Entry, error) {
 	return e, nil
 }
 
+// Wrap is one wrap of a log entry (§4.6): recipient device ID, key ID, suite and body.
+type Wrap struct {
+	DeviceID []byte
+	KeyID    []byte
+	Suite    uint16
+	Body     []byte
+}
+
+// Bytes is the wrap as a log entry carries it.
+func (w Wrap) Bytes() []byte {
+	return wire.Concat(w.DeviceID, w.KeyID, wire.U16(w.Suite), wire.Vec16(w.Body))
+}
+
 // body is the parsed body of any entry type (§5.3).
 type body struct {
 	cert    identity.Cert
@@ -117,7 +130,7 @@ type body struct {
 	link    []byte
 	admin   bool
 	options uint32
-	wraps   [][]byte
+	wraps   []Wrap
 	terms   []byte
 	details []byte
 }
@@ -125,14 +138,13 @@ type body struct {
 func parseBody(t uint8, raw []byte) (body, bool) {
 	r := wire.NewReader(raw)
 	var b body
-	readWraps := func() {
-		w := r.Vec32()
-		if len(w)%WrapLen != 0 {
-			r.Fail()
-			return
+	readWraps := func() { // any suite parses: wrap coverage judges it (§4.6)
+		w := wire.NewReader(r.Vec32())
+		for !w.Failed() && w.Pos() < len(w.Bytes()) {
+			b.wraps = append(b.wraps, Wrap{DeviceID: w.Take(16), KeyID: w.Take(8), Suite: w.U16(), Body: w.Vec16()})
 		}
-		for i := 0; i < len(w); i += WrapLen {
-			b.wraps = append(b.wraps, w[i:i+WrapLen])
+		if w.Failed() {
+			r.Fail()
 		}
 	}
 	certChainBundle := func() {
@@ -188,7 +200,13 @@ type Device struct {
 	DSK     []byte
 	Kind    uint8
 	Bundle  identity.Bundle // the current key bundle; Raw is nil for a recovery device
+	// PQFrom is the not_before of the first bundle with an X-Wing key the device has had since
+	// it was added (§6.1), and 0 while it has none.
+	PQFrom uint64
 }
+
+// PQ reports whether the device's current bundle has an X-Wing key.
+func (d *Device) PQ() bool { return d.Bundle.HasPQ() }
 
 // Member is a current member: account, current identity key, admin flag and devices.
 type Member struct {
@@ -286,21 +304,47 @@ func (s *State) Admins() int {
 	return n
 }
 
+// authorPQ reports whether a log entry's author counts as having an X-Wing key (§4.6): its
+// bundle has one, or it has no bundle (a recovery device) and option bit 3 is set.
+func (s *State) authorPQ(d *Device) bool {
+	return d.PQ() || (d.Bundle.Raw == nil && s.Options&OptPQOnly != 0)
+}
+
+// anyClassical reports whether an active device has a bundle without an X-Wing key.
+func (s *State) anyClassical() bool {
+	for _, m := range s.Members {
+		for _, d := range m.Devices {
+			if d.Bundle.Raw != nil && !d.PQ() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // ---- validation (§6.3, §6.4) ----
 
-func wrapsCover(ws [][]byte, devs []*Device) bool {
+// wrapsCover is wrap coverage (§6.4): one wrap for each device in devs, in ascending order of
+// device ID, to its current key, with the suite §4.6 requires between the author and that
+// device and a body as long as that suite says.
+func (s *State) wrapsCover(ws []Wrap, devs []*Device, author *Device) bool {
 	if len(ws) != len(devs) {
 		return false
 	}
-	want := make(map[string][]byte, len(devs))
+	want := make(map[string]*Device, len(devs))
 	for _, d := range devs {
-		want[string(d.ID)] = d.Bundle.KeyID()
+		want[string(d.ID)] = d
 	}
+	senderPQ := s.authorPQ(author)
 	for i, w := range ws {
-		if i > 0 && bytes.Compare(ws[i-1][:16], w[:16]) >= 0 {
+		if i > 0 && bytes.Compare(ws[i-1].DeviceID, w.DeviceID) >= 0 {
 			return false
 		}
-		if k, ok := want[string(w[:16])]; !ok || !bytes.Equal(k, w[16:24]) {
+		d, ok := want[string(w.DeviceID)]
+		if !ok || !bytes.Equal(d.Bundle.KeyID(), w.KeyID) || w.Suite != identity.WrapSuite(senderPQ, d.PQ()) {
+			return false
+		}
+		if n, _ := identity.BodyLen(w.Suite); len(w.Body) != n {
 			return false
 		}
 	}
@@ -311,9 +355,9 @@ func noEpoch(b body) bool { return bytes.Equal(b.commit, make([]byte, 32)) && le
 
 // epochBody checks a removal's epoch fields: a removal by an admin who stays starts an
 // epoch for the remaining receiving devices; any other removal carries no secret (§6.4).
-func epochBody(b body, fresh bool, remaining []*Device) bool {
+func (s *State) epochBody(b body, fresh bool, remaining []*Device, author *Device) bool {
 	if fresh {
-		return wrapsCover(b.wraps, remaining)
+		return s.wrapsCover(b.wraps, remaining, author)
 	}
 	return noEpoch(b)
 }
@@ -415,8 +459,14 @@ func Apply(s0 *State, raw []byte) (*State, *Entry, error) {
 	s.Seq, s.Head = int64(e.Seq), Hash(raw)
 	am := s.Members[string(authorAcc)] // nil only in GENESIS
 	newDevice := func() *Device {
-		return &Device{ID: b.cert.DeviceID(), Account: b.cert.AccountID, DSK: b.cert.DSK, Kind: b.cert.Kind, Bundle: b.bundle}
+		d := &Device{ID: b.cert.DeviceID(), Account: b.cert.AccountID, DSK: b.cert.DSK, Kind: b.cert.Kind, Bundle: b.bundle}
+		if d.PQ() {
+			d.PQFrom = b.bundle.NotBefore
+		}
+		return d
 	}
+	// A new member or device needs an X-Wing key while bit 3 is set (§6.4).
+	pqMissing := s.Options&OptPQOnly != 0 && !b.bundle.HasPQ()
 	ownCert := func() string { // the first two checks of ADD_DEVICE and ADD_RECOVERY
 		switch {
 		case !b.cert.WellFormed():
@@ -457,6 +507,8 @@ func Apply(s0 *State, raw []byte) (*State, *Entry, error) {
 			return nil, nil, fatal("kind_not_allowed")
 		case !b.bundle.ValidFor(b.cert.DSK, b.cert.AccountID) || !b.bundle.CurrentAt(e.CreatedAt):
 			return nil, nil, fatal("bad_bundle")
+		case pqMissing:
+			return nil, nil, fatal("pq_required")
 		case s.Members[string(b.cert.AccountID)] != nil || keyTaken:
 			return nil, nil, fatal("already_member")
 		case s.Device(b.cert.DeviceID()) != nil:
@@ -483,7 +535,7 @@ func Apply(s0 *State, raw []byte) (*State, *Entry, error) {
 		}
 		fresh := am.Admin && !bytes.Equal(authorAcc, b.target)
 		remaining := s.ReceivingDevices(func(d *Device) bool { return bytes.Equal(d.Account, b.target) })
-		if !epochBody(b, fresh, remaining) {
+		if !s.epochBody(b, fresh, remaining, s.Device(e.Author)) {
 			return nil, nil, fatal("bad_wraps")
 		}
 		delete(s.Members, string(b.target))
@@ -502,6 +554,8 @@ func Apply(s0 *State, raw []byte) (*State, *Entry, error) {
 			return nil, nil, fatal("too_many_devices")
 		case !b.bundle.ValidFor(b.cert.DSK, b.cert.AccountID) || !b.bundle.CurrentAt(e.CreatedAt):
 			return nil, nil, fatal("bad_bundle")
+		case pqMissing:
+			return nil, nil, fatal("pq_required")
 		case s.Device(b.cert.DeviceID()) != nil:
 			return nil, nil, fatal("device_active")
 		}
@@ -526,7 +580,7 @@ func Apply(s0 *State, raw []byte) (*State, *Entry, error) {
 		}
 		fresh := am.Admin && !bytes.Equal(e.Author, b.target)
 		remaining := s.ReceivingDevices(func(d *Device) bool { return bytes.Equal(d.ID, b.target) })
-		if !epochBody(b, fresh, remaining) {
+		if !s.epochBody(b, fresh, remaining, s.Device(e.Author)) {
 			return nil, nil, fatal("bad_wraps")
 		}
 		delete(s.Members[string(td.Account)].Devices, string(b.target))
@@ -535,8 +589,12 @@ func Apply(s0 *State, raw []byte) (*State, *Entry, error) {
 	case UpdateKey:
 		d := s.Device(e.Author)
 		if !b.bundle.ValidFor(d.DSK, d.Account) || !b.bundle.CurrentAt(e.CreatedAt) ||
-			bytes.Equal(b.bundle.KeyID(), d.Bundle.KeyID()) {
+			bytes.Equal(b.bundle.KeyID(), d.Bundle.KeyID()) ||
+			(d.PQ() && !b.bundle.HasPQ()) { // once a device has an X-Wing key, it keeps one
 			return nil, nil, fatal("bad_bundle")
+		}
+		if b.bundle.HasPQ() && !d.PQ() {
+			d.PQFrom = b.bundle.NotBefore
 		}
 		d.Bundle = b.bundle
 
@@ -549,7 +607,7 @@ func Apply(s0 *State, raw []byte) (*State, *Entry, error) {
 		if !am.Admin {
 			return nil, nil, fatal("not_admin")
 		}
-		if !wrapsCover(b.wraps, s.ReceivingDevices(nil)) {
+		if !s.wrapsCover(b.wraps, s.ReceivingDevices(nil), s.Device(e.Author)) {
 			return nil, nil, fatal("bad_wraps")
 		}
 		s.advance(true)
@@ -591,6 +649,11 @@ func Apply(s0 *State, raw []byte) (*State, *Entry, error) {
 			return nil, nil, fatal("not_admin")
 		case b.options&^OptionsDefined != 0:
 			return nil, nil, fatal("bad_options")
+		case b.options&OptPQOnly != 0 && s.anyClassical():
+			return nil, nil, fatal("bad_options")
+		}
+		if b.options&OptPQOnly != 0 && s.Options&OptPQOnly == 0 {
+			s.RekeyPending = true // the next epoch's secret never travels under X25519 alone
 		}
 		s.Options = b.options
 
@@ -667,11 +730,15 @@ func (s *State) PublicJSON() map[string]any {
 		sort.Slice(ds, func(i, j int) bool { return bytes.Compare(ds[i].ID, ds[j].ID) < 0 })
 		devs := []any{}
 		for _, d := range ds {
-			var kid any
+			var kid, pqFrom any
 			if d.Bundle.Raw != nil {
 				kid = hex.EncodeToString(d.Bundle.KeyID())
 			}
-			devs = append(devs, map[string]any{"device_id": hex.EncodeToString(d.ID), "kind": int(d.Kind), "key_id": kid})
+			if d.PQ() {
+				pqFrom = d.PQFrom
+			}
+			devs = append(devs, map[string]any{"device_id": hex.EncodeToString(d.ID), "kind": int(d.Kind), "key_id": kid,
+				"pq_from": pqFrom})
 		}
 		members = append(members, map[string]any{"account_id": hex.EncodeToString(m.Account),
 			"ik_pub": hex.EncodeToString(m.IK), "admin": m.Admin, "devices": devs})

@@ -59,12 +59,12 @@ const (
 const (
 	maxJSON       = 16 << 10
 	maxRegister   = 4 << 10
-	maxJoin       = 4 << 10
+	maxJoin       = 8 << 10
 	maxPageBytes  = 4 << 20
 	maxLogPage    = 1024
 	maxInboxPage  = 256
 	maxIdentity   = identity.LinkLen
-	maxDeviceBody = 1 << 10
+	maxDeviceBody = 4 << 10
 )
 
 // Config is what a Server needs.

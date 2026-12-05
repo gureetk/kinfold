@@ -8,6 +8,7 @@ import ca.gureet.kinfold.core.crypto.Label
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.crypto.SigningKey
 import ca.gureet.kinfold.core.crypto.X25519Checks
+import ca.gureet.kinfold.core.crypto.XWingChecks
 import ca.gureet.kinfold.core.wire.Bytes
 import ca.gureet.kinfold.core.wire.Reader
 import ca.gureet.kinfold.core.wire.encode
@@ -48,8 +49,9 @@ object Ids {
     /** device_id = H("device-id", dsk_pub)[0:16]. */
     suspend fun device(p: Primitives, dskPub: ByteArray): Bytes = Bytes.of(p.h(Label.DEVICE_ID, dskPub).copyOf(16))
 
-    /** key_id = H("key-id", dek_pub)[0:8]. */
-    suspend fun key(p: Primitives, dekPub: ByteArray): Bytes = Bytes.of(p.h(Label.KEY_ID, dekPub).copyOf(8))
+    /** key_id = H("key-id", dek_pub ‖ pq_pub)[0:8]; [pqPub] is empty for a bundle without an X-Wing key. */
+    suspend fun key(p: Primitives, dekPub: ByteArray, pqPub: ByteArray = ByteArray(0)): Bytes =
+        Bytes.of(p.h(Label.KEY_ID, dekPub, pqPub).copyOf(8))
 }
 
 /** A device certificate (§4.3): the account's identity key states that a signing key is one of its devices. */
@@ -217,7 +219,10 @@ class IdentityChain(val links: List<IdentityLink>) {
     }
 }
 
-/** A device's published encryption key and what its software supports (§4.4). */
+/**
+ * A device's published encryption keys and what its software supports (§4.4): an X25519 key and,
+ * on a device that can use suite 0x0002, an X-Wing key beside it ([pqPub], else empty).
+ */
 class KeyBundle(
     val version: Int,
     val suite: Int,
@@ -228,9 +233,13 @@ class KeyBundle(
     val notAfter: ULong,
     val protoMax: Int,
     val features: Long,
+    val pqPub: Bytes,
     val sig: Bytes,
 ) {
-    /** The first 88 bytes, which `sig` covers. */
+    /** Whether the bundle has an X-Wing key: the device opens and makes suite 0x0002 wraps (§4.4). */
+    val pq: Boolean get() = pqPub.size > 0
+
+    /** Everything before `sig`, which `sig` covers. */
     fun signedPart(): ByteArray = encode {
         u8(version)
         u16(suite)
@@ -241,6 +250,7 @@ class KeyBundle(
         u64(notAfter)
         u8(protoMax)
         u32(features)
+        vec16(pqPub.toByteArray())
     }
 
     fun encode(): ByteArray = encode {
@@ -248,11 +258,12 @@ class KeyBundle(
         bytes(sig)
     }
 
-    suspend fun keyId(p: Primitives): Bytes = Ids.key(p, dekPub.toByteArray())
+    /** The key ID, which names both keys together (§4.2). */
+    suspend fun keyId(p: Primitives): Bytes = Ids.key(p, dekPub.toByteArray(), pqPub.toByteArray())
 
     /**
      * Valid for the device with [dskPub] in [accountId] (§4.4): version and suite as shown, the
-     * device ID of that key, that account, an encryption key that isn't an invalid key, a life
+     * device ID of that key, that account, encryption keys that aren't invalid keys, a life
      * of at most 35 days, and `sig` valid under the device's key. `proto_max` and `features`
      * never matter.
      */
@@ -262,6 +273,7 @@ class KeyBundle(
             deviceId == Ids.device(p, dskPub.toByteArray()) &&
             this.accountId == accountId &&
             !X25519Checks.isInvalidKey(dekPub.toByteArray()) &&
+            (!pq || !XWingChecks.isInvalidKey(pqPub.toByteArray())) &&
             notBefore < notAfter &&
             notAfter - notBefore <= MAX_LIFE_MS &&
             p.verify(dskPub.toByteArray(), Label.KEY_BUNDLE, signedPart(), sig.toByteArray())
@@ -270,7 +282,9 @@ class KeyBundle(
     fun isCurrentAt(t: ULong): Boolean = (notBefore <= t || notBefore - t <= SKEW_MS) && t < notAfter
 
     companion object {
-        const val SIZE = 152
+        /** A bundle without an X-Wing key; one with an X-Wing key is [SIZE_PQ]. */
+        const val SIZE = 154
+        const val SIZE_PQ = 1370
 
         /** The `walk` device feature (§16.7): the device follows safe walks and alerts when one runs late. */
         const val FEATURE_WALK = 0x00000001L
@@ -297,12 +311,13 @@ class KeyBundle(
             notAfter = r.u64(),
             protoMax = r.u8(),
             features = r.u32(),
+            pqPub = Bytes.of(r.vec16()),
             sig = Bytes.of(r.bytes(64)),
         )
 
         fun parse(bytes: ByteArray): KeyBundle = readAll(bytes) { read(this) }
 
-        /** A bundle for [dekPub], signed by the device's key [dsk]. */
+        /** A bundle for [dekPub] and, if not empty, the X-Wing key [pqPub], signed by the device's key [dsk]. */
         suspend fun sign(
             p: Primitives,
             dsk: SigningKey,
@@ -312,11 +327,13 @@ class KeyBundle(
             notAfter: ULong,
             protoMax: Int = 0,
             features: Long = 0,
+            pqPub: ByteArray = ByteArray(0),
         ): KeyBundle {
             val deviceId = Ids.device(p, dsk.publicKey)
-            val bare = KeyBundle(VERSION, SUITE, accountId, deviceId, Bytes.of(dekPub), notBefore, notAfter, protoMax, features, Bytes.zero(64))
+            val pq = Bytes.of(pqPub)
+            val bare = KeyBundle(VERSION, SUITE, accountId, deviceId, Bytes.of(dekPub), notBefore, notAfter, protoMax, features, pq, Bytes.zero(64))
             return KeyBundle(
-                VERSION, SUITE, accountId, deviceId, Bytes.of(dekPub), notBefore, notAfter, protoMax, features,
+                VERSION, SUITE, accountId, deviceId, Bytes.of(dekPub), notBefore, notAfter, protoMax, features, pq,
                 Bytes.of(p.sign(dsk, Label.KEY_BUNDLE, bare.signedPart())),
             )
         }

@@ -41,12 +41,14 @@ func PhoneOrTablet(kind uint8) bool { return kind == Phone || kind == Tablet }
 
 const (
 	Version = 0
-	Suite   = 0x0001
+	Suite   = 0x0001 // every structure's suite, and the X25519 suite of a wrap or link response
+	XWing   = 0x0002 // suite 0x0002: a wrap or link response sealed with X-Wing (§3.1)
 
-	CertLen   = 156
-	BundleLen = 152
-	LinkLen   = 192
-	MaxLinks  = 8
+	CertLen     = 156
+	BundleLen   = 154  // a key bundle without an X-Wing key
+	BundlePQLen = 1370 // and with one
+	LinkLen     = 192
+	MaxLinks    = 8
 
 	DayMS = 86_400_000
 )
@@ -57,8 +59,35 @@ func AccountID(firstIK []byte) []byte { return kcrypto.H("account-id", firstIK)[
 // DeviceID is H("device-id", dsk_pub)[0:16].
 func DeviceID(dsk []byte) []byte { return kcrypto.H("device-id", dsk)[:16] }
 
-// KeyID is H("key-id", dek_pub)[0:8].
-func KeyID(dek []byte) []byte { return kcrypto.H("key-id", dek)[:8] }
+// KeyID is H("key-id", dek_pub ‖ pq_pub)[0:8]; pq_pub is empty for a bundle without an X-Wing key.
+func KeyID(dek, pq []byte) []byte { return kcrypto.H("key-id", dek, pq)[:8] }
+
+// EncLen is the length of HPKE's enc by suite (§3.5): 32 for X25519, 1,120 for X-Wing; false for a
+// suite §3.1 doesn't define.
+func EncLen(suite uint16) (int, bool) {
+	switch suite {
+	case Suite:
+		return 32, true
+	case XWing:
+		return 1120, true
+	}
+	return 0, false
+}
+
+// BodyLen is a wrap body's length by its suite (§4.6): enc, then a 32-byte secret sealed in 48.
+func BodyLen(suite uint16) (int, bool) {
+	n, ok := EncLen(suite)
+	return n + 48, ok
+}
+
+// WrapSuite is the suite §4.6 requires of a wrap: X-Wing when both the sender and the receiver
+// have an X-Wing key, else X25519.
+func WrapSuite(senderPQ, receiverPQ bool) uint16 {
+	if senderPQ && receiverPQ {
+		return XWing
+	}
+	return Suite
+}
 
 // ---- device certificates (§4.3) ----
 
@@ -169,6 +198,7 @@ type Bundle struct {
 	NotAfter  uint64
 	ProtoMax  uint8
 	Features  uint32
+	PQ        []byte // empty, or an X-Wing public key
 	Sig       []byte
 }
 
@@ -176,7 +206,7 @@ type Bundle struct {
 func ReadBundle(r *wire.Reader) Bundle {
 	start := r.Pos()
 	b := Bundle{Version: r.U8(), Suite: r.U16(), AccountID: r.Take(16), DeviceID: r.Take(16), DEK: r.Take(32),
-		NotBefore: r.U64(), NotAfter: r.U64(), ProtoMax: r.U8(), Features: r.U32(), Sig: r.Take(64)}
+		NotBefore: r.U64(), NotAfter: r.U64(), ProtoMax: r.U8(), Features: r.U32(), PQ: r.Vec16(), Sig: r.Take(64)}
 	if !r.Failed() {
 		b.Raw = r.Bytes()[start:r.Pos()]
 	}
@@ -190,17 +220,21 @@ func ParseBundle(b []byte) (Bundle, bool) {
 	return bu, r.Done()
 }
 
-// KeyID is the key ID of the bundle's encryption key.
-func (b Bundle) KeyID() []byte { return KeyID(b.DEK) }
+// KeyID is the key ID of the bundle's encryption keys, which it names together (§4.2).
+func (b Bundle) KeyID() []byte { return KeyID(b.DEK, b.PQ) }
+
+// HasPQ reports whether the bundle has an X-Wing key. A bundle that didn't parse has none.
+func (b Bundle) HasPQ() bool { return len(b.PQ) > 0 }
 
 // ValidFor is §4.4: the bundle belongs to the device with signing key dsk in the account,
-// its encryption key passes the check of §3.5, its validity is at most 35 days, and the
+// its encryption keys pass the checks of §3.5, its validity is at most 35 days, and the
 // device signed it. proto_max and features never affect validity.
 func (b Bundle) ValidFor(dsk, account []byte) bool {
 	return b.Raw != nil && b.Version == Version && b.Suite == Suite &&
 		bytes.Equal(b.DeviceID, DeviceID(dsk)) && bytes.Equal(b.AccountID, account) &&
-		!kcrypto.XKeyInvalid(b.DEK) && b.NotBefore < b.NotAfter && b.NotAfter-b.NotBefore <= 35*DayMS &&
-		kcrypto.Verify(dsk, "key-bundle", b.Raw[:88], b.Sig)
+		!kcrypto.XKeyInvalid(b.DEK) && (len(b.PQ) == 0 || !kcrypto.XWingKeyInvalid(b.PQ)) &&
+		b.NotBefore < b.NotAfter && b.NotAfter-b.NotBefore <= 35*DayMS &&
+		kcrypto.Verify(dsk, "key-bundle", b.Raw[:len(b.Raw)-64], b.Sig)
 }
 
 // CurrentAt is §4.4: not_before ≤ t + 10 minutes and t < not_after. t is an entry's

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 package ca.gureet.kinfold.core.crypto
 
+import ca.gureet.kinfold.core.Protocol
 import ca.gureet.kinfold.core.wire.concat
 
 /**
@@ -30,11 +31,29 @@ class Primitives(val crypto: Crypto) {
     suspend fun verifyMessage(publicKey: ByteArray, message: ByteArray, signature: ByteArray): Boolean =
         Ed25519Checks.pass(publicKey, signature) && crypto.ed25519Verify(publicKey, message, signature)
 
-    /** Seal(pk_R, info, pt) of §3.5. The key must pass the check of §3.5. */
+    /** Seal(pk_R, info, pt) of §3.5 with suite 0x0001. The key must pass the check of §3.5. */
     suspend fun seal(publicKey: ByteArray, info: ByteArray, plaintext: ByteArray): HpkeSealed {
         require(!X25519Checks.isInvalidKey(publicKey)) { "sealing to an invalid X25519 key" }
         return crypto.hpkeSeal(publicKey, info, plaintext)
     }
+
+    /**
+     * Seal(suite, pk_R, info, pt) of §3.5: suite 0x0001 to [dekPub], suite 0x0002 to [pqPub],
+     * which must pass the X-Wing key check, on a platform with X-Wing.
+     */
+    suspend fun seal(suite: Int, dekPub: ByteArray, pqPub: ByteArray, info: ByteArray, plaintext: ByteArray): HpkeSealed =
+        when (suite) {
+            Protocol.SUITE -> seal(dekPub, info, plaintext)
+            Protocol.SUITE_XWING -> {
+                require(!XWingChecks.isInvalidKey(pqPub)) { "sealing to an invalid X-Wing key" }
+                val x = checkNotNull(crypto.xwing) { "this platform has no X-Wing" }
+                x.seal(pqPub, info, plaintext).also { check(it.enc.size == 1120) { "an X-Wing enc of ${it.enc.size} bytes" } }
+            }
+            else -> throw IllegalArgumentException("no suite $suite")
+        }
+
+    /** Whether this platform can seal and open suite 0x0002, so that its device publishes an X-Wing key (§4.4). */
+    val hasXWing: Boolean get() = crypto.xwing != null
 
     fun random(length: Int): ByteArray = crypto.randomBytes(length)
 

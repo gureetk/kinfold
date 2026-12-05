@@ -3,7 +3,7 @@ package ca.gureet.kinfold.core.push
 
 import ca.gureet.kinfold.core.Protocol
 import ca.gureet.kinfold.core.ProtocolException
-import ca.gureet.kinfold.core.crypto.HpkeKey
+import ca.gureet.kinfold.core.crypto.DeviceKey
 import ca.gureet.kinfold.core.crypto.Label
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.crypto.SigningKey
@@ -94,14 +94,15 @@ object Pushes {
         p: Primitives,
         sealed: ByteArray,
         deviceId: Bytes,
-        keys: Map<Bytes, HpkeKey>,
+        keys: Map<Bytes, DeviceKey>,
         serverKey: Bytes,
         now: ULong,
     ): PushReceipt {
         if (sealed.size != SEALED_SIZE) return dropped(PushReceipt.Drop.WRONG_SIZE)
         val keyId = Bytes.of(sealed.copyOf(8))
         val key = keys[keyId] ?: return dropped(PushReceipt.Drop.UNKNOWN_KEY)
-        val padded = key.open(sealed.copyOfRange(8, 40), info(p, deviceId, keyId), sealed.copyOfRange(40, sealed.size))
+        // Always suite 0x0001, even to a device with an X-Wing key (§14.2).
+        val padded = key.x25519.open(sealed.copyOfRange(8, 40), info(p, deviceId, keyId), sealed.copyOfRange(40, sealed.size))
             ?: return dropped(PushReceipt.Drop.BAD_CIPHERTEXT)
         val push = Padding.unpadExact(padded, PLAIN_SIZE) ?: return dropped(PushReceipt.Drop.BAD_PADDING)
         return checkSigned(p, push, deviceId, serverKey, now)
@@ -155,9 +156,13 @@ object Pushes {
         return concat(unsigned, p.sign(server, Label.PUSH_SIG, recipient.toByteArray(), unsigned))
     }
 
-    /** [push], padded to 2,560 bytes and sealed to the device's key [dekPub]: always 2,616 bytes. */
-    suspend fun seal(p: Primitives, push: ByteArray, deviceId: Bytes, dekPub: ByteArray): ByteArray {
-        val keyId = Ids.key(p, dekPub)
+    /**
+     * [push], padded to 2,560 bytes and sealed to the device's X25519 key [dekPub]: always 2,616
+     * bytes, and always suite 0x0001, even to a device with an X-Wing key, [pqPub], which the key ID
+     * still names (§14.2).
+     */
+    suspend fun seal(p: Primitives, push: ByteArray, deviceId: Bytes, dekPub: ByteArray, pqPub: ByteArray = ByteArray(0)): ByteArray {
+        val keyId = Ids.key(p, dekPub, pqPub)
         val sealed = p.seal(dekPub, info(p, deviceId, keyId), Padding.padTo(push, PLAIN_SIZE))
         return concat(keyId.toByteArray(), sealed.enc, sealed.ciphertext)
     }

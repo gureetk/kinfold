@@ -107,7 +107,7 @@ class HeldBranchTest {
         val header = EntryHeader(
             Protocol.VERSION, Protocol.SUITE, EntryType.REMOVE_MEMBER.code, t.circle, (st.seq + 1).toULong(), st.head, on.clock.now(), by.deviceId, st.epoch,
         )
-        val wraps = EpochWraps.seal(p, header, st.receivingDevices().filter { it.accountId != gone }, secret)
+        val wraps = EpochWraps.seal(p, st, header, st.receivingDevices().filter { it.accountId != gone }, secret)
         return LogEntry.build(p, by.signing, header, Body.RemoveMember(gone, Details.epochCommit(p, st.epoch + 1, secret), wraps).encode())
     }
 

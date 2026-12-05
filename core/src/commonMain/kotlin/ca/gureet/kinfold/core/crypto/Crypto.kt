@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 package ca.gureet.kinfold.core.crypto
 
+import ca.gureet.kinfold.core.Protocol
+
 /**
  * The primitives of cipher suite 0x0001 (PROTOCOL.md §3.1), from the platform's own
  * libraries: Tink and the JDK on the JVM and Android, CryptoKit on iOS, WebCrypto in a
@@ -45,6 +47,24 @@ interface Crypto {
 
     /** [length] bytes from the platform's cryptographically secure generator (§3.6). */
     fun randomBytes(length: Int): ByteArray
+
+    /**
+     * X-Wing, for suite 0x0002 (§3.1), or null on a platform that has none. A device there is
+     * classical: it publishes no X-Wing key, so every wrap to it and from it is suite 0x0001 (§4.4, §4.6).
+     */
+    val xwing: XWing? get() = null
+}
+
+/**
+ * HPKE (RFC 9180) base mode with KEM 0x647A, X-Wing (ML-KEM-768 with X25519), HKDF-SHA256 and
+ * AES-256-GCM: suite 0x0002 (§3.1). One message, empty `aad`, as for suite 0x0001.
+ */
+interface XWing {
+    /** The X-Wing key with this 32-byte seed; its public key is 1,216 bytes. */
+    suspend fun key(seed: ByteArray): HpkeKey
+
+    /** A seal to a 1,216-byte public key with fresh randomness: `enc` is 1,120 bytes. */
+    suspend fun seal(publicKey: ByteArray, info: ByteArray, plaintext: ByteArray): HpkeSealed
 }
 
 /** An Ed25519 key that signs; its private half may never leave the platform. */
@@ -62,5 +82,39 @@ interface HpkeKey {
     suspend fun open(enc: ByteArray, info: ByteArray, ciphertext: ByteArray): ByteArray?
 }
 
-/** An HPKE seal: the 32-byte encapsulated key and the ciphertext. */
+/** An HPKE seal: the encapsulated key (32 bytes for X25519, 1,120 for X-Wing) and the ciphertext. */
 class HpkeSealed(val enc: ByteArray, val ciphertext: ByteArray)
+
+/**
+ * A device's private keys under one key ID (§4.2): its X25519 key and, when its bundle has an
+ * X-Wing key, that key beside it. A wrap opens with the one its suite names (§4.6).
+ */
+class DeviceKey(val x25519: HpkeKey, val xwing: HpkeKey? = null) {
+    /** The key for [suite], or null for a suite this device has no key for. */
+    fun forSuite(suite: Int): HpkeKey? = when (suite) {
+        Protocol.SUITE -> x25519
+        Protocol.SUITE_XWING -> xwing
+        else -> null
+    }
+
+    /** The plaintext of [enc] and [ciphertext] sealed with [suite], or null. An X-Wing `enc` passes the check of §3.5 first. */
+    suspend fun open(suite: Int, enc: ByteArray, info: ByteArray, ciphertext: ByteArray): ByteArray? {
+        if (enc.size != Protocol.encSize(suite)) return null
+        if (suite == Protocol.SUITE_XWING && XWingChecks.isInvalidEnc(enc)) return null
+        return forSuite(suite)?.open(enc, info, ciphertext)
+    }
+
+    companion object {
+        /**
+         * The keys a device keeps for one bundle: its 32-byte X25519 private key and, for a bundle
+         * with an X-Wing key, the 32-byte X-Wing seed after it. On a platform without X-Wing the
+         * seed opens nothing.
+         */
+        suspend fun of(crypto: Crypto, private: ByteArray): DeviceKey {
+            require(private.size == 32 || private.size == 64) { "an X25519 key, then perhaps an X-Wing seed" }
+            val x = crypto.x25519(private.copyOf(32))
+            val pq = if (private.size == 64) crypto.xwing?.key(private.copyOfRange(32, 64)) else null
+            return DeviceKey(x, pq)
+        }
+    }
+}

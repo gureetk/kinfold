@@ -131,6 +131,25 @@ func XKeyInvalid(pub []byte) bool {
 	return len(pub) != 32 || pub[31]&0x80 != 0 || !lessLE(pub, fieldPrime) || oneOf(pub, xLowOrder)
 }
 
+// XWingPubLen is the length of an X-Wing public key: ML-KEM-768's 1,184 bytes, then X25519's 32.
+const XWingPubLen = 1216
+
+// XWingKeyInvalid is the X-Wing key check of §3.5: 1,216 bytes, whose first 1,152 hold 768
+// twelve-bit values each below q = 3,329 (the encoding check of FIPS 203), and whose last 32
+// are a valid X25519 key. Integer comparisons only; no library sees the key.
+func XWingKeyInvalid(pub []byte) bool {
+	if len(pub) != XWingPubLen {
+		return true
+	}
+	for i := 0; i < 1152; i += 3 {
+		b0, b1, b2 := int(pub[i]), int(pub[i+1]), int(pub[i+2])
+		if b0+256*(b1&0x0f) >= 3329 || b1>>4+16*b2 >= 3329 {
+			return true
+		}
+	}
+	return XKeyInvalid(pub[1184:])
+}
+
 // ---- HPKE (§3.5): KEM 0x0020, KDF 0x0001, AEAD 0x0002, base mode, empty aad ----
 
 var (

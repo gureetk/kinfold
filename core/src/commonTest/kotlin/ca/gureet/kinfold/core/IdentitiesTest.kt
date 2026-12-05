@@ -33,7 +33,7 @@ class IdentitiesTest {
 
     @Test
     fun accountsAndChains() = sync {
-        assertEquals(listOf("jordan", "alex", "maya", "sam", "riley"), people.map { it.first })
+        assertEquals(listOf("jordan", "alex", "maya", "sam", "riley", "nora", "theo", "lena"), people.map { it.first })
         var rotations = 0
         for ((name, person) in people) {
             val seeds = person.hexList("ik_seeds")
@@ -61,6 +61,7 @@ class IdentitiesTest {
     @Test
     fun devices() = sync {
         var bundles = 0
+        var pqBundles = 0
         for ((name, person) in people) {
             val account = Bytes.of(person.hex("account_id"))
             val ik = crypto.ed25519(person.hex("ik_seed"))
@@ -90,14 +91,19 @@ class IdentitiesTest {
                 for ((dek, bytes) in deks.zip(raw)) {
                     val key = crypto.x25519(dek.hex("sk"))
                     assertContentEquals(dek.hex("pub"), key.publicKey)
-                    assertEquals(Bytes.of(dek.hex("key_id")), Ids.key(p, key.publicKey))
+                    val pqPub = dek.hex("pq_pub")
+                    assertEquals(Bytes.of(dek.hex("key_id")), Ids.key(p, key.publicKey, pqPub))
+                    crypto.xwing?.let { x -> if (pqPub.isNotEmpty()) assertContentEquals(pqPub, x.key(dek.hex("pq_seed")).publicKey, label) }
                     val bundle = KeyBundle.parse(bytes)
                     assertContentEquals(bytes, bundle.encode())
                     assertTrue(bundle.isValidFor(p, Bytes.of(dsk.publicKey), account), label)
                     assertEquals(Bytes.of(dek.hex("pub")), bundle.dekPub)
+                    assertEquals(Bytes.of(pqPub), bundle.pqPub)
+                    assertEquals(if (pqPub.isEmpty()) KeyBundle.SIZE else KeyBundle.SIZE_PQ, bytes.size, label)
                     assertEquals(Bytes.of(dek.hex("key_id")), bundle.keyId(p))
+                    if (bundle.pq) pqBundles++
                     val resigned = KeyBundle.sign(
-                        p, dsk, account, key.publicKey, bundle.notBefore, bundle.notAfter, bundle.protoMax, bundle.features,
+                        p, dsk, account, key.publicKey, bundle.notBefore, bundle.notAfter, bundle.protoMax, bundle.features, pqPub,
                     )
                     assertSignedAgain(bytes, resigned.encode(), label) {
                         KeyBundle.parse(it).isValidFor(p, Bytes.of(dsk.publicKey), account)
@@ -108,6 +114,7 @@ class IdentitiesTest {
             assertTrue(person.devices().isNotEmpty(), name)
         }
         assertTrue(bundles >= 10)
+        assertTrue(pqBundles >= 3, "the vectors include post-quantum bundles")
     }
 
     @Test
@@ -198,9 +205,9 @@ class IdentitiesTest {
         val flipped = KeyBundle.parse(good.encode().also { it[150] = (it[150].toInt() xor 1).toByte() })
         assertFalse(flipped.isValidFor(p, dskPub, account), "a flipped signature bit")
         suspend fun signedAs(deviceId: Bytes, version: Int = 0, suite: Int = 1): KeyBundle {
-            val bare = KeyBundle(version, suite, account, deviceId, Bytes.of(dek), start, start + 1000UL, 0, 0, Bytes.zero(64))
+            val bare = KeyBundle(version, suite, account, deviceId, Bytes.of(dek), start, start + 1000UL, 0, 0, Bytes.of(ByteArray(0)), Bytes.zero(64))
             return KeyBundle(
-                version, suite, account, deviceId, Bytes.of(dek), start, start + 1000UL, 0, 0,
+                version, suite, account, deviceId, Bytes.of(dek), start, start + 1000UL, 0, 0, Bytes.of(ByteArray(0)),
                 Bytes.of(p.sign(dsk, Label.KEY_BUNDLE, bare.signedPart())),
             )
         }
