@@ -158,19 +158,24 @@ jobs:
               break
             fi
             cat "$log"
-            if grep -q -E "Dependency verification failed|There were failing tests|Compilation error|Kotlin compiler|tests on .* failed" "$log"; then exit 1; fi
+            if grep -q -E "Dependency verification failed|There were failing tests|Compilation error|Kotlin compiler|tests on .* failed" "$log"; then break; fi
             [ "$attempt" = 4 ] && exit 1
             sleep $((attempt * 30))
           done
-          python3 - <<'PY'
-          import glob, xml.etree.ElementTree as ET
+          # Gradle names no failing test of a device run: the results do, with each failure's message and stack.
+          LOG="$log" python3 - <<'PY'
+          import glob, os, xml.etree.ElementTree as ET
           tests = failed = 0
           for f in glob.glob("build/outputs/androidTest-results/connected/**/*.xml", recursive=True):
               t = ET.parse(f).getroot()
               tests += int(t.get("tests", 0))
               failed += int(t.get("failures", 0)) + int(t.get("errors", 0))
+              for case in t.iter("testcase"):
+                  for bad in list(case.iter("failure")) + list(case.iter("error")):
+                      print(f"FAILED {case.get('classname')}.{case.get('name')}")
+                      print("\n".join((bad.text or bad.get("message") or "").splitlines()[:60]))
           print(f"{tests} tests on the device, {failed} failed")
-          raise SystemExit(1 if failed or not tests else 0)
+          raise SystemExit(1 if failed or not tests or "There were failing tests" in open(os.environ["LOG"]).read() else 0)
           PY
 
   # The same tests on iOS, against CryptoKit in the simulator, and the build for iPhones.
