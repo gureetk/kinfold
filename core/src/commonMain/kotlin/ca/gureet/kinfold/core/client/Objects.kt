@@ -159,14 +159,16 @@ internal fun Client.objectsView(circleId: Bytes): ObjectsView = objectViews.getO
 
 private fun Client.loadObjects(circleId: Bytes): ObjectsView {
     val v = ObjectsView()
-    val records = storageRead(Names.objects(circleId))?.let { framesLenient(it) } ?: emptyList()
+    val data = storageRead(Names.objects(circleId)) ?: ByteArray(0)
+    val records = framesLenient(data)
     for (record in records) {
         val k = attempt { decodeKept(circleId, record) }.getOrNull() ?: continue
         val prev = v.accepted[k.item.objectId]
         if (prev == null || k.item.rev > prev.item.rev) v.accepted[k.item.objectId] = k
     }
     v.records = records.size
-    if (v.records > 2 * v.accepted.size + COMPACT_SLACK) compact(circleId, v)
+    // Bytes a crash cut short go too, before anything is added behind them.
+    if (v.records > 2 * v.accepted.size + COMPACT_SLACK || records.sumOf { 4 + it.size } != data.size) compact(circleId, v)
     // A state that doesn't read is dropped: the next listing starts again from the top, and
     // what it lists comes again; only an unanswered write is lost.
     storageRead(Names.objectState(circleId))?.let { data -> attempt { readState(v, data) } }
@@ -308,6 +310,8 @@ private suspend fun Client.take(circleId: Bytes, raw: ByteArray, asked: Bytes? =
         syncHeld(circleId)
         took = check(circleId, raw, obj)
     }
+    // Signed by a device of the circle (§8.7 steps 4 and 5 come before 6), and still naming a head the server won't serve: a fork (§7.7).
+    if (took is Took.Refused && took.reason == Reason.UNKNOWN_LOG_HEAD) markForked(circleId, obj.author, obj.logHead)
     when (took) {
         is Took.Accepted -> if (took.changed) listener.objectChanged(took.item)
         Took.Held -> {
@@ -573,6 +577,7 @@ private suspend fun Client.write(
 private suspend fun Client.sealOwn(circleId: Bytes, objectId: Bytes, rev: ULong, payload: Json.Obj): ByteArray {
     val state = liveState(circleId) ?: throw ClientException("this device isn't a member of the circle")
     val me = state.device(keys.deviceId)?.takeIf { it.kind in WRITERS } ?: throw ClientException("only a phone or tablet in the circle writes stored objects")
+    checkNotForked(circleId)
     // Nothing new is sealed under a secret a departed member holds.
     if (state.rekeyPending) throw ClientException("the circle waits for an admin's phone to start a new epoch")
     val secret = liveSecrets(circleId)[state.epoch]

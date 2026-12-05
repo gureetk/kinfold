@@ -257,6 +257,12 @@ data class FamilyState(
     val crashUntil: Long? = null,
     /** What this phone means to check, and when ([Deadline]), the soonest first. */
     val deadlines: List<Deadline> = emptyList(),
+    /**
+     * While the server seems to show this phone another history of the family than a member's
+     * (PROTOCOL.md §7.7): whose device, such as "Alex's phone". This phone sends nothing to the
+     * family meanwhile; [Family.sendAgain] lets it, once the person has checked.
+     */
+    val forkedBy: String? = null,
 )
 
 /**
@@ -1823,6 +1829,53 @@ class Family(internal val host: FamilyHost) {
         )
     }
 
+    /**
+     * [sender], whose signature verified, named a part of the family's log that the server won't
+     * show this phone (§7.7). The client has stopped sending; the person hears of it once, naming
+     * the device, and what to do.
+     */
+    suspend fun forked(sender: Device) {
+        val key = b64(sender.id)
+        val told = lock.withLock {
+            (rec.forkTold == key).also {
+                if (!it) {
+                    rec.forkTold = key
+                    save()
+                }
+            }
+        }
+        log("forked", "device" to key, "told" to !told)
+        if (!told) {
+            val name = nameOrSomeone(sender.accountId)
+            addAlert(
+                AlertKind.FORKED,
+                sender.accountId,
+                "Your family's server may be tampering with it",
+                "$name's ${deviceWord(sender.kind)} has a part of the family's history that the server won't show this phone, so the two may see different families. " +
+                    "This phone has stopped sending your location and messages to the family. Compare safety codes with $name in person, and tell whoever runs your server. " +
+                    "It sends again by itself once the server shows the missing part, or you can let it from the red card on the home screen.",
+            )
+        }
+        refresh()
+    }
+
+    private fun deviceWord(kind: DeviceKind): String = when (kind) {
+        DeviceKind.PHONE -> "phone"
+        DeviceKind.TABLET -> "tablet"
+        DeviceKind.WEB -> "web browser"
+        DeviceKind.HOME_ASSISTANT -> "Home Assistant install"
+        DeviceKind.RECOVERY -> "recovery kit"
+    }
+
+    /** Lets this phone send to the family again after a fork (§7.7), once the person has checked that they and the device named see the same family. */
+    suspend fun sendAgain() {
+        val c = client() ?: return
+        val id = c.circles().firstOrNull() ?: return
+        c.sendAgain(id)
+        log("forked", "state" to "send_again")
+        refresh()
+    }
+
     /** The circle's log grew: tells of what changed (§6.8), and someone may have joined. */
     suspend fun logChanged() {
         if (client()?.let { outOfFamily(it) } == true) return
@@ -1934,6 +1987,16 @@ class Family(internal val host: FamilyHost) {
         val checks = arrivalChecks.shown(st, placeList, nameOf)
         val hide = lock.withLock { rec.hideNames }
         val deadlines = (walks.deadlines(hide, nameOf) + arrivalChecks.deadlines(c, hide, nameOf)).sortedBy { it.atMs }
+        val forkedDevice = id?.let { c.forkedBy(it) }
+        if (forkedDevice == null) {
+            lock.withLock {
+                if (rec.forkTold != null) {
+                    rec.forkTold = null
+                    save()
+                }
+            }
+        }
+        val forkedBy = forkedDevice?.let { d -> st?.device(d)?.let { "${nameOf(it.accountId)}'s ${deviceWord(it.kind)}" } ?: "A device in your family" }
         state.value = state.value.copy(
             setUp = true,
             circleId = id,
@@ -1993,6 +2056,7 @@ class Family(internal val host: FamilyHost) {
             emergencyContacts = contacts.shown(),
             crashDetection = crashes.enabled,
             crashUntil = crashes.countdownUntil,
+            forkedBy = forkedBy,
             deadlines = deadlines,
         )
     }
@@ -2244,6 +2308,9 @@ internal class Records {
     /** When each device whose state hash differed from this one's was last alerted (§6.9), by device ID. */
     val differsAt = HashMap<String, Long>()
 
+    /** The device a fork was last told for (§7.7), until the fork ends, so that it is told once. */
+    var forkTold: String? = null
+
     fun encode(): ByteArray {
         val o = LinkedHashMap<String, Json>()
         myName?.let { o["name"] = Json.Str(it) }
@@ -2288,6 +2355,7 @@ internal class Records {
         changesCircle?.let { o["changes"] = Json.Arr(listOf(Json.Str(it), Json.Num(changesSeq))) }
         o["retired_keys"] = Json.Arr(retiredKeys.sorted().map { Json.Str(it) })
         o["differs_at"] = Json.Obj(differsAt.mapValues { Json.Num(it.value) })
+        forkTold?.let { o["fork_told"] = Json.Str(it) }
         mySos?.let { m ->
             o["my_sos"] = Json.Arr(
                 listOf(
@@ -2365,6 +2433,7 @@ internal class Records {
             }
             arr(o.fields["retired_keys"])?.forEach { (it as? Json.Str)?.let { s -> r.retiredKeys.add(s.value) } }
             (o.fields["differs_at"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.differsAt[k] = it } }
+            r.forkTold = (o.fields["fork_told"] as? Json.Str)?.value
             arr(o.fields["my_sos"])?.let { a ->
                 val n = a.map { (it as? Json.Num)?.value }
                 val delivered = (a.getOrNull(1) as? Json.Bool)?.value ?: false

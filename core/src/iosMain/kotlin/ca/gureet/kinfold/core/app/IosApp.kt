@@ -897,6 +897,11 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault, private va
         scope.launch { family.alertsSeen() }
     }
 
+    /** Lets the phone send to the family again after a fork (PROTOCOL.md §7.7), once the person has checked. */
+    fun sendAgain() {
+        scope.launch { family.attempt("sending again") { family.sendAgain() } }
+    }
+
     // ---- share links ----
 
     /**

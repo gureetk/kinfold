@@ -324,6 +324,46 @@ fun SosBanners(family: FamilyState, nowMs: Long, onMine: () -> Unit) {
     }
 }
 
+/**
+ * The server seems to show this phone another history of the family than a member's device
+ * (PROTOCOL.md §7.7): the phone has stopped sending to the family. Says whose device, what to do,
+ * and lets the person send again once they have checked, asking first.
+ */
+@Composable
+fun ForkBanner(family: FamilyState) {
+    val who = family.forkedBy ?: return
+    val scope = rememberCoroutineScope()
+    var asking by remember { mutableStateOf(false) }
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Your family's server may be tampering with it", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "$who has a part of the family's history that the server won't show this phone. " +
+                    "This phone has stopped sending your location and messages until it does. " +
+                    "Compare safety codes with them in person, and tell whoever runs your server.",
+            )
+            OutlinedButton(onClick = { asking = true }) { Text("Send again") }
+        }
+    }
+    if (asking) {
+        AlertDialog(
+            onDismissRequest = { asking = false },
+            title = { Text("Send to your family again?") },
+            text = { Text("Only if you've compared safety codes with them and they match, and whoever runs your server has looked. If the server is tampering, what this phone sends may reach someone who shouldn't see it.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    asking = false
+                    scope.launch { tryHard("sending again") { Kinfold.family.sendAgain() } }
+                }) { Text("Send again") }
+            },
+            dismissButton = { TextButton(onClick = { asking = false }) { Text("Cancel") } },
+        )
+    }
+}
+
 /** The person's state beyond their position, for their row: SOS, how they share, a low battery. */
 fun statusLine(p: Person, precision: Precision): String? {
     val how = if (p.isMe) precision.flag else p.sharing
@@ -356,9 +396,10 @@ fun AlertsScreen(family: FamilyState, onBack: () -> Unit) {
 
 @Composable
 private fun AlertRow(a: Alert) {
-    val colour = when (a.kind) {
-        AlertKind.SOS, AlertKind.SILENCE -> MaterialTheme.colorScheme.error
-        AlertKind.BATTERY -> Brand.warn
+    // Red for what needs someone now, as on iPhones.
+    val colour = when {
+        a.kind.urgent -> MaterialTheme.colorScheme.error
+        a.kind == AlertKind.BATTERY -> Brand.warn
         else -> MaterialTheme.colorScheme.primary
     }
     // One stop for TalkBack: the dot's colour says nothing the title doesn't.

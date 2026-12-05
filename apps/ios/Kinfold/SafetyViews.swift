@@ -390,6 +390,39 @@ struct CheckInView: View {
     }
 }
 
+/**
+ * The server seems to show this phone another history of the family than a member's device
+ * (PROTOCOL.md §7.7): the phone has stopped sending to the family. Says whose device, what to do,
+ * and lets the person send again once they have checked, asking first.
+ */
+struct ForkBanner: View {
+    @EnvironmentObject private var model: Model
+    let state: FamilyState
+    @State private var asking = false
+
+    var body: some View {
+        if let who = state.forkedBy {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Your Family's Server May Be Tampering With It").font(.headline)
+                Text("\(who) has a part of the family's history that the server won't show this phone. This phone has stopped sending your location and messages until it does. Compare safety codes with them in person, and tell whoever runs your server.")
+                    .font(.subheadline)
+                Button("Send Again") { asking = true }
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+            }
+            .foregroundStyle(.white)
+            .padding()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.red, in: RoundedRectangle(cornerRadius: 12))
+            .confirmationDialog("Send to your family again?", isPresented: $asking, titleVisibility: .visible) {
+                Button("Send Again", role: .destructive) { model.app.sendAgain() }
+            } message: {
+                Text("Only if you've compared safety codes with them and they match, and whoever runs your server has looked. If the server is tampering, what this phone sends may reach someone who shouldn't see it.")
+            }
+        }
+    }
+}
+
 /** Everyone whose SOS is on, at the top of the home screen; and this phone's own, which opens the SOS screen. */
 struct SosBanners: View {
     let state: FamilyState
