@@ -47,7 +47,7 @@ struct SettingsView: View {
                     set: { model.app.setWatchConsent(on: $0) }
                 ))
             } footer: {
-                Text("After an hour without an update, your server tells the other adults. Turning it off ends every watch on this phone at once.")
+                Text("Turning sharing off tells your family that you did. After an hour without an update, your server tells the other adults. Turning that off ends every watch on this phone at once.")
             }
             Section {
                 Toggle("Hide names and places in notifications", isOn: Binding(

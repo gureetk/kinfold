@@ -21,6 +21,8 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import ca.gureet.kinfold.Kinfold
+import ca.gureet.kinfold.core.app.sharingResumed
+import ca.gureet.kinfold.core.app.sharingStopped
 import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.core.rendezvous.Invite
 import ca.gureet.kinfold.core.wire.Bytes
@@ -424,14 +426,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** The person turned sharing on or off: the family hears so (PROTOCOL.md §8.2 `stopped`, `resume`). */
     private fun toggleSharing(on: Boolean) {
+        val was = Kinfold.sharing
         if (on) {
             if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
                 ask(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
                 return
             }
             SharingService.turnOn(this)
+            if (!was) Kinfold.scope.launch { Kinfold.home.sharingResumed("app") }
         } else {
+            if (was) Kinfold.scope.launch { Kinfold.home.sharingStopped("app") }
             SharingService.turnOff(this)
         }
         resumed++

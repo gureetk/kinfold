@@ -9,6 +9,7 @@ import { IdbStore } from './store.mjs';
 import * as F from './family.mjs';
 import { toHex as hex, b64uEncode } from './kinfold.mjs';
 import { openFamilyMap } from './familymap.mjs';
+import * as QR from './qr.mjs';
 
 const $ = id => document.getElementById(id);
 const PAGES = ['loading', 'intro', 'linking', 'gone', 'busy', 'app'];
@@ -54,6 +55,12 @@ const duration = ms => {
   if (s < 3600) return `${m} min`;
   return m % 60 === 0 ? `${m / 60} h` : `${Math.floor(m / 60)} h ${m % 60} min`;
 };
+/** "45 minutes", "1 hour", "1 hour 30 minutes": the apps' words for a silence time. */
+const minutes = n => {
+  const h = Math.floor(n / 60), m = n % 60;
+  const hours = h === 1 ? '1 hour' : `${h} hours`, mins = m === 1 ? '1 minute' : `${m} minutes`;
+  return h === 0 ? mins : m === 0 ? hours : `${hours} ${mins}`;
+};
 const count = (n, one, many) => (n === 0 ? `no ${many}` : n === 1 ? `1 ${one}` : `${n} ${many}`);
 
 const ALERT_WORDS = {
@@ -71,6 +78,16 @@ const ALERT_WORDS = {
   resume: n => `${n}'s phone is sharing again`,
 };
 
+/** What a phone's heartbeat says keeps its position back (§8.4 flags), for its person's line. */
+const PHONE_WORDS = {
+  loc_off: 'Location is off',
+  perm_low: 'Location only while Kinfold is open',
+  precise_off: 'Precise location is off',
+  bg_off: 'Kinfold is restricted in the background',
+  saver: 'Battery saver is on',
+  clock: 'The phone\'s clock is wrong',
+};
+
 // ---- state ----
 
 let device = null;
@@ -83,14 +100,39 @@ let selectedDay = null;
 let tab = 'people';
 let saveTimer = null;
 let renderTimer = null;
+/** Set once this browser is in no family and has forgotten everything (forget). */
+let gone = false;
+const intervals = [];
+let familyCount = 0;
 
 const me = () => hex(device.accountId);
 const states = () => device.activeCircles().map(c => c.state);
 const nameOf = account => family.names[account] ?? (account === me() ? 'You' : 'Someone');
 
 function saveSoon() {
+  if (gone) return;
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => store.put('family', family).catch(() => {}), 2000);
+  saveTimer = setTimeout(() => {
+    if (!gone) store.put('family', family).catch(() => {});
+  }, 2000);
+}
+
+/**
+ * Once this browser is in no family, it keeps nothing of it: the timers stop, nothing waiting
+ * is saved, the stream closes, and the store is cleared, the device's keys with the family's
+ * positions, places and notes. The "gone" page says so.
+ */
+async function forget() {
+  if (gone) return;
+  gone = true;
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  for (const t of intervals.splice(0)) clearInterval(t);
+  family = F.emptyFamily();
+  const d = device;
+  device = null;
+  if (d) await d.forget().catch(() => {});
+  await store.clear().catch(() => {});
 }
 
 function renderSoon() {
@@ -157,18 +199,28 @@ async function start() {
     saveSoon();
     renderSoon();
   };
-  device.listeners.onChange = () => renderSoon();
+  device.listeners.onChange = () => {
+    // A family this browser left: what it held of the family goes at once, not at the next prune.
+    const n = device?.activeCircles().length ?? 0;
+    if (n && n < familyCount) {
+      F.prune(family, states(), me(), api.clock.now());
+      saveSoon();
+    }
+    familyCount = n;
+    renderSoon();
+  };
   show('loading');
   $('loading-text').textContent = 'Catching up with your family…';
   for (let wait = 2000; ; wait = Math.min(wait * 2, 60_000)) {
     try {
-      if (device.idle) {
+      // Unused for 30 days by the server's clock, which the computer's can't move: it leaves.
+      if (!await device.open()) {
         $('loading-text').textContent = 'This browser wasn\'t opened for 30 days, so it is removing itself…';
         await device.remove();
-        showGone('This browser removed itself', 'It wasn\'t opened for 30 days, so it left your families and deleted its keys.');
+        await forget();
+        showGone('This browser removed itself', 'It wasn\'t opened for 30 days, so it left your families and deleted its keys and everything it held.');
         return;
       }
-      await device.open();
       break;
     } catch (e) {
       if (e instanceof DeviceError) {
@@ -180,24 +232,28 @@ async function start() {
     }
   }
   if (!device.activeCircles().length) {
+    await forget();
     showGone();
     return;
   }
+  familyCount = device.activeCircles().length;
   show('app');
   map = await openFamilyMap($('map'), account => select(account));
   if (!map) $('map').textContent = 'Your server has no map for browsers. The list still shows where everyone is.';
   device.runStream();
   device.renewKey().catch(() => {});
-  setInterval(() => device.renewKey().catch(() => {}), 6 * HOUR);
-  setInterval(() => {
+  intervals.push(setInterval(() => device?.renewKey().catch(() => {}), 6 * HOUR));
+  intervals.push(setInterval(() => {
+    if (!device) return;
     F.prune(family, states(), me(), api.clock.now());
     saveSoon();
-  }, HOUR);
-  setInterval(() => {
+  }, HOUR));
+  intervals.push(setInterval(() => {
+    if (!device) return;
     device.rec.usedAt = api.clock.now();
     device.saveDevice().catch(() => {});
     renderSoon();
-  }, 60_000);
+  }, 60_000));
   F.prune(family, states(), me(), api.clock.now());
   render();
 }
@@ -231,7 +287,7 @@ $('intro-form').addEventListener('submit', async ev => {
   $('link-digits').hidden = true;
   $('link-error').hidden = true;
   $('link-step').textContent = 'On your phone, open Kinfold, then Family, then Add a web browser, and scan this code.';
-  await drawQR(linking.code);
+  drawQR(linking.code);
   const tick = setInterval(() => {
     const left = Math.max(0, Math.round((linking.expiresAt - api.clock.now()) / 1000));
     $('link-time').textContent = left ? `The code works for ${left} more seconds.` : 'The code has expired.';
@@ -268,12 +324,10 @@ async function link(name, signal) {
   }
 }
 
-async function drawQR(code) {
-  const r = await fetch('/qr', { method: 'POST', body: code, headers: { 'Content-Type': 'text/plain' }, cache: 'no-store' });
-  const url = URL.createObjectURL(await r.blob());
-  const img = el('img', { src: url, alt: 'A QR code for your phone\'s Kinfold scanner' });
-  img.addEventListener('load', () => URL.revokeObjectURL(url));
-  $('link-qr').replaceChildren(img);
+/** Draws the link code here, in the page: its secret goes nowhere else (PROTOCOL.md §10.1). */
+function drawQR(code) {
+  const qr = QR.encode(new TextEncoder().encode(code), QR.M);
+  $('link-qr').replaceChildren(qr.svg(document, 'A QR code for your phone\'s Kinfold scanner'));
   $('link-qr').hidden = false;
 }
 
@@ -311,7 +365,7 @@ $('remove-no').addEventListener('click', () => { $('remove-confirm').hidden = tr
 $('remove-yes').addEventListener('click', async () => {
   $('remove-yes').disabled = true;
   await device.remove().catch(() => {});
-  device = null;
+  await forget();
   showGone('This browser was removed', 'It left your families and deleted its keys and everything it held.');
 });
 
@@ -334,6 +388,7 @@ function render() {
   const st = states();
   if (!st.length) {
     showGone();
+    forget();
     return;
   }
   const names = [...new Set(st.map(s => s.name).filter(Boolean))];
@@ -347,7 +402,7 @@ function render() {
   $('events-pane').hidden = tab !== 'events';
   $('settings-pane').hidden = tab !== 'settings';
 
-  const everyone = F.people(family, st, me());
+  const everyone = F.people(family, st, me(), now);
   renderSos(everyone, now);
   if (tab === 'people' && !selected) renderPeople(everyone, now);
   if (tab === 'people' && selected) renderPerson(everyone.find(p => p.account === selected), now);
@@ -370,6 +425,10 @@ function statusLine(p, now) {
     parts.push(s.honest ? (s.mode === 'paused' ? 'Paused' : 'Sharing approximately')
       : `Says ${s.mode === 'paused' ? 'paused' : 'approximate'}, with no approved pause`);
   }
+  if (p.stopped) parts.push(`Turned sharing off ${ago(p.stopped, now)}`);
+  if (p.quiet) parts.push(`No updates for over ${minutes(p.quiet)}`);
+  for (const flag of s?.flags ?? []) if (PHONE_WORDS[flag]) parts.push(PHONE_WORDS[flag]);
+  if (p.seen?.mock) parts.push('Simulated position');
   if (p.seen) parts.push(`${p.seen.approx ? 'Around here' : 'Seen'} ${ago(p.seen.ts, now)}`);
   else if (p.heard) parts.push(`Heard from ${ago(p.heard, now)}`);
   else parts.push('Nothing yet');
@@ -474,14 +533,21 @@ function renderEvents(now) {
     : [el('li', {}, el('div', { class: 'sub' }, 'Nothing yet. Arrivals, departures, check-ins and alerts show here as they reach this browser.'))]));
 }
 
+/** The banner: each SOS, then each teen this browser's person guards whose phone has gone quiet (§8.4). */
 function renderSos(everyone, now) {
   const on = everyone.filter(p => p.sos);
+  const quiet = everyone.filter(p => p.quiet && !p.sos);
   const b = $('sos-banner');
-  b.hidden = !on.length;
-  if (!on.length) return;
-  b.replaceChildren(...on.map(p => el('span', {},
-    `${p.sos.cause === 'crash' ? 'Possible crash: ' : 'SOS: '}${nameOf(p.account)}, ${ago(p.sos.ts, now)}${p.sos.note ? ` — “${p.sos.note}”` : ''}`,
-    el('button', { type: 'button', onclick: () => { select(p.account); map?.show(p.sos.lat, p.sos.lon); } }, 'Show'))));
+  b.hidden = !on.length && !quiet.length;
+  if (b.hidden) return;
+  b.replaceChildren(
+    ...on.map(p => el('span', {},
+      `${p.sos.cause === 'crash' ? 'Possible crash: ' : 'SOS: '}${nameOf(p.account)}, ${ago(p.sos.ts, now)}${p.sos.note ? ` — “${p.sos.note}”` : ''}`,
+      el('button', { type: 'button', onclick: () => { select(p.account); map?.show(p.sos.lat, p.sos.lon); } }, 'Show'))),
+    ...quiet.map(p => el('span', {},
+      `No updates from ${nameOf(p.account)} for over ${minutes(p.quiet)}. Their phone may be off, out of battery or without a connection.`,
+      el('button', { type: 'button', onclick: () => select(p.account) }, 'Show'))),
+  );
 }
 
 function renderSettings(st) {

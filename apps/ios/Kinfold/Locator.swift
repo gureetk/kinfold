@@ -162,6 +162,9 @@ final class Locator: NSObject, CLLocationManagerDelegate {
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         onAuthorization?(manager.authorizationStatus)
     }
+
+    /** Whether the person turned Precise Location off for Kinfold. */
+    var reducedAccuracy: Bool { manager.accuracyAuthorization == .reducedAccuracy }
 }
 
 /**

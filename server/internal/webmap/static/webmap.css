@@ -22,7 +22,7 @@ label { font-weight: 600; }
 .note { color: var(--muted); font-size: 0.875rem; }
 .error { color: var(--danger); }
 .qr-box { width: min(80vw, 20rem); aspect-ratio: 1; margin: 1rem 0; background: #fff; border-radius: 0.75rem; padding: 0.5rem; }
-.qr-box img { width: 100%; height: 100%; image-rendering: pixelated; }
+.qr-box svg { display: block; width: 100%; height: 100%; }
 .digits { font-size: 2.5rem; letter-spacing: 0.3rem; font-variant-numeric: tabular-nums; font-weight: 700; margin: 1rem 0; }
 
 #app { display: flex; flex-direction: column; height: 100vh; }

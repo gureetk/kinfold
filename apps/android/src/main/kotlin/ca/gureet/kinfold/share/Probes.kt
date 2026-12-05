@@ -11,6 +11,7 @@ import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
+import android.location.LocationManager
 import android.os.Build
 import android.os.PowerManager
 import ca.gureet.kinfold.Kinfold
@@ -102,16 +103,24 @@ object Probes {
         else -> "reason_$r"
     }
 
-    /** Logs Doze, power saving and the screen as they change, until [close]. [Connection] logs the network. */
-    class Watcher(private val context: Context) : AutoCloseable {
+    /**
+     * Logs Doze, power saving and the screen as they change, until [close]. [Connection] logs the
+     * network. [onSettings] hears when battery saver, Location or the time zone changes.
+     */
+    class Watcher(private val context: Context, private val onSettings: (String) -> Unit) : AutoCloseable {
         private val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context, intent: Intent) {
                 val pm = c.getSystemService(PowerManager::class.java)
                 when (intent.action) {
                     PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED -> Kinfold.log.write("doze", "on" to pm.isDeviceIdleMode)
-                    PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> Kinfold.log.write("saver", "on" to pm.isPowerSaveMode)
+                    PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> {
+                        Kinfold.log.write("saver", "on" to pm.isPowerSaveMode)
+                        onSettings("saver")
+                    }
                     Intent.ACTION_SCREEN_ON -> Kinfold.log.write("screen", "on" to true)
                     Intent.ACTION_SCREEN_OFF -> Kinfold.log.write("screen", "on" to false)
+                    LocationManager.PROVIDERS_CHANGED_ACTION -> onSettings("location")
+                    Intent.ACTION_TIMEZONE_CHANGED -> onSettings("time zone")
                 }
             }
         }
@@ -122,6 +131,8 @@ object Probes {
                 addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
                 addAction(Intent.ACTION_SCREEN_ON)
                 addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(LocationManager.PROVIDERS_CHANGED_ACTION)
+                addAction(Intent.ACTION_TIMEZONE_CHANGED)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)

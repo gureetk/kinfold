@@ -103,6 +103,7 @@ fun HealthScreen(resumed: Int, onBack: () -> Unit, onFix: (Health.Fix) -> Unit, 
         }
         if (Kinfold.sharing) {
             OutlinedButton(onClick = { onSharing(false) }, modifier = Modifier.fillMaxWidth()) { Text("Turn sharing off") }
+            Text("Your family is told that you turned it off.", style = MaterialTheme.typography.bodySmall)
         } else {
             Button(onClick = { onSharing(true) }, modifier = Modifier.fillMaxWidth()) { Text("Turn sharing on") }
         }

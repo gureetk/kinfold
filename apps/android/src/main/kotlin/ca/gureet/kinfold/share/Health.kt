@@ -11,6 +11,7 @@ import android.location.LocationManager
 import android.os.Build
 import android.os.PowerManager
 import ca.gureet.kinfold.Kinfold
+import ca.gureet.kinfold.core.app.PhoneFlag
 
 /**
  * Sharing health (plan §17): every permission and setting that sharing depends on, each green or
@@ -89,6 +90,28 @@ object Health {
                 warningOnly = true,
             ),
         )
+    }
+
+    /**
+     * The settings that keep sharing from working as it should, as heartbeats name them
+     * (PROTOCOL.md §8.4): Location off, no location all the time, approximate location only,
+     * background activity restricted, battery saver on.
+     */
+    fun flags(context: Context): Set<PhoneFlag> {
+        val lm = context.getSystemService(LocationManager::class.java)
+        val pm = context.getSystemService(PowerManager::class.java)
+        val am = context.getSystemService(ActivityManager::class.java)
+        val fine = granted(context, Manifest.permission.ACCESS_FINE_LOCATION)
+        val coarse = granted(context, Manifest.permission.ACCESS_COARSE_LOCATION)
+        val always = granted(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+        val bucket = context.getSystemService(UsageStatsManager::class.java).appStandbyBucket
+        return buildSet {
+            if (!lm.isLocationEnabled) add(PhoneFlag.LOC_OFF)
+            if (!(fine || coarse) || !always) add(PhoneFlag.PERM_LOW)
+            if (coarse && !fine) add(PhoneFlag.PRECISE_OFF)
+            if (am.isBackgroundRestricted || bucket >= UsageStatsManager.STANDBY_BUCKET_RESTRICTED) add(PhoneFlag.BG_OFF)
+            if (pm.isPowerSaveMode) add(PhoneFlag.SAVER)
+        }
     }
 
     /** Whether every check that matters is green. */

@@ -22,6 +22,10 @@ object Payloads {
     fun heartbeat(ts: ULong, flags: List<String>, extra: Map<String, Json> = emptyMap()): Json.Obj =
         obj("t" to str("hb"), "ts" to num(ts), "flags" to Json.Arr(flags.map { str(it) }), extra = extra)
 
+    /** `evt` of kind [k] (§8.2), with an optional [detail]. */
+    fun event(ts: ULong, k: String, detail: String? = null): Json.Obj =
+        obj("t" to str("evt"), "ts" to num(ts), "k" to str(k), extra = detail?.let { mapOf("detail" to str(it)) } ?: emptyMap())
+
     /** `sig` with `live_req`: asks the receiver for frequent updates for a few minutes. */
     fun liveRequest(until: ULong? = null): Json.Obj =
         obj("t" to str("sig"), "k" to str("live_req"), extra = until?.let { mapOf("until" to num(it)) } ?: emptyMap())

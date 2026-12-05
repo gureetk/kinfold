@@ -324,7 +324,7 @@ struct PersonRow: View {
         return parts.joined(separator: " · ")
     }
 
-    /** An SOS, and how the person shares if not exactly. */
+    /** An SOS, how the person shares if not exactly, and what their phone said keeps their position back, such as Location turned off. */
     private var status: String? {
         let how = person.isMe ? model.family?.precision.flag : person.sharing
         var parts: [String] = []
@@ -334,6 +334,7 @@ struct PersonRow: View {
         case "approx": parts.append("Approximate location")
         default: break
         }
+        parts.append(contentsOf: person.phone)
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }

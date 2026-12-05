@@ -43,6 +43,12 @@ enum class AlertKind(val wire: String, val notifies: Boolean, val urgent: Boolea
     /** A teen's phone says it pauses or shares approximately when nothing allows it (§8.4). */
     TAMPER("tamper", notifies = true, urgent = true),
 
+    /** A teen's phone turned Location or sharing off, or a setting that keeps their position from their guardians (§8.2 `evt`, §8.4 flags). */
+    TEEN_PHONE("teen_phone", notifies = true, urgent = false),
+
+    /** Someone's phone turned sharing or Location off or on, or changed a setting; for a teen's guardians, the settings that matter less. Listed only. */
+    PHONE("phone", notifies = false, urgent = false),
+
     /** A guardian's own check: a teen's phone has sent nothing for longer than their rules allow (§8.4). */
     QUIET("quiet", notifies = true, urgent = true),
 
@@ -138,6 +144,8 @@ enum class AlertKind(val wire: String, val notifies: Boolean, val urgent: Boolea
             PAUSE_ASK -> "A teen is asking you something"
             PAUSE_ANSWER -> "Your guardians answered"
             TAMPER -> "A teen's phone needs a look"
+            TEEN_PHONE -> "A teen's phone changed a setting"
+            PHONE -> "A phone in your family changed a setting"
             QUIET -> "A teen's phone has gone quiet"
             TEEN_ENDED -> "Teen settings ended"
             OUT_OF_FAMILY -> "This phone is no longer in your family"

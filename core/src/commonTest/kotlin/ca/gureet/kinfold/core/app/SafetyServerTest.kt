@@ -423,6 +423,26 @@ class SafetyServerTest {
         assertEquals("Sam's phone says it shares an approximate location", alex.notified.last { it.kind == AlertKind.TAMPER }.title)
         assertTrue(maya.notified.none { it.kind == AlertKind.TAMPER })
 
+        // Sam's phone has Location turned off, then sharing: Alex, Sam's guardian, is notified of
+        // each, and sees why on Sam's row; Maya sees both in her list, without a notification.
+        s.phoneSettings(setOf(PhoneFlag.LOC_OFF), "America/Vancouver", "test")
+        until { alex.notified.any { it.kind == AlertKind.TEEN_PHONE } }
+        assertEquals("Sam's phone has Location off", alex.notified.last { it.kind == AlertKind.TEEN_PHONE }.title)
+        until { samOn(a)?.phone == listOf("Location is off") }
+        assertTrue(s.sendHeartbeat(null, "test", "test"))
+        assertTrue(s.sharingStopped("test"))
+        until { alex.notified.count { it.kind == AlertKind.TEEN_PHONE } == 2 }
+        assertEquals("Sam turned sharing off", alex.notified.last { it.kind == AlertKind.TEEN_PHONE }.title)
+        until { m.family.ui.value.alerts.count { it.kind == AlertKind.PHONE } == 2 }
+        assertEquals(listOf("Sam turned sharing off", "Sam's phone has Location off"), m.family.ui.value.alerts.filter { it.kind == AlertKind.PHONE }.map { it.title })
+        assertTrue(maya.notified.none { it.kind == AlertKind.PHONE || it.kind == AlertKind.TEEN_PHONE })
+        until { samOn(a)?.phone == listOf("Turned sharing off", "Location is off") }
+        // Both back on: the next heartbeat says so, and Sam's row clears.
+        s.phoneSettings(emptySet(), "America/Vancouver", "test")
+        assertTrue(s.sharingResumed("test"))
+        assertTrue(s.sendHeartbeat(null, "test", "test"))
+        until { samOn(a)?.phone?.isEmpty() == true }
+
         // Sam adds a tablet, as a teen may, and both of Sam's devices send a position, the
         // tablet's the newer. A teen's devices are never merged (plan §5): Alex and Maya each see
         // a dot for each device, named as its profile names it, and the phone's dot stays.

@@ -26,7 +26,6 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"path"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -34,14 +33,13 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/gureetk/kinfold/server/internal/api/viewer"
-	"github.com/gureetk/kinfold/server/internal/qr"
 )
 
 // The page's own files. kinfold.mjs is reference/js/kinfold.mjs as it is, which a test holds
 // it to; the map's files come from the share viewer (package viewer).
 //
 //go:embed static/index.html static/webmap.css static/app.js static/device.mjs static/family.mjs
-//go:embed static/familymap.mjs static/store.mjs static/kinfold.mjs static/kinfold.mjs.LICENSE.txt
+//go:embed static/familymap.mjs static/store.mjs static/qr.mjs static/kinfold.mjs static/kinfold.mjs.LICENSE.txt
 var static embed.FS
 
 const (
@@ -192,7 +190,6 @@ func (m *Map) routes() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { m.file(w, r, "index.html") })
 	mux.HandleFunc("GET /assets/{name...}", func(w http.ResponseWriter, r *http.Request) { m.file(w, r, r.PathValue("name")) })
-	mux.HandleFunc("POST /qr", m.qr)
 	for _, route := range forwarded {
 		method, p, _ := strings.Cut(route, " ")
 		mux.Handle(method+" /api"+p, m.forward())
@@ -235,8 +232,8 @@ func (m *Map) Handler() http.Handler {
 	})
 }
 
-// csp lets the page load its own files, talk to this host alone, and draw the QR code and the
-// map's controls from blob: and data: images.
+// csp lets the page load its own files, talk to this host alone, and draw the
+// map's controls from blob: and data: images. The QR code is drawn in the page, as SVG.
 func csp(host string) string {
 	return "default-src 'none'; script-src 'self'; style-src 'self'; worker-src 'self'; " +
 		"connect-src 'self' ws://" + host + " wss://" + host + "; img-src 'self' data: blob:; " +
@@ -263,30 +260,6 @@ func (m *Map) file(w http.ResponseWriter, r *http.Request, name string) {
 		return
 	}
 	viewer.Serve(w, r, f, typ, name != "index.html")
-}
-
-// ---- QR codes ----
-
-// linkCode is what the page shows as a QR code: a link code of direction 2 (PROTOCOL.md §10.1).
-var linkCode = regexp.MustCompile(`^KFL0[A-Za-z0-9_-]{60,400}$`)
-
-// qr is POST /qr: the link code in the body, drawn as a QR code in SVG for the phone's scanner.
-// The code comes in the body, never the URL, and isn't kept or written down.
-func (m *Map) qr(w http.ResponseWriter, r *http.Request) {
-	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 512))
-	if err != nil || !linkCode.Match(b) {
-		writeError(w, http.StatusBadRequest, "bad_request", "that isn't a link code")
-		return
-	}
-	code, err := qr.Encode(b, qr.M)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "that isn't a link code")
-		return
-	}
-	h := w.Header()
-	h.Set("Content-Type", "image/svg+xml")
-	h.Set("Cache-Control", "no-store")
-	io.WriteString(w, code.SVG("QR code for your phone's Kinfold scanner"))
 }
 
 // ---- forwarding ----

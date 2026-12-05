@@ -99,7 +99,10 @@ class Locator(private val context: Context, private val onFix: (Fix, Step, Locat
         val m = motion.mode
         lm.removeUpdates(this)
         motionSensor?.let { sensors.cancelTriggerSensor(trigger, it) }
-        if (context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+        // With approximate location only, the phone still shares what Android gives it; its
+        // heartbeats say `precise_off` (§8.4).
+        val fine = context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!fine && context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
             Kinfold.log.write("engine", "mode" to m.name.lowercase(), "why" to why, "error" to "no location permission")
             return
         }
@@ -110,28 +113,30 @@ class Locator(private val context: Context, private val onFix: (Fix, Step, Locat
                 return
             }
             // No motion sensor: a cheap fix every few minutes instead.
-            request(STILL_FALLBACK_MS, highAccuracy = false, m, why)
+            request(STILL_FALLBACK_MS, highAccuracy = false, fine, m, why)
         } else {
-            request(m.intervalMs, highAccuracy = true, m, why)
+            request(m.intervalMs, highAccuracy = true, fine, m, why)
         }
     }
 
     @SuppressLint("MissingPermission") // checked in apply()
-    private fun request(intervalMs: Long, highAccuracy: Boolean, m: Mode, why: String) {
+    private fun request(intervalMs: Long, highAccuracy: Boolean, fine: Boolean, m: Mode, why: String) {
+        // GPS needs precise location; with approximate only, the network's provider answers.
+        val gps = if (fine) LocationManager.GPS_PROVIDER else LocationManager.NETWORK_PROVIDER
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val provider = if (lm.hasProvider(LocationManager.FUSED_PROVIDER)) LocationManager.FUSED_PROVIDER else LocationManager.GPS_PROVIDER
+            val provider = if (lm.hasProvider(LocationManager.FUSED_PROVIDER)) LocationManager.FUSED_PROVIDER else gps
             val quality = if (highAccuracy) LocationRequest.QUALITY_HIGH_ACCURACY else LocationRequest.QUALITY_LOW_POWER
             val request = LocationRequest.Builder(intervalMs).setQuality(quality).setMinUpdateIntervalMillis(intervalMs / 2).build()
             lm.requestLocationUpdates(provider, request, executor, this)
             Kinfold.log.write("engine", "mode" to m.name.lowercase(), "why" to why, "provider" to provider, "interval_ms" to intervalMs)
         } else {
-            val wanted = if (highAccuracy) {
+            val wanted = if (highAccuracy && fine) {
                 listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
             } else {
                 listOf(LocationManager.NETWORK_PROVIDER)
             }
             var providers = wanted.filter { lm.isProviderEnabled(it) }
-            if (providers.isEmpty()) providers = listOf(LocationManager.GPS_PROVIDER)
+            if (providers.isEmpty()) providers = listOf(gps)
             for (p in providers) lm.requestLocationUpdates(p, intervalMs, 0f, this, thread.looper)
             Kinfold.log.write("engine", "mode" to m.name.lowercase(), "why" to why, "provider" to providers.joinToString("+"), "interval_ms" to intervalMs)
         }

@@ -83,6 +83,13 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
             self?.authorization = status
             self?.app.log(event: "permission", keys: ["location"], values: [Self.describe(status)])
             if status == .authorizedAlways { self?.startLocationPushes() }
+            self?.settingsChanged()
+        }
+        // The settings that keep sharing from working as it should: the family hears when one changes.
+        for name in [ProcessInfo.powerStateDidChangeNotification, UIApplication.backgroundRefreshStatusDidChangeNotification, Notification.Name.NSSystemTimeZoneDidChange] {
+            _ = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.settingsChanged()
+            }
         }
         UIDevice.current.isBatteryMonitoringEnabled = true
         paths.pathUpdateHandler = { [weak self] path in
@@ -110,6 +117,7 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
         case .active:
             app.connect()
             app.pollAsks()
+            settingsChanged()
         case .background:
             showCheckIn = false
             // Sharing keeps the app running in the background; without it, iOS suspends the app
@@ -236,17 +244,42 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
     }
 
     func startSharing(why: String) {
+        let was = sharingOn
         sharingOn = true
         locator.requestPermission()
         locator.start()
         app.sharingChanged(on: true, why: why)
+        if !was && why.hasPrefix("turned on") { app.sharingTurned(on: true) }
+        settingsChanged()
         askForNotifications()
     }
 
-    func stopSharing() {
+    /** Stops sharing; [told] says the person turned it off, so the family hears of it (§8.2 `stopped`). */
+    func stopSharing(told: Bool = true) {
+        if told && sharingOn { app.sharingTurned(on: false) }
         sharingOn = false
         locator.stop()
-        app.sharingChanged(on: false, why: "turned off in the app")
+        app.sharingChanged(on: false, why: told ? "turned off in the app" : "account being deleted")
+    }
+
+    /**
+     * While sharing: reads the settings that keep it from working as it should (§8.4), for the
+     * heartbeats, and the family hears at once of each that has just come on. Location Services
+     * is read off the main thread, as Apple asks.
+     */
+    func settingsChanged() {
+        guard sharingOn else { return }
+        let permLow = authorization != .authorizedAlways
+        let preciseOff = locator.reducedAccuracy
+        let bgOff = UIApplication.shared.backgroundRefreshStatus != .available
+        let saver = ProcessInfo.processInfo.isLowPowerModeEnabled
+        let zone = TimeZone.current.identifier
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let locOff = !CLLocationManager.locationServicesEnabled()
+            DispatchQueue.main.async {
+                self?.app.phoneSettings(locOff: locOff, permLow: permLow, preciseOff: preciseOff, bgOff: bgOff, saver: saver, zone: zone)
+            }
+        }
     }
 
     // ---- check-in and SOS ----
@@ -405,7 +438,7 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
             task = .invalid
         }
         task = UIApplication.shared.beginBackgroundTask(withName: "delete account", expirationHandler: finish)
-        stopSharing()
+        stopSharing(told: false)
         app.deleteAccount { [weak self] error in
             defer { finish() }
             guard let self else { return }
