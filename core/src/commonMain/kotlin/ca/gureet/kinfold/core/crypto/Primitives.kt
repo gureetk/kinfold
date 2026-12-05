@@ -3,6 +3,8 @@ package ca.gureet.kinfold.core.crypto
 
 import ca.gureet.kinfold.core.Protocol
 import ca.gureet.kinfold.core.wire.concat
+import kotlin.concurrent.Volatile
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * The protocol's functions over a platform's [Crypto] (PROTOCOL.md §3.3): hashes, signatures
@@ -52,8 +54,34 @@ class Primitives(val crypto: Crypto) {
             else -> throw IllegalArgumentException("no suite $suite")
         }
 
-    /** Whether this platform can seal and open suite 0x0002, so that its device publishes an X-Wing key (§4.4). */
+    /**
+     * Whether this platform offers X-Wing at all. What a device does with it waits for
+     * [xwingReady]; the vector tests use this to know whether they can open suite 0x0002.
+     */
     val hasXWing: Boolean get() = crypto.xwing != null
+
+    /**
+     * Whether this platform's X-Wing passes the self-test of §4.4 with a fresh key, run once for
+     * these primitives, so once each time the app starts and so after every update of the app or
+     * the system. Only then does the device publish an X-Wing key or seal link responses with
+     * suite 0x0002; each new key it publishes passes the self-test again first.
+     */
+    suspend fun xwingReady(): Boolean {
+        xwingVerdict?.let { return it }
+        val x = crypto.xwing
+        val ok = x != null && try {
+            XWingSelfTest.passes(crypto, x.generate())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+        xwingVerdict = ok
+        return ok
+    }
+
+    @Volatile
+    private var xwingVerdict: Boolean? = null
 
     fun random(length: Int): ByteArray = crypto.randomBytes(length)
 

@@ -55,6 +55,14 @@ open class ClientException(message: String, cause: Throwable? = null) : Exceptio
 class TermsLapsedException : ClientException("the invite's terms no longer hold, so it can't be used: make a new invite")
 
 /**
+ * This device has published an X-Wing key, and its platform no longer passes the self-test
+ * (PROTOCOL.md §4.4), so it can make no new bundle: a device that has had an X-Wing key must
+ * keep one. It has to be removed and added again, which every member sees.
+ */
+class PostQuantumLostException :
+    ClientException("this device can no longer use post-quantum encryption: remove it from your account and add it again")
+
+/**
  * The device has stopped sending to a circle: the server seems to show it a different history of
  * the circle from a member's (PROTOCOL.md §7.7). See [ClientListener.forked].
  */

@@ -12,6 +12,7 @@ import ca.gureet.kinfold.core.client.HttpResponse
 import ca.gureet.kinfold.core.client.MemoryStorage
 import ca.gureet.kinfold.core.client.Names
 import ca.gureet.kinfold.core.client.Payloads
+import ca.gureet.kinfold.core.client.PostQuantumLostException
 import ca.gureet.kinfold.core.client.ServerApi
 import ca.gureet.kinfold.core.client.SilenceAlert
 import ca.gureet.kinfold.core.client.Transport
@@ -24,6 +25,7 @@ import ca.gureet.kinfold.core.client.grantOf
 import ca.gureet.kinfold.core.client.percentEncode
 import ca.gureet.kinfold.core.client.unframe
 import ca.gureet.kinfold.core.client.wallMillis
+import ca.gureet.kinfold.core.crypto.DeviceKey
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.core.identity.IdentityChain
@@ -44,6 +46,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -54,7 +57,8 @@ import kotlin.test.assertTrue
  * JVM, runs the rest against a real server.
  */
 class ClientTest {
-    private val p = Primitives(platformCrypto())
+    /** A classical device's, wherever the tests run, so that stored keys have the same shape everywhere. */
+    private val p = Primitives(ClassicalCrypto(platformCrypto()))
 
     @Test
     fun trustedTimeCountsOnFromTheServer() {
@@ -198,7 +202,7 @@ class ClientTest {
         assertContentEquals(k.identityPub, back.identityPub)
         assertContentEquals(k.encryption.publicKey, back.encryption.publicKey)
         assertFailsWith<ProtocolException> { DeviceKeys.decode(p, k.encode() + byteArrayOf(0)) }
-        assertFailsWith<ProtocolException> { DeviceKeys.decode(p, byteArrayOf(5) + k.encode().copyOfRange(1, k.encode().size)) }
+        assertFailsWith<ProtocolException> { DeviceKeys.decode(p, byteArrayOf(6) + k.encode().copyOfRange(1, k.encode().size)) }
     }
 
     @Test
@@ -229,11 +233,16 @@ class ClientTest {
 
     private fun contains(data: ByteArray, part: ByteArray): Boolean = (0..data.size - part.size).any { i -> part.indices.all { data[i + it] == part[it] } }
 
-    /** [k]'s record as a format before the identity key could be sealed kept it: the seed in place of the sealed key and its public half. */
+    /**
+     * [k]'s record, with no retired keys, as an older format kept it: format 4 without the flag
+     * for an X-Wing key after the encryption key; before that, the seed in place of the sealed
+     * key and its public half too, and [cut] bytes fewer at the end.
+     */
     private fun legacy(k: DeviceKeys, format: Int, cut: Int): ByteArray {
         val e = k.encode()
-        assertEquals(listOf(4, 0, 33, 0), e.slice(listOf(0, 2, 3, 4)).map { it.toInt() }, "format 4, a seed kept as it is")
-        return byteArrayOf(format.toByte(), e[1]) + e.copyOfRange(5, 37) + e.copyOfRange(69, e.size - cut)
+        assertEquals(listOf(5, 0, 33, 0, 0), e.slice(listOf(0, 2, 3, 4, 133)).map { it.toInt() }, "format 5, a seed kept as it is, no X-Wing key")
+        if (format == 4) return byteArrayOf(4) + e.copyOfRange(1, 133) + e.copyOfRange(134, e.size)
+        return byteArrayOf(format.toByte(), e[1]) + e.copyOfRange(5, 37) + e.copyOfRange(69, 133) + e.copyOfRange(134, e.size - cut)
     }
 
     @Test
@@ -294,11 +303,15 @@ class ClientTest {
         // and an empty chain's length.
         val first = k.encode()
         assertEquals(listOf(0, 0, 0), first.takeLast(3).map { it.toInt() })
+        val classical = DeviceKeys.decode(p, legacy(k, 4, 0))
+        assertEquals(k.keyId, classical.keyId)
+        assertNull(classical.encryptionPq)
+        assertContentEquals(first, classical.encode(), "read back, it is kept as format 5")
         val plain = DeviceKeys.decode(p, legacy(k, 3, 0))
         assertEquals(k.keyId, plain.keyId)
         assertFalse(plain.identitySealed)
         assertContentEquals(k.identityPub, plain.identityPub)
-        assertContentEquals(first, plain.encode(), "read back, it is kept as format 4")
+        assertContentEquals(first, plain.encode(), "read back, it is kept as format 5")
         val noChain = DeviceKeys.decode(p, legacy(k, 2, 2))
         assertEquals(k.keyId, noChain.keyId)
         assertTrue(noChain.chain.links.isEmpty())
@@ -312,6 +325,72 @@ class ClientTest {
         val held = r.withRetired(setOf(k.keyId), rotatedAt + 33UL * day)
         assertEquals(listOf(rotatedAt + 33UL * day), held.retired.map { it.lastCurrentAt })
         assertTrue(r.withRetired(setOf(k.keyId), rotatedAt + 60_000UL) === r, "no change within the hour")
+    }
+
+    @Test
+    fun aRecordFromBeforeXWingKeepsItsRetiredKeys() = sync {
+        val now = 1_794_571_200_000UL
+        val r = DeviceKeys.create(p, DeviceKind.PHONE, now).rotated(p, now + 1000UL)
+        // Format 4 had no flag for an X-Wing key, after the encryption key or after a retired key.
+        val e = r.encode()
+        assertEquals(listOf(5, 0, 1, 0, 0, 0), e.slice(listOf(0, 133, e.size - 44, e.size - 3, e.size - 2, e.size - 1)).map { it.toInt() })
+        val four = byteArrayOf(4) + e.copyOfRange(1, 133) + e.copyOfRange(134, e.size - 3) + e.copyOfRange(e.size - 2, e.size)
+        val back = DeviceKeys.decode(p, four)
+        assertEquals(r.hpkeKeys.keys, back.hpkeKeys.keys)
+        assertContentEquals(e, back.encode())
+    }
+
+    @Test
+    fun aDeviceWithXWingKeepsAnXWingKey() = sync {
+        val day = 86_400_000UL
+        val now = 1_794_571_200_000UL
+        val pq = Primitives(TestXWingCrypto(platformCrypto()))
+        // A platform that passes the self-test (§4.4) makes a bundle with an X-Wing key, and a
+        // wrap to it with suite 0x0002 opens with the key kept beside the X25519 one.
+        val k = DeviceKeys.create(pq, DeviceKind.PHONE, now)
+        assertTrue(k.bundle.pq)
+        assertTrue(k.bundle.isValidFor(pq, k.cert.dskPub, k.accountId))
+        val first = k.bundle.pqPub.toByteArray()
+        assertTrue(opens(k.hpkeKeys.getValue(k.keyId), first))
+        assertFalse(opens(DeviceKeys.create(pq, DeviceKind.PHONE, now).hpkeKeys.values.single(), first), "another device's key opens nothing")
+        // Kept in storage: the seed, beside the bundle that holds its public key.
+        val back = DeviceKeys.decode(pq, k.encode())
+        assertContentEquals(k.encode(), back.encode())
+        assertTrue(opens(back.hpkeKeys.getValue(k.keyId), first))
+        // The next bundle has a new X-Wing key; the old one is retired with its X25519 key, and opens what was wrapped to it.
+        val r = k.rotated(pq, now + 7UL * day)
+        assertTrue(r.bundle.pq)
+        assertNotEquals(k.bundle.pqPub, r.bundle.pqPub)
+        val stored = DeviceKeys.decode(pq, r.encode())
+        assertContentEquals(r.encode(), stored.encode())
+        assertTrue(opens(stored.hpkeKeys.getValue(k.keyId), first))
+        assertTrue(opens(stored.hpkeKeys.getValue(r.keyId), r.bundle.pqPub.toByteArray()))
+        // A device that can no longer use X-Wing, on a system without it or after an update that
+        // broke it, loads its keys but opens no X-Wing wrap, and makes no bundle without an X-Wing
+        // key: it has to be removed and added again.
+        val broken = Primitives(BrokenXWingCrypto(platformCrypto()))
+        for (q in listOf(p, broken)) {
+            val lost = DeviceKeys.decode(q, r.encode())
+            assertEquals(r.keyId, lost.keyId)
+            assertFalse(opens(lost.hpkeKeys.getValue(r.keyId), r.bundle.pqPub.toByteArray()))
+            assertFailsWith<PostQuantumLostException> { lost.rotated(q, now + 14UL * day) }
+        }
+        assertNull(DeviceKeys.decode(p, r.encode()).encryptionPq)
+        // A classical device gains an X-Wing key with its next bundle once its platform passes;
+        // a platform that fails the self-test makes classical bundles.
+        val c = DeviceKeys.create(p, DeviceKind.PHONE, now)
+        assertFalse(c.bundle.pq)
+        assertTrue(c.rotated(pq, now + day).bundle.pq)
+        assertFalse(DeviceKeys.create(broken, DeviceKind.PHONE, now).bundle.pq)
+        assertFalse(c.rotated(broken, now + day).bundle.pq)
+    }
+
+    /** Whether [key] opens a secret sealed to the X-Wing key [pqPub] with suite 0x0002. */
+    private suspend fun opens(key: DeviceKey, pqPub: ByteArray): Boolean {
+        val info = "kinfold test".encodeToByteArray()
+        val secret = p.random(32)
+        val sealed = TestXWingCrypto(platformCrypto()).xwing.seal(pqPub, info, secret)
+        return key.open(Protocol.SUITE_XWING, sealed.enc, info, sealed.ciphertext)?.contentEquals(secret) == true
     }
 
     @Test

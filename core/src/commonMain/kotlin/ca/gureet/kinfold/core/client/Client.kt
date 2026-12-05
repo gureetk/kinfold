@@ -78,6 +78,24 @@ class Delivery(
  */
 class KeyRenewal(val rotated: Boolean, val published: Int, val dropped: Int)
 
+/** Whether this device uses post-quantum encryption (PROTOCOL.md §4.4), for its person to see. */
+enum class PostQuantum {
+    /** Its bundle has an X-Wing key, which it can use: wraps to and from devices that have one are X-Wing. */
+    ON,
+
+    /** Its platform passes the self-test, and its next bundle, made on the next round of [Client.renewKeys], has an X-Wing key. */
+    STARTING,
+
+    /** Its system has no X-Wing (before iOS 26, or an Android without it): it is a classical device. */
+    UNSUPPORTED,
+
+    /** Its system offers X-Wing but fails the self-test: it is a classical device, and says so. */
+    FAILED,
+
+    /** It published an X-Wing key and can no longer use one: it can make no new bundle, and has to be removed and added again. */
+    LOST,
+}
+
 /** A silence alert (PROTOCOL.md §14.1): [watchedDevice] has been quiet since [lastSeenAt], 0 if the server doesn't know. */
 class SilenceAlert(val circleId: Bytes, val watchedDevice: Bytes, val lastSeenAt: ULong, val sentAt: ULong)
 
@@ -875,11 +893,28 @@ class Client private constructor(
 
     // ---- keys ----
 
+    /** Where this device stands with post-quantum encryption, which the self-test of §4.4 decides. */
+    suspend fun postQuantum(): PostQuantum {
+        val k = keys
+        val ready = p.xwingReady()
+        return when {
+            k.bundle.pq -> if (ready && k.encryptionPq != null) PostQuantum.ON else PostQuantum.LOST
+            p.crypto.xwing == null -> PostQuantum.UNSUPPORTED
+            !ready -> PostQuantum.FAILED
+            else -> PostQuantum.STARTING
+        }
+    }
+
+    /** Whether this run has already made a bundle to gain an X-Wing key: once, so a key that fails its own self-test doesn't mean a new bundle every round. Under [lock]. */
+    private var gainedPq = false
+
     /**
      * Keeps this device's key bundle fresh (§4.5), and costs nothing when there's nothing to do:
      *
      * - once the bundle is a week old by trusted time heard from the server, a new encryption key
-     *   and a two-week bundle for it ([DeviceKeys.rotated]), stored before anything is sent;
+     *   and a two-week bundle for it ([DeviceKeys.rotated]), stored before anything is sent; and
+     *   at once when the device has just become able to use X-Wing (§4.5), so that its bundle
+     *   gets an X-Wing key;
      * - `UPDATE_KEY` with the current bundle in every circle whose log holds an older one of this
      *   device, so that senders wrap to the new key and the server seals pushes to it;
      * - each retired key kept while a log still holds it, then 32 days more, then dropped.
@@ -895,10 +930,18 @@ class Client private constructor(
             val k = keys
             val age = if (now > k.bundle.notBefore) now - k.bundle.notBefore else 0UL
             var next = k
-            // A bundle from a version without a feature this one has is replaced at once (§16.7).
-            if (clock.hasHeard && (force || age >= ROTATE_EVERY_MS || k.bundle.features != DeviceKeys.FEATURES)) {
-                next = k.rotated(p, now)
-                rotated = true
+            // A bundle from a version without a feature this one has is replaced at once (§16.7),
+            // and so is one without an X-Wing key on a device that has just passed the self-test (§4.5).
+            val gainPq = !k.bundle.pq && !gainedPq && p.xwingReady()
+            if (clock.hasHeard && (force || age >= ROTATE_EVERY_MS || k.bundle.features != DeviceKeys.FEATURES || gainPq)) {
+                if (gainPq) gainedPq = true
+                try {
+                    next = k.rotated(p, now)
+                    rotated = true
+                } catch (e: PostQuantumLostException) {
+                    // The bundle stays until it runs out; the person sees why (postQuantum()).
+                    listener.failed("making the device's next key bundle", e)
+                }
             }
             val inLogs = views.values.mapNotNull { it.state.device(k.deviceId)?.keyId }.toSet()
             next = next.withRetired(inLogs, now)
