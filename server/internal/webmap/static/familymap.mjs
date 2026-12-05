@@ -3,10 +3,13 @@
 // The web map's map: the family's places, each person's last position, and one person's path,
 // drawn by MapLibre GL JS from the server's coarse archive (API.md §13) in the apps' style. Its
 // tiles come from the server as the map moves, so the server learns roughly where the map is
-// looking; it never sees a position. Every file comes from this page's own host.
+// looking; it never sees a position. When the map moves by itself it shows whole blocks
+// (blocks.mjs), so the tiles say which block someone is in, not where in it. Every file comes
+// from this page's own host.
 
-import { Map as MapLibre, Marker, NavigationControl, LngLatBounds, addProtocol } from './maplibre-gl.mjs';
+import { Map as MapLibre, Marker, NavigationControl, addProtocol } from './maplibre-gl.mjs';
 import { DARK, styleFile, followScheme, viewerStyle, circle } from './mapstyle.js';
+import { blockBounds } from './blocks.mjs';
 
 export const ARCHIVE = '/api/tiles/coarse.pmtiles';
 const BLUE = '#2F6FDE';
@@ -188,21 +191,19 @@ class FamilyMap {
     this.fit(coords);
   }
 
-  /** Brings coordinates into view. */
+  /**
+   * Brings coordinates into view: the blocks that hold them, fitted in, so that the tiles asked
+   * for are the same wherever in its block each one is (PROTOCOL.md §1.2).
+   */
   fit(coords) {
-    if (!coords.length) return;
-    if (coords.length === 1) {
-      this.map.easeTo({ center: coords[0], zoom: Math.max(this.map.getZoom(), 13), duration: 400 });
-      return;
-    }
-    const b = coords.reduce((acc, c) => acc.extend(c), new LngLatBounds(coords[0], coords[0]));
-    this.map.fitBounds(b, { padding: 80, maxZoom: 15, duration: 400 });
+    const b = blockBounds(coords);
+    if (b) this.map.fitBounds(b, { padding: 40, duration: 400 });
   }
 
-  /** Centres on one position, and stops following. */
+  /** Shows the block that holds one position, and stops following. */
   show(lat, lon) {
     this.follow = false;
-    this.map.easeTo({ center: [deg(lon), deg(lat)], zoom: Math.max(this.map.getZoom(), 14), duration: 400 });
+    this.fit([[deg(lon), deg(lat)]]);
   }
 
   resize() { this.map.resize(); }

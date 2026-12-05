@@ -59,6 +59,8 @@ The server is never given: positions, names, avatars, places, chat, check-ins, S
 - Device features (§16.7) show which phones can follow a safe walk, and which can be asked to check in.
 - An envelope to a Home Assistant install is a `presence` (§8.2), and which phones send them shows who lets the install see them. A phone sends one at once only with an arrival at or departure from the install's place, and otherwise once every 15 minutes beside an upload it makes anyway. So a `presence` right after an alert, off that rhythm, tells the server that someone came to or left that place, usually the family's home. The install connects from the home's own network, so the server also learns that address.
 
+- A web device's map draws from tiles it fetches from the server (API.md §13), so the server sees which area the map shows. When the map moves by itself, to follow the circle or show one person, it MUST show whole blocks: the zoom-11 tiles that hold the positions, fitted in the map and no closer, so that every position inside a block fetches the same tiles. A block is about 20 km across at the equator and about 13 km at latitude 49°. So the server still learns which block each person in view is in, and, from when the map moves, roughly when someone in view crosses into another block. A person who zooms in further shows the server the smaller area they look at. Phones draw from regions they downloaded whole, and show the server nothing this way.
+
 A Home Assistant install learns the public log, as the server has it, and `presence` from those who allow it (§15).
 
 Hiding these is out of scope for v0. Documentation for users SHOULD say so plainly and SHOULD NOT claim that the server learns nothing.
