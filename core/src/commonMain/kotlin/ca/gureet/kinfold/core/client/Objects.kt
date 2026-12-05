@@ -160,14 +160,15 @@ internal class OutgoingObject(val raw: ByteArray, val payload: Json.Obj, val rew
 internal fun isDeletion(payload: Json.Obj): Boolean = (payload["del"] as? Json.Bool)?.value == true
 
 /** [circleId]'s objects, read from storage when first needed. Under [Client.lock], for a circle the device is in. */
-internal fun Client.objectsView(circleId: Bytes): ObjectsView = objectViews.getOrPut(circleId) { loadObjects(circleId) }
+internal suspend fun Client.objectsView(circleId: Bytes): ObjectsView = objectViews.getOrPut(circleId) { loadObjects(circleId) }
 
-private fun Client.loadObjects(circleId: Bytes): ObjectsView {
+private suspend fun Client.loadObjects(circleId: Bytes): ObjectsView {
     val v = ObjectsView()
     val data = storageRead(Names.objects(circleId)) ?: ByteArray(0)
     val records = framesLenient(data)
+    val secrets = liveSecrets(circleId)
     for (record in records) {
-        val k = attempt { decodeKept(circleId, record) }.getOrNull() ?: continue
+        val k = attempt { decodeKept(circleId, record, secrets) }.getOrNull() ?: continue
         val prev = v.accepted[k.item.objectId]
         if (prev == null || k.item.rev > prev.item.rev) v.accepted[k.item.objectId] = k
     }
@@ -181,18 +182,22 @@ private fun Client.loadObjects(circleId: Bytes): ObjectsView {
     return v
 }
 
-private fun decodeKept(circleId: Bytes, record: ByteArray): KeptObject = readAll(record) {
-    val account = Bytes.of(bytes(16))
-    val raw = vec32()
-    val payload = Json.parsePayload(vec32()) ?: malformed()
+/**
+ * A kept revision: the author's account and the revision as it came, still sealed, so that the
+ * file holds no place in the clear. Its payload is opened again with the epoch secret, which is
+ * kept sealed. One that doesn't open is left out, and comes again with the next listing.
+ */
+private suspend fun Client.decodeKept(circleId: Bytes, record: ByteArray, secrets: Map<Long, ByteArray>): KeptObject {
+    val (account, raw) = readAll(record) { Bytes.of(bytes(16)) to vec32() }
     val o = StoredObject.parse(raw)
-    KeptObject(raw, StoredItem(circleId, o.objectId, o.rev, o.author, account, payload))
+    val secret = secrets[o.epoch] ?: malformed()
+    val payload = StoredObjects.payloadOf(p, o, secret) ?: malformed()
+    return KeptObject(raw, StoredItem(circleId, o.objectId, o.rev, o.author, account, payload))
 }
 
 private fun encodeKept(k: KeptObject): ByteArray = encode {
     bytes(k.item.authorAccount)
     vec32(k.raw)
-    vec32(k.item.payload.encode())
 }
 
 /**
@@ -275,7 +280,7 @@ private fun Client.saveState(circleId: Bytes, v: ObjectsView) {
     storageWrite(Names.objectState(circleId), data)
 }
 
-private fun Client.setCursor(circleId: Bytes, cursor: String?) {
+private suspend fun Client.setCursor(circleId: Bytes, cursor: String?) {
     val v = objectsView(circleId)
     if (v.cursor == cursor) return
     v.cursor = cursor
@@ -613,7 +618,7 @@ private suspend fun Client.sealOwn(circleId: Bytes, objectId: Bytes, rev: ULong,
 }
 
 /** Keeps this device's own revision once the server has it. The revision held now, and whether it changed. Under [Client.lock]. */
-private fun Client.ownAccepted(circleId: Bytes, objectId: Bytes, raw: ByteArray, payload: Json.Obj): Pair<StoredItem, Boolean> {
+private suspend fun Client.ownAccepted(circleId: Bytes, objectId: Bytes, raw: ByteArray, payload: Json.Obj): Pair<StoredItem, Boolean> {
     val v = objectsView(circleId)
     dropOutgoing(circleId, objectId, raw)
     val prev = v.accepted[objectId]
@@ -625,7 +630,7 @@ private fun Client.ownAccepted(circleId: Bytes, objectId: Bytes, raw: ByteArray,
     return item to true
 }
 
-private fun Client.dropOutgoing(circleId: Bytes, objectId: Bytes, raw: ByteArray) {
+private suspend fun Client.dropOutgoing(circleId: Bytes, objectId: Bytes, raw: ByteArray) {
     val v = objectsView(circleId)
     if (v.outgoing[objectId]?.raw?.contentEquals(raw) != true) return
     v.outgoing.remove(objectId)

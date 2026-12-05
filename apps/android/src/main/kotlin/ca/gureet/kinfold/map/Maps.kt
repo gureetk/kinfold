@@ -88,7 +88,7 @@ object Maps {
             try {
                 val c = Kinfold.loadClient() ?: error("this phone isn't set up")
                 c.downloadRegion(region) { url, headers ->
-                    Kinfold.transport.download(url, headers, part, region.sha256.toByteArray(), region.etag) { done, total ->
+                    Kinfold.transport.download(url, headers, part, region.sha256.toByteArray(), region.etag, region.size) { done, total ->
                         state.value = State.Downloading(region, done, if (total > 0) total else region.size)
                     }
                 }

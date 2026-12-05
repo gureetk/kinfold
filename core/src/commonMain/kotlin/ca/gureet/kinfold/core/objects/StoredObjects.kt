@@ -169,6 +169,16 @@ object StoredObjects {
     }
 
     /**
+     * The payload of [o], a revision this device accepted before, opened again with the epoch
+     * [secret] it was sealed under; null if it doesn't open. A device keeps accepted revisions as
+     * they came, sealed, rather than their payloads in the clear (§8.7).
+     */
+    suspend fun payloadOf(p: Primitives, o: StoredObject, secret: ByteArray): Json.Obj? {
+        val padded = p.crypto.aesGcmOpen(objectKey(p, secret), o.nonce, o.ciphertext, o.header) ?: return null
+        return Padding.unpadBucket(padded)?.let { Json.parsePayload(it) }
+    }
+
+    /**
      * Step 10: whether [author]'s account may write [payload], under the rules of §8.2 for its type.
      * A writer checks this of its own revisions too: only the payload decides.
      */

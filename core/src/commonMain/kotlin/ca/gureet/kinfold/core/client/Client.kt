@@ -808,7 +808,13 @@ class Client private constructor(
                     val type = EntryType.of(LogEntry.parse(raw).header.typeCode)
                     if (type == EntryType.POLICY || type == EntryType.ADD_MEMBER) throw ClientException("this device doesn't hold the circle's current secrets")
                 }
-                LogResult.ACCEPTED -> {}
+                LogResult.ACCEPTED -> if (o.state.flags.any { it.first == o.state.seq && it.second == Reason.BAD_DETAILS }) {
+                    // §6.5 would take it with its details ignored: a teen invited with terms that
+                    // no longer hold would join as an adult, which nothing can undo.
+                    val type = EntryType.of(LogEntry.parse(raw).header.typeCode)
+                    if (type == EntryType.ADD_MEMBER) throw TermsLapsedException()
+                    throw ClientException("this device would write an entry whose details the log can't use")
+                }
             }
         }
     }

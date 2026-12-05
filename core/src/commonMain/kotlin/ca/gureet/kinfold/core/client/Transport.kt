@@ -66,6 +66,15 @@ class WebSocketClosed(val code: Int) : Exception("the stream closed with $code")
 
         /** RFC 6455's code for a message too long to take. */
         const val TOO_BIG = 1009
+
+        /** RFC 6455's code for a broken rule: here, more messages waiting than [QUEUE]. */
+        const val POLICY = 1008
+
+        /**
+         * The most messages a socket holds that the client hasn't read yet. A server that sends
+         * faster than they are opened gets its connection closed, not the app's memory filled.
+         */
+        const val QUEUE = 64
     }
 }
 

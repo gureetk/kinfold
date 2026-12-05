@@ -47,6 +47,14 @@ class ApiException(
 open class ClientException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 /**
+ * An invite's terms no longer hold when its join request is allowed: a guardian it names has left
+ * the circle or stopped being an adult, or its teen settings have ended. Admitting the person
+ * would make them an adult with no guardians (PROTOCOL.md §6.5), so nothing is written; a new
+ * invite is needed.
+ */
+class TermsLapsedException : ClientException("the invite's terms no longer hold, so it can't be used: make a new invite")
+
+/**
  * The device has stopped sending to a circle: the server seems to show it a different history of
  * the circle from a member's (PROTOCOL.md §7.7). See [ClientListener.forked].
  */

@@ -156,6 +156,11 @@ final class Maps: NSObject, ObservableObject, URLSessionDataDelegate {
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        // No more than the server's list said: a server that goes on can't fill the phone. The SHA-256 then fails.
+        if total > 0 && have + Int64(data.count) > total {
+            dataTask.cancel()
+            return
+        }
         do {
             try handle?.write(contentsOf: data)
         } catch {

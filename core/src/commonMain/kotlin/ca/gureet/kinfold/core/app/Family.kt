@@ -14,6 +14,7 @@ import ca.gureet.kinfold.core.client.PendingInvite
 import ca.gureet.kinfold.core.client.ShareInfo
 import ca.gureet.kinfold.core.client.Shares
 import ca.gureet.kinfold.core.client.SilenceAlert
+import ca.gureet.kinfold.core.client.TermsLapsedException
 import ca.gureet.kinfold.core.client.Wake
 import ca.gureet.kinfold.core.client.admit
 import ca.gureet.kinfold.core.client.awaitLinkAsk
@@ -565,6 +566,18 @@ class Family(internal val host: FamilyHost) {
         admitting = true
         val admitted = try {
             c.admit(ask.pending, ask.ask)
+        } catch (e: TermsLapsedException) {
+            // The person waiting is told no, rather than left waiting until the invite ends, and the admin what to do.
+            attempt("declining a lapsed invite") { c.decline(ask.pending) }
+            state.value = state.value.copy(asks = state.value.asks.filter { it.pending != ask.pending }, invite = null)
+            addAlert(
+                AlertKind.REFUSED,
+                null,
+                "Couldn't let ${ask.ask.name} in",
+                "The invite's teen settings no longer hold: a guardian it names has left the family, or the settings' end has passed. " +
+                    "Make a new invite for them; this one is over.",
+            )
+            throw e
         } finally {
             admitting = false
         }

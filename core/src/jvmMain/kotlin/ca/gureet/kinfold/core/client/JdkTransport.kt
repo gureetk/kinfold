@@ -137,7 +137,7 @@ class JdkTransport internal constructor(sslContext: SSLContext, connectTimeoutMs
 
     /** A JDK WebSocket as a [WebSocket]: whole binary messages in order, pings on a timer, and the close code at the end. */
     private class Socket(private val pingIntervalMs: Long) : WebSocket {
-        private val incoming = Channel<ByteArray>(Channel.UNLIMITED)
+        private val incoming = Channel<ByteArray>(WebSocketClosed.QUEUE)
         private val sendLock = Mutex()
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         private val parts = ByteArrayOutputStream()
@@ -166,8 +166,13 @@ class JdkTransport internal constructor(sslContext: SSLContext, connectTimeoutMs
                 data.get(a)
                 parts.write(a)
                 if (last) {
-                    incoming.trySend(parts.toByteArray())
+                    val full = incoming.trySend(parts.toByteArray()).isFailure
                     parts.reset()
+                    if (full) {
+                        end(WebSocketClosed.POLICY)
+                        webSocket.sendClose(WebSocketClosed.POLICY, "")
+                        return null
+                    }
                 }
                 webSocket.request(1)
                 return null
