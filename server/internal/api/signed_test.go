@@ -10,6 +10,7 @@ import (
 	"sort"
 	"testing"
 
+	"github.com/gureetk/kinfold/server/internal/envelope"
 	"github.com/gureetk/kinfold/server/internal/identity"
 	"github.com/gureetk/kinfold/server/internal/kcrypto"
 	"github.com/gureetk/kinfold/server/internal/memberlog"
@@ -35,17 +36,19 @@ func redated(d *device, raw []byte, at uint64) []byte {
 }
 
 // signedEnvelope signs an envelope (§7.1) from d to the recipients, with a ciphertext of
-// ctLen bytes.
+// ctLen bytes, and returns its upload: the envelope and a body for each recipient.
 func signedEnvelope(d *device, kind uint8, cid []byte, seq, sentAt uint64, ttl uint32, head []byte, recipients [][]byte, ctLen int) []byte {
 	rs := append([][]byte(nil), recipients...)
 	sort.Slice(rs, func(i, j int) bool { return bytes.Compare(rs[i], rs[j]) < 0 })
-	var wraps []byte
+	var list, bodies []byte
 	for _, r := range rs {
-		wraps = append(wraps, wire.Concat(r, make([]byte, 104-16))...)
+		body := wire.Concat(r, make([]byte, envelope.BodyLen-16)) // a body of its own for each recipient
+		list = append(list, wire.Concat(r, make([]byte, 8), wire.U16(1), kcrypto.H("wrap-body", body))...)
+		bodies = append(bodies, body...)
 	}
 	tbs := wire.Concat([]byte{0}, wire.U16(1), []byte{kind}, cid, d.id, wire.U64(seq), wire.U64(sentAt), wire.U32(ttl), head,
-		wire.Vec32(wraps), wire.Vec32(make([]byte, ctLen)))
-	return append(tbs, kcrypto.Sign(d.dsk, "envelope", tbs)...)
+		wire.Vec32(list), wire.Vec32(make([]byte, ctLen)))
+	return wire.Concat(tbs, kcrypto.Sign(d.dsk, "envelope", tbs), bodies)
 }
 
 // newDeviceOf makes a new device of the person who owns like, certified by that person's

@@ -43,15 +43,16 @@ import (
 var static embed.FS
 
 const (
-	// MaxBody is the largest request body forwarded: an envelope is at most 92,232 bytes and a
-	// log entry 65,536 (API.md §3).
+	// MaxBody is the largest request body forwarded: an envelope upload is at most 100,902 bytes
+	// and a log entry 65,536 (API.md §3).
 	MaxBody = 128 << 10
 	// streamFirst is how long the page has to send its session once its stream opens.
 	streamFirst = 10 * time.Second
 	// streamPing is how often the stream's other end hears from this device: the server closes
 	// a stream that has heard nothing for 35 minutes (API.md §7), and a page can't send pings.
 	streamPing = 5 * time.Minute
-	// streamMax is the largest message the stream sends: a record holding the largest envelope.
+	// streamMax is the largest message the stream sends: a record holding the largest copy of an
+	// envelope.
 	streamMax = 1 << 20
 )
 

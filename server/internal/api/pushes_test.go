@@ -159,10 +159,24 @@ func (l *live) postWake(raw []byte, wake string) *httptest.ResponseRecorder {
 		token: l.login(sender), header: map[string]string{"Kinfold-Wake": wake}})
 }
 
+// envelopeNamed is the upload of the valid envelope vector with this name.
 func envelopeNamed(t *testing.T, name string) []byte {
+	return tv.Upload(envelopeVector(t, name))
+}
+
+// copyNamed is the copy of the valid envelope vector with this name that the device gets.
+func copyNamed(t *testing.T, name string, d *device) []byte {
+	c := vectorCopy(envelopeVector(t, name), d)
+	if c == nil {
+		t.Fatalf("envelope %s doesn't name %s", name, d.label)
+	}
+	return c
+}
+
+func envelopeVector(t *testing.T, name string) tv.V {
 	for _, c := range tv.Arr(tv.Obj(tv.Load(t)["envelopes"])["valid"]) {
 		if cc := tv.Obj(c); tv.Str(cc["name"]) == name {
-			return tv.Hex(cc["raw"])
+			return cc
 		}
 	}
 	t.Fatalf("no envelope %s", name)
@@ -185,7 +199,7 @@ func TestPushRelay(t *testing.T) {
 		t.Fatalf("notify: %+v", c)
 	}
 	ptype, body := opened(t, l.srv.ServerKey(), maya, c)
-	if ptype != push.Records || !bytes.Equal(body, push.RecordsBody([][]byte{push.Record(l.clk.Now(), chat)})) {
+	if ptype != push.Records || !bytes.Equal(body, push.RecordsBody([][]byte{push.Record(l.clk.Now(), copyNamed(t, "f17", maya))})) {
 		t.Fatalf("a records push with the record: type %d", ptype)
 	}
 

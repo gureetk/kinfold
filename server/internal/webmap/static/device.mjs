@@ -521,9 +521,9 @@ export class WebDevice {
         kind: 1, circle_id: c.id, sender_device_id: this.deviceId, seq: BigInt(c.seq), sent_at: BigInt(this.api.clock.now()),
         ttl_s: TTL_S, log_head: c.state.head,
       };
-      const raw = await K.sealEnvelope({ header, recipients, payload: enc.encode(JSON.stringify(payload)), signer: this.rec.dsk });
+      const { upload } = await K.sealEnvelope({ header, recipients, payload: enc.encode(JSON.stringify(payload)), signer: this.rec.dsk });
       try {
-        await this.authed(() => this.api.call('POST', `/v1/circles/${b64(c.id)}/envelopes`, { body: raw }));
+        await this.authed(() => this.api.call('POST', `/v1/circles/${b64(c.id)}/envelopes`, { body: upload }));
         return;
       } catch (e) {
         if (attempt > 0 || !(e instanceof ApiError) || !['stale_head', 'bad_wraps', 'unknown_log_head'].includes(e.code)) throw e;
@@ -551,7 +551,7 @@ export class WebDevice {
     }
   }
 
-  /** One delivery record: u64 received_at ‖ envelope (API.md §7). */
+  /** One delivery record: u64 received_at ‖ copy, the envelope with this device's wrap body (API.md §7). */
   receive(record) {
     return this.queue.run(() => this.receiveNow(record));
   }

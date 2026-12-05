@@ -602,12 +602,18 @@ const outcome = r => (r.ok ? 'ok' : r.error);
 // §7.5: a first post is stored; the same bytes again succeed as a duplicate.
 const serverOutcome = r => (r.ok ? (r.duplicate ? 'duplicate' : 'stored') : r.error);
 const typesSeen = new Set();
+// A valid vector lists its recipients in the envelope's order: the upload is the envelope and their
+// bodies in turn, and a recipient's copy is the envelope and its own body (§7.1).
+const uploadOf = ev => concat(X(ev.envelope), ...ev.recipients.map(r => X(r.body)));
+const copyOf = (ev, rcp) => concat(X(ev.envelope), X(rcp.body));
 for (const ev of V.envelopes.valid) {
   await attempt(`envelope ${ev.name}`, async () => {
     const st = mainStates[ev.log_seq].client;
-    checkEq(`${ev.name} stored by the server (§7.5)`, serverOutcome(await K.serverCheckEnvelope(serverCtx(ev.log_seq), X(ev.raw))), 'stored');
+    const upload = uploadOf(ev);
+    checkEq(`${ev.name} stored by the server (§7.5)`, serverOutcome(await K.serverCheckEnvelope(serverCtx(ev.log_seq), upload)), 'stored');
     const sender = devices.get(ev.sender);
-    const env = K.parseEnvelope(X(ev.raw));
+    const env = K.parseEnvelope(X(ev.envelope));
+    checkEq(`${ev.name} the envelope alone has nothing after its signature`, env.rest.length, 0);
     checkEq(`${ev.name} header fields`,
       { kind: env.kind, circle: env.circle_id, sender: env.sender_device_id, seq: env.seq, sent_at: env.sent_at, ttl_s: env.ttl_s, head: env.log_head },
       { kind: ev.kind, circle: L.circle_id, sender: sender.device_id, seq: ev.seq, sent_at: ev.sent_at, ttl_s: ev.ttl_s, head: ev.log_head });
@@ -615,9 +621,9 @@ for (const ev of V.envelopes.valid) {
     check(`${ev.name} log_head is an entry of the log at log_seq`, headSeq !== undefined);
     // §7.5: a circle envelope's head is no older than the last change to the set of receiving devices.
     if (ev.kind === 1) check(`${ev.name} circle envelope: log_head is current enough`, headSeq >= st.receivingChangedSeq);
-    const wrapIds = env.wraps.map(w => toHex(w.recipient_device_id));
-    checkEq(`${ev.name} wraps = recipients`, wrapIds, ev.recipients.map(r => r.device_id).sort());
-    checkEq(`${ev.name} wraps = wrap_ikm keys`, wrapIds, Object.keys(ev.wrap_ikm).sort());
+    const wrapIds = env.recipients.map(x => toHex(x.device_id));
+    checkEq(`${ev.name} recipients, in the envelope's order`, wrapIds, ev.recipients.map(r => r.device_id));
+    checkEq(`${ev.name} recipients = wrap_ikm keys`, wrapIds, Object.keys(ev.wrap_ikm).sort());
     if (ev.kind === 1) {
       checkEq(`${ev.name} circle envelope goes to every receiving device but the sender (§7.2)`, wrapIds,
         K.receivingDevices(st).map(d => toHex(d.device_id)).filter(id => id !== sender.device_id));
@@ -626,22 +632,24 @@ for (const ev of V.envelopes.valid) {
     typesSeen.add(ev.payload.t);
     for (const rcp of ev.recipients) {
       checkEq(`${ev.name} recipient ${rcp.device} device_id`, devices.get(rcp.device)?.device_id, rcp.device_id);
-      const res = await K.receiveEnvelope(await receiverCtx(ev.log_seq, rcp.device_id, rcp.keys), X(ev.raw));
+      checkEq(`${ev.name} the server's copy for ${rcp.device}`, toHex(K.copyFor(upload, X(rcp.device_id))), toHex(copyOf(ev, rcp)));
+      const res = await K.receiveEnvelope(await receiverCtx(ev.log_seq, rcp.device_id, rcp.keys), copyOf(ev, rcp));
       if (!check(`${ev.name} opened by ${rcp.device}`, res.ok, res.error)) continue;
       checkEq(`${ev.name} ${rcp.device} payload`, res.payload, ev.payload);
       checkEq(`${ev.name} ${rcp.device} payload bytes`, toHex(res.payloadBytes), ev.payload_bytes);
       checkEq(`${ev.name} ${rcp.device} padded length`, res.padded.length, ev.padded_length);
     }
     // Byte-exact rebuild (§3.5 "seal" check: fixed message secret and HPKE ephemeral keys).
-    const recipients = env.wraps.map(w => {
-      const f = K.findDevice(st, w.recipient_device_id);
-      return { device_id: f.device.device_id, key_id: f.device.key_id, dek_pub: f.device.dek_pub, ikmE: X(ev.wrap_ikm[toHex(w.recipient_device_id)]) };
+    const recipients = env.recipients.map(x => {
+      const f = K.findDevice(st, x.device_id);
+      return { device_id: f.device.device_id, key_id: f.device.key_id, dek_pub: f.device.dek_pub, ikmE: X(ev.wrap_ikm[toHex(x.device_id)]) };
     });
     const rebuilt = await K.sealEnvelope({
       header: { kind: ev.kind, circle_id: X(L.circle_id), sender_device_id: X(sender.device_id), seq: ev.seq, sent_at: ev.sent_at, ttl_s: ev.ttl_s, log_head: X(ev.log_head) },
       recipients, payload: X(ev.payload_bytes), signer: sender.signer, messageSecret: X(ev.message_secret),
     });
-    await checkSignedAgain(`${ev.name} rebuilt byte-for-byte`, rebuilt, ev.raw, async b => {
+    checkEq(`${ev.name} bodies rebuilt byte-for-byte`, rebuilt.bodies.map(b => toHex(b.body)), ev.recipients.map(r => r.body));
+    await checkSignedAgain(`${ev.name} rebuilt byte-for-byte`, rebuilt.envelope, ev.envelope, async b => {
       const v = K.parseEnvelope(b);
       return K.verify(sender.signer.pub, 'envelope', v.signed, v.sig);
     });
@@ -649,11 +657,11 @@ for (const ev of V.envelopes.valid) {
 }
 for (const ev of V.envelopes.invalid) {
   await attempt(`invalid envelope ${ev.name}`, async () => {
-    const res = await K.receiveEnvelope(await receiverCtx(ev.log_seq, ev.receiver_device_id, ev.receiver_keys), X(ev.raw));
+    const res = await K.receiveEnvelope(await receiverCtx(ev.log_seq, ev.receiver_device_id, ev.receiver_keys), X(ev.copy));
     checkEq(`invalid ${ev.name} (${ev.description})`, outcome(res), ev.error);
     checkEq(`invalid ${ev.name} receiver_device_id`, devices.get(ev.receiver)?.device_id, ev.receiver_device_id);
-    // `server_error` is what a server answers (§7.5); null means it has no grounds to refuse and stores it.
-    checkEq(`invalid ${ev.name}: server outcome`, serverOutcome(await K.serverCheckEnvelope(serverCtx(ev.log_seq), X(ev.raw))), ev.server_error ?? 'stored');
+    // `server_error` is what a server answers to the upload (§7.5); null means it has no grounds to refuse and stores it.
+    checkEq(`invalid ${ev.name}: server outcome`, serverOutcome(await K.serverCheckEnvelope(serverCtx(ev.log_seq), X(ev.upload))), ev.server_error ?? 'stored');
   });
 }
 await attempt('replay', async () => {
@@ -678,8 +686,8 @@ await attempt('server_repost', async () => {
 });
 for (const ev of V.envelopes.server_rejects) {
   await attempt(`server_rejects ${ev.name}`, async () => {
-    checkEq(`server_rejects ${ev.name} (${ev.description}): server`, serverOutcome(await K.serverCheckEnvelope(serverCtx(ev.log_seq), X(ev.raw))), ev.server_error);
-    const res = await K.receiveEnvelope(await receiverCtx(ev.log_seq, ev.receiver_device_id, ev.receiver_keys), X(ev.raw));
+    checkEq(`server_rejects ${ev.name} (${ev.description}): server`, serverOutcome(await K.serverCheckEnvelope(serverCtx(ev.log_seq), X(ev.upload))), ev.server_error);
+    const res = await K.receiveEnvelope(await receiverCtx(ev.log_seq, ev.receiver_device_id, ev.receiver_keys), X(ev.copy));
     if (check(`server_rejects ${ev.name}: ${ev.receiver} still opens it`, res.ok, res.error)) {
       checkEq(`server_rejects ${ev.name}: payload`, res.payload, ev.payload);
     }
@@ -1249,12 +1257,12 @@ await attempt('push', async () => {
     checkEq(`${t.name} sealed rebuilt byte-for-byte`, toHex(await K.sealPush(X(t.push), X(t.device_id), X(dekByKeyId.get(kid).pub), X(t.ikm))), t.sealed);
     if (t.type === K.PUSH.RECORDS) {
       checkEq(`${t.name} records re-serialized`,
-        toHex(concat(...got.records.map(r => K.vec32(concat(K.u64(r.received_at), r.envelope))))), t.body);
-      // Each record is an envelope the device then treats like any other (§7.6).
+        toHex(concat(...got.records.map(r => K.vec32(concat(K.u64(r.received_at), r.copy))))), t.body);
+      // Each record is the device's copy of an envelope, which it treats like any other (§7.6).
       for (const r of got.records) {
-        const ev = V.envelopes.valid.find(e => e.raw === toHex(r.envelope));
-        if (!check(`${t.name} record is one of the valid envelopes`, !!ev)) continue;
-        const res = await K.receiveEnvelope(await receiverCtx(ev.log_seq, t.device_id, t.keys), r.envelope);
+        const ev = V.envelopes.valid.find(e => e.recipients.some(rcp => rcp.device_id === t.device_id && toHex(copyOf(e, rcp)) === toHex(r.copy)));
+        if (!check(`${t.name} record is ${t.device}'s copy of one of the valid envelopes`, !!ev)) continue;
+        const res = await K.receiveEnvelope(await receiverCtx(ev.log_seq, t.device_id, t.keys), r.copy);
         check(`${t.name} record opens on ${t.device}`, res.ok, res.error);
       }
     }
@@ -1292,13 +1300,13 @@ await attempt('fresh round trips', async () => {
   const sender = devices.get('alex/phone');
   const recipients = K.receivingDevices(st).filter(d => toHex(d.device_id) !== sender.device_id);
   const payload = utf8(JSON.stringify({ t: 'chat', id: K.b64uEncode(K.randomBytes(8)), text: 'dinner at 7?' }));
-  const raw = await K.sealEnvelope({
+  const { upload } = await K.sealEnvelope({
     header: { kind: 1, circle_id: st.circle_id, sender_device_id: X(sender.device_id), seq: 99, sent_at: 1793808360000, ttl_s: 86400, log_head: st.head },
     recipients, payload, signer: sender.signer,
   });
-  checkEq('fresh envelope stored by the server', serverOutcome(await K.serverCheckEnvelope({ state: mainStates[L.final_seq].pub, now: 1793808370000, replay: K.newReplayRecord() }, raw)), 'stored');
+  checkEq('fresh envelope stored by the server', serverOutcome(await K.serverCheckEnvelope({ state: mainStates[L.final_seq].pub, now: 1793808370000, replay: K.newReplayRecord() }, upload)), 'stored');
   for (const d of recipients) {
-    const res = await K.receiveEnvelope({ state: st, now: 1793808370000, deviceId: d.device_id, keys: keysOf(d), replay: K.newReplayRecord() }, raw);
+    const res = await K.receiveEnvelope({ state: st, now: 1793808370000, deviceId: d.device_id, keys: keysOf(d), replay: K.newReplayRecord() }, K.copyFor(upload, d.device_id));
     check(`fresh envelope opened by ${devicesById.get(toHex(d.device_id)).label}`, res.ok && bytesEqual(res.payloadBytes, payload), res.error);
   }
   check('no fresh envelope goes to the recovery device', !recipients.some(d => d.kind === K.KIND.RECOVERY) && K.activeDevices(st).some(d => d.kind === K.KIND.RECOVERY));
@@ -1421,7 +1429,8 @@ await attempt('missing secrets', async () => {
     const { st: frozen } = await replayWith(new Map([[0, baseSecrets.get(0)]]));
     const byName = name => [...V.envelopes.valid, ...V.envelopes.invalid].find(e => e.name === name);
     const open = async (state, ev, rcp) => K.receiveEnvelope(
-      { state, now: NOW, deviceId: X(rcp.device_id ?? rcp.receiver_device_id), keys: await keysFor(rcp.keys ?? rcp.receiver_keys), replay: K.newReplayRecord() }, X(ev.raw));
+      { state, now: NOW, deviceId: X(rcp.device_id ?? rcp.receiver_device_id), keys: await keysFor(rcp.keys ?? rcp.receiver_keys), replay: K.newReplayRecord() },
+      ev.copy ? X(ev.copy) : copyOf(ev, rcp));
     for (const [name, what] of [['f9', 'pause_deny'], ['not_allowed_pause_request_from_adult', 'pause_req']]) {
       const ev = byName(name);
       const r = await open(frozen, ev, ev.recipients ? ev.recipients[0] : ev);

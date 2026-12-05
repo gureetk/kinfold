@@ -20,6 +20,7 @@ enum class Label(purpose: String) {
     EPOCH_WRAP("epoch-wrap"),
     STATE_HASH("state-hash"),
     WRAP("wrap"),
+    WRAP_BODY("wrap-body"),
     ENV_AAD("env-aad"),
     PAYLOAD_KEY("payload-key"),
     PAYLOAD_NONCE("payload-nonce"),

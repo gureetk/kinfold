@@ -162,7 +162,7 @@ object Pushes {
         return concat(keyId.toByteArray(), sealed.enc, sealed.ciphertext)
     }
 
-    /** A `records` body: each record as `u32 length ‖ u64 received_at ‖ envelope`. */
+    /** A `records` body: each record as `u32 length ‖ u64 received_at ‖ copy`, a copy being the envelope with this device's body. */
     fun recordsBody(records: List<PushMessage.Record>): ByteArray = encode {
         for (r in records) {
             u32(8L + r.envelope.size)

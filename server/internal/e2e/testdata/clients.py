@@ -125,13 +125,15 @@ class Client:
             named = payload.pop("_to")
             to = [d for d in state.receiving_devices() if d.device_id in named]
         hdr = ev.env_header(kind, state.circle_id, self.device, seq, self.time, 3600, state.head)
-        raw = ev.build_envelope(self.dsk_seed, hdr, [(d.device_id, d.bundle.dek_pub) for d in to],
-                                json.dumps(payload, separators=(",", ":")).encode(), os.urandom(32), lambda rid: os.urandom(32))
+        envelope, bodies = ev.build_envelope(self.dsk_seed, hdr, [(d.device_id, d.bundle.dek_pub) for d in to],
+                                             json.dumps(payload, separators=(",", ":")).encode(), os.urandom(32),
+                                             lambda rid: os.urandom(32))
+        raw = envelope + b"".join(bodies)        # the upload: the envelope and every recipient's body (7.1)
         _, _, data = self.octets("POST", f"/v1/circles/{b64u(state.circle_id)}/envelopes", raw)
         return raw, json.loads(data)["received_at"]
 
     def fetch(self, state):
-        """Fetch the inbox and open every record (7.6)."""
+        """Fetch the inbox and open every record, this device's copy of an envelope (7.6)."""
         path = "/v1/inbox" + (f"?since={self.cursor}" if self.cursor else "")
         _, headers, data = self.call("GET", path)
         self.cursor = headers["Kinfold-Cursor"]
@@ -262,9 +264,10 @@ def main():
     _, _, data = a.octets("POST", f"/v1/circles/{b64u(cid)}/envelopes", raw_ab)
     check(json.loads(data)["received_at"] == received, "the repost answers with the first received_at")
     hdr = ev.env_header(ev.CIRCLE, cid, a.device, a.seq, a.time, 3600, a_state.head)
-    other = ev.build_envelope(a.dsk_seed, hdr, [(d.device_id, d.bundle.dek_pub) for d in a_state.receiving_devices()
-                                                if d.device_id != a.device],
-                              b'{"t":"hb","ts":1,"flags":["sharing"]}', os.urandom(32), lambda rid: os.urandom(32))
+    to = [(d.device_id, d.bundle.dek_pub) for d in a_state.receiving_devices() if d.device_id != a.device]
+    envelope, bodies = ev.build_envelope(a.dsk_seed, hdr, to, b'{"t":"hb","ts":1,"flags":["sharing"]}', os.urandom(32),
+                                         lambda rid: os.urandom(32))
+    other = envelope + b"".join(bodies)
     _, _, data = a.octets("POST", f"/v1/circles/{b64u(cid)}/envelopes", other, expect=(422,))
     check(json.loads(data)["error"] == "replay" and json.loads(data)["seq"] == 1, "422 replay with the circle's head")
 

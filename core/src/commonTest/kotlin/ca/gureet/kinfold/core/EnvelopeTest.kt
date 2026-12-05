@@ -47,6 +47,13 @@ class EnvelopeTest {
         .flatMap { (_, person) -> person.asJsonObject.getAsJsonObject("devices").entrySet().map { it.value.asJsonObject } }
         .associateBy { it.str("label") }
 
+    /** The upload of a valid vector: the envelope, then its recipients' bodies in the order listed (§7.1). */
+    private fun uploadOf(t: JsonObject): ByteArray =
+        t.list("recipients").fold(t.hex("envelope")) { acc, r -> acc + r.hex("body") }
+
+    /** The copy of a valid vector that one recipient gets: the envelope and its own body. */
+    private fun copyOf(t: JsonObject, r: JsonObject): ByteArray = t.hex("envelope") + r.hex("body")
+
     @Test
     fun valid() = sync {
         val cases = e.list("valid")
@@ -54,14 +61,15 @@ class EnvelopeTest {
         for (t in cases) {
             val name = t.str("name")
             val state = stateAt(t.int("log_seq"))
-            val raw = t.hex("raw")
+            val upload = uploadOf(t)
             val want = objOf(t.getAsJsonObject("payload"))
             for (r in t.list("recipients")) {
-                val got = open(raw, state, r.hex("device_id"), r.getAsJsonObject("keys"))
+                assertContentEquals(copyOf(t, r), Envelope.copyFor(upload, Bytes.of(r.hex("device_id"))), "$name: the copy for ${r.str("device")}")
+                val got = open(copyOf(t, r), state, r.hex("device_id"), r.getAsJsonObject("keys"))
                 assertIs<Receipt.Accepted>(got, "$name -> ${r.str("device")}: ${(got as? Receipt.Refused)?.reason}")
                 assertEquals(want, got.payload, "$name -> ${r.str("device")}")
             }
-            assertNull(Envelopes.serverRefusal(p, raw, state, now), "$name: a server stores it")
+            assertNull(Envelopes.serverRefusal(p, upload, state, now), "$name: a server stores it")
             assertEquals(t.int("padded_length"), Padding.pad(t.hex("payload_bytes")).size, "$name: bucket")
         }
     }
@@ -69,28 +77,26 @@ class EnvelopeTest {
     @Test
     fun invalid() = sync {
         val cases = e.list("invalid")
-        assertEquals(53, cases.size)
+        assertEquals(62, cases.size)
         for (t in cases) {
             val name = t.str("name")
             val state = stateAt(t.int("log_seq"))
-            val raw = t.hex("raw")
-            val got = open(raw, state, t.hex("receiver_device_id"), t.getAsJsonObject("receiver_keys"))
+            val got = open(t.hex("copy"), state, t.hex("receiver_device_id"), t.getAsJsonObject("receiver_keys"))
             assertEquals(t.str("error"), (got as? Receipt.Refused)?.reason?.code, name)
             val serverError = t.get("server_error").takeUnless { it.isJsonNull }?.asString
-            assertEquals(serverError, Envelopes.serverRefusal(p, raw, state, now)?.code, "$name (server)")
+            assertEquals(serverError, Envelopes.serverRefusal(p, t.hex("upload"), state, now)?.code, "$name (server)")
         }
     }
 
     @Test
     fun serverRejects() = sync {
         val cases = e.list("server_rejects")
-        assertEquals(9, cases.size)
+        assertEquals(16, cases.size)
         for (t in cases) {
             val name = t.str("name")
             val state = stateAt(t.int("log_seq"))
-            val raw = t.hex("raw")
-            assertEquals(t.str("server_error"), Envelopes.serverRefusal(p, raw, state, now)?.code, "$name (server)")
-            val got = open(raw, state, t.hex("receiver_device_id"), t.getAsJsonObject("receiver_keys"))
+            assertEquals(t.str("server_error"), Envelopes.serverRefusal(p, t.hex("upload"), state, now)?.code, "$name (server)")
+            val got = open(t.hex("copy"), state, t.hex("receiver_device_id"), t.getAsJsonObject("receiver_keys"))
             assertIs<Receipt.Accepted>(got, "$name: the receiver opens it")
             assertEquals(objOf(t.getAsJsonObject("payload")), got.payload, name)
         }
@@ -121,9 +127,9 @@ class EnvelopeTest {
             val t = byName.getValue(name)
             val r = t.optArray("recipients")?.first()?.asJsonObject
             return if (r != null) {
-                open(t.hex("raw"), frozen, r.hex("device_id"), r.getAsJsonObject("keys"))
+                open(copyOf(t, r), frozen, r.hex("device_id"), r.getAsJsonObject("keys"))
             } else {
-                open(t.hex("raw"), frozen, t.hex("receiver_device_id"), t.getAsJsonObject("receiver_keys"))
+                open(t.hex("copy"), frozen, t.hex("receiver_device_id"), t.getAsJsonObject("receiver_keys"))
             }
         }
         for (name in listOf("f9", "not_allowed_pause_request_from_adult")) {
@@ -148,7 +154,7 @@ class EnvelopeTest {
             val name = t.str("name")
             val state = stateAt(t.int("log_seq"))
             val sender = devices.getValue(t.str("sender"))
-            val original = Envelope.parse(t.hex("raw"))
+            val original = Envelope.parse(t.hex("envelope"))
             val header = EnvelopeHeader(
                 kind = t.int("kind"),
                 circleId = checkNotNull(state.circleId),
@@ -158,16 +164,17 @@ class EnvelopeTest {
                 ttlS = t.get("ttl_s").asLong,
                 logHead = Bytes.of(t.hex("log_head")),
             )
-            val recipients = original.wraps.map { checkNotNull(state.device(it.recipient)) }
-            val raw = Envelope.seal(p, crypto.ed25519(sender.hex("dsk_seed")), header, recipients, t.hex("payload_bytes"))
-            assertEquals(t.hex("raw").size, raw.size, "$name: size")
-            assertContentEquals(t.hex("raw").copyOf(EnvelopeHeader.SIZE), raw.copyOf(EnvelopeHeader.SIZE), "$name: header")
+            val recipients = original.recipients.map { checkNotNull(state.device(it.id)) }
+            val upload = Envelope.seal(p, crypto.ed25519(sender.hex("dsk_seed")), header, recipients, t.hex("payload_bytes"))
+            assertEquals(uploadOf(t).size, upload.size, "$name: size")
+            assertContentEquals(t.hex("envelope").copyOf(EnvelopeHeader.SIZE), upload.copyOf(EnvelopeHeader.SIZE), "$name: header")
             for (r in t.list("recipients")) {
-                val got = open(raw, state, r.hex("device_id"), r.getAsJsonObject("keys"))
+                val copy = checkNotNull(Envelope.copyFor(upload, Bytes.of(r.hex("device_id")))) { "$name: a copy for ${r.str("device")}" }
+                val got = open(copy, state, r.hex("device_id"), r.getAsJsonObject("keys"))
                 assertIs<Receipt.Accepted>(got, "$name -> ${r.str("device")}: ${(got as? Receipt.Refused)?.reason}")
                 assertEquals(objOf(t.getAsJsonObject("payload")), got.payload, name)
             }
-            assertNull(Envelopes.serverRefusal(p, raw, state, now), "$name: a server stores it")
+            assertNull(Envelopes.serverRefusal(p, upload, state, now), "$name: a server stores it")
         }
     }
 
@@ -183,7 +190,7 @@ class EnvelopeTest {
             val recipients = Envelopes.circleRecipients(state, id)
             val raw = Envelope.seal(p, crypto.ed25519(sender.hex("dsk_seed")), header, recipients, payload)
             assertNull(Envelopes.serverRefusal(p, raw, state, now), "at seq $seq")
-            assertEquals(state.receivingDevices().size - 1, Envelope.parse(raw).wraps.size)
+            assertEquals(state.receivingDevices().size - 1, Envelope.parse(raw).recipients.size)
         }
     }
 

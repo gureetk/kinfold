@@ -3,15 +3,17 @@
 import hashlib
 import json
 
-from .crypto import SUITE, VERSION, H, aead_open, aead_seal, ed25519_public, kdf, sign, verify
+from .crypto import SUITE, VERSION, H, aead_open, aead_seal, ed25519_public, hpke_open, hpke_seal, kdf, sign, verify
 from .encoding import BUCKETS, MAX_PAYLOAD, DecodeError, Reader, pad, u8, u16, u32, u64, unb64u, unpad, vec32
-from .identity import PHONE, PRESENCE_KINDS, RECEIVING_KINDS, TABLET, WEB, make_wraps, open_wrap, parse_wraps, strictly_ascending
+from .identity import PHONE, PRESENCE_KINDS, RECEIVING_KINDS, TABLET, WEB, key_id, strictly_ascending
 from .log import TEEN, epoch_commit
 from .push import GRANT_LEN, parse_watch_grant
 
 CIRCLE, DIRECT = 1, 2
 ENV_HEADER_LEN = 88
-MAX_WRAPS = 255
+MAX_RECIPIENTS = 255
+RECIPIENT_LEN = 58
+BODY_LEN = {SUITE: 80}             # a wrap body's length by the suite its recipient names (4.6)
 __all__ = ["BUCKETS", "MAX_PAYLOAD", "pad", "unpad"]      # re-exported: section 7.4 lives in encoding.py
 
 
@@ -28,46 +30,104 @@ def env_header(kind, circle_id, sender, seq, sent_at, ttl_s, log_head) -> bytes:
             + u32(ttl_s) + log_head)
 
 
-def wrap_info(hdr: bytes, rid: bytes, kid: bytes) -> bytes:
-    return H("wrap", hdr + rid + kid)
+def wrap_info(hdr: bytes, rid: bytes, kid: bytes, suite: int = SUITE) -> bytes:
+    return H("wrap", hdr + rid + kid + u16(suite))
+
+
+def body_hash(body: bytes) -> bytes:
+    return H("wrap-body", body)
 
 
 def payload_keys(message_secret: bytes):
     return kdf(message_secret, "payload-key", 32), kdf(message_secret, "payload-nonce", 12)
 
 
-def seal_wraps(hdr, recipients, message_secret, ikm_fn) -> bytes:
-    return make_wraps(recipients, lambda rid, kid: wrap_info(hdr, rid, kid), message_secret, ikm_fn)
+def seal_bodies(hdr, recipients, message_secret, ikm_fn) -> list:
+    """recipients: (device_id, dek_pub) pairs. Returns (device_id, key_id, suite, body) tuples
+    sorted by device ID, each body sealing message_secret to its device (4.6, 7.3)."""
+    out = []
+    for rid, pub in sorted(recipients):
+        kid = key_id(pub)
+        enc, ct = hpke_seal(pub, wrap_info(hdr, rid, kid), b"", message_secret, ikm_fn(rid))
+        out.append((rid, kid, SUITE, enc + ct))
+    return out
 
 
-def seal_payload(hdr: bytes, wraps: bytes, padded: bytes, message_secret: bytes) -> bytes:
+def recipients_blob(sealed) -> bytes:
+    """The Recipient structs (4.6) for (device_id, key_id, suite, body) tuples, in the order given."""
+    return b"".join(rid + kid + u16(suite) + body_hash(body) for rid, kid, suite, body in sealed)
+
+
+def seal_payload(hdr: bytes, recips: bytes, padded: bytes, message_secret: bytes) -> bytes:
     key, nonce = payload_keys(message_secret)
-    return aead_seal(key, nonce, padded, H("env-aad", hdr + vec32(wraps)))
+    return aead_seal(key, nonce, padded, H("env-aad", hdr + vec32(recips)))
 
 
-def assemble(sender_dsk_seed: bytes, hdr: bytes, wraps: bytes, ct: bytes) -> bytes:
-    body = hdr + vec32(wraps) + vec32(ct)
-    return body + sign(sender_dsk_seed, "envelope", body)
+def assemble(sender_dsk_seed: bytes, hdr: bytes, recips: bytes, ct: bytes) -> bytes:
+    """The signed Envelope of 7.1, without the bodies that travel beside it."""
+    signed = hdr + vec32(recips) + vec32(ct)
+    return signed + sign(sender_dsk_seed, "envelope", signed)
 
 
-def build_envelope(sender_dsk_seed, hdr, recipients, payload: bytes, message_secret, ikm_fn) -> bytes:
-    wraps = seal_wraps(hdr, recipients, message_secret, ikm_fn)
-    return assemble(sender_dsk_seed, hdr, wraps, seal_payload(hdr, wraps, pad(payload), message_secret))
+def build_envelope(sender_dsk_seed, hdr, recipients, payload: bytes, message_secret, ikm_fn):
+    """Returns (envelope, bodies), the bodies in the envelope's order. The upload is
+    envelope + b"".join(bodies); a recipient's copy is envelope + its body (7.1)."""
+    sealed = seal_bodies(hdr, recipients, message_secret, ikm_fn)
+    recips = recipients_blob(sealed)
+    envelope = assemble(sender_dsk_seed, hdr, recips, seal_payload(hdr, recips, pad(payload), message_secret))
+    return envelope, [s[3] for s in sealed]
+
+
+def split_upload(upload: bytes):
+    """Returns (envelope, recipients, bodies) for an upload whose bodies are exactly as its recipients
+    say; raises DecodeError otherwise. Every recipient's suite must be known (7.5)."""
+    env = parse_envelope(upload)
+    rest, bodies = env["rest"], []
+    for _, _, suite, _ in env["recipients"]:
+        n = BODY_LEN.get(suite)
+        if n is None:
+            raise DecodeError("a suite this implementation doesn't know")
+        if len(rest) < n:
+            raise DecodeError("upload cut short")
+        bodies.append(rest[:n])
+        rest = rest[n:]
+    if rest:
+        raise DecodeError("bytes after the bodies")
+    return env["envelope"], env["recipients"], bodies
+
+
+def copy_for(upload: bytes, device_id: bytes) -> bytes:
+    """What a server delivers to one recipient (7.5): the envelope with that device's body alone."""
+    envelope, recipients, bodies = split_upload(upload)
+    for (rid, _, _, _), body in zip(recipients, bodies):
+        if rid == device_id:
+            return envelope + body
+    raise KeyError("not a recipient")
 
 
 # --- receiving (section 7.6) ---------------------------------------------------------------
 
+def parse_recipients(blob: bytes) -> list:
+    """(device_id, key_id, suite, body_hash) for each Recipient struct (4.6)."""
+    if len(blob) % RECIPIENT_LEN:
+        raise DecodeError("recipient list length")
+    return [(blob[i:i + 16], blob[i + 16:i + 24], int.from_bytes(blob[i + 24:i + 26], "big"),
+             blob[i + 26:i + 58]) for i in range(0, len(blob), RECIPIENT_LEN)]
+
+
 def parse_envelope(raw: bytes) -> dict:
+    """Parses the Envelope at the start of a copy or an upload; `rest` is whatever follows it:
+    the receiver's body in a copy, every body in an upload."""
     r = Reader(raw)
     version, suite, kind = r.u8(), r.u16(), r.u8()
     cid, sender, seq, sent_at, ttl, head = r.take(16), r.take(16), r.u64(), r.u64(), r.u32(), r.take(32)
-    wraps_blob = r.vec32()
-    wraps_end = r.pos
+    recips = r.vec32()
+    recips_end = r.pos
     ct, sig = r.vec32(), r.take(64)
-    r.end()
     return dict(version=version, suite=suite, kind=kind, circle_id=cid, sender=sender, seq=seq,
                 sent_at=sent_at, ttl_s=ttl, log_head=head, header=raw[:ENV_HEADER_LEN],
-                wraps=parse_wraps(wraps_blob), wraps_part=raw[:wraps_end], ct=ct, sig=sig)
+                recipients=parse_recipients(recips), recipients_part=raw[:recips_end], ct=ct, sig=sig,
+                envelope=raw[:r.pos], rest=raw[r.pos:])
 
 
 MAX_AGE_MS = 31 * 86_400_000         # 30-day maximum TTL plus a day of clock skew
@@ -76,7 +136,7 @@ TTL_MIN, TTL_MAX = 60, 2_592_000
 
 
 def _common_checks(raw: bytes, state, now: int, seen) -> dict:
-    """Section 7.6 steps 1-10, shared by receivers and servers.
+    """Section 7.6 steps 1-10 on the envelope at the start of `raw`, shared by receivers and servers.
 
     A device judges `expired` by its highest time and `bad_time` by its trusted time (section 8.4);
     `now` stands for both, as it does in the vectors, which hold one clock for the receiver."""
@@ -93,7 +153,7 @@ def _common_checks(raw: bytes, state, now: int, seen) -> dict:
     dev = state.device(env["sender"])                                     # 5
     if dev is None or dev.kind not in RECEIVING_KINDS:
         raise EnvelopeError("sender_not_active")
-    if not verify(dev.dsk_pub, "envelope", raw[:-64], env["sig"]):        # 6
+    if not verify(dev.dsk_pub, "envelope", env["envelope"][:-64], env["sig"]):    # 6
         raise EnvelopeError("bad_signature")
     if env["log_head"] not in state.hashes:                               # 7
         raise EnvelopeError("unknown_log_head")
@@ -103,15 +163,35 @@ def _common_checks(raw: bytes, state, now: int, seen) -> dict:
         raise EnvelopeError("bad_time")
     if (env["sender"], env["seq"]) in seen:                               # 9
         raise EnvelopeError("replay")
-    wraps = env["wraps"]                                                  # 10
-    if not 1 <= len(wraps) <= MAX_WRAPS or not strictly_ascending([w[0] for w in wraps]):
+    recips = env["recipients"]                                            # 10
+    if not 1 <= len(recips) <= MAX_RECIPIENTS or not strictly_ascending([x[0] for x in recips]):
         raise EnvelopeError("bad_wraps")
     env["sender_device"] = dev
     return env
 
 
+def open_wrap_body(env: dict, me: bytes, my_keys: dict):
+    """Step 11 of 7.6 on a parsed copy. Returns (message_secret or None, reason or None)."""
+    mine = [x for x in env["recipients"] if x[0] == me]
+    if not mine:
+        return None, "not_a_recipient"
+    rid, kid, suite, digest = mine[0]
+    if suite not in BODY_LEN:
+        return None, "bad_wrap"                   # the sender signed a suite this device doesn't support
+    body = env["rest"]
+    if len(body) != BODY_LEN[suite] or body_hash(body) != digest:
+        return None, "bad_wrap_body"
+    sk = my_keys.get(kid)
+    if sk is None:
+        return None, "unknown_key"
+    secret = hpke_open(body[:32], sk, wrap_info(env["header"], rid, kid, suite), b"", body[32:])
+    if secret is None or len(secret) != 32:
+        return None, "bad_wrap"
+    return secret, None
+
+
 def open_envelope(raw: bytes, state, me: bytes, my_keys: dict, seen: set, now: int) -> dict:
-    """Validate and decrypt an envelope for device `me` (section 7.6).
+    """Validate and decrypt the copy of an envelope delivered to device `me` (section 7.6).
 
     state: the receiver's log State (with its private fields); my_keys: key_id ->
     X25519 private key; seen: (sender_device_id, seq) pairs already accepted, updated
@@ -119,12 +199,11 @@ def open_envelope(raw: bytes, state, me: bytes, my_keys: dict, seen: set, now: i
     or Held when the payload has to wait for this device's private state (6.5).
     """
     env = _common_checks(raw, state, now, seen)
-    hdr = env["header"]
-    secret, why = open_wrap(env["wraps"], me, my_keys, lambda rid, kid: wrap_info(hdr, rid, kid))   # 11
+    secret, why = open_wrap_body(env, me, my_keys)                                                  # 11
     if secret is None:
         raise EnvelopeError(why)
     key, nonce = payload_keys(secret)
-    padded = aead_open(key, nonce, env["ct"], H("env-aad", env["wraps_part"]))                      # 12
+    padded = aead_open(key, nonce, env["ct"], H("env-aad", env["recipients_part"]))                 # 12
     if padded is None:
         raise EnvelopeError("bad_ciphertext")
     payload = unpad(padded)                                                                         # 13
@@ -138,9 +217,9 @@ def open_envelope(raw: bytes, state, me: bytes, my_keys: dict, seen: set, now: i
 
 
 def server_check(raw: bytes, state, now: int, seen: dict) -> str:
-    """What a server checks before storing an envelope (section 7.5).
+    """What a server checks before storing an upload (section 7.5).
 
-    seen: (sender_device_id, seq) -> SHA-256 of the stored envelope. Returns "stored",
+    seen: (sender_device_id, seq) -> SHA-256 of the stored upload. Returns "stored",
     or "duplicate" when exactly these bytes were stored before; raises EnvelopeError.
     """
     digest = hashlib.sha256(raw).digest()
@@ -152,9 +231,18 @@ def server_check(raw: bytes, state, now: int, seen: dict) -> str:
             if seen[(p["sender"], p["seq"])] == digest:
                 return "duplicate"                # posting is idempotent
         raise
+    recips = env["recipients"]
+    if any(x[2] not in BODY_LEN for x in recips):
+        raise EnvelopeError("bad_wraps")          # a suite this server doesn't know: it can't cut the copies
+    try:
+        _, _, bodies = split_upload(raw)
+    except DecodeError:
+        raise EnvelopeError("malformed")          # the bodies aren't exactly as the recipients say
+    if any(body_hash(b) != x[3] for x, b in zip(recips, bodies)):
+        raise EnvelopeError("bad_wrap_body")
     receiving = {d.device_id for d in state.receiving_devices()}
     presence = {d.device_id for d in state.presence_devices()}
-    named = [w[0] for w in env["wraps"]]
+    named = [x[0] for x in recips]
     if any(rid in presence for rid in named):
         # A presence device gets one thing: a direct envelope, to it alone, from a phone or tablet,
         # with a fixed lifetime that says nothing about what it carries (7.5).

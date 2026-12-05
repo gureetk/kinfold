@@ -81,7 +81,7 @@ class HeldBranchTest {
         )
         return encode {
             u64(now)
-            bytes(env)
+            bytes(Envelope.copyFor(env, to.keys.deviceId)!!) // what the server delivers: the envelope and this device's body
         }
     }
 

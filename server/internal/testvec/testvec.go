@@ -83,6 +83,19 @@ func Hex(v any) []byte {
 	return b
 }
 
+// Upload is what a sender posts for an envelope vector: a valid one's envelope followed by its
+// recipients' bodies, in the order listed; any other its `upload` (PROTOCOL.md §7.1).
+func Upload(c V) []byte {
+	if !Has(c, "envelope") {
+		return Hex(c["upload"])
+	}
+	out := Hex(c["envelope"])
+	for _, r := range Arr(c["recipients"]) {
+		out = append(out, Hex(Obj(r)["body"])...)
+	}
+	return out
+}
+
 // Normalize round-trips a value through encoding/json, so that values built in Go compare
 // equal to values read from the vectors.
 func Normalize(v any) any {
