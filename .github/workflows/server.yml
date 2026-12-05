@@ -57,10 +57,12 @@ jobs:
         run: python3 -I internal/api/viewer/vendor.py --check
 
       # Node runs the share-link viewer's and the web map's own tests (internal/api/viewer/*_test.mjs,
-      # internal/webmap/static/*_test.mjs).
+      # internal/webmap/static/*_test.mjs). Node 26.10 or later has X-Wing in WebCrypto, as Chrome
+      # and Edge 155 do, so the web map's post-quantum checks run, and KINFOLD_REQUIRE_XWING makes
+      # sure they do.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22"
+          node-version: "26"
 
       - name: Python reference for the differential run
         run: |
@@ -68,7 +70,7 @@ jobs:
           "$RUNNER_TEMP/venv/bin/pip" install --require-hashes -r ../reference/python/requirements.txt
 
       - name: Test with the race detector, the Python reference as oracle and as two clients
-        run: KINFOLD_PYTHON="$RUNNER_TEMP/venv/bin/python" go test -race -count=1 ./...
+        run: KINFOLD_REQUIRE_XWING=1 KINFOLD_PYTHON="$RUNNER_TEMP/venv/bin/python" go test -race -count=1 ./...
 
       - name: Test the API on the in-memory store as well as on SQLite
         run: KINFOLD_STORE=memory go test -race -count=1 ./internal/api/

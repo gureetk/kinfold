@@ -11,6 +11,7 @@
 // vectors hold to the spec. This file only moves bytes between it, the server and the page.
 
 import * as K from './kinfold.mjs';
+import * as PQ from './pq.mjs';
 
 const DAY = 86_400_000;
 /** §4.5: a new bundle every 7 days, each valid for 14. */
@@ -194,6 +195,7 @@ export class Linking {
     Object.assign(this, fields);
     this.api = api;
     this.store = store;
+    this.xwing = PQ;
   }
 
   /** Makes the mailbox, without a session, and the code to show. 'off' when the server allows no web devices. */
@@ -234,15 +236,17 @@ export class Linking {
 
   /**
    * Makes this browser's keys, commits to its request, takes the phone's nonce and posts the
-   * request: the six digits both screens show, or null if the code expired first.
+   * request: the six digits both screens show, or null if the code expired first. The bundle
+   * has an X-Wing key if this browser has X-Wing and it passes the self-test (§4.4).
    */
   async request(name, signal) {
     const now = this.api.clock.now();
     this.dsk = await K.generateSigningKey();
     this.dek = await K.generateDecryptionKey();
+    this.pq = await this.xwing.newXWingKey();
     this.notBefore = Math.max(0, now - BUNDLE_BACKDATE);
     this.bundle = await K.buildKeyBundle(this.dsk, {
-      account_id: this.account.account_id, dek_pub: this.dek.pub,
+      account_id: this.account.account_id, dek_pub: this.dek.pub, pq_pub: this.pq?.pub ?? new Uint8Array(0),
       not_before: BigInt(this.notBefore), not_after: BigInt(this.notBefore + BUNDLE_LIFE), features: FEATURES,
     });
     this.name = name;
@@ -263,7 +267,7 @@ export class Linking {
   async finish(signal) {
     const bytes = await this.slot('response', signal);
     if (!bytes) return null;
-    const me = { dsk_pub: this.dsk.pub, device_kind: K.KIND.WEB, dek: this.dek };
+    const me = { dsk_pub: this.dsk.pub, device_kind: K.KIND.WEB, dek: { ...this.dek, pq: this.pq ?? undefined } };
     const r = await K.openLinkResponse(bytes, this.secret, me, this.account);
     if (!r.ok) throw new DeviceError('the phone\'s response doesn\'t check out: ' + r.failures.join(', '));
     if (r.payload.ik !== undefined || r.payload.chain !== undefined) throw new DeviceError('the phone sent an identity key, which a browser never takes');
@@ -282,7 +286,7 @@ export class Linking {
     const now = this.api.clock.now();
     const rec = {
       format: 1, serverUrl: this.serverUrl, serverKey: this.serverKey, accountId: this.account.account_id, ikPub: this.account.ik_pub,
-      deviceId, cert: r.cert.raw, dsk: this.dsk, deks: [{ keyId: hex(await K.keyIdOf(this.dek.pub)), key: this.dek.key, pub: this.dek.pub, retiredAt: null }],
+      deviceId, cert: r.cert.raw, dsk: this.dsk, deks: [await decryptionKey(this.dek, this.pq)],
       bundle: this.bundle, notBefore: this.notBefore, name: this.name, linkedAt: now, usedAt: now, serverTime: now,
     };
     await this.store.clear();
@@ -291,6 +295,29 @@ export class Linking {
     // The page opens it, once it listens for what the device receives.
     return WebDevice.load(this.api, this.store);
   }
+}
+
+/**
+ * One of this device's private keys as the record keeps it: the X25519 key and, if its bundle has
+ * one, the X-Wing key, both CryptoKeys; the key ID covers both (§4.4).
+ */
+async function decryptionKey(dek, pq) {
+  return {
+    keyId: hex(await K.keyIdOf(dek.pub, pq?.pub)), key: dek.key, pub: dek.pub,
+    pq: pq ? { key: pq.key, pub: pq.pub } : null, retiredAt: null,
+  };
+}
+
+/**
+ * This browser's post-quantum encryption, for the page to show (§4.4): 'on' when its bundle has
+ * an X-Wing key; 'lost' when it had one and can no longer make one, so it can't renew its key;
+ * otherwise 'unsupported' when the browser has no X-Wing, 'failed' when its X-Wing failed the
+ * self-test, and 'starting' when it can and its next bundle will have one.
+ */
+export function postQuantumState(hasPq, status, lost) {
+  if (lost) return 'lost';
+  if (hasPq) return 'on';
+  return status === 'ready' ? 'starting' : status;
 }
 
 function newCircle(id, secrets = new Map()) {
@@ -330,6 +357,9 @@ export class WebDevice {
     this.listeners = { onDelivery() {}, onObject() {}, onChange() {}, onAlert() {}, onRefused() {} };
     this.stream = null;
     this.streamState = 'closed';
+    this.xwing = PQ;
+    /** This browser's post-quantum encryption, once renewKey has looked: see postQuantumState. */
+    this.postQuantum = null;
     if (rec.serverTime) api.clock.floor = Math.max(api.clock.floor, rec.serverTime);
   }
 
@@ -521,7 +551,9 @@ export class WebDevice {
         kind: 1, circle_id: c.id, sender_device_id: this.deviceId, seq: BigInt(c.seq), sent_at: BigInt(this.api.clock.now()),
         ttl_s: TTL_S, log_head: c.state.head,
       };
-      const { upload } = await K.sealEnvelope({ header, recipients, payload: enc.encode(JSON.stringify(payload)), signer: this.rec.dsk });
+      // Each wrap's suite follows from this device's bundle and the recipient's, as the log has them (§4.6).
+      const senderPq = K.hasPq(K.findDevice(c.state, this.deviceId)?.device);
+      const { upload } = await K.sealEnvelope({ header, recipients, payload: enc.encode(JSON.stringify(payload)), signer: this.rec.dsk, senderPq });
       try {
         await this.authed(() => this.api.call('POST', `/v1/circles/${b64(c.id)}/envelopes`, { body: upload }));
         return;
@@ -534,9 +566,9 @@ export class WebDevice {
 
   // ---- envelopes ----
 
-  /** This device's private keys by key ID: the current one and those it still keeps. */
+  /** This device's private keys by key ID: the current one and those it still keeps, each with its X-Wing key if it has one. */
   keys() {
-    return new Map(this.rec.deks.map(k => [k.keyId, { key: k.key, pub: k.pub }]));
+    return new Map(this.rec.deks.map(k => [k.keyId, { key: k.key, pub: k.pub, pq: k.pq ? { key: k.pq.key } : undefined }]));
   }
 
   /** Fetches what the inbox holds after the last cursor (API.md §7). */
@@ -793,26 +825,42 @@ export class WebDevice {
    * kind of entry a web device may write besides its own removal. The old private key is kept
    * until whatever was wrapped to it has expired. A browser linked before this page advertised
    * its features replaces its bundle at once, so that its family can let Home Assistant in.
+   *
+   * §4.4: each new bundle has an X-Wing key when this browser can make one that passes the
+   * self-test, and a browser that gains X-Wing, such as by an update, replaces its bundle at
+   * once. Once a bundle had one, every later bundle must: a browser that can no longer make one
+   * renews nothing, and postQuantum says 'lost'.
    */
   renewKey(force = false) {
     return this.queue.run(async () => {
       const now = this.api.clock.now();
       if (!this.api.clock.heard) return false;
-      let renewed = false;
-      if (force || now - this.rec.notBefore >= RENEW_EVERY || K.parseKeyBundle(this.rec.bundle).features !== FEATURES) {
-        const dek = await K.generateDecryptionKey();
-        const notBefore = Math.max(0, now - BUNDLE_BACKDATE);
-        const bundle = await K.buildKeyBundle(this.rec.dsk, {
-          account_id: this.accountId, dek_pub: dek.pub, not_before: BigInt(notBefore), not_after: BigInt(notBefore + BUNDLE_LIFE),
-          features: FEATURES,
-        });
-        for (const k of this.rec.deks) k.retiredAt ??= now;
-        this.rec.deks.push({ keyId: hex(await K.keyIdOf(dek.pub)), key: dek.key, pub: dek.pub, retiredAt: null });
-        this.rec.bundle = bundle;
-        this.rec.notBefore = notBefore;
-        await this.saveDevice(); // first: an UPDATE_KEY must never name a key this browser lost
-        renewed = true;
+      const current = K.parseKeyBundle(this.rec.bundle);
+      const had = K.hasPq(current);
+      let status = await this.xwing.xwingStatus();
+      let renewed = false, lost = had && status !== 'ready';
+      const due = force || now - this.rec.notBefore >= RENEW_EVERY || current.features !== FEATURES;
+      if (!lost && (due || (!had && status === 'ready'))) {
+        const pq = status === 'ready' ? await this.xwing.newXWingKey() : null;
+        if (status === 'ready' && !pq) status = 'failed';
+        if (had && !pq) {
+          lost = true;
+        } else if (due || pq) {
+          const dek = await K.generateDecryptionKey();
+          const notBefore = Math.max(0, now - BUNDLE_BACKDATE);
+          const bundle = await K.buildKeyBundle(this.rec.dsk, {
+            account_id: this.accountId, dek_pub: dek.pub, pq_pub: pq?.pub ?? new Uint8Array(0),
+            not_before: BigInt(notBefore), not_after: BigInt(notBefore + BUNDLE_LIFE), features: FEATURES,
+          });
+          for (const k of this.rec.deks) k.retiredAt ??= now;
+          this.rec.deks.push(await decryptionKey(dek, pq));
+          this.rec.bundle = bundle;
+          this.rec.notBefore = notBefore;
+          await this.saveDevice(); // first: an UPDATE_KEY must never name a key this browser lost
+          renewed = true;
+        }
       }
+      this.setPostQuantum(postQuantumState(K.hasPq(K.parseKeyBundle(this.rec.bundle)), status, lost));
       const keyId = this.rec.deks.find(k => k.retiredAt === null).keyId;
       for (const c of this.circles.values()) {
         if (c.removed) continue;
@@ -824,6 +872,12 @@ export class WebDevice {
       await this.saveDevice();
       return renewed;
     });
+  }
+
+  setPostQuantum(state) {
+    if (state === this.postQuantum) return;
+    this.postQuantum = state;
+    this.listeners.onChange();
   }
 
   /** Appends one entry this device wrote, on the head it holds; after a conflict, catches up and builds it again. */
