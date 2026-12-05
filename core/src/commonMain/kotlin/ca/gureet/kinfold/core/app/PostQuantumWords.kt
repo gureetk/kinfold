@@ -63,6 +63,6 @@ object PostQuantumWords {
 
     /** Why a device can't be added where the person isn't an admin, who alone can let one in. */
     const val NOT_ADMIN =
-        "Your family requires post-quantum encryption, and this device can't use it, so it can't be added. " +
-            "A device on iOS 26 or later, or a recent Android, can."
+        "Your family requires post-quantum encryption, and this device can't use it, so only an admin can add it. " +
+            "Phones and tablets on iOS 26 or later or a recent Android can use it, and so can Chrome and Edge 155 and later."
 }

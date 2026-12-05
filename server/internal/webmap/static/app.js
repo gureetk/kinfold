@@ -4,11 +4,12 @@
 // Every name, note and place here comes from other people's phones, so it goes into the page as
 // text, never as markup.
 
-import { Api, Linking, WebDevice, DeviceError, ApiError, IdleError } from './device.mjs';
+import { Api, Linking, WebDevice, DeviceError, ApiError, IdleError, BUNDLE_LIFE } from './device.mjs';
 import { IdbStore } from './store.mjs';
 import * as F from './family.mjs';
 import { toHex as hex, b64uEncode } from './kinfold.mjs';
 import { openFamilyMap } from './familymap.mjs';
+import { xwingStatus } from './pq.mjs';
 import * as QR from './qr.mjs';
 
 const $ = id => document.getElementById(id);
@@ -184,6 +185,43 @@ function showIntro(error) {
   show('intro');
   $('intro-error').hidden = !error;
   $('intro-error').textContent = error ?? '';
+  xwingStatus().then(s => {
+    $('intro-pq').textContent = INTRO_PQ[s];
+    $('intro-pq').hidden = false;
+  });
+}
+
+// Post-quantum encryption in words (PROTOCOL.md §4.4), as the apps put it.
+const OLDER_BROWSER = 'If your family requires it, only an admin\'s phone can add this browser, after a warning. Chrome and Edge 155 and later have it.';
+const INTRO_PQ = {
+  ready: 'This browser can use post-quantum encryption: what\'s sent to it is sealed so that even a future quantum computer couldn\'t open a recording of it, wherever the phone that sends it can do the same.',
+  unsupported: `This browser can't use post-quantum encryption, so it uses today's encryption. ${OLDER_BROWSER}`,
+  failed: `This browser offers post-quantum encryption but failed Kinfold's check, so it uses today's encryption. ${OLDER_BROWSER}`,
+};
+const PQ_STATUS = { on: 'On', starting: 'Turning on', unsupported: 'Not in this browser', failed: 'Off: failed its check', lost: 'Lost' };
+
+/** What this browser's post-quantum state means for it. */
+function pqExplain(state) {
+  switch (state) {
+    case 'on': return 'What this browser sends and receives is sealed so that even a future quantum computer couldn\'t open a recording of it, wherever the other device can do the same.';
+    case 'starting': return 'This browser can use it, and turns it on with its next key, which it sends to your family in a moment.';
+    case 'unsupported': return 'This browser doesn\'t offer it yet: Chrome and Edge 155 and later do. Until then this browser uses today\'s encryption, as before.';
+    case 'failed': return 'This browser offers it, but failed Kinfold\'s check, so Kinfold doesn\'t use it here. A browser update may fix it. Until then this browser uses today\'s encryption.';
+    case 'lost': {
+      const ends = new Date(device.rec.notBefore + BUNDLE_LIFE).toLocaleDateString(undefined, { dateStyle: 'medium' });
+      return `This browser used post-quantum encryption and no longer can, perhaps since a browser update. It can't renew its key, so from ${ends} it stops receiving from your family. Remove this browser, then add it again.`;
+    }
+    default: return '';
+  }
+}
+
+/** The banner for a browser that lost post-quantum encryption, which needs its person to act. */
+function renderPqBanner() {
+  const b = $('pq-banner');
+  b.hidden = device.postQuantum !== 'lost';
+  if (b.hidden) return;
+  b.replaceChildren(el('span', {}, 'This browser can no longer use post-quantum encryption, so it will stop receiving from your family.'),
+    el('button', { type: 'button', class: 'secondary', onclick: () => $('tab-settings').click() }, 'Read more'));
 }
 
 async function start() {
@@ -409,6 +447,7 @@ function render() {
 
   const everyone = F.people(family, st, me(), now);
   renderSos(everyone, now);
+  renderPqBanner();
   if (tab === 'people' && !selected) renderPeople(everyone, now);
   if (tab === 'people' && selected) renderPerson(everyone.find(p => p.account === selected), now);
   if (tab === 'events') renderEvents(now);
@@ -562,8 +601,11 @@ function renderSettings(st) {
     ['Added', new Date(device.rec.linkedAt).toLocaleDateString(undefined, { dateStyle: 'medium' })],
     ['Server', device.rec.serverUrl],
     ['Device ID', b64uEncode(device.deviceId)],
+    ['Post-quantum encryption', PQ_STATUS[device.postQuantum] ?? 'Checking…'],
   ];
   $('about').replaceChildren(...rows.flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v)]));
+  $('pq-note').textContent = pqExplain(device.postQuantum);
+  $('pq-note').classList.toggle('error', device.postQuantum === 'lost');
 }
 
 main();
