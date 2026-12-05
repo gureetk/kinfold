@@ -167,10 +167,25 @@ func (s *Server) deleteWatch(q *request) error {
 			watcher = q.dev.Account
 		}
 		w, err := tx.Watch(id, device, watcher)
-		if errors.Is(err, store.ErrNotFound) || (err == nil && w.Revoked) {
-			return errNotFound
-		} else if err != nil {
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
+		}
+		if errors.Is(err, store.ErrNotFound) || w.Revoked {
+			// Nothing registered. The watched account's ending still counts: the watcher
+			// may hold a grant it took down, and could register it again (API.md §8). The
+			// watcher must be a member, so that nothing is kept for an account that isn't.
+			ended := store.Watch{Circle: id, Device: device, Watcher: watcher}
+			if bytes.Equal(watcher, q.dev.Account) || !watchedBy(c.State, ended, q.dev.Account) || c.State.Member(watcher) == nil {
+				return errNotFound
+			}
+			if err == nil {
+				ended = w
+			} else {
+				ended.Grant = []byte{} // no grant is kept, only the ending
+			}
+			end := max(q.now, ended.RevokedAt)
+			ended.Revoked, ended.RevokedAt, ended.NotAfter = true, end, end+watch.MaxLifeMS
+			return tx.PutWatch(ended)
 		}
 		switch {
 		case bytes.Equal(w.Watcher, q.dev.Account):

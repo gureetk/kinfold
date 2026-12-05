@@ -314,6 +314,10 @@ type Retention struct {
 	// CircleBytes is the most a circle's stored envelopes may hold, in bytes; past it the
 	// oldest are dropped (§3). 0 for no limit.
 	CircleBytes uint64
+	// AccountShare is the most the envelopes one account's devices sent may hold of a
+	// circle's; past it that account's oldest are dropped first (§3). 0 for no limit. An
+	// envelope whose sender is no longer on the server counts as its sender's own.
+	AccountShare uint64
 }
 
 // Swept counts what a sweep deleted.
@@ -321,6 +325,7 @@ type Swept struct {
 	Challenges, Sessions, Tokens, Envelopes, Seen, Removals, Invites, Watches, Shares, Circles int
 	// Objects counts the objects deleted with their circle; Cleared, those cleared.
 	Objects, Cleared int
-	// Dropped counts envelopes dropped to keep a circle within CircleBytes, before they ran out.
+	// Dropped counts envelopes dropped to keep a circle within CircleBytes, or an account
+	// within its share, before they ran out.
 	Dropped int
 }

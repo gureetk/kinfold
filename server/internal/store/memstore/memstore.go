@@ -578,6 +578,38 @@ func (t *tx) Sweep(now uint64, r store.Retention) (store.Swept, error) {
 			held[string(e.Circle)] += uint64(len(e.Raw))
 		}
 	}
+	// An account over its share of a circle loses its oldest envelopes there until it isn't.
+	if r.AccountShare > 0 {
+		who := func(e store.Envelope) string {
+			if d, ok := t.s.devices[string(e.Sender)]; ok {
+				return string(e.Circle) + "/" + string(d.Account)
+			}
+			return string(e.Circle) + "/" + string(e.Sender)
+		}
+		sent := map[string]uint64{}
+		for _, e := range kept {
+			sent[who(e)] += uint64(len(e.Raw))
+		}
+		excess := map[string]uint64{}
+		for k, b := range sent {
+			if b > r.AccountShare {
+				excess[k] = b - r.AccountShare
+			}
+		}
+		if len(excess) > 0 {
+			trimmed := kept[:0:0]
+			for _, e := range kept {
+				if x := excess[who(e)]; x > 0 {
+					excess[who(e)] = x - min(x, uint64(len(e.Raw)))
+					held[string(e.Circle)] -= uint64(len(e.Raw))
+					n.Dropped++
+					continue
+				}
+				trimmed = append(trimmed, e)
+			}
+			kept = trimmed
+		}
+	}
 	// A circle over CircleBytes loses its oldest envelopes until it isn't.
 	if r.CircleBytes > 0 {
 		excess := map[string]uint64{}

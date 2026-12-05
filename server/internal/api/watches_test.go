@@ -225,7 +225,9 @@ func TestWatches(t *testing.T) {
 	if ws := l.watches(jordan); len(ws) != 0 {
 		t.Error("a revoked watch is still listed")
 	}
-	expect(t, l.do(call{method: "DELETE", path: path, token: l.login(maya)}), http.StatusNotFound, "not_found")
+	// Ending it again records the later ending, so that a grant issued in between is
+	// stale too.
+	expect(t, l.do(call{method: "DELETE", path: path, token: l.login(maya)}), http.StatusNoContent, "")
 	for _, old := range [][]byte{g, newer} {
 		if r := l.putWatch(jordan, maya, old); r.code != http.StatusConflict {
 			t.Errorf("a revoked grant registered again: %d", r.code)
@@ -404,6 +406,29 @@ func TestAWatchEndedStaysEndedWhenItsGrantRanAhead(t *testing.T) {
 	if r := l.putWatch(jordan, maya, g); r.code != http.StatusConflict {
 		t.Errorf("the grant the watch was ended with registered again: %d %s", r.code, r.body)
 	}
+}
+
+// The watched person can end a watch that the watcher has taken down while keeping its
+// grant: the ending is recorded, and the grant can't register the watch again (API.md §8).
+func TestAWatchCanBeEndedWhileTakenDown(t *testing.T) {
+	l := newLive(t, generous, api.StreamTimes{})
+	jordan, maya := byLabel(l.devs, "jordan/phone"), byLabel(l.devs, "maya/phone")
+	start := l.clk.Now()
+	g := grant(maya, l.cid, jordan.account, 60, start, start+35*1440*minute)
+	path := "/v1/circles/" + b64(l.cid) + "/watches/" + b64(maya.id)
+	if r := l.putWatch(jordan, maya, g); r.code != http.StatusNoContent {
+		t.Fatalf("register: %d", r.code)
+	}
+	expect(t, l.do(call{method: "DELETE", path: path, token: l.login(jordan)}), http.StatusNoContent, "") // the watcher takes it down
+	l.clk.Set(start + 5*minute)
+	expect(t, l.do(call{method: "DELETE", path: path + "?watcher=" + b64(jordan.account), token: l.login(maya)}), http.StatusNoContent, "")
+	l.clk.Set(start + 10*1440*minute)
+	if r := l.putWatch(jordan, maya, g); r.code != http.StatusConflict {
+		t.Errorf("the grant registered again: %d %s", r.code, r.body)
+	}
+	// Nothing is kept for an account outside the circle, or for the caller's own.
+	expect(t, l.do(call{method: "DELETE", path: path + "?watcher=" + b64(make([]byte, 16)), token: l.login(maya)}), http.StatusNotFound, "not_found")
+	expect(t, l.do(call{method: "DELETE", path: path + "?watcher=" + b64(maya.account), token: l.login(maya)}), http.StatusNotFound, "not_found")
 }
 
 // A run of the silence check reports one silence to a watching account; a second that falls

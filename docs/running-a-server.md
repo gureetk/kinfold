@@ -47,6 +47,8 @@ To install without Docker, with systemd and Caddy or nginx, follow "Installing i
 
    Without it, invites are made but nobody new can join with them: the inviting phone says so under the code, and `kinfold setup` reminds you. You can instead give each new phone a token yourself (`kinfold token create`), but the apps don't take one typed in yet.
 
+   With it on, anyone with an account on your server can found a family and invite people onto it, and each person they bring in can do the same. Each account gets at most 10 tokens a day (`kinfold limits set tokens_per_account N` changes that), so the server can't be filled overnight, but it isn't closed either. If the server is only for your own family, turn member tokens off again once everyone has joined.
+
 2. **Set up the first phone.** `kinfold setup` prints a setup code as a QR code, good for 24 hours. On the first phone, choose **Set up a new family** and scan it. That phone founds the family and can invite everyone else. Run `kinfold setup` again if the code runs out.
 
 3. **Make yourself an operator.** In the app, Settings › **Your server** shows your account ID and the command to run:

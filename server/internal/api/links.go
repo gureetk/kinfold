@@ -68,6 +68,25 @@ func (m *mailboxes) count() int {
 	return len(m.boxes)
 }
 
+// open2 counts the direction-2 mailboxes that haven't ended, and says when the first of
+// them will. The caller holds the lock.
+func (m *mailboxes) open2(now uint64) (n int, soonest uint64) {
+	for _, b := range m.boxes {
+		if b.direction != 2 || b.ended(now) {
+			continue
+		}
+		end := b.expiresAt
+		if b.readAt != 0 {
+			end = min(end, b.readAt+LinkAfterRead)
+		}
+		if n == 0 || end < soonest {
+			soonest = end
+		}
+		n++
+	}
+	return n, soonest
+}
+
 // SweepLinks forgets the mailboxes that have ended: they are gone within a minute of it
 // (API.md §15). The server runs it every minute.
 func (s *Server) SweepLinks() int {
@@ -113,11 +132,10 @@ func (s *Server) createLink(q *request) error {
 		}
 		m.account, m.creator = q.dev.Account, q.dev.ID
 	} else {
-		// Without a session, every attempt counts, refused or not (API.md §3).
+		// Without a session, every attempt counts against its address, refused or not. The
+		// whole server is bounded by the mailboxes open at once, below, which a few
+		// addresses can't hold for long (API.md §3).
 		if ok, wait := s.limiter.allow("link/address/"+s.clientAddress(q.r), l.LinksPerAddress, hour, q.now); !ok {
-			return rateLimited(wait)
-		}
-		if ok, wait := s.limiter.allow("link/server", l.LinksPerServer, hour, q.now); !ok {
 			return rateLimited(wait)
 		}
 		var st store.Settings
@@ -140,6 +158,11 @@ func (s *Server) createLink(q *request) error {
 			return nil
 		}
 		return &apiError{status: http.StatusConflict, code: "slot_taken", msg: "that link ID is in use"}
+	}
+	if m.direction == 2 {
+		if open, soonest := s.links.open2(q.now); open >= l.LinksPerServer {
+			return rateLimited(int((soonest - q.now + 999) / 1000))
+		}
 	}
 	s.links.boxes[string(in.LinkID)] = m
 	writeJSON(q.w, http.StatusCreated, map[string]any{})

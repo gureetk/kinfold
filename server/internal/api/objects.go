@@ -72,12 +72,14 @@ func (s *Server) writeObject(q *request, repairPath bool) error {
 				return errForbidden
 			}
 		}
-		// Every upload counts, refused or not: checking one costs a signature verification.
+		// Every upload counts against the device, refused or not: checking one costs a
+		// signature verification. The circle's budget counts only what is stored, so that
+		// refused junk from one device can't use it up for the whole family.
 		l := s.limits()
 		if ok, wait := s.limiter.allow("object/device/"+string(q.dev.ID), l.ObjectsPerDevice, hour, q.now); !ok {
 			return rateLimited(wait)
 		}
-		if ok, wait := s.limiter.allow("object/circle/"+string(id), l.ObjectsPerCircle, day, q.now); !ok {
+		if full, wait := s.limiter.full("object/circle/"+string(id), l.ObjectsPerCircle, day, q.now); full {
 			return rateLimited(wait)
 		}
 		held, err := tx.Object(id, oid)
@@ -118,6 +120,8 @@ func (s *Server) writeObject(q *request, repairPath bool) error {
 			q.now); err != nil {
 			return err
 		}
+		now := q.now
+		q.afterCommit(func() { s.limiter.note("object/circle/"+string(id), day, now) })
 		others := c.State.ReceivingDevices(nil)
 		q.afterCommit(func() {
 			ev := map[string]any{"type": "objects", "circle_id": b64(id)}

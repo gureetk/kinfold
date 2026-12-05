@@ -35,6 +35,7 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 		{"PanicLeavesNothing", panicking},
 		{"Sweep", sweeping},
 		{"CircleBytes", circleBytes},
+		{"AccountShare", accountShare},
 	} {
 		t.Run(c.name, func(t *testing.T) { c.fn(t, open(t)) })
 	}
@@ -977,4 +978,62 @@ func circleBytes(t *testing.T, s store.Store) {
 	if n := sweepWith(150); n.Dropped != 2 { // one from each circle, both at 200 bytes
 		t.Fatalf("dropped %d, want 2", n.Dropped)
 	}
+}
+
+// An account whose envelopes outgrow its share of a circle loses its own oldest first; the
+// other accounts in the circle keep theirs, and an envelope from a device the server no
+// longer holds counts as that device's own.
+func accountShare(t *testing.T, s store.Store) {
+	circle, other := id(1), id(2)
+	loud1, loud2, quiet, gone := id(3), id(4), id(5), id(6)
+	var loudSeqs []uint64
+	update(t, s, func(tx store.Tx) error {
+		must(t, tx.PutAccount(store.Account{ID: id(7), IK: id(7)}))
+		must(t, tx.PutAccount(store.Account{ID: id(8), IK: id(8)}))
+		for _, d := range []struct{ dev, acc []byte }{{loud1, id(7)}, {loud2, id(7)}, {quiet, id(8)}} {
+			must(t, tx.PutDevice(store.Device{ID: d.dev, Account: d.acc, Kind: 1, DSK: d.dev, Cert: []byte("c"), Bundle: []byte("b")}))
+		}
+		put := func(c, sender []byte, n int) uint64 {
+			seq, err := tx.PutEnvelope(store.Envelope{Circle: c, Sender: sender, Recipients: [][]byte{quiet}, ExpiresAt: 1000,
+				Raw: make([]byte, n)})
+			must(t, err)
+			return seq
+		}
+		put(circle, quiet, 100)
+		for i := range 4 {
+			// One account, two devices: 400 bytes in all.
+			loudSeqs = append(loudSeqs, put(circle, [][]byte{loud1, loud2}[i%2], 100))
+		}
+		put(circle, gone, 100)
+		put(circle, gone, 100)
+		put(other, loud1, 100) // another circle: its own share
+		put(other, loud1, 100)
+		return nil
+	})
+	var n store.Swept
+	update(t, s, func(tx store.Tx) (err error) { n, err = tx.Sweep(50, store.Retention{AccountShare: 200}); return })
+	if n.Dropped != 2 || n.Envelopes != 0 {
+		t.Fatalf("dropped %d, swept %d; want the 2 oldest of the loud account", n.Dropped, n.Envelopes)
+	}
+	view(t, s, func(tx store.Tx) error {
+		kept, _, _ := tx.Inbox(quiet, [][]byte{circle}, 0, 10, 1<<20, 50)
+		var loud []uint64
+		senders := map[string]int{}
+		for _, e := range kept {
+			senders[string(e.Sender)]++
+			if bytes.Equal(e.Sender, loud1) || bytes.Equal(e.Sender, loud2) {
+				loud = append(loud, e.Seq)
+			}
+		}
+		if len(loud) != 2 || loud[0] != loudSeqs[2] || loud[1] != loudSeqs[3] {
+			t.Errorf("the loud account keeps %v, want its newest two %v", loud, loudSeqs[2:])
+		}
+		if senders[string(quiet)] != 1 || senders[string(gone)] != 2 {
+			t.Errorf("others lost envelopes: %v", senders)
+		}
+		if o, _, _ := tx.Inbox(quiet, [][]byte{other}, 0, 10, 1<<20, 50); len(o) != 2 {
+			t.Errorf("the other circle lost envelopes: %d", len(o))
+		}
+		return nil
+	})
 }

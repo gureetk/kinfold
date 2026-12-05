@@ -45,17 +45,27 @@ func refusedEntry(err error, st *memberlog.State) error {
 	return refused(f.Reason, headOf(st))
 }
 
-func (s *Server) countAppend(q *request, circle []byte) error {
+// countAppend counts an append against the device, refused or not, since checking one costs
+// a signature verification. The circle's budget counts only entries the log takes (keptAppend),
+// so that refused junk from one device can't use it up for the whole family; and it never
+// holds back a removal or a rekey, by which the family ends what a device is doing.
+func (s *Server) countAppend(q *request, circle []byte, typ uint8) error {
 	l := s.limits()
 	if ok, wait := s.limiter.allow("append/device/"+string(q.dev.ID), l.AppendsPerDevice, hour, q.now); !ok {
 		return rateLimited(wait)
 	}
-	if circle != nil {
-		if ok, wait := s.limiter.allow("append/circle/"+string(circle), l.AppendsPerCircle, day, q.now); !ok {
+	if circle != nil && typ != memberlog.RemoveMember && typ != memberlog.RemoveDevice && typ != memberlog.Rekey {
+		if full, wait := s.limiter.full("append/circle/"+string(circle), l.AppendsPerCircle, day, q.now); full {
 			return rateLimited(wait)
 		}
 	}
 	return nil
+}
+
+// keptAppend counts an entry the log took against its circle's budget, once it is stored.
+func (s *Server) keptAppend(q *request, circle []byte) {
+	now := q.now
+	q.afterCommit(func() { s.limiter.note("append/circle/"+string(circle), day, now) })
 }
 
 // createCircle is POST /v1/circles: a GENESIS entry.
@@ -83,8 +93,20 @@ func (s *Server) createCircle(q *request) error {
 				return nil
 			}
 		}
-		if err := s.countAppend(q, nil); err != nil {
+		if err := s.countAppend(q, nil, 0); err != nil {
 			return err
+		}
+		// Each circle holds up to 512 MB of envelopes, so an account that could found any
+		// number of them could fill the disk (API.md §3).
+		if !repair {
+			in, err := tx.CirclesOf(q.dev.Account)
+			if err != nil {
+				return err
+			}
+			if len(in) >= MaxCirclesPerAccount {
+				return &apiError{status: http.StatusForbidden, code: "forbidden",
+					msg: "an account in " + strconv.Itoa(MaxCirclesPerAccount) + " circles can't found another"}
+			}
 		}
 		ns, e, err := memberlog.Append(memberlog.New(), raw, q.now, repair)
 		if err != nil {
@@ -224,7 +246,9 @@ func (s *Server) append(q *request, repairPath bool) error {
 		case !repairPath && repair:
 			return &apiError{status: http.StatusServiceUnavailable, code: "repair_mode", msg: "the server is in repair mode"}
 		}
+		var typ uint8
 		if e, err := memberlog.ParseEntry(raw); err == nil {
+			typ = e.Type
 			// On the normal path the author is the session's device. On the repair path any
 			// active device re-posts what the server lost, whoever authored it.
 			if !repairPath && !bytes.Equal(e.Author, q.dev.ID) {
@@ -239,7 +263,7 @@ func (s *Server) append(q *request, repairPath bool) error {
 				}
 			}
 		}
-		if err := s.countAppend(q, id); err != nil {
+		if err := s.countAppend(q, id, typ); err != nil {
 			return err
 		}
 		ns, e, err := memberlog.Append(c.State, raw, q.now, repairPath)
@@ -249,6 +273,7 @@ func (s *Server) append(q *request, repairPath bool) error {
 		if err := tx.AppendEntry(id, raw, ns, q.now); err != nil {
 			return err
 		}
+		s.keptAppend(q, id)
 		old := c.State
 		q.afterCommit(func() { s.tellLog(id, old, ns) })
 		if err := s.afterAppend(q, tx, id, c.State, ns, e); err != nil {

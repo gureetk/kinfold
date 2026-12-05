@@ -493,10 +493,13 @@ func (s *Server) challenge(q *request) error {
 	}
 	l := s.limits()
 	// The address first: a key the caller picks is made only for calls the address allows.
-	if ok, wait := s.limiter.allow("challenge/address/"+s.clientAddress(q.r), l.ChallengesPerAddress, minute, q.now); !ok {
+	// The count per device ID is per address too, since anyone who was ever in a circle
+	// knows its devices' IDs: from another address they can't use up a device's logins.
+	addr := s.clientAddress(q.r)
+	if ok, wait := s.limiter.allow("challenge/address/"+addr, l.ChallengesPerAddress, minute, q.now); !ok {
 		return rateLimited(wait)
 	}
-	if ok, wait := s.limiter.allow("challenge/device/"+string(in.DeviceID), l.ChallengesPerDevice, minute, q.now); !ok {
+	if ok, wait := s.limiter.allow("challenge/device/"+string(in.DeviceID)+"/"+addr, l.ChallengesPerDevice, minute, q.now); !ok {
 		return rateLimited(wait)
 	}
 	ch := s.random(32)

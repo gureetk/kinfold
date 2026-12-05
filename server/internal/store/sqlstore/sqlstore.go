@@ -1041,11 +1041,67 @@ func (t *tx) Sweep(now uint64, r store.Retention) (store.Swept, error) {
 	}
 	count(&n.Envelopes, `DELETE FROM envelopes WHERE expires_at <= ?`, at)
 	count(&n.Cleared, `UPDATE objects SET raw = NULL, orphaned = 0 WHERE orphaned > 0 AND orphaned <= ? - ?`, at, i64(r.Orphans))
+	if err == nil && r.AccountShare > 0 {
+		err = t.trimShares(r.AccountShare, &n.Dropped)
+	}
 	if err == nil && r.CircleBytes > 0 {
 		err = t.trimCircles(r.CircleBytes, &n.Dropped)
 	}
 	t.gone = append(t.gone, gone...)
 	return n, err
+}
+
+// sentBy is a circle's envelopes with the account that sent each, or the sender's own ID
+// for a device the server no longer holds.
+const sentBy = `SELECT e.seq, e.raw, COALESCE(d.account, e.sender) AS who FROM envelopes e
+	LEFT JOIN devices d ON d.id = e.sender WHERE e.circle = ?`
+
+// trimShares drops, in each circle, the oldest envelopes of every account whose envelopes
+// there hold more than limit bytes, until they hold no more.
+func (t *tx) trimShares(limit uint64, dropped *int) error {
+	rows, err := t.q.Query(`SELECT e.circle, COALESCE(d.account, e.sender) AS who, SUM(LENGTH(e.raw)) FROM envelopes e
+		LEFT JOIN devices d ON d.id = e.sender GROUP BY e.circle, who HAVING SUM(LENGTH(e.raw)) > ?`, i64(limit))
+	if err != nil {
+		return err
+	}
+	type over struct {
+		circle, who []byte
+		excess      int64
+	}
+	var overs []over
+	for rows.Next() {
+		var o over
+		var total int64
+		if err := rows.Scan(&o.circle, &o.who, &total); err != nil {
+			rows.Close()
+			return err
+		}
+		o.excess = total - i64(limit)
+		overs = append(overs, o)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, o := range overs {
+		var upto int64
+		err := t.q.QueryRow(`SELECT seq FROM (SELECT seq, SUM(LENGTH(raw)) OVER (ORDER BY seq) AS run FROM (`+sentBy+`)
+			WHERE who = ?) WHERE run >= ? ORDER BY seq LIMIT 1`, o.circle, o.who, o.excess).Scan(&upto)
+		if err != nil {
+			return err
+		}
+		res, err := t.q.Exec(`DELETE FROM envelopes WHERE seq IN (SELECT seq FROM (`+sentBy+`) WHERE who = ? AND seq <= ?)`,
+			o.circle, o.who, upto)
+		if err != nil {
+			return err
+		}
+		k, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		*dropped += int(k)
+	}
+	return nil
 }
 
 // trimCircles drops the oldest envelopes of each circle whose stored envelopes hold more

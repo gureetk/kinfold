@@ -142,10 +142,17 @@ func (s *Server) ServerKey() ed25519.PublicKey { return s.cfg.Key.Public().(ed25
 // dropped (API.md §3).
 const CircleBytes = 512 << 20
 
+// AccountShare is the most one account's devices may hold of a circle's stored envelopes;
+// past it, that account's oldest go first, so one account can't push out everyone else's.
+const AccountShare = CircleBytes / 4
+
+// MaxCirclesPerAccount is how many circles an account may be in and still found another.
+const MaxCirclesPerAccount = 8
+
 // Retention is how long the server keeps what has ended (API.md §15), and how much
 // (§3).
 var Retention = store.Retention{Removals: RemovedReadLife, Results: ResultKeep, ClosedCircles: ClosedKeep,
-	Orphans: OrphanLife, CircleBytes: CircleBytes}
+	Orphans: OrphanLife, CircleBytes: CircleBytes, AccountShare: AccountShare}
 
 // Sweep deletes what has run out (API.md §15). The server runs it every minute.
 func (s *Server) Sweep() (store.Swept, error) {
@@ -524,10 +531,11 @@ type Limits struct {
 	WakeLocateDevice     int `json:"wake_locate_device,omitempty"`     // location pushes an hour per recipient device, whoever asks
 	LinksPerDevice       int `json:"links_per_device,omitempty"`       // link mailboxes an hour, per device (direction 1)
 	LinksPerAddress      int `json:"links_per_address,omitempty"`      // link mailboxes an hour without a session, per address (direction 2)
-	LinksPerServer       int `json:"links_per_server,omitempty"`       // link mailboxes an hour without a session, for the whole server
+	LinksPerServer       int `json:"links_per_server,omitempty"`       // link mailboxes without a session open at once, for the whole server
 	SharesPerDevice      int `json:"shares_per_device,omitempty"`      // share links open at once, per device
 	SearchPerMinute      int `json:"search_per_minute,omitempty"`      // searches, per device
 	PushPerHour          int `json:"push_per_hour,omitempty"`          // Web Push registrations, per device
+	TokensPerAccount     int `json:"tokens_per_account,omitempty"`     // registration tokens minted with invites, a day per account
 	PendingInvites       int `json:"pending_invites,omitempty"`        // per circle
 	WaitingRequests      int `json:"waiting_requests,omitempty"`       // per invite
 }
@@ -557,6 +565,7 @@ func (l Limits) withDefaults() Limits {
 	def(&l.SharesPerDevice, 5)
 	def(&l.SearchPerMinute, 30)
 	def(&l.PushPerHour, 12)
+	def(&l.TokensPerAccount, 10)
 	def(&l.PendingInvites, 16)
 	def(&l.WaitingRequests, 3)
 	return l
@@ -630,6 +639,18 @@ func (l *limiter) allow(key string, limit int, length, now uint64) (bool, int) {
 	w.n++
 	l.count[key] = w
 	return true, 0
+}
+
+// full says whether key has reached limit in its current window, without counting a call,
+// and the seconds to wait if so. A budget that counts only what succeeds uses it with note.
+func (l *limiter) full(key string, limit int, length, now uint64) (bool, int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	w := l.count[key]
+	if now >= w.end || w.n < limit {
+		return false, 0
+	}
+	return true, int((w.end - now + 999) / 1000)
 }
 
 // note counts one call for key without refusing it, for what the server does on its own

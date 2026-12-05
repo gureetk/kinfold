@@ -81,8 +81,14 @@ func (s *Server) wakeRecipients(q *request, tx store.Tx, wake string, recipients
 		}
 		// An iPhone takes only so many location pushes a day, so each device has a budget of
 		// its own, whoever asks. A recipient on its stream, or without a location route,
-		// needs none of it.
+		// needs none of it. The recipient's own account may spend at most half of it, so
+		// that its other devices can't leave a guardian without any.
 		if j != nil && j.delivery == push.Location {
+			if bytes.Equal(j.account, q.dev.Account) {
+				if ok, wait := s.limiter.allow(locateOwnKey(r), l.WakeLocateDevice/2, hour, q.now); !ok {
+					return nil, rateLimited(wait)
+				}
+			}
 			if ok, wait := s.limiter.allow(locateKey(r), l.WakeLocateDevice, hour, q.now); !ok {
 				return nil, rateLimited(wait)
 			}
@@ -94,6 +100,9 @@ func (s *Server) wakeRecipients(q *request, tx store.Tx, wake string, recipients
 
 // locateKey counts the location pushes sent to a device, for wake_locate_device (API.md §3).
 func locateKey(device []byte) string { return "wake/locate-device/" + string(device) }
+
+// locateOwnKey counts the part of that budget spent by the device's own account.
+func locateOwnKey(device []byte) string { return "wake/locate-own/" + string(device) }
 
 // postEnvelope is POST /v1/circles/{id}/envelopes, with an optional Kinfold-Wake.
 func (s *Server) postEnvelope(q *request) error {
