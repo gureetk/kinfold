@@ -259,7 +259,9 @@ func (s *Server) endWatches(q *request, tx store.Tx, circle []byte, ns *memberlo
 
 // CheckSilences is the silence check of API.md §8, which the server runs every minute. It
 // ends watches whose grant has run out, and wakes, then reports, devices that have gone
-// quiet: once per silence.
+// quiet: once per silence. A run reports at most one silence to each watching account, so
+// that its phones have one alert each in flight at most; a second silence that falls due
+// in the same run is reported by the next.
 func (s *Server) CheckSilences() error {
 	now := s.cfg.Clock.Now()
 	q := &request{now: now}
@@ -268,6 +270,7 @@ func (s *Server) CheckSilences() error {
 		if err != nil {
 			return err
 		}
+		told := map[string]bool{}
 		for _, w := range ws {
 			switch {
 			case w.Revoked:
@@ -296,9 +299,10 @@ func (s *Server) CheckSilences() error {
 					s.limiter.note(locateKey(w.Device), hour, now)
 				}
 				q.afterCommit(func() { s.send([]*pushJob{j}) })
-			case now < w.WokeAt || now-w.WokeAt < WakeWait:
+			case now < w.WokeAt || now-w.WokeAt < WakeWait, told[string(w.Watcher)]:
 				continue
 			default:
+				told[string(w.Watcher)] = true
 				w.Alerted = true
 				devs, err := phonesOf(tx, w.Watcher)
 				if err != nil {

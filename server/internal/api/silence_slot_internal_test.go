@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,7 +22,7 @@ import (
 )
 
 // A silence alert goes out at once even when slow push addresses hold every slot and other
-// accounts' alerts are waiting for one: it takes no slot.
+// accounts' alerts are waiting for one: it has slots of its own.
 func TestASilenceAlertDoesntWaitForASlot(t *testing.T) {
 	var slow, ok atomic.Int32
 	release := make(chan struct{})
@@ -175,5 +176,82 @@ func TestAnAlertWaitsForASlot(t *testing.T) {
 	}
 	if bg.Load() != 0 || alert.Load() != 1 {
 		t.Errorf("with every slot taken: %d background pushes went out (want 0), %d alerts (want 1)", bg.Load(), alert.Load())
+	}
+}
+
+// Silence alerts have maxSilencing slots of their own: past that they wait, however many
+// the check makes, and each goes out once a slot is free.
+func TestSilenceAlertsInFlightAreBounded(t *testing.T) {
+	const n = 4 * maxSilencing
+	var inFlight, peak, done atomic.Int32
+	release := make(chan struct{})
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		v := inFlight.Add(1)
+		for p := peak.Load(); v > p && !peak.CompareAndSwap(p, v); p = peak.Load() {
+		}
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+		inFlight.Add(-1)
+		done.Add(1)
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer relay.Close()
+	seed := sha256.Sum256([]byte("silence bound"))
+	s := New(Config{URL: "https://kinfold.example.org", Key: ed25519.NewKeyFromSeed(seed[:]),
+		Clock: clock.NewFake(1_793_635_200_000), Store: memstore.New(), Push: PushConfig{Relay: relay.URL}})
+	var jobs []*pushJob
+	for i := 0; i < n; i++ {
+		jobs = append(jobs, &pushJob{reg: store.PushReg{Device: []byte{byte(i >> 8), byte(i)}, Kind: "relay", Notify: []byte("slow")},
+			account: []byte{byte(i % 7)}, ptype: push.Silence, sealed: []byte("sealed"), sentAt: 1, delivery: push.Alert})
+	}
+	s.send(jobs)
+	for deadline := time.Now().Add(5 * time.Second); peak.Load() < maxSilencing && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if got := peak.Load(); got != maxSilencing {
+		t.Errorf("%d silence alerts in flight at once, want %d", got, maxSilencing)
+	}
+	if s.FlushPushes(100 * time.Millisecond) {
+		t.Error("FlushPushes didn't wait for the silence alerts in flight")
+	}
+	close(release)
+	if !s.FlushPushes(5 * time.Second) {
+		t.Error("FlushPushes gave up")
+	}
+	if got := done.Load(); got != n {
+		t.Errorf("%d of %d silence alerts went out", got, n)
+	}
+}
+
+// Shutdown flushes while the minute loop may still be making silence alerts.
+func TestFlushingWhileSilenceAlertsAreMade(t *testing.T) {
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusAccepted) }))
+	defer relay.Close()
+	seed := sha256.Sum256([]byte("flush race"))
+	s := New(Config{URL: "https://kinfold.example.org", Key: ed25519.NewKeyFromSeed(seed[:]),
+		Clock: clock.NewFake(1_793_635_200_000), Store: memstore.New(), Push: PushConfig{Relay: relay.URL}})
+	stop := time.Now().Add(time.Second)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for time.Now().Before(stop) {
+			s.send([]*pushJob{{reg: store.PushReg{Device: []byte{1}, Kind: "relay", Notify: []byte("g")},
+				account: []byte{1}, ptype: push.Silence, sealed: []byte("sealed"), sentAt: 1, delivery: push.Alert}})
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for time.Now().Before(stop) {
+			s.FlushPushes(100 * time.Millisecond)
+		}
+	}()
+	wg.Wait()
+	if !s.FlushPushes(5 * time.Second) {
+		t.Error("FlushPushes gave up")
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gureetk/kinfold/server/internal/apns"
@@ -101,9 +102,10 @@ type Server struct {
 	waits     *hub
 	streams   *streams
 	links     *mailboxes
-	sending   chan struct{}  // pushes in flight
-	pushQuota accountPushes  // pushes in flight or waiting, by receiving account
-	silences  sync.WaitGroup // silence alerts in flight, which take no slot
+	sending   chan struct{} // pushes in flight
+	pushQuota accountPushes // pushes in flight or waiting, by receiving account
+	silencing chan struct{} // silence alerts in flight, which have slots of their own
+	pending   atomic.Int64  // pushes in flight or waiting for a slot
 	webPush   *http.Client
 	searcher  *http.Client
 	apple     map[string]*apns.Client // by environment
@@ -125,7 +127,8 @@ func New(cfg Config) *Server {
 	cfg.Stream = cfg.Stream.withDefaults()
 	cfg.Push = cfg.Push.withDefaults()
 	s := &Server{cfg: cfg, mux: http.NewServeMux(), limiter: newLimiter(cfg.Limits.withDefaults()), waits: newHub(),
-		streams: newStreams(), links: newMailboxes(), sending: make(chan struct{}, maxSending), start: cfg.Clock.Now()}
+		streams: newStreams(), links: newMailboxes(), sending: make(chan struct{}, maxSending),
+		silencing: make(chan struct{}, maxSilencing), start: cfg.Clock.Now()}
 	s.webPush, s.searcher = s.webPushClient(), searchClient()
 	s.apple, s.appleLast = appleClients(cfg.Push.Apple, cfg.Clock), map[string]appleAnswer{}
 	s.routes()

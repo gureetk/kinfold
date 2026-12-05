@@ -81,6 +81,12 @@ const (
 	// many as an account may have devices in a circle (PROTOCOL.md §5.3, ADD_DEVICE), so
 	// that one upload reaches all of them. Eight accounts fill the pool.
 	maxPerAccount = 8
+	// maxSilencing is the silence alerts in flight at once. They have slots of their own,
+	// and the check makes at most one account's worth (its phones, at most maxPerAccount)
+	// for each watching account in a run, so no account holds more than its phones' worth.
+	maxSilencing = 64
+	// silenceWait is how long a silence alert waits for a slot: one run of the check.
+	silenceWait = time.Minute
 )
 
 func (c PushConfig) withDefaults() PushConfig {
@@ -359,21 +365,17 @@ func currentBundle(tx store.Tx, dev store.Device, now uint64) (identity.Bundle, 
 // or waiting, and its own slow addresses can't take the slots other families need. Past
 // that, or with every slot taken, a push is dropped: it only says "fetch". An alert (an
 // SOS's wake-up, say) waits up to pushTimeout for a slot instead. A silence alert, which
-// only the server's own check makes, one for each phone of a watcher whose watch has gone
-// quiet, takes no slot and isn't counted against its account: nothing members do can
-// crowd it out, and the check marks the watch alerted once it is sent, so it is never
-// tried again.
+// only the server's own check makes, takes a slot of its own, so that nothing members
+// upload can crowd it out, and waits up to silenceWait for one. The check marks the watch
+// alerted when it makes the alert, so a silence push that fails is not tried again; a
+// phone on its stream has had it by then.
 func (s *Server) send(jobs []*pushJob) {
 	for _, j := range jobs {
 		if j == nil || s.streams.of(j.reg.Device) != nil {
 			continue
 		}
 		if j.ptype == push.Silence {
-			s.silences.Add(1)
-			go func() {
-				defer s.silences.Done()
-				s.deliver(j)
-			}()
+			s.background(func() { s.silence(j) })
 			continue
 		}
 		if !s.pushQuota.take(j.account) {
@@ -387,7 +389,7 @@ func (s *Server) send(jobs []*pushJob) {
 		}
 		select {
 		case s.sending <- struct{}{}:
-			go run()
+			s.background(run)
 			continue
 		default:
 		}
@@ -396,7 +398,7 @@ func (s *Server) send(jobs []*pushJob) {
 			slog.Warn("too many pushes in flight; one was dropped")
 			continue
 		}
-		go func() {
+		s.background(func() {
 			timer := time.NewTimer(pushTimeout)
 			defer timer.Stop()
 			select {
@@ -406,8 +408,31 @@ func (s *Server) send(jobs []*pushJob) {
 				s.pushQuota.give(j.account)
 				slog.Warn("an alert push found no free slot in time; it was dropped")
 			}
-		}()
+		})
 	}
+}
+
+// background runs a push's delivery, counted until it ends.
+func (s *Server) background(f func()) {
+	s.pending.Add(1)
+	go func() {
+		defer s.pending.Add(-1)
+		f()
+	}()
+}
+
+// silence delivers a silence alert once one of the slots for them is free.
+func (s *Server) silence(j *pushJob) {
+	timer := time.NewTimer(silenceWait)
+	defer timer.Stop()
+	select {
+	case s.silencing <- struct{}{}:
+	case <-timer.C:
+		slog.Warn("a silence alert found no free slot in time; it was dropped")
+		return
+	}
+	defer func() { <-s.silencing }()
+	s.deliver(j)
 }
 
 // accountPushes counts the pushes in flight, or waiting for a slot, to each account.
@@ -439,26 +464,17 @@ func (a *accountPushes) give(account []byte) {
 	a.n[string(account)]--
 }
 
-// FlushPushes waits, up to the timeout, until no push is in flight: at shutdown, so that
-// the pushes started go out.
+// FlushPushes waits, up to the timeout, until no push is in flight or waiting for a slot:
+// at shutdown, so that the pushes started go out.
 func (s *Server) FlushPushes(timeout time.Duration) bool {
-	deadline := time.After(timeout)
-	for taken := 0; taken < cap(s.sending); taken++ {
-		select {
-		case s.sending <- struct{}{}:
-			defer func() { <-s.sending }()
-		case <-deadline:
+	deadline := time.Now().Add(timeout)
+	for s.pending.Load() > 0 {
+		if time.Now().After(deadline) {
 			return false
 		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	done := make(chan struct{})
-	go func() { s.silences.Wait(); close(done) }()
-	select {
-	case <-done:
-		return true
-	case <-deadline:
-		return false
-	}
+	return true
 }
 
 var errDeadPush = errors.New("the push host says the registration is dead")

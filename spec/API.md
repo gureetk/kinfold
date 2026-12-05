@@ -314,7 +314,7 @@ Reconnecting backs off from 1 second to 5 minutes, with jitter.
 2. waits two minutes;
 3. if still nothing has arrived, sends a `Push` of type `silence` to every phone and tablet of the watcher account, over the stream or by push. Its `last_seen_at` is when the server last stored a circle envelope from the device, or 0 if it doesn't know.
 
-It alerts once per silence and is armed again when the device is next heard.
+It alerts once per silence and is armed again when the device is next heard. One run of the check alerts each watcher account about one silence at most, so that the account's phones have one silence alert each in flight; another silence that falls due for the same account in that run is reported by the next run, a minute later.
 
 ---
 

@@ -140,7 +140,7 @@ type AppleHealth struct {
 // takes up to 5 seconds.
 func (s *Server) Health(ctx context.Context) Health {
 	h := Health{UptimeMS: s.cfg.Clock.Now() - s.start, ClockSynced: s.cfg.Clock.Synced(), Streams: len(s.streams.all()),
-		PushesInFlight: len(s.sending), LinkMailboxes: s.links.count()}
+		PushesInFlight: len(s.sending) + len(s.silencing), LinkMailboxes: s.links.count()}
 	if free, ok := diskFree(s.cfg.DataDir); ok {
 		h.FreeDisk = &free
 	}
