@@ -31,11 +31,11 @@ Kinfold is in development and not released. This page says what is built, what h
 - **Store releases.** Google Play and the App Store: listings, screenshots, privacy forms, review.
 - **Apple.** The Critical Alerts entitlement, which waits for Apple's answer, and for an App Store build the Location Push entitlement, which Apple grants on request. An App Store build reaches Apple's push service through the project's relay, which has to be run with the project's own APNs key. That key never goes in the repository, CI or the docs.
 - **Signing.** Release keys for Android and the Apple developer account's certificates and profiles.
-- **Testing on real phones.** Above all: sharing in the background over a day, arrivals, drives and crash detection in a car, notifications when the app has been closed, the widget.
+- **Testing on real phones.** Above all: sharing in the background over a day, arrivals, drives and crash detection in a car, notifications when the app has been closed, the widget and what it shows on a locked phone, and that a teen's guardian is told within a minute when the teen's phone has Location turned off in the system settings or sharing turned off in the app.
 - **Legal review** of the app-store permission in `LICENSES/LicenseRef-Kinfold-AppStore-Exception.txt`, which is a draft.
 
 ### Not built yet
 
 - **The Home Assistant integration.** The protocol, the server and both apps are ready for it. The integration itself has to link in direction 2, follow the log in public mode, open its own envelopes, check senders and renew its key. Whether it runs the Kotlin core's JVM build beside Home Assistant or a small Python client is still open.
 - **Translations.** The apps are in English only for now. Punjabi and a few other languages come once the English has been tested on real phones.
-- **Phase 6** hasn't started.
+- **Phase 6** is under way. The fixes from the internal security review of the core, the server and the apps are in. Post-quantum keys (X-Wing), on by default, and the protocol fixes from that review come next. The outside audit waits for the maintainer.
