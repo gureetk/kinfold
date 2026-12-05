@@ -186,8 +186,10 @@ func TestTokensPerAccount(t *testing.T) {
 		}
 		return decode(t, rec)
 	}
-	if invite(1, true)["reg_token"] == nil || invite(1, true)["reg_token"] == nil {
-		t.Fatal("the first two tokens")
+	for i := 0; i < 2; i++ { // the same invite twice: a retry mints a new token, and counts
+		if invite(1, true)["reg_token"] == nil {
+			t.Fatalf("token %d", i+1)
+		}
 	}
 	if out := invite(2, true); out["code"] != float64(http.StatusTooManyRequests) {
 		t.Fatalf("a third token in the day: %v", out)
