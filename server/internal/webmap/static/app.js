@@ -7,7 +7,7 @@
 import { Api, Linking, WebDevice, DeviceError, ApiError, IdleError, NotSavedError, BUNDLE_LIFE, holdsLostDevice } from './device.mjs';
 import { IdbStore } from './store.mjs';
 import * as F from './family.mjs';
-import { toHex as hex, b64uEncode } from './kinfold.mjs';
+import { toHex as hex, b64uEncode, KIND } from './kinfold.mjs';
 import { openFamilyMap } from './familymap.mjs';
 import { xwingStatus } from './pq.mjs';
 import * as QR from './qr.mjs';
@@ -246,6 +246,15 @@ async function start() {
     F.placeObject(family, o.circleId, o.payload);
     saveSoon();
     renderSoon();
+  };
+  device.listeners.onRefused = r => {
+    // A device sent without post-quantum encryption when its log shows it knew it should have (§7.6): a server may be holding its changes back.
+    if (r.error !== 'downgraded' || !r.sender || !r.circleId) return;
+    if (F.downgraded(family, r, api.clock.now())) {
+      // Kept at once: a reload must not show it again.
+      if (!gone) store.put('family', family).catch(() => {});
+      renderSoon();
+    }
   };
   device.listeners.onChange = () => {
     // A family this browser left: what it held of the family goes at once, not at the next prune.
@@ -562,7 +571,28 @@ function renderPerson(p, now) {
     ].filter(Boolean).join(' · '))))) : [el('li', {}, el('div', { class: 'sub' }, 'No drive reports.'))]));
 }
 
+const DEVICE_WORDS = {
+  [KIND.PHONE]: 'phone', [KIND.TABLET]: 'tablet', [KIND.WEB]: 'web browser', [KIND.HOME_ASSISTANT]: 'Home Assistant install', [KIND.RECOVERY]: 'recovery kit',
+};
+
+/** A person's device as the apps name it: "Sam's phone", or "Your phone" for this browser's own person, and its name if it has one. */
+function deviceOf(e) {
+  const named = family.deviceNames[e.device];
+  return `${e.account === me() ? 'Your' : `${nameOf(e.account)}'s`} ${DEVICE_WORDS[e.kind] ?? 'device'}${named ? ` “${named}”` : ''}`;
+}
+
+/** What more a `downgraded` event says (PROTOCOL.md §7.6), in the apps' words. */
+function eventDetail(e) {
+  if (e.k !== 'downgraded') return null;
+  const check = e.account === me()
+    ? `Check that your ${DEVICE_WORDS[e.kind] ?? 'device'} sees the same people and devices in the family as this browser`
+    : 'Check with them in person that you both see the same people and devices in the family';
+  return 'A message from it wasn\'t protected against future quantum computers, though it should have been, so this browser didn\'t open it. '
+    + `Your server may be keeping your family's changes from that device. ${check}, and if it keeps happening, tell whoever runs your server.`;
+}
+
 function eventText(e) {
+  if (e.k === 'downgraded') return `${deviceOf(e)} sent without post-quantum encryption`;
   const n = nameOf(e.account);
   const place = F.placeName(family, e.family, e.place) ?? 'a place';
   const passenger = e.as === 'passenger' ? ' (marked as a passenger)' : '';
@@ -585,7 +615,9 @@ function eventText(e) {
 function renderEvents(now) {
   const list = family.events;
   $('events').replaceChildren(...(list.length ? list.map(e => el('li', {}, el('div', {},
-    el('span', {}, eventText(e)), el('br'), el('span', { class: 'sub' }, `${dateTime(e.ts)} (${ago(e.ts, now)})`))))
+    el('span', {}, eventText(e)), el('br'),
+    eventDetail(e) ? [el('span', { class: 'sub' }, eventDetail(e)), el('br')] : null,
+    el('span', { class: 'sub' }, `${dateTime(e.ts)} (${ago(e.ts, now)})`))))
     : [el('li', {}, el('div', { class: 'sub' }, 'Nothing yet. Arrivals, departures, check-ins and alerts show here as they reach this browser.'))]));
 }
 

@@ -445,8 +445,8 @@ check('state: lost wins over the logs', postQuantumState(true, 'ready', true, fa
 }
 
 // An envelope without X-Wing, sent when the receiver's own X-Wing key had been in its log for under a
-// day by the server's dating but for over a day by its own clock, is refused as `downgraded`; without
-// that time it is opened.
+// day by the server's dating but for over a day by its own clock, is refused as `downgraded` and
+// names its sender; without that time it is opened. The refusal carries who sent it, and nothing else.
 {
   const SENT = NOW - 8 * 3_600_000;
   /** One delivery: the browser, in a family with a phone whose log head lacks the browser's X-Wing key, receives an X25519 body. */
@@ -488,6 +488,11 @@ check('state: lost wins over the logs', postQuantumState(true, 'ready', true, fa
   const early = await delivery(SENT - DAY);   // its own clock saw the key a day before sent_at
   check('its own clock says the day is over: refused as downgraded', early.got.delivered.length === 0 && early.got.refused.length === 1
     && early.got.refused[0].error === 'downgraded' && early.got.refused[0].what === 'envelope');
+  const r = early.got.refused[0];
+  check('the refusal names the sender', K.bytesEqual(r.sender.accountId, early.phoneAccount) && K.bytesEqual(r.sender.deviceId, early.phone.device_id)
+    && r.sender.kind === K.KIND.PHONE);
+  check('and carries no more than who and which family', Object.keys(r).sort().join() === 'circleId,error,sender,what'
+    && Object.keys(r.sender).sort().join() === 'accountId,deviceId,kind');
   const later = await delivery(NOW + 5 * DAY);   // an own time later than the log's doesn't stretch the day
   check('a later own time doesn\'t stretch the day', later.got.delivered.length === 1);
   const justIn = await delivery(SENT - DAY + 1);

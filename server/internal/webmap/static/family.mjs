@@ -37,6 +37,7 @@ export function emptyFamily() {
     walks: {},     // account → { id, ts, until, place, note, family }
     sos: {},       // account → { ts, lat, lon, acc, note, cause, family }
     stopped: {},   // account → when their phone said it stopped sharing (§8.2 `stopped`), until it shares again
+    downgradedAt: {},  // family/device → when a `downgraded` refusal from it was last shown, so it is shown once a day
     nextEvent: 1,
   };
 }
@@ -75,6 +76,37 @@ export function keepDays(states, account, me, mine = HISTORY_DAYS) {
 function event(f, e) {
   f.events.unshift({ id: f.nextEvent++, ...e });
   if (f.events.length > MAX_EVENTS) f.events.length = MAX_EVENTS;
+}
+
+/** One sender device's `downgraded` refusals are shown at most this often in each family. */
+const DOWNGRADED_EVERY = DAY;
+
+/**
+ * Forgets what is too old to count: a `downgraded` notice from more than a day ago, and one dated
+ * more than a day ahead, which only a clock that was moved can have made.
+ */
+function dropStaleDowngrades(f, now) {
+  for (const [k, at] of Object.entries(f.downgradedAt ?? {})) if (Math.abs(now - at) >= DOWNGRADED_EVERY) delete f.downgradedAt[k];
+}
+
+/**
+ * An envelope whose sender's signature verified was refused as `downgraded` (§7.6): it was sealed
+ * without post-quantum encryption when the family's log shows the sender knew both ends had it,
+ * which an honest server never delivers, so a server may be keeping the family's changes from that
+ * device. Adds an event naming the sender, at most once a day for each sender device in each
+ * family; false if it was shown within the day. r = { circleId, sender: { accountId, deviceId, kind } }
+ * from the device's refusal, and now is trusted time. What the envelope held is never read, so
+ * nothing of it is kept, only who sent it.
+ */
+export function downgraded(f, r, now) {
+  const account = hex(r.sender.accountId), device = hex(r.sender.deviceId), family = hex(r.circleId);
+  dropStaleDowngrades(f, now);
+  const seen = f.downgradedAt ?? (f.downgradedAt = {});
+  const key = `${family}/${device}`;
+  if (key in seen) return false;
+  seen[key] = now;
+  event(f, { ts: now, family, account, k: 'downgraded', device, kind: r.sender.kind });
+  return true;
 }
 
 /**
@@ -374,6 +406,7 @@ export function prune(f, states, me, now, mine = HISTORY_DAYS) {
     for (const k of Object.keys(map)) if (!members.has(k)) delete map[k];
   }
   for (const k of Object.keys(f.places)) if (!states.some(st => hex(st.circle_id) === k)) delete f.places[k];
+  dropStaleDowngrades(f, now);
   return f;
 }
 

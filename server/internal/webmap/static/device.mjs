@@ -46,6 +46,9 @@ const hex = K.toHex;
 
 export class DeviceError extends Error {}
 
+/** A device in a family's log as the page names it: who, which device and what kind. */
+const senderOf = ({ member, device }) => ({ accountId: member.account_id, deviceId: device.device_id, kind: device.kind });
+
 /**
  * The phone added this browser, but the browser couldn't keep its keys: saving them failed, or
  * they didn't read back. The family has a device nobody holds until the phone removes it.
@@ -736,7 +739,10 @@ export class WebDevice {
       if (!again && (r.error === 'unknown_log_head' || r.error === 'sender_not_active')) {
         if (await this.sync(c)) return this.receiveNow(record, true);
       }
-      if (r.error !== 'replay') this.listeners.onRefused({ what: 'envelope', circleId: c.id, error: r.error });
+      // Once the sender's signature has verified, the refusal names the sender: who it was, never what it held (§7.6).
+      if (r.error !== 'replay') {
+        this.listeners.onRefused({ what: 'envelope', circleId: c.id, error: r.error, ...(r.sender ? { sender: senderOf(r.sender) } : {}) });
+      }
       return;
     }
     this.saveReplaySoon();
@@ -749,7 +755,7 @@ export class WebDevice {
     }
     this.listeners.onDelivery({
       circleId: c.id, payload: r.payload, kind: v.kind, seq: v.seq, sentAt: Number(v.sent_at), receivedAt,
-      sender: { accountId: sender.member.account_id, deviceId: sender.device.device_id, kind: sender.device.kind },
+      sender: senderOf(sender),
     });
   }
 
