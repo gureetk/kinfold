@@ -851,9 +851,9 @@ class Family(internal val host: FamilyHost) {
 
     /**
      * Stops the family requiring post-quantum encryption (PROTOCOL.md §16.7), once an admin has read
-     * [PostQuantumWords.LET_IN_TEXT], so that for a day anyone in it can add a device that can't use
-     * it ([FamilyState.olderDevicesUntil]). Everyone is told. After the day, an admin's phone makes
-     * the family require it again if every device can use it by then.
+     * [PostQuantumWords.LET_IN_TEXT], so that for at least a day anyone in it can add a device that
+     * can't use it ([FamilyState.olderDevicesUntil]). Everyone is told. After the day, an admin's
+     * phone makes the family require it again if every device can use it by then.
      */
     suspend fun letOlderDevicesIn() {
         val c = client() ?: return

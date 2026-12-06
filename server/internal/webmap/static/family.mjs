@@ -430,6 +430,33 @@ export function postQuantumFamily(states) {
 }
 
 /**
+ * What the settings say of the families' post-quantum encryption, as the apps put it: the row, and a
+ * few words, from what postQuantumFamily found; nameOf gives the words for an account in waitsFor.
+ *
+ * This browser can't say whether a day for older devices (§16.7) is open: it keeps each family's
+ * state, not the time of the entry that cleared bit 3. So the words are true with or without a day:
+ * a day holds an admin's phone back for a day after that entry, and a device that can't use it, once
+ * in, keeps the family from requiring it for as long as it stays, while anyone can add more.
+ */
+export function postQuantumFamilyWords({ required, waitsFor }, nameOf) {
+  const row = { all: 'Yes', some: 'In some families', none: 'Not yet' }[required];
+  if (required === 'all') return [row, 'Required: every device in your family uses it, and one that can\'t is added only if an admin allows it.'];
+  if (required === 'some') return [row, 'Required in some of your families, not in all of them.'];
+  if (!waitsFor.length) {
+    return [row, 'Not required yet. Every device in your family can use it, so an admin\'s phone will require it soon. If an admin let older devices in, it waits until a day after that.'];
+  }
+  return [row, `Not required yet, since some devices can't use it: ${waitsFor.map(nameOf).join(', ')}. `
+    + 'While they stay in your family, what your family shares is only as strong as today\'s encryption, and anyone in your family can add another device that can\'t use it.'];
+}
+
+/**
+ * For a browser that can't use post-quantum encryption: how it gets into a family that requires it.
+ * An admin's yes lets older devices in for at least a day, and for as long as such a device stays (§16.7).
+ */
+export const OLDER_BROWSER = 'If your family requires it, an admin\'s phone can add this browser after a warning. Anyone else\'s can once an admin lets older devices in, '
+  + 'which lasts for at least a day, and for as long as such a device stays. Chrome and Edge 155 and later have it.';
+
+/**
  * Everyone in the families, for the list: account, name, devices, and where they were last seen.
  * For a teen this browser's person guards, quiet is their rules' silence time in minutes once
  * nothing has been heard from them for longer, by trusted time now (§8.4); otherwise null.

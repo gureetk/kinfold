@@ -5,6 +5,7 @@ import ca.gureet.kinfold.core.app.Alert
 import ca.gureet.kinfold.core.app.AlertKind
 import ca.gureet.kinfold.core.app.Family
 import ca.gureet.kinfold.core.app.FamilyHost
+import ca.gureet.kinfold.core.app.PostQuantumWords
 import ca.gureet.kinfold.core.client.ApiException
 import ca.gureet.kinfold.core.client.Client
 import ca.gureet.kinfold.core.client.ClientException
@@ -80,7 +81,8 @@ import kotlin.test.assertTrue
  * under bit 3, except within the day after an admin cleared it: then anyone in the family, and a
  * recovery kit, adds one with nobody's agreement. An entry that clears it dated more than 10
  * minutes ahead opens no day. An admin can end the day early. An admin's phone that can't set bit
- * 3 for a day says so, once.
+ * 3 for a day says so, once. While an admin's yes holds the day open, everyone is told how long
+ * it lasts, and a member or device that can't use post-quantum encryption is told as one.
  */
 class PostQuantumFamilyServerTest {
     private val pq get() = Primitives(TestXWingCrypto(platformCrypto()))
@@ -265,6 +267,53 @@ class PostQuantumFamilyServerTest {
         val e = asking(classical, transport, a, circle, "E")
         assertNull(family.pollAsks().single().older)
         a.decline(e.pending)
+    }
+
+    /**
+     * Everyone is told what the family lets in while an admin's yes holds the day open (§6.8, §16.7),
+     * and that a device that can't use post-quantum encryption is one: a new member, and a device
+     * that a member who isn't an admin adds. Those who made the change aren't told of their own.
+     */
+    @Test
+    fun aDeviceAddedDuringTheDayIsToldAsOneThatCantUseIt() = withServer { transport, code ->
+        val a = Client.setUp(pq, transport, MemoryStorage(), code)
+        val circle = a.createCircle("Home")
+        val b = joined(pq, transport, a, circle, "B")
+        val hearingA = Family(Host(MemoryStorage()).also { it.client = a })
+        val hearingB = Family(Host(MemoryStorage()).also { it.client = b })
+        // Each phone has seen the log as it is, so only what follows is told.
+        hearingA.logChanged()
+        hearingB.logChanged()
+
+        // A lets older devices in: B is told, and the words say how long.
+        assertTrue(a.allowOlderDevices(circle))
+        b.sync(circle)
+        hearingB.logChanged()
+        val opened = hearingB.ui.value.alerts.single { it.kind == AlertKind.SETTINGS }
+        assertTrue("for at least a day, and for as long as such a device stays" in opened.text.lowercase(), opened.text)
+        assertFalse("for a day" in opened.text.lowercase(), opened.text)
+
+        // A lets C in, whose phone has no X-Wing key. B is told that it can't use it.
+        val c = asking(classical, transport, a, circle, "C")
+        a.admit(c.pending, c.ask, allowOlder = true)
+        assertEquals(circle, c.joining.await().getOrThrow())
+        b.sync(circle)
+        hearingB.logChanged()
+        val joined = hearingB.ui.value.alerts.single { it.kind == AlertKind.FAMILY }
+        assertTrue(joined.title.endsWith(" joined the family"), joined.title)
+        assertTrue(joined.text.endsWith(PostQuantumWords.noXWing("Their device")), joined.text)
+
+        // B, who isn't an admin, adds a tablet without X-Wing. A is told that it can't use it.
+        val offer = b.offerLink()
+        val starting = async { DeviceLink.start(classical, transport, MemoryStorage(), offer.qr, "B's old tablet", DeviceKind.TABLET) }
+        val ask = assertNotNull(b.awaitLinkAsk(offer))
+        starting.await()
+        b.confirmLink(ask)
+        a.sync(circle)
+        hearingA.logChanged()
+        val added = hearingA.ui.value.alerts.single { it.kind == AlertKind.DEVICE }
+        assertTrue(added.title.endsWith(" added a tablet"), added.title)
+        assertTrue(added.text.endsWith(PostQuantumWords.noXWing("It")), added.text)
     }
 
     @Test
