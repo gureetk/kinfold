@@ -2064,6 +2064,45 @@ class Family(internal val host: FamilyHost) {
     }
 
     /**
+     * [sender], whose signature verified, sent this phone something in [circleId] without
+     * post-quantum encryption when the family's log says it should have used it (§7.6
+     * `downgraded`), and this phone refused it. A server that keeps the family's changes from
+     * that device is how that comes about, so the person is told, naming the device: at most
+     * once a day for each device in each circle. It is logged by device ID only.
+     */
+    suspend fun downgraded(circleId: Bytes, sender: Device) {
+        val key = b64(circleId) + "/" + b64(sender.id)
+        val nowMs = host.now().toLong()
+        val due = lock.withLock {
+            rec.downgradedAt.values.removeAll { nowMs - it >= DOWNGRADED_EVERY_MS }
+            (key !in rec.downgradedAt).also {
+                if (it) {
+                    rec.downgradedAt[key] = nowMs
+                    save()
+                }
+            }
+        }
+        log("downgraded", "device" to b64(sender.id), "told" to due)
+        if (!due) return
+        val mine = sender.accountId == client()?.keys?.accountId
+        val word = deviceWord(sender.kind)
+        val theirs = if (mine) "Your $word" else "${nameOrSomeone(sender.accountId)}'s $word"
+        val check = if (mine) {
+            "Check that your $word sees the same people and devices in the family as this phone"
+        } else {
+            "Check with them in person that you both see the same people and devices in the family"
+        }
+        addAlert(
+            AlertKind.DOWNGRADED,
+            sender.accountId,
+            "$theirs sent without post-quantum encryption",
+            "A message from it wasn't protected against future quantum computers, though it should have been, so this phone didn't open it. " +
+                "Your server may be keeping your family's changes from that device. " +
+                "$check, and if it keeps happening, tell whoever runs your server.",
+        )
+    }
+
+    /**
      * The server's log of the family has branched from the one this phone checked (§6.7). The
      * client has stopped sending, and keeps the mark until the server serves this phone's
      * history again; the person hears of it once each time it is set.
@@ -2390,6 +2429,9 @@ class Family(internal val host: FamilyHost) {
         /** At most one alert this often for each device whose state hash differs (§6.9). */
         const val DIFFERS_EVERY_MS = 86_400_000L
 
+        /** At most one alert this often for each device in a circle that sends without post-quantum encryption (§7.6). */
+        const val DOWNGRADED_EVERY_MS = 86_400_000L
+
         /** A report older than this when it arrives raises no alert of its own (a phone catching up on its inbox). */
         const val FRESH_MS = 3_600_000L
 
@@ -2552,6 +2594,9 @@ internal class Records {
     /** The devices a fork was told for (§7.7), until the fork ends, so that each is told once. */
     val forkTold = HashSet<String>()
 
+    /** When each device that sent without post-quantum encryption was last told of (§7.6), by circle and device ID. */
+    val downgradedAt = HashMap<String, Long>()
+
     fun encode(): ByteArray {
         val o = LinkedHashMap<String, Json>()
         myName?.let { o["name"] = Json.Str(it) }
@@ -2599,6 +2644,7 @@ internal class Records {
         o["retired_keys"] = Json.Arr(retiredKeys.sorted().map { Json.Str(it) })
         o["differs_at"] = Json.Obj(differsAt.mapValues { Json.Num(it.value) })
         if (forkTold.isNotEmpty()) o["fork_told"] = Json.Arr(forkTold.sorted().map { Json.Str(it) })
+        if (downgradedAt.isNotEmpty()) o["downgraded_at"] = Json.Obj(downgradedAt.mapValues { Json.Num(it.value) })
         mySos?.let { m ->
             o["my_sos"] = Json.Arr(
                 listOf(
@@ -2679,6 +2725,7 @@ internal class Records {
             arr(o.fields["retired_keys"])?.forEach { (it as? Json.Str)?.let { s -> r.retiredKeys.add(s.value) } }
             (o.fields["differs_at"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.differsAt[k] = it } }
             (o.fields["fork_told"] as? Json.Arr)?.items?.forEach { (it as? Json.Str)?.value?.let(r.forkTold::add) }
+            (o.fields["downgraded_at"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.downgradedAt[k] = it } }
             arr(o.fields["my_sos"])?.let { a ->
                 val n = a.map { (it as? Json.Num)?.value }
                 val delivered = (a.getOrNull(1) as? Json.Bool)?.value ?: false

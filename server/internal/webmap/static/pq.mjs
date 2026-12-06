@@ -1,10 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 // Post-quantum encryption in this browser (PROTOCOL.md §4.4): whether its WebCrypto has X-Wing,
-// and the self-test it passes before this page publishes an X-Wing key. Chrome and Edge 155 and
-// later have X-Wing as the hybrid KEM 'MLKEM768-X25519'; any other browser is classical, and the
-// page says so. The private half of each key is a non-extractable CryptoKey, like the X25519 key
-// beside it, kept in IndexedDB.
+// the self-test it passes before this page publishes an X-Wing key, and how the page keeps one.
+// Chrome and Edge 155 and later have X-Wing as the hybrid KEM 'MLKEM768-X25519'; any other
+// browser is classical, and the page says so.
+//
+// How the page keeps an X-Wing key. Chromium 158 can't keep a non-extractable X-Wing CryptoKey:
+// a structured clone of one is null, and so is an IndexedDB record that holds one, while X25519,
+// Ed25519 and AES keys are kept. So the page keeps the key's 32-byte seed instead, sealed with
+// AES-256-GCM under a non-extractable AES key that the device record holds, as a phone keeps its
+// seed sealed by its security hardware (§4.4, Appendix C). The X-Wing key is extractable only
+// until wrapKey has sealed its seed, inside WebCrypto; from then on the page uses a
+// non-extractable key that unwrapKey opens from the sealed seed.
+//
+// What it costs: a script running in this page can unwrap the sealed seed as an extractable key,
+// export the seed and send it away, where it could otherwise only use the key while the page is
+// open. The page's scripts come from the family's own server, which can already read everything
+// the page shows while it is open.
 
 import * as K from './kinfold.mjs';
 
@@ -62,7 +74,7 @@ export const SELF_TEST = Object.freeze({
 /**
  * Whether X-Wing opens the known answer to its secret and refuses it under another info, and
  * derives the known public key from the seed where WebCrypto can say what it is (getPublicKey).
- * The page never imports a seed, and opening the answer already needs the seed's whole key.
+ * Opening the answer already needs the seed's whole key.
  */
 export async function passesKnownAnswer(v = SELF_TEST) {
   try {
@@ -91,24 +103,74 @@ export function xwingStatus() {
   return verdict;
 }
 
+/** AES-256-GCM's nonce, fresh for each seed sealed. */
+const NONCE_LEN = 12;
+const SEALED_LEN = K.XWING_SEED_LEN + 16;
+const SEALED_FOR = new TextEncoder().encode('kinfold web map: X-Wing seed');
+
 /**
- * A new X-Wing key for this browser's next bundle, { key, pub }, or null: only if X-Wing passed
- * the known answer, the new key is valid (§3.5), a secret sealed to it opens again, and the
- * browser can keep it, as IndexedDB keeps it, by cloning. Anything else makes a classical bundle.
+ * The additional data a sealed seed is bound to: what it is, the device's ID and the key ID of the
+ * decryption key it is the X-Wing half of. A sealed seed moved to another key or another device's
+ * record doesn't open.
  */
-export async function newXWingKey() {
+const binding = (deviceId, keyId) => K.concat(SEALED_FOR, deviceId, keyId);
+
+/** A new key to seal X-Wing seeds under: AES-256-GCM, non-extractable, for wrapKey and unwrapKey alone. */
+function newSealingKey() {
+  return crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['wrapKey', 'unwrapKey']);
+}
+
+/**
+ * A new X-Wing key for the decryption key whose X25519 half is dekPub, sealed as the device record
+ * keeps it: { pub, nonce, sealed, sealingKey }, sealed being the 32-byte seed under sealingKey,
+ * the one given or, without one, a new one. Null unless X-Wing passed the known answer and the
+ * new key is valid (§3.5). Nothing is published yet: keptXWingKey decides that, on the record as
+ * read back.
+ */
+export async function newXWingKey(sealingKey, deviceId, dekPub) {
   if (await xwingStatus() !== 'ready') return null;
   try {
-    const k = await K.generateXWingKey();
-    if (K.xwingKeyInvalid(k.pub)) return null;
+    sealingKey ??= await newSealingKey();
+    // Extractable only so that wrapKey can seal its seed, inside WebCrypto: the seed never sits in
+    // a JavaScript array, and this key is dropped once it is sealed.
+    const kp = await crypto.subtle.generateKey({ name: K.XWING }, true, ['encapsulateBits', 'decapsulateBits']);
+    const pub = new Uint8Array(await crypto.subtle.exportKey('raw-public', kp.publicKey));
+    if (K.xwingKeyInvalid(pub)) return null;
+    const nonce = K.randomBytes(NONCE_LEN);
+    const ad = binding(deviceId, await K.keyIdOf(dekPub, pub));
+    const sealed = new Uint8Array(await crypto.subtle.wrapKey('raw-seed', kp.privateKey, sealingKey, { name: 'AES-GCM', iv: nonce, additionalData: ad }));
+    if (sealed.length !== SEALED_LEN) return null;
+    return { pub, nonce, sealed, sealingKey };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The X-Wing key of a sealed seed ({ nonce, sealed }, as the device record keeps it), as { key }
+ * for xwingOpen: non-extractable, so nothing can read the seed out of it. Throws if it doesn't
+ * open: another sealing key, another device or key ID, or bytes that changed.
+ */
+export async function openXWingKey(sealingKey, kept, deviceId, keyId) {
+  const key = await crypto.subtle.unwrapKey('raw-seed', kept.sealed, sealingKey,
+    { name: 'AES-GCM', iv: kept.nonce, additionalData: binding(deviceId, keyId) }, { name: K.XWING }, false, ['decapsulateBits']);
+  return { key };
+}
+
+/**
+ * §4.4, the self-test's last step on the key as this browser keeps it: kept, a sealed seed read
+ * back from where the device keeps it, opens to a key that opens a secret freshly sealed to pub.
+ * That key, as { key }, or null: the browser then publishes no X-Wing key.
+ */
+export async function keptXWingKey(sealingKey, kept, pub, deviceId, keyId) {
+  try {
+    const k = await openXWingKey(sealingKey, kept, deviceId, keyId);
     const secret = K.randomBytes(32);
     const info = K.fromHex(SELF_TEST.info);
-    const { enc, ct } = await K.xwingSeal(k.pub, info, secret);
+    const { enc, ct } = await K.xwingSeal(pub, info, secret);
     if (enc.length !== K.XWING_ENC_LEN || ct.length !== 48) return null;
     const back = await K.xwingOpen(enc, k, info, ct);
-    if (!back || !K.bytesEqual(back, secret)) return null;
-    structuredClone(k.key);
-    return k;
+    return back && K.bytesEqual(back, secret) ? k : null;
   } catch {
     return null;
   }

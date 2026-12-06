@@ -685,6 +685,20 @@ for (const ev of V.envelopes.invalid) {
     checkEq(`invalid ${ev.name}: server outcome`, serverOutcome(await K.serverCheckEnvelope(serverCtx(ev.log_seq), X(ev.upload))), ev.server_error ?? 'stored');
   });
 }
+await attempt('a forged envelope with a long recipient list', async () => {
+  // §7.6 steps 6 and 10: a list as long as the record is refused for its signature, with the same
+  // reason as before, and isn't built until the signature has verified and the count is known to be short.
+  const ev = V.envelopes.valid[0];
+  const rcp = ev.recipients[0];
+  const real = X(ev.envelope);
+  const n = 70000;
+  const forge = list => concat(real.slice(0, 88), K.vec32(list), K.vec32(new Uint8Array(272)), new Uint8Array(64));
+  const forged = forge(new Uint8Array(n * K.RECIPIENT_LEN).fill(1));
+  checkEq('a forged long list: its count comes from its length', K.parseEnvelope(forged).recipientCount, n);
+  const ctx = await receiverCtx(ev.log_seq, rcp.device_id, rcp.keys);
+  checkEq('a forged long list is refused for its signature', outcome(await K.receiveEnvelope(ctx, forged)), 'bad_signature');
+  checkEq('a list cut off mid-recipient is malformed', outcome(await K.receiveEnvelope(ctx, forge(new Uint8Array(n * K.RECIPIENT_LEN - 1)))), 'malformed');
+});
 await attempt('replay', async () => {
   const rp = V.envelopes.replay;
   const ctx = await receiverCtx(rp.log_seq, rp.receiver_device_id, rp.receiver_keys);
@@ -1351,7 +1365,7 @@ await attempt('fresh round trips', async () => {
   const payload = utf8(JSON.stringify({ t: 'chat', id: K.b64uEncode(K.randomBytes(8)), text: 'dinner at 7?' }));
   const { upload } = await K.sealEnvelope({
     header: { kind: 1, circle_id: st.circle_id, sender_device_id: X(sender.device_id), seq: 99, sent_at: 1793808360000, ttl_s: 86400, log_head: st.head },
-    recipients, payload, signer: sender.signer,
+    recipients, payload, signer: sender.signer, senderPq: K.hasPq(K.findDevice(st, X(sender.device_id))?.device),
   });
   checkEq('fresh envelope stored by the server', serverOutcome(await K.serverCheckEnvelope({ state: mainStates[L.final_seq].pub, now: 1793808370000, replay: K.newReplayRecord() }, upload)), 'stored');
   for (const d of recipients) {
@@ -1526,6 +1540,23 @@ group('post_quantum');
 const PQ = V.post_quantum;
 if (REQUIRE_XWING) check('this platform has X-Wing (KINFOLD_REQUIRE_XWING=1)', XWING);
 for (const t of PQ.xwing_keys) checkEq(`X-Wing key ${t.name} (${t.description}) invalid`, K.xwingKeyInvalid(X(t.pub)), t.invalid);
+// §3.5: a key that fails the check is refused by the sealing function itself, before WebCrypto sees it.
+for (const t of PQ.xwing_keys.filter(k => k.invalid)) {
+  check(`sealing to X-Wing key ${t.name} is refused`, await K.xwingSeal(X(t.pub), new Uint8Array(0), new Uint8Array(32)).then(() => false, e => e instanceof RangeError));
+}
+// Nothing seals a suite by default: a caller that leaves the sender's X-Wing status, or a suite, out gets an error,
+// not suite 0x0001.
+{
+  const st = mainStates[L.final_seq].client;
+  const dev = K.receivingDevices(st)[0];
+  const alex = devices.get('alex/phone');
+  const header = { kind: 1, circle_id: st.circle_id, sender_device_id: X(alex.device_id), seq: 1, sent_at: 0, ttl_s: 3600, log_head: st.head };
+  const refused = async f => { try { await f(); return false; } catch (e) { return e instanceof TypeError; } };
+  check('sealEnvelope without senderPq or a suite is refused', await refused(() => K.sealEnvelope({ header, recipients: [dev], payload: new Uint8Array(0), signer: alex.signer })));
+  check('sealLinkResponse without a suite is refused', await refused(() => K.sealLinkResponse({ lid: new Uint8Array(16), senderCert: new Uint8Array(0),
+    senderSigner: alex.signer, newDeviceId: dev.device_id, newDekPub: dev.dek_pub, payload: new Uint8Array(0) })));
+  check('envelopeWrapInfo without a suite is refused', await refused(() => K.envelopeWrapInfo(new Uint8Array(0), dev.device_id, dev.key_id)));
+}
 await attempt('self-test', async () => {
   // §4.4: open a known wrap, then seal to the key and open again.
   const t = PQ.self_test;
@@ -1687,19 +1718,47 @@ for (const ev of PQE.server_rejects) {
   });
 }
 await attempt('pq downgrade edges', async () => {
-  // §7.6 step 11 by hand, on two devices with X-Wing keys.
+  // §7.6 step 11 by hand, on two devices with X-Wing keys: `a`, whose key entered the log first, and
+  // `b`, judged at a head that holds both keys and at the head just before b's.
   const st = pqStates[PQL.final_seq].client;
-  const [a, b] = K.receivingDevices(st).filter(d => K.hasPq(d));
+  const pqs = K.receivingDevices(st).filter(d => K.hasPq(d)).sort((x, y) => (x.pq_seq < y.pq_seq ? -1 : 1));
+  const [a, b] = [pqs[0], pqs[pqs.length - 1]];
   const day = K.PQ_GRACE_MS;
-  const max = (x, y) => (x > y ? x : y);
-  checkEq('X25519 within a day of the receiver\'s key: allowed', K.suiteRefusal(K.SUITE, a, b, max(a.pq_from, b.pq_from + day - 1n)),
-    a.pq_from >= b.pq_from + day ? 'downgraded' : null);
-  checkEq('X25519 a day after both keys: downgraded', K.suiteRefusal(K.SUITE, a, b, max(a.pq_from, b.pq_from) + day), 'downgraded');
-  checkEq('X25519 sent before the sender had its key: allowed', K.suiteRefusal(K.SUITE, a, b, a.pq_from - 1n), null);
-  checkEq('X-Wing between two devices with X-Wing keys: allowed', K.suiteRefusal(K.SUITE_XWING, a, b, max(a.pq_from, b.pq_from) + day), null);
-  checkEq('X-Wing to a device without one: bad_wraps', K.suiteRefusal(K.SUITE_XWING, a, { ...b, pq_pub: new Uint8Array(0) }, a.pq_from), 'bad_wraps');
+  const both = b.pq_seq, before = b.pq_seq - 1n;
+  checkEq('X25519 on a head with both keys: downgraded at once', K.suiteRefusal(K.SUITE, a, b, b.pq_at, both), 'downgraded');
+  checkEq('X-Wing on a head with both keys: allowed', K.suiteRefusal(K.SUITE_XWING, a, b, b.pq_at + 2n * day, both), null);
+  for (const [s, r, who] of [[a, b, 'receiver'], [b, a, 'sender']]) {
+    checkEq(`X-Wing on a head before the ${who}'s key: bad_wraps`, K.suiteRefusal(K.SUITE_XWING, s, r, b.pq_at, before), 'bad_wraps');
+    checkEq(`X25519 before the ${who}'s key: allowed`, K.suiteRefusal(K.SUITE, s, r, b.pq_at - 1n, before), null);
+    checkEq(`X25519 in the last millisecond of the ${who}'s day: allowed`, K.suiteRefusal(K.SUITE, s, r, b.pq_at + day - 1n, before), null);
+    checkEq(`X25519 a day after the ${who}'s key: downgraded`, K.suiteRefusal(K.SUITE, s, r, b.pq_at + day, before), 'downgraded');
+  }
+  const classical = { ...b, pq_pub: new Uint8Array(0) };
+  checkEq('X-Wing to a device without one: bad_wraps', K.suiteRefusal(K.SUITE_XWING, a, classical, a.pq_at, both), 'bad_wraps');
+  checkEq('X25519 to a device without one: allowed', K.suiteRefusal(K.SUITE, a, classical, b.pq_at + 30n * day, both), null);
 });
 await checkLink('post_quantum.device_link', PQ.device_link, PQL, pqStates);
+// Link responses the new device refuses (§10.3, §3.5): `error` where §10.3 names the reason (a suite it doesn't
+// define is malformed); the others don't open.
+for (const t of PQ.device_link_refused) {
+  await attempt(`post_quantum.device_link_refused ${t.name}`, async () => {
+    const fresh = devices.get(t.new_device);
+    const sk = X(t.new_device_dek_sk);
+    const who = { account_id: X(t.account_id), ik_pub: X(t.ik_pub) };
+    if (t.error === 'malformed') {
+      check(`link response refused: ${t.name} (${t.description}) is malformed`, throws(() => K.parseLinkResponse(X(t.response))));
+      return;
+    }
+    const dekPub = await K.x25519PublicFromPrivate(sk.slice(0, 32));
+    const me = { dsk_pub: X(fresh.dsk_pub), device_kind: fresh.kind, dek: await K.importDecryptionKey(sk.slice(0, 32), dekPub) };
+    if (sk.length > 32) {
+      if (!XWING) return skipXWing();
+      me.dek.pq = await K.importXWingKey(sk.slice(32));
+    }
+    const res = await K.openLinkResponse(X(t.response), X(t.secret), me, who);
+    check(`link response refused: ${t.name} (${t.description})`, !res.ok && res.failures.includes('does not decrypt'), res.failures?.join(', '));
+  });
+}
 
 // ---------------------------------------------------------------------------
 // Summary

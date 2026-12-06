@@ -6,16 +6,20 @@ import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * The self-test of PROTOCOL.md §4.4, which a device passes before it first publishes an X-Wing
- * key and after every update of its operating system or app. The platform's X-Wing must open a
- * known answer, the vectors' `post_quantum.self_test`, and the key the device is about to
- * publish must open a secret sealed to it. A library that follows another version of X-Wing
- * fails the first; a key whose seed and public key don't belong together fails the second.
+ * key and each time the app starts, which covers every update of the app, the operating system
+ * and a library the system updates on its own. Three things must hold. The platform's X-Wing
+ * opens a known answer, the vectors' `post_quantum.self_test`, to its secret: a library that
+ * follows another version of X-Wing fails this. It refuses the same answer under another `info`:
+ * a library that ignores `info`, or doesn't check the tag, fails this. And the key the device is
+ * about to publish opens a secret sealed to it: a key whose seed and public key don't belong
+ * together fails this.
  */
 object XWingSelfTest {
     /**
      * Whether [crypto]'s X-Wing passes, with [candidate] as the device's new key. False on a
-     * platform without X-Wing, and for any error the platform throws: a device that fails is
-     * classical, and says so where its person can see it.
+     * platform without X-Wing, and for anything the platform throws, errors such as a missing
+     * class as much as exceptions: a device that fails is classical, and says so where its person
+     * can see it. Only a cancelled coroutine is let through.
      */
     suspend fun passes(crypto: Crypto, candidate: XWingKeyPair): Boolean {
         val x = crypto.xwing ?: return false
@@ -23,7 +27,7 @@ object XWingSelfTest {
             knownAnswer(x) && roundTrip(crypto, x, candidate)
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             false
         }
     }

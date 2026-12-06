@@ -30,6 +30,7 @@ class SignedTimeTest {
             EnvelopeHeader(EnvelopeHeader.CIRCLE, t.circle, t.b.deviceId, seq, sentAt, 3_600L, st.head),
             listOf(st.device(t.a.keys.deviceId)!!),
             payload.encode(),
+            st.device(t.b.deviceId)!!.pq,
         )
         return encode {
             u64(sentAt)

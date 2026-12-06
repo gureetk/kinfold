@@ -98,6 +98,14 @@ kotlin {
                 implementation("com.squareup.okhttp3:okhttp:5.5.1")
             }
         }
+        jvmTest {
+            dependencies {
+                // The Conscrypt that reference/platforms/jvm already pins, to run the X-Wing that
+                // Tink hands to a Conscrypt provider, as on an Android phone: a desktop JVM has none.
+                // Test only; nothing in the core or the apps ships it.
+                implementation("org.conscrypt:conscrypt-openjdk-uber:2.9.0")
+            }
+        }
         getByName("androidDeviceTest") {
             // The vectors and the spec, packed into the test APK
             resources.srcDir(copyVectors)

@@ -72,6 +72,15 @@ jobs:
       - name: Test with the race detector, the Python reference as oracle and as two clients
         run: KINFOLD_REQUIRE_XWING=1 KINFOLD_PYTHON="$RUNNER_TEMP/venv/bin/python" go test -race -count=1 ./...
 
+      # The web map's keys in a real browser: GitHub's runners have Google Chrome. Node can't show
+      # whether a browser keeps them, since Chromium couldn't keep a record that held an X-Wing
+      # CryptoKey where Node could. The device record is kept in IndexedDB and read back, after
+      # the database is reopened and after Chrome restarts on the same profile, and what is sealed
+      # to the X-Wing key as read back must open. KINFOLD_REQUIRE_XWING fails a Chrome without X-Wing.
+      - name: Web map in Chrome
+        working-directory: server/internal/webmap
+        run: KINFOLD_REQUIRE_XWING=1 node testdata/browser.mjs
+
       - name: Test the API on the in-memory store as well as on SQLite
         run: KINFOLD_STORE=memory go test -race -count=1 ./internal/api/
 
