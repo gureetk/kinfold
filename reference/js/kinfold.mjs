@@ -1502,7 +1502,7 @@ export const wrapBodyHash = body => H('wrap-body', body);
 
 /**
  * Split an upload into its envelope and the recipients' bodies (§7.5). Throws ParseError unless
- * the bodies are exactly as the recipients say. Every recipient's suite must be known (§7.6 step 10).
+ * the bodies are exactly as the recipients say. Every recipient's suite must be known (§7.5).
  */
 export function splitUpload(raw) {
   const v = parseEnvelope(raw);
