@@ -516,8 +516,9 @@ export async function generateXWingKey() {
   return { key: kp.privateKey, pub: new Uint8Array(await subtle.exportKey('raw-public', kp.publicKey)) };
 }
 
-/** Seal(0x0002, pub, info, pt) with empty aad: { enc (1,120 bytes), ct }. pub must have passed xwingKeyInvalid. */
+/** Seal(0x0002, pub, info, pt) with empty aad: { enc (1,120 bytes), ct }. Throws on a key that fails §3.5 before WebCrypto sees it. */
 export async function xwingSeal(pub, info, pt) {
+  if (xwingKeyInvalid(pub)) throw new RangeError('invalid X-Wing key');
   const pk = await subtle.importKey('raw-public', pub, { name: XWING }, true, ['encapsulateBits']);
   const { sharedKey, ciphertext } = await subtle.encapsulateBits({ name: XWING }, pk);
   const ctx = await hpkeKeySchedule(new Uint8Array(sharedKey), info, XWING_SUITE_ID);

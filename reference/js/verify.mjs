@@ -1540,6 +1540,10 @@ group('post_quantum');
 const PQ = V.post_quantum;
 if (REQUIRE_XWING) check('this platform has X-Wing (KINFOLD_REQUIRE_XWING=1)', XWING);
 for (const t of PQ.xwing_keys) checkEq(`X-Wing key ${t.name} (${t.description}) invalid`, K.xwingKeyInvalid(X(t.pub)), t.invalid);
+// §3.5: a key that fails the check is refused by the sealing function itself, before WebCrypto sees it.
+for (const t of PQ.xwing_keys.filter(k => k.invalid)) {
+  check(`sealing to X-Wing key ${t.name} is refused`, await K.xwingSeal(X(t.pub), new Uint8Array(0), new Uint8Array(32)).then(() => false, e => e instanceof RangeError));
+}
 // Nothing seals a suite by default: a caller that leaves the sender's X-Wing status, or a suite, out gets an error,
 // not suite 0x0001.
 {
