@@ -21,6 +21,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import ca.gureet.kinfold.Kinfold
+import ca.gureet.kinfold.core.app.PostQuantumWords
 import ca.gureet.kinfold.core.app.sharingResumed
 import ca.gureet.kinfold.core.app.sharingStopped
 import ca.gureet.kinfold.core.identity.DeviceKind
@@ -361,7 +362,7 @@ class MainActivity : ComponentActivity() {
                 onCode = { code -> replace(Screen.AddWeb(code, screen.kind)) },
             )
             is Screen.AddWeb -> AddWebScreen(screen.code, screen.kind, onBack = ::back)
-            is Screen.RecoveryKit -> RecoveryKitScreen(screen.kit, onDone = ::back)
+            is Screen.RecoveryKit -> RecoveryKitScreen(screen.kit, PostQuantumWords.kitNote(family), onDone = ::back)
         }
         // A possible crash's countdown shows over any screen, and so does checking in from the widget.
         family.crashUntil?.let { CrashCountdown(it) }

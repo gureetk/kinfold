@@ -364,7 +364,12 @@ class SafetyServerTest {
         until { maya.notified.any { it.kind == AlertKind.FAMILY } }
         val joined = maya.notified.single { it.kind == AlertKind.FAMILY }
         assertTrue(joined.title.endsWith(" joined the family"), joined.title)
-        assertEquals("Alex let them in as a teen, with Alex as guardian.", joined.text)
+        // The test phones have no X-Wing keys, which the alert says too (§6.8).
+        assertEquals(
+            "Alex let them in as a teen, with Alex as guardian. " +
+                "Their device can't use post-quantum encryption, so while it stays, what your family shares is only as strong as today's encryption.",
+            joined.text,
+        )
         assertTrue(alex.notified.none { it.kind == AlertKind.FAMILY })
         until { samOn(a)!!.watchedByMe }
         assertFalse(samOn(m)!!.watchedByMe, "only guardians watch a teen without being asked")

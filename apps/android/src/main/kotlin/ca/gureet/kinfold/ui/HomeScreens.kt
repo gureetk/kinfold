@@ -345,7 +345,8 @@ private fun AsksDialog(asks: List<Ask>) {
         onDismissRequest = {},
         title = { Text("${ask.ask.name.ifBlank { "Someone" }} is asking to join") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // The warning for an older device comes last and runs long, so with large text on a small screen the dialog scrolls.
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Check that their phone shows this same safety code before you let them in:")
                 SafetyCodeText(ask.safetyCode)
                 Text("They'll see where everyone in the family is, and everyone will see them.", style = MaterialTheme.typography.bodySmall)
