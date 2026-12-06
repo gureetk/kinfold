@@ -636,7 +636,7 @@ export class WebDevice {
         kind: 1, circle_id: c.id, sender_device_id: this.deviceId, seq: BigInt(c.seq), sent_at: BigInt(this.api.clock.now()),
         ttl_s: TTL_S, log_head: c.state.head,
       };
-      // Each wrap's suite follows from this device's bundle and the recipient's, as the log has them (§4.6).
+      // The suite of each wrap follows from the bundles in the verified log, this device's included (§4.6).
       const senderPq = K.hasPq(K.findDevice(c.state, this.deviceId)?.device);
       const { upload } = await K.sealEnvelope({ header, recipients, payload: enc.encode(JSON.stringify(payload)), signer: this.rec.dsk, senderPq });
       try {

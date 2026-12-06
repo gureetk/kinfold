@@ -12,12 +12,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
+
+	"github.com/gureetk/kinfold/server/internal/envelope"
+	"github.com/gureetk/kinfold/server/internal/memberlog"
 )
 
 // The page runs reference/js/kinfold.mjs exactly as the vectors check it, with its license.
@@ -303,8 +307,8 @@ func TestForward(t *testing.T) {
 	if up.count() != n {
 		t.Error("a call that isn't forwarded reached the server")
 	}
-	// Too large a body stops here.
-	if resp := do(t, "POST", srv.URL+"/api/v1/circles/c/envelopes", make([]byte, MaxBody+1), map[string]string{"Origin": origin}); resp.StatusCode != http.StatusRequestEntityTooLarge {
+	// Too large a body stops here (TestBodyLimits has the limit of each call).
+	if resp := do(t, "POST", srv.URL+"/api/v1/circles/c/envelopes", make([]byte, maxUpload+1), map[string]string{"Origin": origin}); resp.StatusCode != http.StatusRequestEntityTooLarge {
 		t.Errorf("a large body: %d", resp.StatusCode)
 	}
 	if up.count() != n {
@@ -314,6 +318,79 @@ func TestForward(t *testing.T) {
 	up.Close()
 	if resp := do(t, "GET", srv.URL+"/api/v1/circles", nil, nil); resp.StatusCode != http.StatusBadGateway {
 		t.Errorf("no server: %d", resp.StatusCode)
+	}
+}
+
+// Each call is held to the most body it can need, not to the largest of them: a body of exactly
+// the limit, and one byte under it, go on to the server; one byte over is refused here, and the
+// server never sees it. A call that sends no body takes none.
+func TestBodyLimits(t *testing.T) {
+	// The numbers are API.md §3's; these are the server's own constants, so that a change there
+	// shows here.
+	if maxLogEntry != memberlog.MaxEntry || maxUpload != envelope.MaxUpload {
+		t.Errorf("limits: log entry %d vs %d, upload %d vs %d", maxLogEntry, memberlog.MaxEntry, maxUpload, envelope.MaxUpload)
+	}
+	want := map[string]int{
+		"POST /v1/links":                      16 << 10,
+		"PUT /v1/links/{link}/{slot}":         4 << 10,
+		"POST /v1/auth/challenge":             16 << 10,
+		"POST /v1/auth/session":               16 << 10,
+		"POST /v1/search":                     16 << 10,
+		"POST /v1/circles/{circle}/log":       327_680,
+		"POST /v1/circles/{circle}/envelopes": 378_342,
+		// No body at all.
+		"GET /.well-known/kinfold":                  0,
+		"GET /v1/links/{link}/{slot}":               0,
+		"DELETE /v1/auth/session":                   0,
+		"GET /v1/devices":                           0,
+		"DELETE /v1/devices/{device}":               0,
+		"GET /v1/circles":                           0,
+		"GET /v1/circles/{circle}/head":             0,
+		"GET /v1/circles/{circle}/log":              0,
+		"GET /v1/inbox":                             0,
+		"GET /v1/circles/{circle}/objects":          0,
+		"GET /v1/circles/{circle}/objects/{object}": 0,
+		"GET /v1/tiles":                             0,
+		"GET /tiles/{file}":                         0,
+	}
+	if len(want) != len(forwarded) {
+		t.Fatalf("%d limits for %d forwarded calls", len(want), len(forwarded))
+	}
+	up := newUpstream(t)
+	srv, host := page(t, up)
+	header := map[string]string{"Origin": "http://" + host}
+	holes := regexp.MustCompile(`\{[^}]*\}`)
+
+	for _, f := range forwarded {
+		limit, ok := want[f.route]
+		if !ok || int64(limit) != f.limit {
+			t.Errorf("%s: limit %d, want %d (listed: %v)", f.route, f.limit, limit, ok)
+			continue
+		}
+		method, p, _ := strings.Cut(f.route, " ")
+		paths := []string{holes.ReplaceAllString(p, "x")}
+		if strings.Contains(p, "{slot}") {
+			// Every slot has the one limit, `response` too: only a phone writes that one.
+			paths = nil
+			for _, slot := range []string{"commit", "request", "response"} {
+				paths = append(paths, strings.Replace(holes.ReplaceAllString(p, "x"), "/x/x", "/x/"+slot, 1))
+			}
+		}
+		for _, path := range paths {
+			for _, size := range []int{limit - 1, limit} {
+				if size < 0 {
+					continue
+				}
+				before := up.count()
+				if resp := do(t, method, srv.URL+"/api"+path, make([]byte, size), header); resp.StatusCode != http.StatusCreated || up.count() != before+1 {
+					t.Errorf("%s %s with %d bytes (the limit is %d): %d, sent on %d", method, path, size, limit, resp.StatusCode, up.count()-before)
+				}
+			}
+			before := up.count()
+			if resp := do(t, method, srv.URL+"/api"+path, make([]byte, limit+1), header); resp.StatusCode != http.StatusRequestEntityTooLarge || up.count() != before {
+				t.Errorf("%s %s with %d bytes (the limit is %d): %d, sent on %d", method, path, limit+1, limit, resp.StatusCode, up.count()-before)
+			}
+		}
 	}
 }
 

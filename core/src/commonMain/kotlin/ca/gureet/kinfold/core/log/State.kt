@@ -20,10 +20,13 @@ class Device(
     /** The account that authored the entry adding this device; `welcome` is checked against it (§8.2). */
     val addedBy: Bytes,
     /**
-     * The `not_before` of the first bundle with an X-Wing key the device has had since it was added
-     * (§6.1), or null while it has none. Receivers judge a suite 0x0001 wrap by it (§7.6).
+     * The `seq` of the entry that first gave the device an X-Wing key since it was added (§6.1), or
+     * null while it has none. A receiver judges a wrap's suite by whether that entry is at or before
+     * the envelope's `log_head` (§7.6).
      */
-    val pqFrom: ULong? = null,
+    val pqSeq: Long? = null,
+    /** That entry's `created_at`, from which a suite 0x0001 wrap has a day of grace (§7.6); null with [pqSeq]. */
+    val pqAt: ULong? = null,
 ) {
     /** Whether the device's current bundle has an X-Wing key. */
     val pq: Boolean get() = bundle?.pq == true
@@ -68,7 +71,7 @@ class CircleState {
 
     /** Every entry hash, in order: `hashes[seq]`. */
     val hashes: MutableList<Bytes> = mutableListOf()
-    private val hashSet: MutableSet<Bytes> = mutableSetOf()
+    private val seqs: MutableMap<Bytes, Long> = mutableMapOf()
 
     /** `(seq, reason)` for every rejected entry and every one accepted with unreadable details. */
     val flags: MutableList<Pair<Long, Reason>> = mutableListOf()
@@ -83,11 +86,14 @@ class CircleState {
     var receivingChangedSeq: Long = -1
 
     fun addHash(hash: Bytes) {
+        seqs[hash] = hashes.size.toLong()
         hashes.add(hash)
-        hashSet.add(hash)
     }
 
-    fun hasEntry(hash: Bytes): Boolean = hash in hashSet
+    fun hasEntry(hash: Bytes): Boolean = hash in seqs
+
+    /** The `seq` of the entry whose hash is [hash], or null if the log doesn't hold it. */
+    fun seqOf(hash: Bytes): Long? = seqs[hash]
 
     fun device(id: Bytes): Device? = members.values.firstNotNullOfOrNull { it.devices[id] }
 
@@ -156,7 +162,8 @@ class CircleState {
                 u8(d.kind.code)
                 bytes(d.keyId ?: Bytes.zero(8))
                 flag(d.pq)
-                u64(if (d.pq) checkNotNull(d.pqFrom) else 0UL)
+                u64(if (d.pq) checkNotNull(d.pqSeq).toULong() else 0UL)
+                u64(if (d.pq) checkNotNull(d.pqAt) else 0UL)
             }
         }
     }

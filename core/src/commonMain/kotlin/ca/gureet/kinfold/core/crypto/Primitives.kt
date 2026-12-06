@@ -64,7 +64,8 @@ class Primitives(val crypto: Crypto) {
      * Whether this platform's X-Wing passes the self-test of §4.4 with a fresh key, run once for
      * these primitives, so once each time the app starts and so after every update of the app or
      * the system. Only then does the device publish an X-Wing key or seal link responses with
-     * suite 0x0002; each new key it publishes passes the self-test again first.
+     * suite 0x0002 (§10.3); each new key it publishes passes the self-test again first. A platform
+     * that fails it is classical, whatever it offers. Any error the platform throws is a failure.
      */
     suspend fun xwingReady(): Boolean {
         xwingVerdict?.let { return it }
@@ -73,7 +74,7 @@ class Primitives(val crypto: Crypto) {
             XWingSelfTest.passes(crypto, x.generate())
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             false
         }
         xwingVerdict = ok

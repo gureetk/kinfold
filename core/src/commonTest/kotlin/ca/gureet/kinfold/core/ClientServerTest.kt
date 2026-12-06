@@ -358,7 +358,10 @@ class ClientServerTest {
         // An envelope sealed on A's view from before, to B's old key, as one in flight would be,
         // still opens: B keeps the retired key.
         val stale = EnvelopeHeader(EnvelopeHeader.CIRCLE, circle, a.keys.deviceId, 1_000_000UL, a.clock.now(), Client.DEFAULT_TTL_S, before.head)
-        val inFlight = Envelope.seal(p, a.keys.signing, stale, Envelopes.circleRecipients(before, a.keys.deviceId), Payloads.loc(a.clock.now(), 488_000_000, -1_227_000_000, 20).encode())
+        val inFlight = Envelope.seal(
+            p, a.keys.signing, stale, Envelopes.circleRecipients(before, a.keys.deviceId),
+            Payloads.loc(a.clock.now(), 488_000_000, -1_227_000_000, 20).encode(), checkNotNull(before.device(a.keys.deviceId)).pq,
+        )
         assertTrue(Envelope.parse(inFlight).recipients.any { it.keyId == oldKey })
         b2.receive(encode {
             u64(a.clock.now())

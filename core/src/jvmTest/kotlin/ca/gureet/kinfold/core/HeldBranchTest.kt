@@ -78,6 +78,7 @@ class HeldBranchTest {
             EnvelopeHeader(EnvelopeHeader.CIRCLE, t.circle, keys.deviceId, seq, now, 3_600L, head),
             listOf(st.device(to.keys.deviceId)!!),
             Payloads.heartbeat(now, emptyList()).encode(),
+            st.device(keys.deviceId)?.pq == true,
         )
         return encode {
             u64(now)
