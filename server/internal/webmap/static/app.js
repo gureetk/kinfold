@@ -199,7 +199,7 @@ function showIntro(error) {
 // Post-quantum encryption in words (PROTOCOL.md §4.4), as the apps put it.
 const OLDER_BROWSER = 'If your family requires it, only an admin\'s phone can add this browser, after a warning. Chrome and Edge 155 and later have it.';
 const INTRO_PQ = {
-  ready: 'This browser can use post-quantum encryption: what\'s sent to it is sealed so that even a future quantum computer couldn\'t open a recording of it, wherever the phone that sends it can do the same.',
+  ready: 'This browser can use post-quantum encryption: what\'s sent to it is sealed so that even a future quantum computer couldn\'t open a recording of it, as long as every device it\'s sent to can use it.',
   unsupported: `This browser can't use post-quantum encryption, so it uses today's encryption. ${OLDER_BROWSER}`,
   failed: `This browser offers post-quantum encryption but failed Kinfold's check, so it uses today's encryption. ${OLDER_BROWSER}`,
 };
@@ -208,7 +208,7 @@ const PQ_STATUS = { on: 'On', starting: 'Turning on', unsupported: 'Not in this 
 /** What this browser's post-quantum state means for it. */
 function pqExplain(state) {
   switch (state) {
-    case 'on': return 'What this browser sends and receives is sealed so that even a future quantum computer couldn\'t open a recording of it, wherever the other device can do the same.';
+    case 'on': return 'What this browser sends and receives is sealed so that even a future quantum computer couldn\'t open a recording of it, as long as every device it\'s sent to can use it.';
     case 'starting': return 'This browser\'s post-quantum key hasn\'t reached your family yet. Until it does, what it sends and receives is protected as before.'
       + (device.postQuantumStalled ? ' It has been a day or more, so your server may be refusing the key. Tell whoever runs your server.' : '');
     case 'unsupported': return 'This browser doesn\'t offer it yet: Chrome and Edge 155 and later do. Until then this browser uses today\'s encryption, as before.';
@@ -216,6 +216,20 @@ function pqExplain(state) {
     case 'lost': return 'This browser used post-quantum encryption and no longer can, perhaps since a browser update. Its key stays in use, and it can\'t renew it, so remove this browser from your family and link it again. “Remove this browser”, below, does that.';
     default: return '';
   }
+}
+
+/**
+ * Whether the family requires post-quantum encryption (option bit 3, §16.7), in a row and a few
+ * words as the apps put it, and who has a device that keeps it from being required yet.
+ */
+function pqFamily(st) {
+  const { required, waitsFor } = F.postQuantumFamily(st);
+  const who = waitsFor.map(a => (a === me() ? 'you' : nameOf(a))).join(', ');
+  const row = { all: 'Yes', some: 'In some families', none: 'Not yet' }[required];
+  if (required === 'all') return [row, 'Required: every device in your family uses it, and one that can\'t is added only if an admin allows it.'];
+  if (required === 'some') return [row, 'Required in some of your families, not in all of them.'];
+  if (!waitsFor.length) return [row, 'Not required yet. Every device in your family can use it, so an admin\'s phone will require it soon.'];
+  return [row, `Not required yet, since some devices can't use it: ${who}. Until they can, what's sent to your whole family is protected only as well as today's encryption.`];
 }
 
 /** The banner for a browser that lost post-quantum encryption, or whose key isn't reaching the family: it needs its person. */
@@ -638,6 +652,7 @@ function renderSos(everyone, now) {
 }
 
 function renderSettings(st) {
+  const [familyRow, familyNote] = pqFamily(st);
   const rows = [
     ['Name', device.name],
     ['Families', st.map(s => s.name || 'A family').join(', ')],
@@ -645,10 +660,12 @@ function renderSettings(st) {
     ['Server', device.rec.serverUrl],
     ['Device ID', b64uEncode(device.deviceId)],
     ['Post-quantum encryption', PQ_STATUS[device.postQuantum] ?? 'Checking…'],
+    ['Your family requires it', familyRow],
   ];
   $('about').replaceChildren(...rows.flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v)]));
   $('pq-note').textContent = pqExplain(device.postQuantum);
   $('pq-note').classList.toggle('error', device.postQuantum === 'lost' || device.postQuantumStalled);
+  $('pq-family').textContent = familyNote;
 }
 
 main();

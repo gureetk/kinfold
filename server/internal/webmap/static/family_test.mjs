@@ -229,5 +229,24 @@ const ctx = (me, st = state(), now = NOW) => ({ state: st, me: toHex(me), now })
   check('someone who left: their notice goes', g.events.length === 0);
 }
 
+// Whether the families require post-quantum encryption (option bit 3), and who has a device that can't use it yet.
+{
+  const withKeys = (st, options, ...unready) => {
+    const members = new Map([...st.members].map(([k, m]) => [k, { ...m, devices: new Map([...m.devices].map(([dk, dv]) => [dk,
+      { ...dv, bundle: {}, pq_pub: unready.includes(k) ? new Uint8Array(0) : new Uint8Array(1216) }])) }]));
+    return { ...st, members, options };
+  };
+  const everyone = withKeys(state(), 0);
+  check('every device can use it, bit 3 clear: none, waiting for nobody', JSON.stringify(F.postQuantumFamily([everyone])) === '{"required":"none","waitsFor":[]}');
+  const older = withKeys(state(), 0, toHex(OTHER));
+  const w = F.postQuantumFamily([older]);
+  check('one person without it: none, and who', w.required === 'none' && w.waitsFor.join() === toHex(OTHER));
+  check('bit 3 set: required', F.postQuantumFamily([withKeys(state(), 8)]).required === 'all');
+  check('bit 3 among other bits', F.postQuantumFamily([withKeys(state(), 1 | 8)]).required === 'all' && F.postQuantumFamily([withKeys(state(), 1 | 4)]).required === 'none');
+  check('one family of two requires it: some', F.postQuantumFamily([withKeys(state(), 8), withKeys(state(), 0)]).required === 'some');
+  check('a recovery kit has no key to want', F.postQuantumFamily([{ ...everyone, members: new Map([...everyone.members].map(([k, m]) => [k,
+    { ...m, devices: new Map([...m.devices, ['kit', { device_id: id(99), kind: 5, bundle: null, pq_pub: null }]]) }])) }]).waitsFor.length === 0);
+}
+
 if (failed) process.exit(1);
 console.log('family.mjs: ok');

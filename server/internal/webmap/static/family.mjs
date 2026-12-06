@@ -8,7 +8,7 @@
 // Each function takes the model and gives it back changed; nothing here touches the network,
 // the page or a key. Accounts, devices, places and families are keyed by their IDs in hex.
 
-import { toHex as hex, b64uDecode, bytesEqual } from './kinfold.mjs';
+import { toHex as hex, b64uDecode, bytesEqual, hasPq, OPTION } from './kinfold.mjs';
 
 const DAY = 86_400_000;
 /** How long this browser keeps a history, unless a teen's rules say less (§5.5). */
@@ -408,6 +408,25 @@ export function prune(f, states, me, now, mine = HISTORY_DAYS) {
   for (const k of Object.keys(f.places)) if (!states.some(st => hex(st.circle_id) === k)) delete f.places[k];
   dropStaleDowngrades(f, now);
   return f;
+}
+
+/**
+ * Whether the families require post-quantum encryption (option bit 3, §16.7), and the people with
+ * a device that can't use it yet, which keeps a family from requiring it (§4.7). states: the
+ * verified states of the families this browser is in. required: 'all', 'some' or 'none'; waitsFor:
+ * account hexes, in the order the families list them.
+ */
+export function postQuantumFamily(states) {
+  const requires = states.map(st => !!(st.options & OPTION.PQ_ONLY));
+  const required = requires.every(Boolean) ? 'all' : requires.some(Boolean) ? 'some' : 'none';
+  const waitsFor = [];
+  for (const st of states) {
+    for (const [account, m] of st.members) {
+      // A recovery kit has no bundle, so no X-Wing key to want (§4.6).
+      if ([...m.devices.values()].some(d => d.bundle && !hasPq(d)) && !waitsFor.includes(account)) waitsFor.push(account);
+    }
+  }
+  return { required, waitsFor };
 }
 
 /**
