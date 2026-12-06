@@ -143,6 +143,11 @@ jobs:
           export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
           mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$sdk/avdmanager" create avd --force -n kinfold -k "system-images;$image;default;x86_64"
+          # avdmanager sizes an app's heap by the default screen, 16 MB for this small one, and the
+          # vector tests read the 3 MB vectors file whole: give apps the heap of a current phone.
+          ini="$ANDROID_AVD_HOME/kinfold.avd/config.ini"
+          sed -i '/^vm\.heapSize=/d' "$ini"
+          echo "vm.heapSize=512" >> "$ini"
           adb="$ANDROID_HOME/platform-tools/adb"
           # Start adb first: it makes the key the emulator hands the device, so adb is let in.
           "$adb" start-server
