@@ -214,7 +214,7 @@ def open_wrap_body(env: dict, state, me: bytes, my_keys: dict):
         return None, "not_a_recipient"
     rid, kid, suite, digest = mine[0]
     if suite not in BODY_LEN:
-        return None, "bad_wrap"                   # the sender signed a suite this device doesn't support
+        return None, "bad_wrap"                   # not 0x0001 or 0x0002 (7.6 step 11)
     why = suite_refusal(suite, env["sender_device"], state.device(me), env["sent_at"],
                         state.hashes.index(env["log_head"]))
     if why:

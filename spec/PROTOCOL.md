@@ -145,7 +145,7 @@ None of these is a URL. Apps MUST read `KFL0` and `KFR0` codes only through thei
 
 Every structure carries `version = 0` and, where it matters, `suite = 0x0001`. A receiver MUST reject other values.
 
-**Suite 0x0002** is suite 0x0001 with one change: public-key encryption is HPKE base mode with KEM 0x647A, X-Wing (ML-KEM-768 with X25519, `draft-connolly-cfrg-xwing-kem`), KDF 0x0001 HKDF-SHA256 and AEAD 0x0002 AES-256-GCM. It names only how a secret is sealed to one device, so it appears only on a wrap (§4.6) and a link response (§10.3). Signatures, hashes, the KDF and the AEAD are those of suite 0x0001, and every other structure carries `suite = 0x0001`.
+**Suite 0x0002** is suite 0x0001 with one change: public-key encryption is HPKE base mode with KEM 0x647A, X-Wing (ML-KEM-768 with X25519, `draft-connolly-cfrg-xwing-kem`, written out in §3.5), KDF 0x0001 HKDF-SHA256 and AEAD 0x0002 AES-256-GCM. It names only how a secret is sealed to one device, so it appears only on a wrap (§4.6) and a link response (§10.3). Signatures, hashes, the KDF and the AEAD are those of suite 0x0001, and every other structure carries `suite = 0x0001`.
 
 X-Wing is a hybrid: a recording of what was sealed with it stays closed while either ML-KEM-768 or X25519 holds, so it is no weaker than suite 0x0001 if ML-KEM turns out to be. It protects against someone who records traffic today and gets a quantum computer later. It does nothing about forged signatures (§15).
 
@@ -203,6 +203,13 @@ Open(suite, enc, sk_R, info, ct) -> pt or failure
 suite 0x0001: pk_R is an X25519 key (32 bytes); enc is 32 bytes
 suite 0x0002: pk_R is an X-Wing key (1,216 bytes); enc is 1,120 bytes; sk_R is X-Wing's 32-byte seed
 ```
+
+**X-Wing.** KEM 0x647A is X-Wing as `draft-connolly-cfrg-xwing-kem` defines it, in its revision -06 and the later ones, which have the same bytes (-11 was the latest when this was written); earlier revisions are not covered. A platform's library does all of this; what follows is for checking a library against the vectors, not a recipe for building one.
+
+- A public key is an ML-KEM-768 encapsulation key (1,184 bytes) then an X25519 public key (32): 1,216 bytes. `enc` is an ML-KEM-768 ciphertext (1,088 bytes) then the sender's ephemeral X25519 public key (32): 1,120 bytes.
+- The 32-byte private key is a seed. SHAKE-256 over it gives 96 bytes: the first 64 are ML-KEM-768's key-generation seed, and the last 32 are the X25519 private key.
+- The shared secret is SHA3-256 over `ss_M ‖ ss_X ‖ ct_X ‖ pk_X ‖ label`: the ML-KEM-768 shared secret (32 bytes), the X25519 shared secret of the sender's ephemeral key and the recipient's X25519 key (32), the ephemeral public key, the recipient's X25519 public key, and the 6-byte label `5c2e2f2f5e5c` (the ASCII characters `\.//^\`), last. It is 32 bytes.
+- That shared secret goes straight into RFC 9180's key schedule (§5.1) as the KEM's output, with no DHKEM extract-and-expand, under the suite ID `"HPKE" ‖ 0x647A ‖ 0x0001 ‖ 0x0002`. The KEM ID is 0x647A, not DHKEM's 0x0020; a library that uses another one, or puts the label first, doesn't open the self-test of §4.4.
 
 The sender's encapsulation randomness MUST be fresh for every seal. For suite 0x0001, test vectors fix the ephemeral key by giving `ikmE`, from which RFC 9180 `DeriveKeyPair` produces it; platforms that can't inject an ephemeral key (CryptoKit, Tink, most others) skip the byte-exact "seal" checks and run the "open" checks, which are mandatory. No library fixes X-Wing's randomness, so for suite 0x0002 there are only "open" checks (§17).
 
@@ -816,13 +823,13 @@ A receiver with a verified log runs these checks in order; the first failure dis
 8. `sent_at` is no more than 31 days (2,678,400,000 ms) before the receiver's highest time (→ `expired`) and no more than 1 day after its trusted time (→ `bad_time`) (§8.4).
 9. `(sender_device_id, seq)` has not been accepted before in this circle. → `replay`
 10. There are 1 to 255 recipients, strictly ascending by device ID. → `bad_wraps`
-11. Find the receiver's own recipient (→ `not_a_recipient`); its suite is one this device supports (→ `bad_wrap`); its suite is the one the log allows at the envelope's `log_head` (→ `bad_wraps` or `downgraded`, below); check that the body is as long as that suite says and matches `body_hash` (→ `bad_wrap_body`); look up the private key for `key_id` (→ `unknown_key`); open the body (failure, or a result that isn't 32 bytes: → `bad_wrap`).
+11. Find the receiver's own recipient (→ `not_a_recipient`); its suite is 0x0001 or 0x0002 (→ `bad_wrap`); its suite is the one the log allows at the envelope's `log_head` (→ `bad_wraps` or `downgraded`, below); check that the body is as long as that suite says and matches `body_hash` (→ `bad_wrap_body`); look up the private key for `key_id` (→ `unknown_key`); open the body (failure, or a result that isn't 32 bytes: → `bad_wrap`).
 12. Derive the payload key and nonce; open the ciphertext. → `bad_ciphertext`
 13. Unpad. → `bad_padding`
 14. Parse the payload within the limits of §8.1: UTF-8 JSON whose top level is an object with a string `"t"`. → `bad_payload`
 15. The sender may send this payload type, in this kind of envelope (§8.2). → `not_allowed`
 
-**The suite at step 11.** The receiver judges the suite by the log as the sender saw it: at the envelope's signed `log_head`, which step 7 found in the receiver's log at some `seq`, here `s_h`. A device **has X-Wing at the head** when its current bundle in the receiver's log has an X-Wing key and its `pq_seq` (§6.1) is at most `s_h`.
+**The suite at step 11.** "A suite" in the first check of step 11 means one that §3.1 defines, 0x0001 or 0x0002, whether or not this device has an X-Wing key: any other value is `bad_wrap`. A recipient entry of suite 0x0002 for a device with no X-Wing key passes that check, and the log check then refuses it (`bad_wraps`), since the log allows that device only suite 0x0001. The receiver judges the suite by the log as the sender saw it: at the envelope's signed `log_head`, which step 7 found in the receiver's log at some `seq`, here `s_h`. A device **has X-Wing at the head** when its current bundle in the receiver's log has an X-Wing key and its `pq_seq` (§6.1) is at most `s_h`.
 
 - If the sender and the receiver both have X-Wing at the head, the suite MUST be 0x0002, and suite 0x0001 is `downgraded`, with no grace: the head the sender signed shows that it knew both keys.
 - Otherwise the suite MUST be 0x0001 (→ `bad_wraps`). If both devices' current bundles have an X-Wing key, suite 0x0001 is allowed only while `sent_at` is less than a day (86,400,000 ms) after the `pq_at` of each of the two that lacked X-Wing at the head (→ `downgraded`).
@@ -1489,6 +1496,7 @@ The relay opens the capability, checks `relay_sig` against the server key inside
 - **Post-quantum.** Someone who records Kinfold's traffic today, on the server or the network, could keep it until a quantum computer can break X25519. Suite 0x0002 (§3.1) seals each secret with X-Wing wherever both ends have an X-Wing key (§4.6), with nothing for anyone to choose, so a recording of a circle whose devices all have one can't be opened that way. What it can't do:
   - A circle with one device that has no X-Wing key gets suite 0x0001 wraps to that device, and one such wrap opens the whole envelope or epoch (§4.6). Option bit 3 (§16.7) keeps a circle whose devices all have X-Wing keys that way: an older device can join only after an admin clears it, with an alert to everyone.
   - What was sent with suite 0x0001 stays as weak as X25519; setting bit 3 starts a new epoch (§6.4), but earlier envelopes and details can't be sealed again. A device added after bit 3 is cleared needs every earlier epoch secret to read the log, and gets them as its own wraps and link response allow.
+  - While bit 3 is clear, a device can be removed and added back with its last bundle without an X-Wing key, which is public in the log and current for up to 35 days, by anyone holding the signing key of another device of the same account. That device is then classical again until it publishes a new bundle, and everyone sees the removal and the addition. With bit 3 set, the addition is refused (`pq_required`, §6.4).
   - A dishonest server that holds the log back from a sender can keep it sealing suite 0x0001 to a device that has published an X-Wing key, for as long as it holds the log back. The receiver refuses those envelopes after a day and tells its person (§7.6); to keep the sender from noticing, the server must also drop what the receiver sends it, or the sender sees a fork (§7.7).
   - Signatures are still Ed25519. A quantum computer can't forge yesterday's log; it could forge entries, envelopes and certificates from the day it exists, until signatures move to a post-quantum scheme, which a later version will do. It still couldn't read a circle protected as above.
   - Pushes stay on suite 0x0001 (§14.2), and the link-code and invite secrets are 16 bytes behind AES-256-GCM; neither depends on X25519.

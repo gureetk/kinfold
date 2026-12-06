@@ -1909,7 +1909,7 @@ export function suiteRefusal(suite, sender, receiver, sentAt, headSeq) {
 async function openWrapBody(v, ctx, sender) {
   const x = v.recipients.find(r => bytesEqual(r.device_id, ctx.deviceId));
   if (!x) return { error: 'not_a_recipient' };
-  if (!BODY_LEN.has(x.suite)) return { error: 'bad_wrap' };   // the sender signed a suite this device doesn't support
+  if (!BODY_LEN.has(x.suite)) return { error: 'bad_wrap' };   // not 0x0001 or 0x0002 (§7.6 step 11)
   const why = suiteRefusal(x.suite, sender.device, findDevice(ctx.state, ctx.deviceId)?.device, v.sent_at,
     ctx.state.hashes.get(toHex(v.log_head)));
   if (why) return { error: why };

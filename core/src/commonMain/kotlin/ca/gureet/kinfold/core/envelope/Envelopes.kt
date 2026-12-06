@@ -70,7 +70,7 @@ object Envelopes {
      * The suite the log allows for one receiver's body, as that receiver judges it (§7.6): null,
      * `bad_wraps` or `downgraded`. [sender] and [receiver] are devices in the receiver's verified
      * log, and [headSeq] is the `seq` of the envelope's `log_head` in it: the log as the sender saw
-     * it. [suite] is one this device supports.
+     * it. [suite] is 0x0001 or 0x0002: step 11 has already refused any other.
      *
      * Where both devices had their X-Wing keys at that head, the suite is X-Wing, with no grace: the
      * sender's own signed head shows it knew both keys. Otherwise it is X25519; and where both have
@@ -126,7 +126,7 @@ object Envelopes {
             return Receipt.Refused(e.reason)
         }
         val mine = env.recipients.firstOrNull { it.id == me } ?: return Receipt.Refused(Reason.NOT_A_RECIPIENT) // 11
-        // A suite this device doesn't support can't be opened; other recipients' suites are theirs.
+        // Only suites 0x0001 and 0x0002 exist (§3.1); another is `bad_wrap`. Other recipients' suites are theirs.
         val size = Protocol.bodySize(mine.suite) ?: return Receipt.Refused(Reason.BAD_WRAP)
         // The suite the sender signed for this device must be the one the log allowed at the head it signed (§4.6, §7.6).
         val headSeq = checkNotNull(state.seqOf(env.header.logHead)) // step 7 found it
