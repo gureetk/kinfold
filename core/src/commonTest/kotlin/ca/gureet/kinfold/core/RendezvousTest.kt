@@ -242,13 +242,25 @@ class RendezvousTest {
         )
         val cases = Vectors.group("post_quantum").list("device_link_refused")
         assertEquals(expected.keys, cases.map { it.str("name") }.toSet())
+        // A key of 64 bytes holds an X-Wing seed, which goes with its public key (DeviceKey.of): the
+        // tablet's, from the request of the post-quantum link whose keys these cases share.
+        val linked = Vectors.group("post_quantum").getAsJsonObject("device_link")
+        val linkedPq = LinkCode.parse(linked.hex("link")).let { link ->
+            val rOld = Linking.open(p, link.secret, Linking.NONCE, linked.hex("nonce_message"))
+            Linking.openRequest(
+                p, link.secret, link.direction, Bytes.of(linked.hex("account_id")), linked.hex("commit_message"), rOld,
+                linked.hex("request"), linked.get("now").asLong.toULong(),
+            ).bundle.pqPub.toByteArray()
+        }
         for (t in cases) {
             val name = t.str("name")
             val nd = devices.getValue(t.str("new_device"))
+            val sk = t.hex("new_device_dek_sk")
+            if (sk.size == 64) assertContentEquals(linked.hex("new_device_dek_sk"), sk, "$name: the linked tablet's keys")
             val failure = refusal {
                 Linking.openResponse(
                     p, Bytes.of(t.hex("secret")), Bytes.of(t.hex("account_id")), Bytes.of(t.hex("ik_pub")), t.hex("response"),
-                    DeviceKey.of(crypto, t.hex("new_device_dek_sk")), Bytes.of(nd.hex("dsk_pub")), checkNotNull(DeviceKind.of(nd.int("kind"))),
+                    DeviceKey.of(crypto, sk, if (sk.size == 64) linkedPq else ByteArray(0)), Bytes.of(nd.hex("dsk_pub")), checkNotNull(DeviceKind.of(nd.int("kind"))),
                 )
             }
             assertEquals(expected[name], failure, name)
