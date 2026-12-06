@@ -15,6 +15,8 @@ import ca.gureet.kinfold.core.client.HttpResponse
 import ca.gureet.kinfold.core.client.JoinAsk
 import ca.gureet.kinfold.core.client.MemoryStorage
 import ca.gureet.kinfold.core.client.Names
+import ca.gureet.kinfold.core.client.OLDER_DEVICES_AHEAD_MS
+import ca.gureet.kinfold.core.client.OLDER_DEVICES_FOR_MS
 import ca.gureet.kinfold.core.client.PendingInvite
 import ca.gureet.kinfold.core.client.PostQuantum
 import ca.gureet.kinfold.core.client.PostQuantumRequiredException
@@ -33,6 +35,7 @@ import ca.gureet.kinfold.core.client.joinAsks
 import ca.gureet.kinfold.core.client.leave
 import ca.gureet.kinfold.core.client.makeRecoveryKit
 import ca.gureet.kinfold.core.client.offerLink
+import ca.gureet.kinfold.core.client.olderDevicesUntil
 import ca.gureet.kinfold.core.client.recover
 import ca.gureet.kinfold.core.client.removeLost
 import ca.gureet.kinfold.core.client.requirePostQuantum
@@ -69,8 +72,9 @@ import kotlin.test.assertTrue
  * can go through, and an add that fails after all sets it again at once. A phone that has lost
  * X-Wing doesn't set it. A recovered phone takes the lost phone out itself, so the new epoch is
  * wrapped with X-Wing to every device, though bit 3 is clear. While every device has X-Wing and
- * bit 3 is still clear, an older device needs an admin's agreement, as under bit 3. An admin's
- * phone that can't set bit 3 for a day says so, once.
+ * bit 3 is still clear, an older device needs an admin's agreement, as under bit 3. An entry that
+ * clears it dated more than 10 minutes ahead opens no day. An admin's phone that can't set bit 3
+ * for a day says so, once.
  */
 class PostQuantumFamilyServerTest {
     private val pq get() = Primitives(TestXWingCrypto(platformCrypto()))
@@ -304,6 +308,38 @@ class PostQuantumFamilyServerTest {
         a.sync(circle)
         assertTrue(requiresPostQuantum(a.state(circle)!!))
         assertEquals(1, told())
+    }
+
+    @Test
+    fun aClearingDatedFarAheadOpensNoDay() = withServer { transport, code ->
+        val a = Client.setUp(pq, transport, MemoryStorage(), code)
+        val circle = a.createCircle("Home")
+        joined(pq, transport, a, circle, "B")
+        assertTrue(a.allowOlderDevices(circle))
+        val st = a.state(circle)!!
+        val entries = a.entries(circle)
+        val at = entries.map { LogEntry.parse(it) }.last { it.header.typeCode == EntryType.SET_OPTIONS.code }.header.createdAt
+        val day = OLDER_DEVICES_FOR_MS.toULong()
+        val ahead = OLDER_DEVICES_AHEAD_MS.toULong()
+
+        // The entry that cleared bit 3, as seen by a device whose trusted time is behind its
+        // `created_at`, as when a server pushed the admin's trusted time forward first (§8.4). Up
+        // to 10 minutes ahead, which an honest server allows (§6.7), the day ends a day after it;
+        // further ahead, for a device that has heard its server, there is none.
+        assertEquals(at + day, olderDevicesUntil(st, entries, at - ahead, heard = true))
+        assertNull(olderDevicesUntil(st, entries, at - ahead - 1UL, heard = true))
+        // Before a device has heard its server since it started, its trusted time can lag a day
+        // opened in good faith, so it doesn't judge.
+        assertEquals(at + day, olderDevicesUntil(st, entries, at - ahead - 1UL, heard = false))
+
+        // The admin's phone waits out a day that opened, and requires post-quantum encryption
+        // again at once where none did.
+        assertTrue(a.clock.hasHeard)
+        assertFalse(a.requirePostQuantum(circle, at - ahead))
+        val epoch = a.state(circle)!!.epoch
+        assertTrue(a.requirePostQuantum(circle, at - ahead - 1UL))
+        assertTrue(requiresPostQuantum(a.state(circle)!!))
+        assertEquals(epoch + 1, a.state(circle)!!.epoch)
     }
 
     // ---- helpers ----

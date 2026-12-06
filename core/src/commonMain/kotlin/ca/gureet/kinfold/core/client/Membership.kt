@@ -280,6 +280,12 @@ fun withoutPostQuantum(st: CircleState): Set<Bytes> = st.activeDevices().filter 
 const val OLDER_DEVICES_FOR_MS: Long = 24 * 60 * 60 * 1000L
 
 /**
+ * How far ahead of trusted time the entry that opens that day may be dated and still open it
+ * (§16.7): the 10 minutes an honest server allows a `created_at` (§6.7).
+ */
+const val OLDER_DEVICES_AHEAD_MS: Long = 600_000L
+
+/**
  * The `created_at` of the `SET_OPTIONS` in [entries] that last cleared option bit 3 (§16.7), or
  * null if none did or the latest one sets it. Every `SET_OPTIONS` in a verified log was accepted:
  * its rules are public, and breaking them is fatal (§6.4).
@@ -298,14 +304,23 @@ internal fun postQuantumClearedAt(entries: List<ByteArray>): ULong? {
 }
 
 /**
- * When the day ends that admins' phones leave [st] open to devices without an X-Wing key (§16.7),
- * counted from the `created_at` of the `SET_OPTIONS` in [entries] that last cleared option bit 3;
- * null if [st] requires them, no admin ever cleared it, or the day was over at [now]. Times are
- * compared by subtraction (Appendix C), and one ahead of [now] counts as just made.
+ * When the day ends that admins' phones leave [st] open to devices without an X-Wing key (§16.7):
+ * a day after the `created_at` of the `SET_OPTIONS` in [entries] that last cleared option bit 3.
+ * Null if [st] requires them, no admin ever cleared it, or the day was over at [now], trusted time.
+ *
+ * Clients don't judge `created_at` against a clock, so the entry's author, or a server that moved
+ * the admin's trusted time forward before the admin cleared bit 3, could date it years ahead and
+ * keep admins' phones from requiring post-quantum encryption for as long. No honest server takes
+ * one more than [OLDER_DEVICES_AHEAD_MS] ahead of its own clock (§6.7), so once this device has
+ * [heard] its server since it started, an entry further ahead of [now] opens no day, and admins'
+ * phones require it again at once. Not before: until then trusted time is the later of the wall
+ * clock and the time saved (§8.4), which can lag a day an admin opened in good faith. Times are
+ * compared by subtraction (Appendix C), and the end stops at the top of the range.
  */
-fun olderDevicesUntil(st: CircleState, entries: List<ByteArray>, now: ULong): ULong? {
+fun olderDevicesUntil(st: CircleState, entries: List<ByteArray>, now: ULong, heard: Boolean): ULong? {
     if (requiresPostQuantum(st)) return null
     val at = postQuantumClearedAt(entries) ?: return null
+    if (heard && at > now && at - now > OLDER_DEVICES_AHEAD_MS.toULong()) return null
     val day = OLDER_DEVICES_FOR_MS.toULong()
     if (at <= now && now - at >= day) return null
     return if (at > ULong.MAX_VALUE - day) ULong.MAX_VALUE else at + day
@@ -313,7 +328,7 @@ fun olderDevicesUntil(st: CircleState, entries: List<ByteArray>, now: ULong): UL
 
 /** [olderDevicesUntil] for [circleId] at this device's trusted time (§8.4). */
 suspend fun Client.olderDevicesUntil(circleId: Bytes): ULong? = lock.withLock {
-    olderDevicesUntil(liveState(circleId) ?: return null, liveEntries(circleId), clock.now())
+    olderDevicesUntil(liveState(circleId) ?: return null, liveEntries(circleId), clock.now(), clock.hasHeard)
 }
 
 /**
@@ -352,7 +367,7 @@ internal suspend fun Client.requirePostQuantum(circleId: Bytes, now: ULong): Boo
     try {
         appendEntry(circleId) { st, _ ->
             if (st.members[keys.accountId]?.admin != true || requiresPostQuantum(st) || withoutPostQuantum(st).isNotEmpty()) throw AlreadyDone()
-            if (olderDevicesUntil(st, liveEntries(circleId), now) != null) throw AlreadyDone()
+            if (olderDevicesUntil(st, liveEntries(circleId), now, clock.hasHeard) != null) throw AlreadyDone()
             LogEntry.build(p, keys.signing, nextHeader(st, EntryType.SET_OPTIONS), Body.SetOptions(st.options or Options.PQ_ONLY).encode())
         }
     } catch (_: AlreadyDone) {
