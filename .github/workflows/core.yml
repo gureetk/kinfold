@@ -79,7 +79,7 @@ jobs:
   # its self-test, and this job fails if the test didn't run there.
   android:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
@@ -130,6 +130,10 @@ jobs:
             37) image=android-37.0 ;;
             *) image="android-$API" ;;
           esac
+          # Android 17's image is the largest: it gets more memory and cores and longer to boot, and
+          # its kernel's messages go to the log, so that a boot that stalls shows where.
+          extra="" tries=120
+          if [ "$API" -ge 37 ]; then extra="-memory 4096 -cores 4 -show-kernel" tries=180; fi
           if ! "$sdk/sdkmanager" --install "platforms;android-37.0" "build-tools;36.0.0" "platform-tools" "emulator" "system-images;$image;default;x86_64" > /dev/null; then
             echo "sdkmanager could not install system-images;$image;default;x86_64. The system images it lists for Android $API:"
             "$sdk/sdkmanager" --list 2> /dev/null | grep "system-images;android-$API" || true
@@ -142,13 +146,13 @@ jobs:
           adb="$ANDROID_HOME/platform-tools/adb"
           # Start adb first: it makes the key the emulator hands the device, so adb is let in.
           "$adb" start-server
-          "$ANDROID_HOME/emulator/emulator" -avd kinfold -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel on > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          "$ANDROID_HOME/emulator/emulator" -avd kinfold -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel on $extra > "$RUNNER_TEMP/emulator.log" 2>&1 &
           emulator=$!
-          for i in $(seq 1 120); do
+          for i in $(seq 1 "$tries"); do
             [ $((i % 12)) = 0 ] && "$adb" devices
             if ! kill -0 "$emulator" 2> /dev/null; then
               echo "The emulator stopped:"
-              cat "$RUNNER_TEMP/emulator.log"
+              tail -n 400 "$RUNNER_TEMP/emulator.log"
               exit 1
             fi
             if [ "$(timeout 10 "$adb" shell getprop sys.boot_completed 2> /dev/null | tr -d '\r')" = 1 ]; then
@@ -157,8 +161,8 @@ jobs:
             fi
             sleep 5
           done
-          echo "The emulator didn't boot in 10 minutes:"
-          cat "$RUNNER_TEMP/emulator.log"
+          echo "The emulator didn't boot in $((tries / 12)) minutes:"
+          tail -n 400 "$RUNNER_TEMP/emulator.log"
           exit 1
 
       - name: The vectors on Android ${{ matrix.api }}
@@ -173,7 +177,9 @@ jobs:
               break
             fi
             cat "$log"
-            if grep -q -E "Dependency verification failed|There were failing tests|Compilation error|Kotlin compiler|tests on .* failed" "$log"; then exit 1; fi
+            # Tests that ran and failed are named below, from their results.
+            if grep -q -E "There were failing tests|tests on .* failed" "$log"; then break; fi
+            if grep -q -E "Dependency verification failed|Compilation error|Kotlin compiler" "$log"; then exit 1; fi
             [ "$attempt" = 4 ] && exit 1
             sleep $((attempt * 30))
           done
@@ -186,6 +192,10 @@ jobs:
               tests += int(t.get("tests", 0))
               failed += int(t.get("failures", 0)) + int(t.get("errors", 0))
               for c in t.iter("testcase"):
+                  for x in c:
+                      if x.tag in ("failure", "error"):
+                          print(f"Failed: {c.get('classname')}.{c.get('name')}")
+                          print((x.text or x.get("message") or "")[:4000])
                   if c.get("classname", "").endswith(".XWingDeviceTest"):
                       xwing.append(next((x.tag for x in c if x.tag in ("skipped", "failure", "error")), "ran"))
           print(f"{tests} tests on the device, {failed} failed")
