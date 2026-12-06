@@ -178,7 +178,9 @@ object Linking {
      * bundle from its request, [newBundle], and signed by the existing device, whose certificate is
      * [senderCert]. Suite 0x0002 when that bundle has an X-Wing key and this platform's X-Wing
      * passes the self-test of §4.4, since what it carries (the identity key, every epoch secret) is
-     * the most a recording could hold; suite 0x0001 otherwise.
+     * the most a recording could hold; suite 0x0001 otherwise. A device whose own bundle has an
+     * X-Wing key and which fails the self-test must not answer such a request at all (§10.3): the
+     * client refuses before it gets here ([ca.gureet.kinfold.core.client.confirmLink]).
      */
     suspend fun response(
         p: Primitives,
@@ -253,6 +255,17 @@ object Linking {
             if (Bytes.of(p.crypto.ed25519(seed).publicKey) != ikPub || !chain.provesAccountOf(p, mine)) refuse(Failure.BAD_IDENTITY)
         }
         return obj
+    }
+
+    /**
+     * The sender's certificate and the suite of a response that [openResponse] opened, for the new
+     * device's check against the log afterwards (§10.3).
+     */
+    fun sealedBy(msg: ByteArray): Pair<DeviceCert, Int> = parsing {
+        val r = Reader(msg)
+        r.u8()
+        r.bytes(16)
+        DeviceCert.read(r) to r.u16()
     }
 
     /** info = H("link-info", link_id ‖ new_device_id ‖ u16(suite)). */

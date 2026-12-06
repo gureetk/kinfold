@@ -219,9 +219,16 @@ private suspend fun Client.waitLinkSlot(offer: LinkOffer, slot: String): ByteArr
  * [PostQuantumRequiredException], before the passcode, when a family requires post-quantum
  * encryption and the device can't use it ([LinkAsk.postQuantum]). With [allowOlder], once an admin
  * has been told what it means and agreed, those families stop requiring it first (§16.7).
+ *
+ * A phone whose bundle has an X-Wing key and which no longer passes the self-test (§4.4) could
+ * answer only with suite 0x0001: the identity key and every epoch secret would go under X25519
+ * alone to a device that has an X-Wing key. If the new device's bundle has one, it refuses with
+ * [PostQuantumLostException] before asking for the identity key or registering anything (§10.3);
+ * the person adds the device from another phone. A device without an X-Wing key is added as ever.
  */
 suspend fun Client.confirmLink(ask: LinkAsk, allowOlder: Boolean = false) {
     if (clock.now() > ask.expiresAt) throw ClientException("the code ran out: start again")
+    if (keys.bundle.pq && ask.request.bundle.pq && !p.xwingReady()) throw PostQuantumLostException(PostQuantumLostException.LINKING)
     // Before the passcode: a device a family can't take now needn't ask for it.
     if (!ask.postQuantum) {
         val locked = linkTargets(ask).mapNotNull { state(it) }.filter { requiresPostQuantum(it) }
@@ -340,6 +347,7 @@ class DeviceLink private constructor(
         } catch (e: RendezvousException) {
             throw ClientException("the other phone's answer doesn't check out (${e.message})")
         }
+        val (sender, suite) = Linking.sealedBy(msg)
         val ik = obj.string("ik")?.let { Base64Url.decode(it) } ?: throw ClientException("the other phone sent no identity key")
         val cert = DeviceCert.parse(Base64Url.decode(obj.string("cert") ?: "") ?: ByteArray(0))
         val keys = try {
@@ -351,9 +359,13 @@ class DeviceLink private constructor(
         }
         val client = Client.adopt(p, transport, storage, clock, link.serverUrl, link.serverKey, keys)
         client.listener = listener
+        client.checkKeptPqKey()
         adopted(client)
         client.start()
         client.takeLinkedCircles((obj["circles"] as? Json.Arr)?.items ?: emptyList())
+        // Suite 0x0001 though this device's request had an X-Wing key (§10.3): the other phone
+        // couldn't use X-Wing. Only the log tells whether it should have.
+        if (suite == Protocol.SUITE && half.bundle.pq) client.checkLinkedSuite(sender.deviceId(p))
         return client
     }
 
@@ -440,15 +452,37 @@ private suspend fun Client.takeLinkedCircles(circles: List<Json>) {
 }
 
 /** Whether [circleId]'s log holds an `ADD_DEVICE` with this device's own certificate. */
-private suspend fun Client.addsThisDevice(circleId: Bytes): Boolean {
+private suspend fun Client.addsThisDevice(circleId: Bytes): Boolean = addedThisDevice(circleId) != null
+
+/** The `seq` of the `ADD_DEVICE` in [circleId]'s log with this device's own certificate, or null. */
+private suspend fun Client.addedThisDevice(circleId: Bytes): Long? {
     val mine = keys.cert.encode()
     for (raw in entries(circleId)) {
         val entry = LogEntry.parse(raw)
         if (entry.header.typeCode != EntryType.ADD_DEVICE.code) continue
         val body = Body.parse(EntryType.ADD_DEVICE, entry.body) as? Body.AddDevice ?: continue
-        if (body.cert.encode().contentEquals(mine)) return true
+        if (body.cert.encode().contentEquals(mine)) return entry.header.seq.toLong()
     }
-    return false
+    return null
+}
+
+/**
+ * After a link response in suite 0x0001 to a request with an X-Wing key (§10.3): if [sender], the
+ * device that answered, had an X-Wing key in a verified log when it added this device (its
+ * `pq_seq` at or before that `ADD_DEVICE`), it had lost post-quantum support, and the identity key
+ * and epoch secrets came under X25519 alone. They have crossed by now, so refusing the response
+ * would protect nothing: the person is told, once ([ClientListener.linkedWithoutPostQuantum]).
+ */
+private suspend fun Client.checkLinkedSuite(sender: Bytes) {
+    for (id in circles()) {
+        val d = state(id)?.device(sender) ?: continue
+        val added = addedThisDevice(id) ?: continue
+        val since = d.pqSeq ?: continue
+        if (d.pq && since <= added) {
+            listener.linkedWithoutPostQuantum(d)
+            return
+        }
+    }
 }
 
 // ---- recovery kits (§10.4) ----
@@ -617,6 +651,7 @@ suspend fun Client.Companion.recover(
     }
     val client = adopt(p, transport, storage, clock, kit.serverUrl, kit.serverKey, keys)
     client.listener = listener
+    client.checkKeptPqKey()
     adopted(client)
     client.start()
     for (id in done) {

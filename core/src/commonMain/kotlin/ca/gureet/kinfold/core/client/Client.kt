@@ -5,12 +5,14 @@ import ca.gureet.kinfold.core.Protocol
 import ca.gureet.kinfold.core.ProtocolException
 import ca.gureet.kinfold.core.Reason
 import ca.gureet.kinfold.core.crypto.Primitives
+import ca.gureet.kinfold.core.crypto.XWingSelfTest
 import ca.gureet.kinfold.core.envelope.Envelope
 import ca.gureet.kinfold.core.envelope.EnvelopeHeader
 import ca.gureet.kinfold.core.envelope.Envelopes
 import ca.gureet.kinfold.core.envelope.Receipt
 import ca.gureet.kinfold.core.envelope.ReplayRecord
 import ca.gureet.kinfold.core.identity.DeviceKind
+import ca.gureet.kinfold.core.identity.KeyBundle
 import ca.gureet.kinfold.core.log.Body
 import ca.gureet.kinfold.core.log.CircleState
 import ca.gureet.kinfold.core.log.Details
@@ -80,10 +82,19 @@ class KeyRenewal(val rotated: Boolean, val published: Int, val dropped: Int)
 
 /** Whether this device uses post-quantum encryption (PROTOCOL.md §4.4), for its person to see. */
 enum class PostQuantum {
-    /** Its bundle has an X-Wing key, which it can use: wraps to and from devices that have one are X-Wing. */
+    /**
+     * Its bundle has an X-Wing key, which it can use, and the verified log of every family it is in
+     * holds that bundle: wraps to and from devices that have one are X-Wing. A device in no family
+     * yet has nothing to wait for, so it counts as on.
+     */
     ON,
 
-    /** Its platform passes the self-test, and its next bundle, made on the next round of [Client.renewKeys], has an X-Wing key. */
+    /**
+     * Its platform passes the self-test, but its X-Wing key isn't in every family's log yet: its
+     * next bundle, made on the next round of [Client.renewKeys], will have one, or it has one that
+     * the server refused or hasn't shown. Senders wrap to the key the log holds, so until it does,
+     * what the device sends and receives is protected as before.
+     */
     STARTING,
 
     /** Its system has no X-Wing (before iOS 26, or an Android without it): it is a classical device. */
@@ -92,7 +103,11 @@ enum class PostQuantum {
     /** Its system offers X-Wing but fails the self-test: it is a classical device, and says so. */
     FAILED,
 
-    /** It published an X-Wing key and can no longer use one: it can make no new bundle, and has to be removed and added again. */
+    /**
+     * Its bundle has an X-Wing key and it can no longer use one (§4.4): it can make no new bundle, so
+     * its key stays in use and can't be renewed, and it adds no device that has X-Wing. It should be
+     * removed from the family and added again.
+     */
     LOST,
 }
 
@@ -191,6 +206,23 @@ interface ClientListener {
      * log it verified ([Client.branched]). Called once each time the mark is set.
      */
     suspend fun branched(circleId: Bytes) {}
+
+    /**
+     * This device was just linked (PROTOCOL.md §10.3) with a response sealed with X25519 alone,
+     * though its request had an X-Wing key and [sender], the device that linked it, had one in its
+     * bundle in the verified log when it added this device: [sender] had lost post-quantum
+     * support (§4.4). The account's identity key and the family's epoch secrets came without it;
+     * they have crossed, so refusing would protect nothing. The app tells its person.
+     */
+    suspend fun linkedWithoutPostQuantum(sender: Device) {}
+
+    /**
+     * This device's X-Wing key has stayed out of a circle's verified log for a day, though it kept
+     * trying to publish it (PROTOCOL.md §4.5): the server may be refusing it, or holding it back.
+     * Until it is there, senders wrap to the key the log holds. Called once for each stretch of
+     * failing, which the key reaching every log ends; the app tells the person.
+     */
+    suspend fun keyNotPublished() {}
 
     /** A push was dropped without telling anyone (PROTOCOL.md §14.2); the reason is only for logs. */
     suspend fun pushDropped(reason: PushReceipt.Drop) {}
@@ -944,53 +976,144 @@ class Client private constructor(
 
     // ---- keys ----
 
-    /** Where this device stands with post-quantum encryption, which the self-test of §4.4 decides. */
+    /**
+     * Where this device stands with post-quantum encryption, which the self-test of §4.4 decides.
+     * It is [PostQuantum.ON] only once every circle's verified log holds this device's current
+     * bundle with an X-Wing key: a bundle made and stored here changes nothing for a sender, which
+     * wraps to the key its log holds (§4.6), so a server that refuses or holds back the
+     * `UPDATE_KEY` leaves every wrap to this device on X25519 while the device holds the key.
+     */
     suspend fun postQuantum(): PostQuantum {
         val k = keys
         val ready = p.xwingReady()
         return when {
-            k.bundle.pq -> if (ready && k.encryptionPq != null) PostQuantum.ON else PostQuantum.LOST
+            k.bundle.pq -> when {
+                !ready || k.encryptionPq == null -> PostQuantum.LOST
+                lock.withLock { publishedEverywhere(k) } -> PostQuantum.ON
+                else -> PostQuantum.STARTING
+            }
             p.crypto.xwing == null -> PostQuantum.UNSUPPORTED
             !ready -> PostQuantum.FAILED
             else -> PostQuantum.STARTING
         }
     }
 
-    /** Whether this run has already made a bundle to gain an X-Wing key: once, so a key that fails its own self-test doesn't mean a new bundle every round. Under [lock]. */
-    private var gainedPq = false
+    /**
+     * The time this device dates its keys by (§4.5): the highest time held on the server's
+     * signature (§8.4), or null while it holds none in this process, or while trusted time runs
+     * more than [KeyBundle.SKEW_MS] ahead of it. Trusted time takes any later unsigned time, so a
+     * server could push it years ahead. A bundle dated by that would start in the future: the
+     * device would take it for new and stop renewing its keys, and no honest log would take it
+     * until then, so a device gaining X-Wing would stay classical in every log. Retired keys
+     * marked by it would be kept, X-Wing seeds and all, for years. While trusted time runs ahead,
+     * no keys are made.
+     */
+    private fun keyTime(): ULong? {
+        if (!clock.hasHeard) return null
+        val signed = clock.highest()
+        if (signed == 0UL || clock.now() > signed + KeyBundle.SKEW_MS) return null
+        return signed
+    }
+
+    /**
+     * Whether every circle this device is in holds its current bundle, with an X-Wing key, in the
+     * verified log; true for a device in no circle, which has nothing to wait for. Under [lock].
+     */
+    private fun publishedEverywhere(k: DeviceKeys): Boolean =
+        views.values.all { v -> v.state.device(k.deviceId)?.let { it.pq && it.keyId == k.keyId } ?: true }
+
+    /**
+     * Run at the end of each round of [renewKeys]. While the device's X-Wing key is missing from a
+     * circle's log after a round, whether the server refused the `UPDATE_KEY` or took it and never
+     * showed it, the first such round starts a day, kept in [Names.PQ_UNPUBLISHED]; when it is up
+     * the listener hears of it once ([ClientListener.keyNotPublished]), and the record keeps that
+     * across restarts. The key reaching every log clears the record, so the next stretch of
+     * failing is told again. The day runs by this device's own clock, as for [notePq]: nobody
+     * sets it, and a person who moves it only changes when they are told.
+     */
+    private suspend fun watchPublishing() {
+        val tell = lock.withLock {
+            val k = keys
+            if (!k.bundle.pq || publishedEverywhere(k)) {
+                if (storage.read(Names.PQ_UNPUBLISHED) != null) storage.delete(Names.PQ_UNPUBLISHED)
+                return@withLock false
+            }
+            val now = clock.wallNow()
+            var due = false
+            storage.update(Names.PQ_UNPUBLISHED) { stored ->
+                val since = stored?.let { decodeUnpublished(it) }
+                when {
+                    // The first round that ended without the key in a log, or a record that can't be read.
+                    since == null -> encodeUnpublished(now, told = false)
+                    // The device's clock was set back past the start: start again from here.
+                    since.at > now -> encodeUnpublished(now, since.told)
+                    since.told || now - since.at < PUBLISH_TELL_AFTER_MS -> null
+                    else -> {
+                        due = true
+                        encodeUnpublished(since.at, told = true)
+                    }
+                }
+            }
+            due
+        }
+        if (!tell) return
+        try {
+            listener.keyNotPublished()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            listener.failed("telling the person the device's key isn't published", e)
+        }
+    }
+
+    private class Unpublished(val at: ULong, val told: Boolean)
+
+    private fun encodeUnpublished(at: ULong, told: Boolean): ByteArray = encode {
+        u64(at)
+        flag(told)
+    }
+
+    private fun decodeUnpublished(raw: ByteArray): Unpublished? = attempt { readAll(raw) { Unpublished(u64(), flag()) } }.getOrNull()
 
     /**
      * Keeps this device's key bundle fresh (§4.5), and costs nothing when there's nothing to do:
      *
-     * - once the bundle is a week old by trusted time heard from the server, a new encryption key
-     *   and a two-week bundle for it ([DeviceKeys.rotated]), stored before anything is sent; and
-     *   at once when the device has just become able to use X-Wing (§4.5), so that its bundle
-     *   gets an X-Wing key;
+     * - once the bundle is a week old by the time held on the server's signature ([keyTime]), a
+     *   new encryption key and a two-week bundle for it ([DeviceKeys.rotated]), stored before
+     *   anything is sent; at once when the device has just become able to use X-Wing (§4.5), so
+     *   that its bundle gets an X-Wing key; and at once when the bundle starts after that time,
+     *   as one made from a server time pushed forward would;
+     * - before a new X-Wing key is published, the last step of the self-test again, with the key
+     *   as read back from storage (§4.4): if it doesn't open, the record goes back to what it was,
+     *   and the device publishes no X-Wing key and says so ([postQuantum]);
      * - `UPDATE_KEY` with the current bundle in every circle whose log holds an older one of this
      *   device, so that senders wrap to the new key and the server seals pushes to it;
      * - each retired key kept while a log still holds it, then 32 days more, then dropped.
      *
      * [force] rotates now, for tests. The device's app calls this on its rounds; an extension
      * doesn't. A circle the append fails in is tried again next time, and its log keeps the old
-     * key, which the device still holds.
+     * key, which the device still holds. A round that is cancelled or can't store its keys leaves
+     * nothing behind, and the next one tries again.
      */
     suspend fun renewKeys(force: Boolean = false): KeyRenewal {
-        val now = clock.now()
         var rotated = false
         val dropped = lock.withLock {
             val k = keys
+            val now = keyTime() ?: return@withLock 0
             val age = if (now > k.bundle.notBefore) now - k.bundle.notBefore else 0UL
             var next = k
             // A bundle from a version without a feature this one has is replaced at once (§16.7),
-            // and so is one without an X-Wing key on a device that has just passed the self-test (§4.5).
-            val gainPq = !k.bundle.pq && !gainedPq && p.xwingReady()
-            if (clock.hasHeard && (force || age >= ROTATE_EVERY_MS || k.bundle.features != DeviceKeys.FEATURES || gainPq)) {
-                if (gainPq) gainedPq = true
+            // and so is one without an X-Wing key on a device that has just passed the self-test
+            // (§4.5): once it fails, a new key or the key as kept, it is classical for the run.
+            val gainPq = !k.bundle.pq && p.xwingReady()
+            val ahead = k.bundle.notBefore > now + KeyBundle.SKEW_MS
+            if (force || ahead || age >= ROTATE_EVERY_MS || k.bundle.features != DeviceKeys.FEATURES || gainPq) {
                 try {
                     next = k.rotated(p, now)
                     rotated = true
                 } catch (e: PostQuantumLostException) {
-                    // The bundle stays until it runs out; the person sees why (postQuantum()).
+                    // Senders keep sealing to the bundle, so its key stays in use and can't be
+                    // renewed (§4.4); the person sees why (postQuantum()).
                     listener.failed("making the device's next key bundle", e)
                 }
             }
@@ -999,6 +1122,17 @@ class Client private constructor(
             if (next !== k) {
                 // Stored first: a crash after an UPDATE_KEY must not lose the private key it names.
                 storage.write(Names.DEVICE, next.encode())
+                if (rotated && next.bundle.pq && !keepsPqKey(p, storage, next)) {
+                    // A key this device can't read back would be lost with the next start, and
+                    // with it whatever is sealed to it (§4.4). It was never published, so the
+                    // keys go back to what they were, and are renewed next time without X-Wing,
+                    // or not at all if their bundle has an X-Wing key already.
+                    p.xwingFailed()
+                    listener.failed("keeping the device's new post-quantum key", ClientException("the key didn't open as read back"))
+                    rotated = false
+                    next = k.withRetired(inLogs, now)
+                    storage.write(Names.DEVICE, next.encode())
+                }
                 keys = next
             }
             (k.retired.size + (if (rotated) 1 else 0)) - next.retired.size
@@ -1024,7 +1158,21 @@ class Client private constructor(
             ok.exceptionOrNull()?.let { listener.failed("publishing the device's new key", it) }
             if (ok.isSuccess) published++
         }
+        watchPublishing()
         return KeyRenewal(rotated, published, dropped)
+    }
+
+    /**
+     * The self-test's last step on the X-Wing key of a phone just linked or recovered, as it keeps
+     * it (§4.4). Its bundle travelled before it had a certificate to keep its keys under (§10.2,
+     * §10.4), so this comes once they are stored: a key that doesn't open as read back means the
+     * phone has lost support from the start, and says so ([postQuantum]).
+     */
+    internal suspend fun checkKeptPqKey() {
+        val ok = lock.withLock { !keys.bundle.pq || keepsPqKey(p, storage, keys) }
+        if (ok) return
+        p.xwingFailed()
+        listener.failed("keeping the device's post-quantum key", PostQuantumLostException())
     }
 
     /** When publishing a bundle last failed in each circle, on the monotonic clock: tried again after [PUBLISH_RETRY_MS]. Under [lock]. */
@@ -1648,6 +1796,9 @@ class Client private constructor(
 
         private const val PUBLISH_RETRY_MS = 15 * 60_000L
 
+        /** How long the X-Wing key may stay out of a circle's log before the person is told (see [watchPublishing]). */
+        private const val PUBLISH_TELL_AFTER_MS: ULong = 86_400_000UL
+
         /** A ping a minute: well inside the 35 minutes after which the server closes a quiet stream. */
         const val DEFAULT_PING_MS = 60_000L
 
@@ -1683,12 +1834,15 @@ class Client private constructor(
         private val RESEAL = setOf(Reason.STALE_HEAD, Reason.BAD_WRAPS, Reason.UNKNOWN_LOG_HEAD)
 
         /** The device kept in [storage] before, or null if it holds none. Call [start] next. */
-        suspend fun load(p: Primitives, transport: Transport, storage: Storage): Client? {
+        suspend fun load(p: Primitives, transport: Transport, storage: Storage): Client? = load(p, transport, storage, ::wallMillis)
+
+        /** [load] with [wall] as the device's own clock, which tests move to pass a day. */
+        internal suspend fun load(p: Primitives, transport: Transport, storage: Storage, wall: () -> Long): Client? {
             val server = storage.read(Names.SERVER) ?: return null
             val device = storage.read(Names.DEVICE) ?: return null
             val (url, key) = readAll(server) { utf8() to Bytes.of(bytes(32)) }
             val (saved, highest) = storage.read(Names.CLOCK)?.let { readClock(it) } ?: (0UL to 0UL)
-            return Client(p, transport, storage, TrustedClock(saved, savedHighest = highest), url, key, DeviceKeys.decode(p, device)).also { it.loadState() }
+            return Client(p, transport, storage, TrustedClock(saved, wall = wall, savedHighest = highest), url, key, DeviceKeys.decode(p, device)).also { it.loadState() }
         }
 
         /**
@@ -1735,14 +1889,41 @@ class Client private constructor(
             val clock = TrustedClock()
             // The server's identity first, and its time with it: the new bundle must be current by the server's clock.
             ServerInfo.check(p, ServerApi(transport, url, clock).discovery().serverInfo, url, key)
-            val keys = DeviceKeys.create(p, kind, clock.now(), ikSeed, storage.identityVault)
+            var keys = DeviceKeys.create(p, kind, clock.now(), ikSeed, storage.identityVault)
             storage.write(Names.SERVER, encode {
                 vec16(url.encodeToByteArray())
                 bytes(key)
             })
             storage.write(Names.DEVICE, keys.encode())
+            // Nothing is published until [start] registers the device: an X-Wing key it can't read
+            // back is replaced first by keys without one (§4.4), and the device says why.
+            if (keys.bundle.pq && !keepsPqKey(p, storage, keys)) {
+                p.xwingFailed()
+                keys = DeviceKeys.create(p, kind, clock.now(), ikSeed, storage.identityVault)
+                storage.write(Names.DEVICE, keys.encode())
+            }
             storage.write(Names.PENDING_TOKEN, token.toByteArray())
             return Client(p, transport, storage, clock, url, key, keys)
+        }
+
+        /**
+         * The last step of the self-test of §4.4 on [expected]'s X-Wing key as this device keeps
+         * it: the record in [storage], read back and decoded as the next start reads it, holds
+         * [expected]'s bundle, and its X-Wing key opens a secret freshly sealed to that bundle. On a
+         * phone the record is sealed by the security hardware, so this covers the whole way there
+         * and back. False for anything that fails on the way.
+         */
+        internal suspend fun keepsPqKey(p: Primitives, storage: Storage, expected: DeviceKeys): Boolean {
+            val back = try {
+                storage.read(Names.DEVICE)?.let { DeviceKeys.decode(p, it) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (back == null || back.keyId != expected.keyId || !back.bundle.pq) return false
+            val key = back.encryptionPq ?: return false
+            return XWingSelfTest.opens(p.crypto, back.bundle.pqPub.toByteArray(), key)
         }
     }
 }
@@ -1791,6 +1972,12 @@ internal object Names {
 
     /** The `seq` of the entry that gave this device its X-Wing key in a circle, and when by its own clock it first verified it (§7.6). */
     fun pqSince(circleId: Bytes): String = "pqsince-" + circleId.hex
+
+    /**
+     * Present while the device's X-Wing key is missing from a circle's log after a round of publishing:
+     * `u64 first_round_at ‖ flag told`, by the device's own clock ([Client.renewKeys]).
+     */
+    const val PQ_UNPUBLISHED = "pq-unpublished"
 
     fun invite(inviteId: Bytes): String = "invite-" + inviteId.hex
 

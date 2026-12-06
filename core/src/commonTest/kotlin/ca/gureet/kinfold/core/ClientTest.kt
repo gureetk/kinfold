@@ -325,6 +325,12 @@ class ClientTest {
         val held = r.withRetired(setOf(k.keyId), rotatedAt + 33UL * day)
         assertEquals(listOf(rotatedAt + 33UL * day), held.retired.map { it.lastCurrentAt })
         assertTrue(r.withRetired(setOf(k.keyId), rotatedAt + 60_000UL) === r, "no change within the hour")
+        // A mark ahead of the time it is judged by, as one made from a server time pushed forward,
+        // is brought back to that time, whether a log still holds the key or not.
+        val early = rotatedAt - 10UL * day
+        assertEquals(listOf(early), r.withRetired(emptySet(), early).retired.map { it.lastCurrentAt })
+        assertEquals(listOf(early), r.withRetired(setOf(k.keyId), early).retired.map { it.lastCurrentAt })
+        assertEquals(0, r.withRetired(emptySet(), early).withRetired(emptySet(), early + 33UL * day).retired.size)
     }
 
     @Test

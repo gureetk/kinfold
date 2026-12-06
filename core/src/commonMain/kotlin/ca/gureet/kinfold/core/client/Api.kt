@@ -55,12 +55,28 @@ open class ClientException(message: String, cause: Throwable? = null) : Exceptio
 class TermsLapsedException : ClientException("the invite's terms no longer hold, so it can't be used: make a new invite")
 
 /**
- * This device has published an X-Wing key, and its platform no longer passes the self-test
- * (PROTOCOL.md §4.4), so it can make no new bundle: a device that has had an X-Wing key must
- * keep one. It has to be removed and added again, which every member sees.
+ * This device's bundle has an X-Wing key, and its platform no longer passes the self-test
+ * (PROTOCOL.md §4.4), as after a system update. It can make no new bundle, since a device that
+ * has had an X-Wing key must keep one, so senders keep sealing to its last bundle: its key stays
+ * in use and can't be renewed. Nor does it add a device whose bundle has an X-Wing key, which
+ * would get the account's key and the family's secrets without that protection (§10.3). It
+ * should be removed from the family and added again, which every member sees. The message is
+ * for its person, in both apps.
  */
-class PostQuantumLostException :
-    ClientException("this device can no longer use post-quantum encryption: remove it from your account and add it again")
+class PostQuantumLostException(message: String = RENEWING) : ClientException(message) {
+    companion object {
+        /** Why the device makes no new bundle ([Client.renewKeys]). */
+        const val RENEWING =
+            "This phone can no longer use post-quantum encryption, so its key stays in use and can't be renewed. " +
+                "Remove this phone from your family and add it again."
+
+        /** Why it adds no device that has an X-Wing key ([confirmLink]). */
+        const val LINKING =
+            "This phone can no longer use post-quantum encryption, so it can't add a device that can: your account's key " +
+                "and your family's secrets would reach it without that protection. Add it from another of your phones or tablets. " +
+                "This phone's own key stays in use and can't be renewed, so remove this phone from your family and add it again."
+    }
+}
 
 /**
  * The family requires post-quantum encryption (PROTOCOL.md §16.7, option bit 3), and the device
