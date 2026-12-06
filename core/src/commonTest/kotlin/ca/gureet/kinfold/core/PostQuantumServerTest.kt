@@ -260,7 +260,7 @@ class PostQuantumServerTest {
         // A family can't require post-quantum encryption while one of its devices is classical (§6.4).
         assertEquals(setOf(c.keys.accountId), withoutPostQuantum(a.state(circle)!!))
         assertFalse(a.requirePostQuantum(circle))
-        assertFailsWith<ClientException> { a.setOptions(circle, Options.PQ_ONLY) }
+        assertFailsWith<ClientException> { a.setOptions(circle, set = Options.PQ_ONLY) }
         assertFalse(requiresPostQuantum(a.state(circle)!!))
 
         // C's system gains X-Wing. On its next start C makes a bundle with an X-Wing key at once

@@ -228,15 +228,26 @@ suspend fun Client.rekey(circleId: Bytes): Boolean = try {
 }
 
 /**
- * Sets the circle's options (§16.7): which kinds of device it allows besides phones and tablets.
- * Only an admin may; everyone in the circle is told. Turning a kind off adds no more such devices,
- * and leaves those already in. Home Assistant can be turned on only once every receiving device
- * knows presence devices (§4.7); [withoutPresence] names whose don't.
+ * Changes the circle's options (§16.7): sets the bits [set], clears the bits [clear] and leaves
+ * every other bit as the log has it. Bits 0 and 2 say which kinds of device it allows besides
+ * phones and tablets. Only an admin may; everyone in the circle is told. Turning a kind off adds
+ * no more such devices, and leaves those already in. Home Assistant can be turned on only once
+ * every receiving device knows presence devices (§4.7); [withoutPresence] names whose don't.
+ *
+ * `SET_OPTIONS` replaces the whole options word (§6.4), so the new word is worked out inside the
+ * append, from the state it builds on, and again from the new state after a conflict. A switch
+ * shown from a copy of the state that has since moved then changes only its own bit: it can't
+ * undo another admin's switch, nor bit 3, which an admin's phone sets by itself. Clearing bit 3
+ * lets in devices without an X-Wing key, which only [allowOlderDevices] does, once an admin has
+ * read what that means; asked to clear it here, this throws.
  */
-suspend fun Client.setOptions(circleId: Bytes, options: Long) {
-    require(options and Options.DEFINED.inv() == 0L) { "unknown option bits" }
+suspend fun Client.setOptions(circleId: Bytes, set: Long = 0L, clear: Long = 0L) {
+    require((set or clear) and Options.DEFINED.inv() == 0L) { "unknown option bits" }
+    require(set and clear == 0L) { "an option bit both set and cleared" }
+    require(clear and Options.PQ_ONLY == 0L) { "only letting in a device without an X-Wing key stops requiring post-quantum encryption" }
     try {
         appendEntry(circleId) { st, _ ->
+            val options = (st.options or set) and clear.inv()
             if (st.options == options) throw AlreadyDone()
             if (st.members[keys.accountId]?.admin != true) throw ClientException("only the family's admins can change that")
             if (options and Options.HOME_ASSISTANT != 0L && st.options and Options.HOME_ASSISTANT == 0L && withoutPresence(st).isNotEmpty()) {
@@ -282,10 +293,12 @@ suspend fun Client.requirePostQuantum(circleId: Bytes): Boolean {
 
 /**
  * Stops [circleId] requiring post-quantum encryption (§16.7), as an admin does only to add a
- * device without an X-Wing key, once told what that means. Everyone is told (§6.8). Nothing to do
- * if it doesn't require it.
+ * device without an X-Wing key, once told what that means. Everyone is told (§6.8). This is the
+ * only call that clears bit 3, and it changes no other bit: the word is worked out inside the
+ * append, from the state it builds on. Whether it wrote the entry: false if the family didn't
+ * require it.
  */
-suspend fun Client.allowOlderDevices(circleId: Bytes) {
+suspend fun Client.allowOlderDevices(circleId: Bytes): Boolean {
     try {
         appendEntry(circleId) { st, _ ->
             if (!requiresPostQuantum(st)) throw AlreadyDone()
@@ -293,7 +306,9 @@ suspend fun Client.allowOlderDevices(circleId: Bytes) {
             LogEntry.build(p, keys.signing, nextHeader(st, EntryType.SET_OPTIONS), Body.SetOptions(st.options and Options.PQ_ONLY.inv()).encode())
         }
     } catch (_: AlreadyDone) {
+        return false
     }
+    return true
 }
 
 /**

@@ -833,8 +833,8 @@ class Family(internal val host: FamilyHost) {
     suspend fun allowHomeAssistant(allow: Boolean) {
         val c = client() ?: return
         val id = c.circles().firstOrNull() ?: return
-        val st = c.state(id) ?: return
-        c.setOptions(id, if (allow) st.options or Options.HOME_ASSISTANT else st.options and Options.HOME_ASSISTANT.inv())
+        // Only this switch's bit changes, whatever the log holds by the time it is written.
+        if (allow) c.setOptions(id, set = Options.HOME_ASSISTANT) else c.setOptions(id, clear = Options.HOME_ASSISTANT)
         log("add_device", "state" to if (allow) "home_assistant_allowed" else "home_assistant_stopped")
         refresh()
     }
@@ -847,8 +847,8 @@ class Family(internal val host: FamilyHost) {
     suspend fun allowWebDevices(allow: Boolean) {
         val c = client() ?: return
         val id = c.circles().firstOrNull() ?: return
-        val st = c.state(id) ?: return
-        c.setOptions(id, if (allow) st.options or Options.WEB else st.options and Options.WEB.inv())
+        // Only this switch's bit changes, whatever the log holds by the time it is written.
+        if (allow) c.setOptions(id, set = Options.WEB) else c.setOptions(id, clear = Options.WEB)
         log("add_device", "state" to if (allow) "web_allowed" else "web_stopped")
         refresh()
     }
