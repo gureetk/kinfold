@@ -192,8 +192,20 @@ class RendezvousTest {
                 Ids.device(p, nd.hex("dsk_pub")), d.str("response_payload").encodeToByteArray(),
             )
             assertEquals(want, Linking.openResponse(p, secret, account, ikPub, sealed, dek, Bytes.of(nd.hex("dsk_pub")), kind), name)
+            // A platform whose X-Wing fails the self-test seals with suite 0x0001, whatever the new device's bundle holds (§4.4, §10.3).
+            val failing = Primitives(BrokenXWing(crypto, xwingThatAnswers(opens = { false }, sealing = { throw IllegalStateException("not reached") })))
+            val classical = Linking.response(
+                failing, secret, crypto.ed25519(ed.hex("dsk_seed")), DeviceCert.parse(ed.hex("cert")), req.bundle,
+                Ids.device(p, nd.hex("dsk_pub")), d.str("response_payload").encodeToByteArray(),
+            )
+            assertEquals(Protocol.SUITE, suiteOf(classical), name)
+            assertEquals(want, Linking.openResponse(p, secret, account, ikPub, classical, dek, Bytes.of(nd.hex("dsk_pub")), kind), name)
         }
     }
+
+    /** The suite a link response is sealed with: the two bytes after the sender's certificate (§10.3). */
+    private fun suiteOf(response: ByteArray): Int =
+        (response[1 + 16 + DeviceCert.SIZE].toInt() and 0xFF) shl 8 or (response[2 + 16 + DeviceCert.SIZE].toInt() and 0xFF)
 
     @Test
     fun refusedLinkRequests() = sync {

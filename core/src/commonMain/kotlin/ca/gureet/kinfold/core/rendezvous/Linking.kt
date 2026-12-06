@@ -176,9 +176,9 @@ object Linking {
     /**
      * The response (§10.3): [payload], the JSON of §10.3, sealed to the keys of the new device's
      * bundle from its request, [newBundle], and signed by the existing device, whose certificate is
-     * [senderCert]. Suite 0x0002 when that bundle has an X-Wing key and this platform has X-Wing,
-     * since what it carries (the identity key, every epoch secret) is the most a recording could
-     * hold; suite 0x0001 otherwise.
+     * [senderCert]. Suite 0x0002 when that bundle has an X-Wing key and this platform's X-Wing
+     * passes the self-test of §4.4, since what it carries (the identity key, every epoch secret) is
+     * the most a recording could hold; suite 0x0001 otherwise.
      */
     suspend fun response(
         p: Primitives,
@@ -190,7 +190,7 @@ object Linking {
         payload: ByteArray,
     ): ByteArray {
         val lid = linkId(p, secret)
-        val suite = if (newBundle.pq && p.hasXWing) Protocol.SUITE_XWING else Protocol.SUITE
+        val suite = if (newBundle.pq && p.xwingReady()) Protocol.SUITE_XWING else Protocol.SUITE
         val sealed = p.seal(suite, newBundle.dekPub.toByteArray(), newBundle.pqPub.toByteArray(), responseInfo(p, lid, newDeviceId, suite), payload)
         val body = encode {
             u8(Protocol.VERSION)
