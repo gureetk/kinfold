@@ -553,10 +553,11 @@ private fun left(untilMs: ULong, nowMs: Long): String {
 
 /**
  * A recovery kit just made (PROTOCOL.md §10.4), shown this once, to print. The phone keeps no
- * copy, and leaving this screen forgets it.
+ * copy, and leaving this screen forgets it. [pqNote] says what the kit can't do where the family
+ * requires post-quantum encryption, and warns an only admin of being locked out (§16.7).
  */
 @Composable
-fun RecoveryKitScreen(code: String, onDone: () -> Unit) {
+fun RecoveryKitScreen(code: String, pqNote: String?, onDone: () -> Unit) {
     NoScreenshots()
     val activity = LocalContext.current as? Activity
     var printer by remember { mutableStateOf<WebView?>(null) }
@@ -592,6 +593,7 @@ fun RecoveryKitScreen(code: String, onDone: () -> Unit) {
             "Anyone who has it can add a phone to your account, and your family would be told. Print it on paper: don't save it as a PDF or photograph it.",
             style = MaterialTheme.typography.bodySmall,
         )
+        pqNote?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         Button(
             enabled = activity != null,
             onClick = { warning = true },

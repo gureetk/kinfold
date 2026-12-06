@@ -158,6 +158,13 @@ fun FamilyScreen(
             }
         }
 
+        // §10.4, §16.7: where the family requires post-quantum encryption, a recovery kit can't add a phone that can't use it.
+        PostQuantumWords.lockout(family)?.let { warning ->
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer), modifier = Modifier.fillMaxWidth()) {
+                Text(warning, Modifier.padding(14.dp), color = MaterialTheme.colorScheme.onErrorContainer)
+            }
+        }
+
         Text("People", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
         for (p in family.people) {
             PersonRow(p, canManage = admin && !p.isMe, busy = busy, onAdmin = { on ->
@@ -273,6 +280,7 @@ fun FamilyScreen(
                 "A printed kit gets you back into your account on a new phone if you lose all of yours. Anyone who has it can add a phone to your account, and the family would be told."
             },
         )
+        if (family.requiresPostQuantum) Text(PostQuantumWords.KIT_RULE, style = MaterialTheme.typography.bodySmall)
         OutlinedButton(enabled = !busy, onClick = { makeKit() }, modifier = Modifier.fillMaxWidth()) {
             Text(if (hasKit) "Make a new recovery kit" else "Make a recovery kit")
         }
