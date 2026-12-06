@@ -209,7 +209,8 @@ const PQ_STATUS = { on: 'On', starting: 'Turning on', unsupported: 'Not in this 
 function pqExplain(state) {
   switch (state) {
     case 'on': return 'What this browser sends and receives is sealed so that even a future quantum computer couldn\'t open a recording of it, wherever the other device can do the same.';
-    case 'starting': return 'This browser can use it, and turns it on with its next key, which it sends to your family in a moment.';
+    case 'starting': return 'This browser\'s post-quantum key hasn\'t reached your family yet. Until it does, what it sends and receives is protected as before.'
+      + (device.postQuantumStalled ? ' It has been a day or more, so your server may be refusing the key. Tell whoever runs your server.' : '');
     case 'unsupported': return 'This browser doesn\'t offer it yet: Chrome and Edge 155 and later do. Until then this browser uses today\'s encryption, as before.';
     case 'failed': return 'This browser offers it, but failed Kinfold\'s check, so Kinfold doesn\'t use it here. A browser update may fix it. Until then this browser uses today\'s encryption.';
     case 'lost': {
@@ -220,12 +221,16 @@ function pqExplain(state) {
   }
 }
 
-/** The banner for a browser that lost post-quantum encryption, which needs its person to act. */
+/** The banner for a browser that lost post-quantum encryption, or whose key isn't reaching the family: it needs its person. */
 function renderPqBanner() {
   const b = $('pq-banner');
-  b.hidden = device.postQuantum !== 'lost';
+  const lost = device.postQuantum === 'lost';
+  b.hidden = !lost && !device.postQuantumStalled;
   if (b.hidden) return;
-  b.replaceChildren(el('span', {}, 'This browser can no longer use post-quantum encryption, so it will stop receiving from your family.'),
+  b.replaceChildren(
+    el('span', {}, lost
+      ? 'This browser can no longer use post-quantum encryption, so it will stop receiving from your family.'
+      : 'This browser\'s post-quantum key hasn\'t reached your family in a day. Your server may be refusing it.'),
     el('button', { type: 'button', class: 'secondary', onclick: () => $('tab-settings').click() }, 'Read more'));
 }
 
@@ -612,7 +617,7 @@ function renderSettings(st) {
   ];
   $('about').replaceChildren(...rows.flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v)]));
   $('pq-note').textContent = pqExplain(device.postQuantum);
-  $('pq-note').classList.toggle('error', device.postQuantum === 'lost');
+  $('pq-note').classList.toggle('error', device.postQuantum === 'lost' || device.postQuantumStalled);
 }
 
 main();

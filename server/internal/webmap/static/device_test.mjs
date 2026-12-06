@@ -322,6 +322,96 @@ const bundleOf = d => K.parseKeyBundle(d.rec.bundle);
   check('a device it can read: not lost', !await holdsLostDevice((await linked(false)).store));
 }
 
+// ---- what the page says: 'on' only once the logs have the key, and the browser's own clock ----
+
+/** A hand-made log state for a family that holds d's device as it was published: with `key`, its current one or an older one, and its X-Wing half or not. */
+async function logOf(d, { key = 'current', xwing: withPq = true, pqSeq = 5n, pqAt = NOW } = {}) {
+  const b = bundleOf(d);
+  const pqPub = withPq ? b.pq_pub : new Uint8Array(0);
+  const rec = {
+    device_id: d.deviceId, kind: K.KIND.WEB, dek_pub: b.dek_pub, pq_pub: pqPub,
+    key_id: key === 'current' ? await K.keyIdOf(b.dek_pub, pqPub) : K.randomBytes(8),
+    pq_seq: K.hasPq({ pq_pub: pqPub }) ? pqSeq : null, pq_at: K.hasPq({ pq_pub: pqPub }) ? BigInt(pqAt) : null,
+  };
+  return { members: new Map([['a', { account_id: d.accountId, devices: new Map([[K.toHex(d.deviceId), rec]]) }]]), head: K.randomBytes(32), seq: 9n };
+}
+
+/** A family the device is in, its log as logOf says. */
+async function inFamily(d, how) {
+  const c = { id: K.randomBytes(16), removed: false, state: await logOf(d, how), pqSince: null };
+  d.circles.set(K.toHex(c.id), c);
+  return c;
+}
+
+// A browser says 'on' only once every family's verified log holds its current X-Wing key. One whose
+// UPDATE_KEY the server refuses says 'starting', and after a day by its own clock, that the server
+// may be refusing it; once the log has the key, 'on'.
+{
+  const { d } = await linked(false);
+  d.xwing = xwing('ready');
+  const wall = { now: 1_800_000_000_000 };
+  d.wallNow = () => wall.now;
+  const c = await inFamily(d, { key: 'old', xwing: false });
+  let refuse = true;
+  d.append = async family => {
+    if (refuse) throw new Error('unavailable');
+    family.state = await logOf(d);   // the server took it, and the log the browser syncs holds it
+  };
+  let threw = false;
+  try { await d.renewKey(); } catch { threw = true; }
+  check('a server that refuses the key: the round fails', threw && K.hasPq(bundleOf(d)));
+  check('the bundle has the key, the log doesn\'t: starting, not on', d.postQuantum === 'starting' && !d.postQuantumStalled);
+  wall.now += DAY - 1;
+  check('just under a day: not stalled', !d.postQuantumStalled);
+  wall.now += 1;
+  check('a day by the browser\'s own clock: stalled', d.postQuantumStalled);
+  threw = false;
+  try { await d.renewKey(); } catch { threw = true; }
+  check('six hours later it still fails, and still says so', threw && d.postQuantum === 'starting' && d.postQuantumStalled);
+  await d.saveDevice();
+  check('the time it began waiting is kept with the record', (await d.store.get('device')).pqWaitingSince !== undefined);
+  refuse = false;
+  check('the server takes it: renewKey publishes', await d.renewKey() === false && c.state.members.get('a').devices.size === 1);
+  check('and now it is on', d.postQuantum === 'on' && !d.postQuantumStalled && d.rec.pqWaitingSince === undefined);
+}
+
+// With two families, one holding the key is not enough; a log that catches up changes the page at once.
+{
+  const { d } = await linked(true);
+  d.xwing = xwing('ready');
+  d.append = async () => {};
+  const first = await inFamily(d), second = await inFamily(d, { key: 'old', xwing: false });
+  await d.renewKey();
+  check('one family has the key, the other has an older one: starting', d.postQuantum === 'starting');
+  second.state = await logOf(d);
+  d.refreshPostQuantum();
+  check('the second log catches up: on', d.postQuantum === 'on');
+  second.state = await logOf(d, { key: 'current', xwing: false });
+  d.refreshPostQuantum();
+  check('a log that holds the key without its X-Wing half: starting', d.postQuantum === 'starting');
+  first.removed = true;
+  second.removed = true;
+  d.refreshPostQuantum();
+  check('in no family: the browser\'s own bundle decides', d.postQuantum === 'on');
+}
+
+// A lost browser says lost, however the logs stand; one without X-Wing says what it is.
+{
+  const { d } = await linked(true);
+  await inFamily(d, { key: 'old', xwing: false });
+  d.append = async () => {};
+  d.xwing = xwing('failed');
+  await d.renewKey(true);
+  check('lost whatever the logs hold', d.postQuantum === 'lost' && !d.postQuantumStalled);
+  const plain = await linked(false);
+  plain.d.xwing = xwing('unsupported');
+  await inFamily(plain.d, { xwing: false });
+  await plain.d.renewKey();
+  check('no X-Wing: unsupported, never stalled', plain.d.postQuantum === 'unsupported' && !plain.d.postQuantumStalled);
+}
+check('state: has the key, logs don\'t: starting', postQuantumState(true, 'ready', false, false) === 'starting');
+check('state: lost wins over the logs', postQuantumState(true, 'ready', true, false) === 'lost');
+
 // ---- linking ----
 
 /**
