@@ -82,7 +82,7 @@ def build_envelope(sender_dsk_seed, hdr, recipients, payload: bytes, message_sec
 def split_upload(upload: bytes):
     """Returns (envelope, recipients, bodies) for an upload whose bodies are exactly as its recipients
     say; raises DecodeError otherwise. Every recipient's suite must be known (7.5)."""
-    env = parse_envelope(upload)
+    env = read_recipients(parse_envelope(upload))
     rest, bodies = env["rest"], []
     for _, _, suite, _ in env["recipients"]:
         n = BODY_LEN.get(suite)
@@ -118,17 +118,31 @@ def parse_recipients(blob: bytes) -> list:
 
 def parse_envelope(raw: bytes) -> dict:
     """Parses the Envelope at the start of a copy or an upload; `rest` is whatever follows it:
-    the receiver's body in a copy, every body in an upload."""
+    the receiver's body in a copy, every body in an upload.
+
+    The list of recipients stays as bytes, with its count taken from its length, until
+    read_recipients builds it: a receiver does that only after the signature has verified and the
+    count is known to be at most 255 (7.6 steps 6 and 10), so that a list as long as the record
+    itself costs nothing until then."""
     r = Reader(raw)
     version, suite, kind = r.u8(), r.u16(), r.u8()
     cid, sender, seq, sent_at, ttl, head = r.take(16), r.take(16), r.u64(), r.u64(), r.u32(), r.take(32)
     recips = r.vec32()
+    if len(recips) % RECIPIENT_LEN:
+        raise DecodeError("recipient list length")
     recips_end = r.pos
     ct, sig = r.vec32(), r.take(64)
     return dict(version=version, suite=suite, kind=kind, circle_id=cid, sender=sender, seq=seq,
                 sent_at=sent_at, ttl_s=ttl, log_head=head, header=raw[:ENV_HEADER_LEN],
-                recipients=parse_recipients(recips), recipients_part=raw[:recips_end], ct=ct, sig=sig,
+                recipient_bytes=recips, recipient_count=len(recips) // RECIPIENT_LEN,
+                recipients_part=raw[:recips_end], ct=ct, sig=sig,
                 envelope=raw[:r.pos], rest=raw[r.pos:])
+
+
+def read_recipients(env: dict) -> dict:
+    """Builds the recipients of a parsed envelope, `env["recipients"]`, and returns the envelope."""
+    env["recipients"] = parse_recipients(env["recipient_bytes"])
+    return env
 
 
 MAX_AGE_MS = 31 * 86_400_000         # 30-day maximum TTL plus a day of clock skew
@@ -164,8 +178,10 @@ def _common_checks(raw: bytes, state, now: int, seen) -> dict:
         raise EnvelopeError("bad_time")
     if (env["sender"], env["seq"]) in seen:                               # 9
         raise EnvelopeError("replay")
-    recips = env["recipients"]                                            # 10
-    if not 1 <= len(recips) <= MAX_RECIPIENTS or not strictly_ascending([x[0] for x in recips]):
+    # 10: the count comes from the length, so the list is built only once it is known to be short
+    if not 1 <= env["recipient_count"] <= MAX_RECIPIENTS:
+        raise EnvelopeError("bad_wraps")
+    if not strictly_ascending([x[0] for x in read_recipients(env)["recipients"]]):
         raise EnvelopeError("bad_wraps")
     env["sender_device"] = dev
     return env
