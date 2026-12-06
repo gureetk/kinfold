@@ -460,11 +460,17 @@ internal suspend fun Client.letOlderIn(circles: List<Bytes>, build: suspend (Cir
  * An add that [letOlderIn] cleared bit 3 of [circles] for didn't go through after all, as when the
  * connection dropped or the server refused it: each requires post-quantum encryption again at
  * once, from this phone, rather than stay open to older devices until an admin's phone next looks
- * (§16.7). Each finds nothing to do if the device got in after all. One that fails is left to
- * that next look.
+ * (§16.7). Clearing bit 3 opened a day for older devices, which would keep [requirePostQuantum]
+ * from setting it again for a day, for nothing; so the day this phone's own entry opened is ended
+ * as "Require it again now" ends one ([requirePostQuantumNow]). A day another admin opened since
+ * is theirs, and left to run. Each finds nothing to do if the device got in after all. One that
+ * fails is left to that next look.
  */
 internal suspend fun Client.requireAgain(circles: List<Bytes>) {
-    for (id in circles) attempt { requirePostQuantum(id) }.exceptionOrNull()?.let { listener.failed("requiring post-quantum encryption again", it) }
+    for (id in circles) {
+        attempt { setPostQuantumOnly(id, clock.now()) { it.by == keys.deviceId } }
+            .exceptionOrNull()?.let { listener.failed("requiring post-quantum encryption again", it) }
+    }
 }
 
 /**

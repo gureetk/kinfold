@@ -73,13 +73,14 @@ import kotlin.test.assertTrue
  *
  * A switch for web browsers, shown from a copy of the family from before an admin's phone set bit
  * 3, leaves bit 3 set. An admin's agreement to an older phone clears bit 3 only for an add that
- * can go through, and an add that fails after all sets it again at once. A phone that has lost
- * X-Wing doesn't set it. A recovered phone takes the lost phone out itself, so the new epoch is
- * wrapped with X-Wing to every device, though bit 3 is clear. While every device has X-Wing and
- * bit 3 is still clear, an older device needs an admin's agreement, as under bit 3, except within
- * the day after an admin cleared it: then anyone in the family, and a recovery kit, adds one with
- * nobody's agreement. An entry that clears it dated more than 10 minutes ahead opens no day. An
- * admin can end the day early. An admin's phone that can't set bit 3 for a day says so, once.
+ * can go through, and an add that fails after all sets it again at once, though clearing it opened
+ * a day. A phone that has lost X-Wing doesn't set it. A recovered phone takes the lost phone out
+ * itself, so the new epoch is wrapped with X-Wing to every device, though bit 3 is clear. While
+ * every device has X-Wing and bit 3 is still clear, an older device needs an admin's agreement, as
+ * under bit 3, except within the day after an admin cleared it: then anyone in the family, and a
+ * recovery kit, adds one with nobody's agreement. An entry that clears it dated more than 10
+ * minutes ahead opens no day. An admin can end the day early. An admin's phone that can't set bit
+ * 3 for a day says so, once.
  */
 class PostQuantumFamilyServerTest {
     private val pq get() = Primitives(TestXWingCrypto(platformCrypto()))
@@ -131,7 +132,8 @@ class PostQuantumFamilyServerTest {
         assertEquals(422, assertFailsWith<ApiException> { a.admit(first.pending, first.ask, allowOlder = true) }.status)
         a.sync(circle)
         val after = a.state(circle)!!
-        assertTrue(requiresPostQuantum(after), "required again")
+        assertTrue(requiresPostQuantum(after), "required again, though clearing bit 3 had opened a day")
+        assertNull(a.olderDevicesUntil(circle), "no day left open")
         assertEquals(epoch + 1, after.epoch, "with a new epoch")
         assertFalse(after.rekeyPending)
         assertNull(after.members[first.ask.accountId], "C isn't in")
