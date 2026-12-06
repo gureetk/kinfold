@@ -239,12 +239,19 @@ class LogBuilder:
         sender_pq = lg._author_pq(st, st.device(author.id))
         return idn.wrap_suite(sender_pq, st.device(device.id).pq)
 
+    def keys(self, device):
+        """The keys of `device`'s current bundle in the builder's log, which wrap coverage requires (6.4); a
+        fork may be built on after the generator has made the device a newer key. Its newest keys if it has
+        no bundle there."""
+        d = self.state.device(device.id)
+        return Keyset(d.bundle.dek_pub, d.bundle.pq_pub) if d is not None and d.bundle is not None else device.keyset()
+
     def wraps(self, f, devices, secret, new_epoch, tag="", author=None, suites=None):
         """suites: device -> a suite to use instead of the one the log requires."""
         info = lambda rid, kid, suite: lg.epoch_wrap_info(f["circle_id"], f["seq"], f["prev_hash"], new_epoch, rid,
                                                           kid, suite)
         ikm = lambda rid: rnd(f"log/{f['seq']}{tag}/wrap/{rid.hex()}")
-        recips = [(d.id, d.keyset(), (suites or {}).get(d) or self.suite(author, d)) for d in devices]
+        recips = [(d.id, self.keys(d), (suites or {}).get(d) or self.suite(author, d)) for d in devices]
         return (idn.make_wraps(recips, info, secret, ikm, xwing_seal),
                 {r[0].hex(): ikm(r[0]).hex() for r in recips if r[2] == idn.SUITE})   # X-Wing seals take no ikm
 
@@ -1672,15 +1679,20 @@ class Sealed:
 
 
 def as_recipients(st, sender, recipients, suites=None):
-    """Devices, wrapped to their current keys with the suite 4.6 requires by the log `st`;
+    """Devices, wrapped to their current keys in the log `st` with the suite 4.6 requires by it;
     (device_id, Keyset or X25519 key) pairs, sealed with suite 0x0001; or (device_id, Keyset, suite)
-    triples. suites: device_id -> a suite to use instead."""
+    triples. suites: device_id -> a suite to use instead.
+
+    A device's keys are those of its bundle in `st`, the log the envelope's head names, not the newest the
+    generator has made for it: a sender whose log ends at that head knows no later key (7.2). A device not
+    in `st` gets its newest keys."""
     sd = st.device(sender.id)
     out = []
     for r in recipients:
         if isinstance(r, Device):
             d = st.device(r.id)
-            r = (r.id, r.keyset(), idn.wrap_suite(sd is not None and sd.pq, d is not None and d.pq))
+            keys = Keyset(d.bundle.dek_pub, d.bundle.pq_pub) if d is not None and d.bundle is not None else r.keyset()
+            r = (r.id, keys, idn.wrap_suite(sd is not None and sd.pq, d is not None and d.pq))
         elif len(r) == 2:
             r = (r[0], r[1] if isinstance(r[1], Keyset) else Keyset(r[1]), idn.SUITE)
         if suites and r[0] in suites:
@@ -3101,6 +3113,59 @@ q_case("malformed_wrap_list", "a wrap list that ends inside a wrap", QOPEN,
                                                                                         + bytes(79))),
            "fatal", "malformed"))(b.head(lg.REKEY, qtp)))
 
+
+def clear_lock(b, options=0):
+    """Nora's phone clears bit 3, leaving `options`."""
+    allows = " and allows Home Assistant installs" if options & lg.OPT_HOME_ASSISTANT else ""
+    simple(b, lg.SET_OPTIONS, qnp, u32(options), f"Nora clears bit 3{allows}; everyone is told (6.8)")
+
+
+# A recovery author counts as having an X-Wing key only while bit 3 is set (4.6). With it clear, its wraps are
+# X25519, though every device it wraps to has an X-Wing key.
+q_case("recovery_unlocked", "a recovery device's wraps while bit 3 is clear are X25519, to devices with X-Wing keys "
+       "too", QRECOVERY,
+       lambda b: (clear_lock(b), epoch_entry(b, lg.REMOVE_DEVICE, qnr, "Nora's recovery device removes her tablet with "
+                                             "X25519 wraps", qnt.id, [qnp, qtp, qlp], tag="/pq")))
+q_case("recovery_unlocked_xwing", "an X-Wing wrap from a recovery device while bit 3 is clear", QRECOVERY,
+       lambda b: (clear_lock(b), epoch_entry(b, lg.REMOVE_DEVICE, qnr, "Nora's recovery device removes her tablet "
+                                             "with an X-Wing wrap to her phone", qnt.id, [qnp, qtp, qlp], "fatal",
+                                             "bad_wraps", tag="/pq", suites={qnp: X2})))
+q_case("lock_with_recovery", "bit 3 may be set while a recovery device, which has no bundle, is in the circle",
+       QRECOVERY,
+       lambda b: (clear_lock(b), simple(b, lg.SET_OPTIONS, qtp, u32(lg.OPT_PQ_ONLY), "Theo's phone sets bit 3 again; "
+                                        "a rekey is pending")))
+QHA = Device(QN, "ha", idn.HOME_ASSISTANT)    # a Home Assistant install without an X-Wing key
+q_case("lock_with_home_assistant", "bit 3 while a Home Assistant install has no X-Wing key", QRECOVERY,
+       lambda b: (clear_lock(b, lg.OPT_HOME_ASSISTANT),
+                  add_device(b, qnp, QHA, "Nora adds a Home Assistant install that has no X-Wing key"),
+                  simple(b, lg.SET_OPTIONS, qnp, u32(lg.OPT_HOME_ASSISTANT | lg.OPT_PQ_ONLY), "Nora sets bit 3 again",
+                         "fatal", "bad_options")))
+q_case("pq_required_home_assistant", "while bit 3 is set, a Home Assistant install without an X-Wing key can't be "
+       "added", QRECOVERY,
+       lambda b: (simple(b, lg.SET_OPTIONS, qnp, u32(lg.OPT_PQ_ONLY | lg.OPT_HOME_ASSISTANT), "Nora allows Home "
+                         "Assistant installs and keeps bit 3"),
+                  add_device(b, qnp, QHA, "Nora adds a Home Assistant install that has no X-Wing key", "fatal",
+                             "pq_required")))
+# pq_pub is a vec16, so a key of the wrong length parses (step 4) and is refused with the bundle (step 9). Both
+# devices had no X-Wing key, so neither entry would break a rule if the key were read as none.
+q_case("xwing_key_short", "an X-Wing key of 1,215 bytes in UPDATE_KEY, from a phone that had none", QOPEN,
+       lambda b: simple(b, lg.UPDATE_KEY, qlp, pq_bundle(b, qlp, qnt.pq_pub[:-1], "pq/short/dek"),
+                        "Lena's phone publishes an X-Wing key a byte short", "fatal", "bad_bundle"))
+q_case("xwing_key_long", "an X-Wing key of 1,217 bytes in ADD_DEVICE, while bit 3 is clear", QOPEN,
+       lambda b: add_device(b, qnp, QOLD, "Nora adds a tablet whose X-Wing key is a byte long", "fatal", "bad_bundle",
+                            bundle=pq_bundle(b, QOLD, qnt.pq_pub + b"\0", "pq/long/dek")))
+# pq_seq and pq_at count from the entry that last added the device, never from an earlier time in the circle (6.1).
+q_case("readded", "Nora's tablet, removed in entry 14, added again with an X-Wing key: its pq_seq is the new entry's",
+       QB, lambda b: add_device(b, qnp, qnt, "Nora adds her tablet again, with the bundle it had"))
+QREADD_PQ = xwing_public(rnd("pq/readd/pq-seed"))
+q_case("readded_without_xwing", "Nora's tablet added again without an X-Wing key, which it then publishes: its "
+       "pq_seq is that UPDATE_KEY's", QB,
+       lambda b: (clear_lock(b),
+                  add_device(b, qnp, qnt, "Nora adds her tablet again, with a bundle that has no X-Wing key",
+                             bundle=pq_bundle(b, qnt, b"", "pq/readd/dek/0")),
+                  simple(b, lg.UPDATE_KEY, qnt, pq_bundle(b, qnt, QREADD_PQ, "pq/readd/dek/1"),
+                         "Nora's tablet publishes an X-Wing key")))
+
 # keys (3.5)
 QK = qnp.pq_pub
 xwing_keys = [dict(name="valid", description="Nora's phone's X-Wing key", pub=QK.hex(), invalid=False),
@@ -3150,6 +3215,9 @@ def q_record_valid(name, desc, sealed, meta, recips, at_seq, payload):
     st = QLOGS[at_seq][0]
     upload = sealed.upload()
     assert server(upload, st) is None, name
+    # Each body is sealed to the key its device had at the head, the only one a sender there knows (7.2).
+    for r in ev.read_recipients(ev.parse_envelope(upload))["recipients"]:
+        assert r[1] == st.device(r[0]).bundle.key_id, (name, r[0].hex())
     rec = []
     for d in sorted(recips, key=lambda x: x.id):
         mine = sealed.copy(d.id)
@@ -3189,7 +3257,8 @@ for name, desc, sender, kind, recips, payload, at_seq in [
 # Theo's phone hasn't seen Lena's X-Wing key: its log ends at entry QMIXED, so its body to her is X25519.
 GRACE, _ = q_env("grace", qtp, ev.DIRECT, [qlp], LIVE_REQ, QMIXED, sent_at=T0 + DAY + 12 * HOUR)
 q_record(q_server_rejects, "grace", "an X25519 body to Lena's phone half a day after her X-Wing key entered the log, "
-         "from a phone whose log hadn't shown it yet: Lena's phone takes it; a server, which has her key, refuses it",
+         "from a phone whose log hadn't shown it yet, sealed to the earlier key that log held for her, which her phone "
+         "keeps (4.5): Lena's phone takes it; a server, which has her new key, refuses it",
          GRACE.copy(qlp.id), GRACE.upload(), qlp, QFINAL, None, "bad_wraps")
 BEFORE, _ = q_env("before", qlp, ev.DIRECT, [qtp], LIVE_REQ, QMIXED, sent_at=T0 + DAY - HOUR)
 q_record(q_server_rejects, "before_sender_key", "an X25519 body from Lena's phone, sent before it had an X-Wing key "
@@ -3247,14 +3316,22 @@ q_record(q_invalid, "xwing_to_classical", "an X-Wing body to the browser, which 
          TO_WEB.copy(qnw.id), TO_WEB.upload(), qnw, QMIXED, "bad_wraps", "bad_wraps")
 
 
-def low_order_enc(ws):
-    return [(w[0], w[1], w[2], w[3][:1088] + bytes(32) + w[3][1120:]) if w[0] == qnp.id else w for w in ws]
+def enc_x25519_half(change):
+    """A wrap hook: Nora's phone's X-Wing body with change(the X25519 half of its enc) in that half's place."""
+    return lambda ws: [(w[0], w[1], w[2], w[3][:1088] + change(w[3][1088:1120]) + w[3][1120:]) if w[0] == qnp.id else w
+                       for w in ws]
 
 
-LOW, _ = q_env("low-order", qtp, ev.DIRECT, [qnp], LIVE_REQ, QFINAL, sent_at=QSENT, wrap_hook=low_order_enc)
-q_record(q_invalid, "xwing_enc_low_order", "an X-Wing body whose X25519 half of enc is zero, refused before the "
-         "library (3.5); the sender signed it, so a server stores it", LOW.copy(qnp.id), LOW.upload(), qnp, QFINAL,
-         "bad_wrap", None)
+# One envelope, the same X-Wing seal, with the X25519 half of its enc made invalid in each way of 3.5.
+for name, desc, change in [
+        ("xwing_enc_low_order", "an X-Wing body whose X25519 half of enc is zero", lambda x: bytes(32)),
+        ("xwing_enc_top_bit", "an X-Wing body whose X25519 half of enc has its top bit set",
+         lambda x: x[:31] + bytes([x[31] | 0x80])),
+        ("xwing_enc_p", "an X-Wing body whose X25519 half of enc is p", lambda x: P25519.to_bytes(32, "little"))]:
+    LOW, _ = q_env("low-order", qtp, ev.DIRECT, [qnp], LIVE_REQ, QFINAL, sent_at=QSENT,
+                   wrap_hook=enc_x25519_half(change))
+    q_record(q_invalid, name, desc + ", refused before the library (3.5); the sender signed it, so a server stores it",
+             LOW.copy(qnp.id), LOW.upload(), qnp, QFINAL, "bad_wrap", None)
 
 
 def wrong_info(ws):
@@ -3274,12 +3351,55 @@ q_record(q_invalid, "xwing_body_short", "an X-Wing body a byte short on the way"
 q_link, _ = link_vector("pq-tablet", rv.LINK_FROM_EXISTING, qnp, qnt, "Nora's tablet",
                         [b64u(QB.secrets[0]), b64u(QB.secrets[1])], T0 + 30 * MIN + 120_000, T0 + 30 * MIN, True, suite=X2, cid=QCID)
 
+# Link responses the new device must refuse (10.3, 3.5), each signed by the existing device. §10.3 names the reason
+# for an unknown suite; the others fail to open.
+q_link_refused = []
+LINK_SUITE_AT = 17 + idn.CERT_LEN               # version, link_id and sender_cert come before the suite
+
+
+def q_link_refusal(name, desc, link, existing, new, response, error=None):
+    new_sk = bytes.fromhex(link["new_device_dek_sk"])
+    try:
+        rv.open_link_response(bytes.fromhex(link["secret"]), bytes.fromhex(link["ik_pub"]), response, new_sk,
+                              new.dsk_pub, new.kind, bytes.fromhex(link["account_id"]))
+        raise AssertionError(name)
+    except rv.RendezvousError as e:
+        assert e.reason == (error or "bad_ciphertext"), (name, e.reason)
+    rec = dict(name=name, description=desc, secret=link["secret"], account_id=link["account_id"], ik_pub=link["ik_pub"],
+               existing_device=existing.label, new_device=new.label, new_device_dek_sk=new_sk.hex(),
+               response=response.hex())
+    if error:
+        rec["error"] = error
+    q_link_refused.append(rec)
+
+
+def resigned(dsk, response):
+    """The response with its signature made again over what it now holds."""
+    return response[:-64] + sign(dsk, "link-response", response[:-64])
+
+
+QLINK_RESPONSE = bytes.fromhex(q_link["response"])
+q_link_refusal("unknown_suite", "Nora's phone answers her tablet with suite 3, which 3.1 doesn't define", q_link, qnp,
+               qnt, resigned(qnp.dsk, QLINK_RESPONSE[:LINK_SUITE_AT] + u16(3) + QLINK_RESPONSE[LINK_SUITE_AT + 2:]),
+               "malformed")
+x_half = LINK_SUITE_AT + 2 + 1119               # the last byte of enc, the top of its X25519 half
+q_link_refusal("xwing_enc_top_bit", "Nora's phone answers her tablet with suite 0x0002, and the X25519 half of enc has "
+               "its top bit set: it fails before the library (3.5)", q_link, qnp, qnt,
+               resigned(qnp.dsk, QLINK_RESPONSE[:x_half] + bytes([QLINK_RESPONSE[x_half] | 0x80])
+                        + QLINK_RESPONSE[x_half + 1:]))
+# Jordan's tablet offered no X-Wing key in its request, so a suite 0x0002 response can only be sealed to some other.
+q_link_refusal("xwing_to_classical", "Jordan's phone answers his tablet, whose request offered no X-Wing key, with "
+               "suite 0x0002 sealed to another device's X-Wing key: the tablet has none to open it with", link_t, jp,
+               jt, rv.make_link_response(bytes.fromhex(link_t["secret"]), jp.dsk, jp.cert,
+                                         Keyset(jt.deks[0][1], PRETEND_PQ), jt.id, link_t["response_payload"].encode(),
+                                         None, X2, xwing_seal))
+
 post_quantum = dict(
     xwing_keys=xwing_keys, self_test=self_test,
     log=dict(circle_id=QCID.hex(), epoch_secrets={str(k): v.hex() for k, v in QB.secrets.items()}, entries=QB.records,
              final_seq=QFINAL, cases=q_cases),
     envelopes=dict(receiver_now=RECEIVER_NOW, valid=q_valid, invalid=q_invalid, server_rejects=q_server_rejects),
-    device_link=q_link)
+    device_link=q_link, device_link_refused=q_link_refused)
 if NEW_SEALS:
     SEALS_PATH.write_text(json.dumps(dict(sorted(USED_SEALS.items())), indent=1) + "\n")
 elif set(SEALS) != set(USED_SEALS):

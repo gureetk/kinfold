@@ -24,8 +24,12 @@ sealed class Receipt {
      */
     class Held(val envelope: Envelope) : Receipt()
 
-    /** Discarded, for [reason]. */
-    class Refused(val reason: Reason) : Receipt()
+    /**
+     * Discarded, for [reason]. [sender] is the device that signed it, as the receiver's verified log
+     * knows it, once its signature has verified (§7.6 step 6); null for a refusal before that, which
+     * names no one.
+     */
+    class Refused(val reason: Reason, val sender: Device? = null) : Receipt()
 }
 
 /**
@@ -121,33 +125,36 @@ object Envelopes {
         pqSince: ULong? = null,
     ): Receipt {
         val (env, sender) = try {
-            common(p, raw, state, now, replay, highest)
+            signed(p, raw, state)
         } catch (e: ProtocolException) {
             return Receipt.Refused(e.reason)
         }
-        val mine = env.recipients.firstOrNull { it.id == me } ?: return Receipt.Refused(Reason.NOT_A_RECIPIENT) // 11
+        // From here on the sender's signature has verified, so every refusal names it (§7.6).
+        fun refused(reason: Reason) = Receipt.Refused(reason, sender)
+        afterSignature(env, state, now, replay, highest)?.let { return refused(it) }
+        val mine = env.recipients.firstOrNull { it.id == me } ?: return refused(Reason.NOT_A_RECIPIENT) // 11
         // Only suites 0x0001 and 0x0002 exist (§3.1); another is `bad_wrap`. Other recipients' suites are theirs.
-        val size = Protocol.bodySize(mine.suite) ?: return Receipt.Refused(Reason.BAD_WRAP)
+        val size = Protocol.bodySize(mine.suite) ?: return refused(Reason.BAD_WRAP)
         // The suite the sender signed for this device must be the one the log allowed at the head it signed (§4.6, §7.6).
         val headSeq = checkNotNull(state.seqOf(env.header.logHead)) // step 7 found it
-        suiteRefusal(mine.suite, sender, state.device(me), env.header.sentAt, headSeq, pqSince)?.let { return Receipt.Refused(it) }
+        suiteRefusal(mine.suite, sender, state.device(me), env.header.sentAt, headSeq, pqSince)?.let { return refused(it) }
         val body = env.rest
         // A body that isn't the one the sender hashed is the server's or the network's doing (§7.6).
         if (body.size != size || !p.h(Label.WRAP_BODY, body).contentEquals(mine.bodyHash.toByteArray())) {
-            return Receipt.Refused(Reason.BAD_WRAP_BODY)
+            return refused(Reason.BAD_WRAP_BODY)
         }
-        val key = keys[mine.keyId] ?: return Receipt.Refused(Reason.UNKNOWN_KEY)
+        val key = keys[mine.keyId] ?: return refused(Reason.UNKNOWN_KEY)
         val enc = checkNotNull(Protocol.encSize(mine.suite))
         val info = Envelope.wrapInfo(p, env.headerBytes, mine.id, mine.keyId, mine.suite)
         val secret = key.open(mine.suite, body.copyOfRange(0, enc), info, body.copyOfRange(enc, body.size))
-            ?.takeIf { it.size == 32 } ?: return Receipt.Refused(Reason.BAD_WRAP)
+            ?.takeIf { it.size == 32 } ?: return refused(Reason.BAD_WRAP)
         val (payloadKey, nonce) = Envelope.payloadKeys(p, secret) // 12
         val padded = p.crypto.aesGcmOpen(payloadKey, nonce, env.ciphertext, p.h(Label.ENV_AAD, env.recipientsPart))
-            ?: return Receipt.Refused(Reason.BAD_CIPHERTEXT)
-        val bytes = Padding.unpadBucket(padded) ?: return Receipt.Refused(Reason.BAD_PADDING) // 13
-        val payload = Json.parsePayload(bytes) ?: return Receipt.Refused(Reason.BAD_PAYLOAD) // 14
+            ?: return refused(Reason.BAD_CIPHERTEXT)
+        val bytes = Padding.unpadBucket(padded) ?: return refused(Reason.BAD_PADDING) // 13
+        val payload = Json.parsePayload(bytes) ?: return refused(Reason.BAD_PAYLOAD) // 14
         when (SenderRules.verdict(p, payload, env.header.kind, sender, state, me)) { // 15
-            SenderRules.Verdict.NOT_ALLOWED -> return Receipt.Refused(Reason.NOT_ALLOWED)
+            SenderRules.Verdict.NOT_ALLOWED -> return refused(Reason.NOT_ALLOWED)
             SenderRules.Verdict.HELD -> return Receipt.Held(env)
             SenderRules.Verdict.ALLOWED -> {}
         }
@@ -164,10 +171,11 @@ object Envelopes {
      */
     suspend fun serverRefusal(p: Primitives, raw: ByteArray, state: CircleState, now: ULong): Reason? {
         val (env, sender) = try {
-            common(p, raw, state, now, null, now)
+            signed(p, raw, state)
         } catch (e: ProtocolException) {
             return e.reason
         }
+        afterSignature(env, state, now, null, now)?.let { return it }
         val h = env.header
         // A suite the server knows for every recipient, then exactly one body for each, each the one
         // the sender hashed. These come before the recipients, so a changed body reads as one.
@@ -209,8 +217,11 @@ object Envelopes {
      */
     fun circleRecipients(state: CircleState, sender: Bytes): List<Device> = state.receivingDevices().filter { it.id != sender }
 
-    /** Steps 1 to 10 of §7.6 on the envelope at the start of [raw], which receivers and servers share; throws [ProtocolException]. */
-    private suspend fun common(p: Primitives, raw: ByteArray, state: CircleState, now: ULong, replay: ReplayRecord?, highest: ULong): Pair<Envelope, Device> {
+    /**
+     * Steps 1 to 6 of §7.6 on the envelope at the start of [raw], which receivers and servers share:
+     * the envelope and the device whose signature verified. Throws [ProtocolException].
+     */
+    private suspend fun signed(p: Primitives, raw: ByteArray, state: CircleState): Pair<Envelope, Device> {
         val env = Envelope.parse(raw) // 1
         val h = env.header
         if (h.version != Protocol.VERSION || h.suite != Protocol.SUITE) refuse(Reason.BAD_VERSION) // 2
@@ -218,15 +229,21 @@ object Envelopes {
         if (h.circleId != state.circleId) refuse(Reason.WRONG_CIRCLE) // 4
         val sender = state.device(h.sender)?.takeIf { it.kind.receives } ?: refuse(Reason.SENDER_NOT_ACTIVE) // 5
         if (!p.verify(sender.dskPub.toByteArray(), Label.ENVELOPE, env.signedPart, env.sig)) refuse(Reason.BAD_SIGNATURE) // 6
-        if (!state.hasEntry(h.logHead)) refuse(Reason.UNKNOWN_LOG_HEAD) // 7
-        // 8: compared by subtraction, which can't overflow the way a sum near 2^64 would
-        if (highest > h.sentAt && highest - h.sentAt > MAX_AGE_MS) refuse(Reason.EXPIRED)
-        if (h.sentAt > now && h.sentAt - now > MAX_AHEAD_MS) refuse(Reason.BAD_TIME)
-        if (replay != null && replay.contains(h.sender, h.seq)) refuse(Reason.REPLAY) // 9
-        // 10: the count comes from the length, so the list is built only once it is known to be short
-        if (env.recipientCount !in 1..MAX_RECIPIENTS) refuse(Reason.BAD_WRAPS)
-        if (!env.recipients.zipWithNext().all { (a, b) -> a.id < b.id }) refuse(Reason.BAD_WRAPS)
         return env to sender
+    }
+
+    /** Steps 7 to 10 of §7.6 on an envelope whose signature verified, which receivers and servers share: the reason, or null. */
+    private fun afterSignature(env: Envelope, state: CircleState, now: ULong, replay: ReplayRecord?, highest: ULong): Reason? {
+        val h = env.header
+        if (!state.hasEntry(h.logHead)) return Reason.UNKNOWN_LOG_HEAD // 7
+        // 8: compared by subtraction, which can't overflow the way a sum near 2^64 would
+        if (highest > h.sentAt && highest - h.sentAt > MAX_AGE_MS) return Reason.EXPIRED
+        if (h.sentAt > now && h.sentAt - now > MAX_AHEAD_MS) return Reason.BAD_TIME
+        if (replay != null && replay.contains(h.sender, h.seq)) return Reason.REPLAY // 9
+        // 10: the count comes from the length, so the list is built only once it is known to be short
+        if (env.recipientCount !in 1..MAX_RECIPIENTS) return Reason.BAD_WRAPS
+        if (!env.recipients.zipWithNext().all { (a, b) -> a.id < b.id }) return Reason.BAD_WRAPS
+        return null
     }
 
     private fun refuse(reason: Reason): Nothing = throw ProtocolException(reason)

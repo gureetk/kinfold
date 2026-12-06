@@ -1738,6 +1738,27 @@ await attempt('pq downgrade edges', async () => {
   checkEq('X25519 to a device without one: allowed', K.suiteRefusal(K.SUITE, a, classical, b.pq_at + 30n * day, both), null);
 });
 await checkLink('post_quantum.device_link', PQ.device_link, PQL, pqStates);
+// Link responses the new device refuses (§10.3, §3.5): `error` where §10.3 names the reason (a suite it doesn't
+// define is malformed); the others don't open.
+for (const t of PQ.device_link_refused) {
+  await attempt(`post_quantum.device_link_refused ${t.name}`, async () => {
+    const fresh = devices.get(t.new_device);
+    const sk = X(t.new_device_dek_sk);
+    const who = { account_id: X(t.account_id), ik_pub: X(t.ik_pub) };
+    if (t.error === 'malformed') {
+      check(`link response refused: ${t.name} (${t.description}) is malformed`, throws(() => K.parseLinkResponse(X(t.response))));
+      return;
+    }
+    const dekPub = await K.x25519PublicFromPrivate(sk.slice(0, 32));
+    const me = { dsk_pub: X(fresh.dsk_pub), device_kind: fresh.kind, dek: await K.importDecryptionKey(sk.slice(0, 32), dekPub) };
+    if (sk.length > 32) {
+      if (!XWING) return skipXWing();
+      me.dek.pq = await K.importXWingKey(sk.slice(32));
+    }
+    const res = await K.openLinkResponse(X(t.response), X(t.secret), me, who);
+    check(`link response refused: ${t.name} (${t.description})`, !res.ok && res.failures.includes('does not decrypt'), res.failures?.join(', '));
+  });
+}
 
 // ---------------------------------------------------------------------------
 // Summary

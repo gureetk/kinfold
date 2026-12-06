@@ -29638,6 +29638,1330 @@
        "public_reason": "malformed"
       }
      ]
+    },
+    {
+     "name": "recovery_unlocked",
+     "description": "a recovery device's wraps while bit 3 is clear are X25519, to devices with X-Wing keys too",
+     "base_seq": 13,
+     "entries": [
+      {
+       "seq": 14,
+       "author": "nora/phone",
+       "description": "Nora clears bit 3; everyone is told (6.8)",
+       "raw": "0000010bfbe938e5562e8d46d905702d54b94d2f000000000000000ec6e0bdd0aaae8e3f11fc125c61c724d70f64a1b277855477491c93cbadd2feb2000001a1a2514ec09e1aac699cc366304e87371ee17721c70000000400000004000000000cdfa9fed44e7e964290d033503c4cd9e0e34b8e2a61283b0fe64a786d4f87bcc039c555c291de12c697981a622e843f4a7f8ccd525039400fffbe93dfc09200",
+       "hash": "5849df149472bea8027b768dc943d2a03a0f52567d83b8f89b854454179f62fb",
+       "result": "accepted",
+       "reason": null,
+       "public_result": "accepted",
+       "public_reason": null,
+       "state_after": {
+        "circle_id": "fbe938e5562e8d46d905702d54b94d2f",
+        "seq": 14,
+        "head": "5849df149472bea8027b768dc943d2a03a0f52567d83b8f89b854454179f62fb",
+        "epoch": 4,
+        "rekey_pending": false,
+        "options": 0,
+        "used_invites": [
+         "e954e3ef68dd1f9eb7edf9f736dbe4c6",
+         "fca23d705a42c8102a0f389620b01424"
+        ],
+        "members": [
+         {
+          "account_id": "459a72eb5d16f53c431930a213624112",
+          "ik_pub": "17497ab60166bbd56119f77bbda4254e159f857bb98e85993d43fcfce1eeb75a",
+          "admin": true,
+          "devices": [
+           {
+            "device_id": "a4a32dbe1ab51cc7920b4d3dce5968fd",
+            "kind": 1,
+            "key_id": "11ebf1aa0a320552",
+            "pq_seq": 4,
+            "pq_at": 1793637600000
+           }
+          ],
+          "role": "adult",
+          "teen_until": 0,
+          "guardians": [],
+          "rules": null,
+          "pauses": []
+         },
+         {
+          "account_id": "6083b1166d3a04671438841f3ec411b5",
+          "ik_pub": "a5b61ef696f13f204ecd6ebf6699f2cd21e0b0ab593f0adac6f15a1f7d01b3d1",
+          "admin": false,
+          "devices": [
+           {
+            "device_id": "f16f1693920637c8e95bc46b15e44c8e",
+            "kind": 1,
+            "key_id": "e163f208fd2aad33",
+            "pq_seq": 9,
+            "pq_at": 1793721600000
+           }
+          ],
+          "role": "adult",
+          "teen_until": 0,
+          "guardians": [],
+          "rules": null,
+          "pauses": []
+         },
+         {
+          "account_id": "8182422dd0fd01259e3adf7ac10eedf7",
+          "ik_pub": "e39dcf69b5f151e23c31fd2ec0b32a73e7bdedc79326963c98102963e3b56d3f",
+          "admin": true,
+          "devices": [
+           {
+            "device_id": "6426861b2f41a2e02eb775fd82e12d92",
+            "kind": 2,
+            "key_id": "d2636885df3a7e28",
+            "pq_seq": 3,
+            "pq_at": 1793637000000
+           },
+           {
+            "device_id": "7d09d61c2bd2272640dce39fe0eb4c7a",
+            "kind": 5,
+            "key_id": null,
+            "pq_seq": null,
+            "pq_at": null
+           },
+           {
+            "device_id": "9e1aac699cc366304e87371ee17721c7",
+            "kind": 1,
+            "key_id": "f12a3b38291f94d8",
+            "pq_seq": 0,
+            "pq_at": 1793635200000
+           }
+          ],
+          "role": "adult",
+          "teen_until": 0,
+          "guardians": [],
+          "rules": null,
+          "pauses": []
+         }
+        ],
+        "name": "Ahmadi family",
+        "flags": [],
+        "private_unknown_from": null,
+        "state_hash": "5c28cc30f80a167d"
+       }
+      },
+      {
+       "seq": 15,
+       "author": "nora/recovery",
+       "description": "Nora's recovery device removes her tablet with X25519 wraps",
+       "raw": "00000105fbe938e5562e8d46d905702d54b94d2f000000000000000f5849df149472bea8027b768dc943d2a03a0f52567d83b8f89b854454179f62fb000001a1a25a76807d09d61c2bd2272640dce39fe0eb4c7a00000004000001786426861b2f41a2e02eb775fd82e12d92348effd12cabfdaeaa64d868d76a522a5d761d36bc70f537f0e0089aa55ca26d000001449e1aac699cc366304e87371ee17721c7f12a3b38291f94d8000100508e39aaf86b8e4acfdc8a3d807e070321b6c86d3f84271926cf0ad87572786562b585ea546cea0787568c5acd1b5ac70410d7f9533cab1935ca89aa01834b63eae371cd15b35ed7c966b879b9584336baa4a32dbe1ab51cc7920b4d3dce5968fd11ebf1aa0a3205520001005099d7428468018af85874f0b14f5c3a9aacc6b549b1ddd9c8f87997359261375173683ef9fa4e0d1b37b4296cdd926ef9e924c064d90d783b54a1561831c04a465b68e3a32c308b558daaf923c8228ed4f16f1693920637c8e95bc46b15e44c8ee163f208fd2aad330001005041b84efa9a101d2e03d219a7100c8bd0dd2c7679ff1406237cd010e9298ffe05683d84e33b9f32b421e2cb60245651801f4e618bcad127d2edaf45293faabdd061fb99e38fffa09c8092d9c0e2ca13aa6d11f7aff51d72129f8b06bc610d23fdab2f319c581c82594eceffd004556fdc80db07a4816067a128a5db36d67077abbe58ce6ea284b5e71bd96d3bf128ee0f",
+       "hash": "39037e2d6ab7242892af69af10b6b9b6c6e8d66b72bdd249851e04fce249d674",
+       "result": "accepted",
+       "reason": null,
+       "public_result": "accepted",
+       "public_reason": null,
+       "new_epoch": 5,
+       "new_epoch_secret": "8953d2561f5bbaddc96247ef0e5339e0cade84f77c95fd9432e2162db2c24c75",
+       "wrap_ikm": {
+        "9e1aac699cc366304e87371ee17721c7": "16e6c5fe2eb33a34dcec959f7454c5b3e0ce7f0e936f13332bc2a5e080c2703f",
+        "a4a32dbe1ab51cc7920b4d3dce5968fd": "ad677da05982fd559ba5db8bd4b7542eda32ed5c797a5fc84de05dba1a4c01eb",
+        "f16f1693920637c8e95bc46b15e44c8e": "9112cbd33a1bfcff3e22a79e3213811d9bcee8e3a90919a7b40eca450a537277"
+       },
+       "state_after": {
+        "circle_id": "fbe938e5562e8d46d905702d54b94d2f",
+        "seq": 15,
+        "head": "39037e2d6ab7242892af69af10b6b9b6c6e8d66b72bdd249851e04fce249d674",
+        "epoch": 5,
+        "rekey_pending": false,
+        "options": 0,
+        "used_invites": [
+         "e954e3ef68dd1f9eb7edf9f736dbe4c6",
+         "fca23d705a42c8102a0f389620b01424"
+        ],
+        "members": [
+         {
+          "account_id": "459a72eb5d16f53c431930a213624112",
+          "ik_pub": "17497ab60166bbd56119f77bbda4254e159f857bb98e85993d43fcfce1eeb75a",
+          "admin": true,
+          "devices": [
+           {
+            "device_id": "a4a32dbe1ab51cc7920b4d3dce5968fd",
+            "kind": 1,
+            "key_id": "11ebf1aa0a320552",
+            "pq_seq": 4,
+            "pq_at": 1793637600000
+           }
+          ],
+          "role": "adult",
+          "teen_until": 0,
+          "guardians": [],
+          "rules": null,
+          "pauses": []
+         },
+         {
+          "account_id": "6083b1166d3a04671438841f3ec411b5",
+          "ik_pub": "a5b61ef696f13f204ecd6ebf6699f2cd21e0b0ab593f0adac6f15a1f7d01b3d1",
+          "admin": false,
+          "devices": [
+           {
+            "device_id": "f16f1693920637c8e95bc46b15e44c8e",
+            "kind": 1,
+            "key_id": "e163f208fd2aad33",
+            "pq_seq": 9,
+            "pq_at": 1793721600000
+           }
+          ],
+          "role": "adult",
+          "teen_until": 0,
+          "guardians": [],
+          "rules": null,
+          "pauses": []
+         },
+         {
+          "account_id": "8182422dd0fd01259e3adf7ac10eedf7",
+          "ik_pub": "e39dcf69b5f151e23c31fd2ec0b32a73e7bdedc79326963c98102963e3b56d3f",
+          "admin": true,
+          "devices": [
+           {
+            "device_id": "7d09d61c2bd2272640dce39fe0eb4c7a",
+            "kind": 5,
+            "key_id": null,
+            "pq_seq": null,
+            "pq_at": null
+           },
+           {
+            "device_id": "9e1aac699cc366304e87371ee17721c7",
+            "kind": 1,
+            "key_id": "f12a3b38291f94d8",
+            "pq_seq": 0,
+            "pq_at": 1793635200000
+           }
+          ],
+          "role": "adult",
+          "teen_until": 0,
+          "guardians": [],
+          "rules": null,
+          "pauses": []
+         }
+        ],
+        "name": "Ahmadi family",
+        "flags": [],
+        "private_unknown_from": null,
+        "state_hash": "238809576a56a56b"
+       }
+      }
+     ]
+    },
+    {
+     "name": "recovery_unlocked_xwing",
+     "description": "an X-Wing wrap from a recovery device while bit 3 is clear",
+     "base_seq": 13,
+     "entries": [
+      {
+       "seq": 14,
+       "author": "nora/phone",
+       "description": "Nora clears bit 3; everyone is told (6.8)",
+       "raw": "0000010bfbe938e5562e8d46d905702d54b94d2f000000000000000ec6e0bdd0aaae8e3f11fc125c61c724d70f64a1b277855477491c93cbadd2feb2000001a1a2514ec09e1aac699cc366304e87371ee17721c70000000400000004000000000cdfa9fed44e7e964290d033503c4cd9e0e34b8e2a61283b0fe64a786d4f87bcc039c555c291de12c697981a622e843f4a7f8ccd525039400fffbe93dfc09200",
+       "hash": "5849df149472bea8027b768dc943d2a03a0f52567d83b8f89b854454179f62fb",
+       "result": "accepted",
+       "reason": null,
+       "public_result": "accepted",
+       "public_reason": null,
+       "state_after": {
+        "circle_id": "fbe938e5562e8d46d905702d54b94d2f",
+        "seq": 14,
+        "head": "5849df149472bea8027b768dc943d2a03a0f52567d83b8f89b854454179f62fb",
+        "epoch": 4,
+        "rekey_pending": false,
+        "options": 0,
+        "used_invites": [
+         "e954e3ef68dd1f9eb7edf9f736dbe4c6",
+         "fca23d705a42c8102a0f389620b01424"
+        ],
+        "members": [
+         {
+          "account_id": "459a72eb5d16f53c431930a213624112",
+          "ik_pub": "17497ab60166bbd56119f77bbda4254e159f857bb98e85993d43fcfce1eeb75a",
+          "admin": true,
+          "devices": [
+           {
+            "device_id": "a4a32dbe1ab51cc7920b4d3dce5968fd",
+            "kind": 1,
+            "key_id": "11ebf1aa0a320552",
+            "pq_seq": 4,
+            "pq_at": 1793637600000
+           }
+          ],
+          "role": "adult",
+          "teen_until": 0,
+          "guardians": [],
+          "rules": null,
+          "pauses": []
+         },
+         {
+          "account_id": "6083b1166d3a04671438841f3ec411b5",
+          "ik_pub": "a5b61ef696f13f204ecd6ebf6699f2cd21e0b0ab593f0adac6f15a1f7d01b3d1",
+          "admin": false,
+          "devices": [
+           {
+            "device_id": "f16f1693920637c8e95bc46b15e44c8e",
+            "kind": 1,
+            "key_id": "e163f208fd2aad33",
+            "pq_seq": 9,
+            "pq_at": 1793721600000
+           }
+          ],
+          "role": "adult",
+          "teen_until": 0,
+          "guardians": [],
+          "rules": null,
+          "pauses": []
+         },
+         {
+          "account_id": "8182422dd0fd01259e3adf7ac10eedf7",
+          "ik_pub": "e39dcf69b5f151e23c31fd2ec0b32a73e7bdedc79326963c98102963e3b56d3f",
+          "admin": true,
+          "devices": [
+           {
+            "device_id": "6426861b2f41a2e02eb775fd82e12d92",
+            "kind": 2,
+            "key_id": "d2636885df3a7e28",
+            "pq_seq": 3,
+            "pq_at": 1793637000000
+           },
+           {
+            "device_id": "7d09d61c2bd2272640dce39fe0eb4c7a",
+            "kind": 5,
+            "key_id": null,
+            "pq_seq": null,
+            "pq_at": null
+           },
+           {
+            "device_id": "9e1aac699cc366304e87371ee17721c7",
+            "kind": 1,
+            "key_id": "f12a3b38291f94d8",
+            "pq_seq": 0,
+            "pq_at": 1793635200000
+           }
+          ],
+          "role": "adult",
+          "teen_until": 0,
+          "guardians": [],
+          "rules": null,
+          "pauses": []
+         }
+        ],
+        "name": "Ahmadi family",
+        "flags": [],
+        "private_unknown_from": null,
+        "state_hash": "5c28cc30f80a167d"
+       }
+      },
+      {
+       "seq": 15,
+       "author": "nora/recovery",
+       "description": "Nora's recovery device removes her tablet with an X-Wing wrap to her phone",
+       "raw": "00000105fbe938e5562e8d46d905702d54b94d2f000000000000000f5849df149472bea8027b768dc943d2a03a0f52567d83b8f89b854454179f62fb000001a1a25a76807d09d61c2bd2272640dce39fe0eb4c7a00000004000005b86426861b2f41a2e02eb775fd82e12d92348effd12cabfdaeaa64d868d76a522a5d761d36bc70f537f0e0089aa55ca26d000005849e1aac699cc366304e87371ee17721c7f12a3b38291f94d8000204901ea453b0d7ed8c2dccbc522be462fd00ad51f6e81f6fd63556da2a9f51cd061498a1947e3080f49acc6e39efda7c8326ceb4f41d2448879a774e572620e66cabc2c0d583fbcdff10ad42623004bada7bc10238dc94628075dc5aec231e1dbb852b2568aceac8701b74531ae3841b9a7b9fe7864e2f3aa32b070da5d8ddd96ecc1e9417f8372c66af70b2c1bb542ca37d5c8f02890d9eec45619add0f72adc949af51526c2354cd2c4a76a3f2e4cb3c90d14825ff31ed059b4187fe925640eda475a4a02402ef09929aeb244a6a125dbbe6dc5dc9c24bb42c5491899f597601eaa599c4b95dac1c173a142c090b10435dcd9319877bc356286b7c32e9250524d512217d55aa24e5feb39b0f4606cc016786bac11ff0d5b9ee2bbfd64acf4cd6f67b061d313cfcce6c44b0c69566183399a398e3d995d4ce50caa065ce45d5282880627e797b02880dc05d62c55d9440c531a9524a8f8af5a110621089bc9429baebc12652a00b2a97dc9b86d62b529f617119d7415a47a424be74f5b30e495f4407c4e5fe673b2d2a41abce5ac39acdd02119d6a878864684eac636b2a91dda0efd05ce873b6b50c07168cd1da27c071328f0d494350cb75c2d76c2e07a9a36fc037ea2a0c824fe39494baa23a60787c2b17f030f63f1953abf8c9468b66dfc09ecd0fe9bf0f74db3ed3fb29c9892a4bb11a077090fae0f109b81a6e6e7b3a10225d3dcd8e027457b5c533881d3e5ad74c2c8fefd511074de18fffc30294a9d1228b27b23bc0490b9db4a24217bf0b1f8086eca95dd18db1f8adcd597e6c19d0807d34beed5a431adec657339b0799337145e1047337103d73b564323d6f5c48f57fb4e3e36b8911d9c31bb8d6bf2e09411f85d0c494deda642a7d9968b0b65f5d0b6fdfe1827dafe76c211b27fc49e4f724498b971c17b27b0c1dc6c34908b8ca73457fcdaa13fb3791831424393fd8591fd5582421c7587c9a9eb54c69e56b74a53926538794f319b66022a996b7aff2a68ba41346bf02abc8e0bb5bbc5b63469ba56413fa03ea2e82c2fad4c5afe57ad7a5ac86531f2f7e9451992a4e769c5411a5b688de78ac1ee215b76bec65d7f3008ecdd3e3e86102fa892dc798099df23f5824db260ab8ddfe53e16a3eb1e5c0b9153485adf7ba7dae6fdfbb8f7c69e742477e9db5fd312ebb7369b82083d9a75405827729d6e49b3b8b16c74b4aa30e1a4b83581abaacd2ed820983d1382520fcb4e2d4013b0d5111f2dbb5e946bf393eda4b3726f951d85aa1cc0ba87e3d92e67672320674f39a3c506ecdadc0e22ac3b53619082ac1c37b8f04841586f1db68b453229089cde77943a285f091295c03abe00a7586967cf90a29fd94998786381ae09eba930c6f032bf6f686b73c3af6c33abd3f6ce9b2a779b654514b5c690c9b73c3557d2bc693bed86d28e7a856ce9dd4b00168735d970a300461eaa9ff5be93427f2912b04307ac0991bd8f6dbcb2389835a684d239159db3472546080ae28aa6e5d68e1307ef5dfa589b59453e0eb0cb4fbca17dd64460008bbc6d7bfd27d911fd64c35a37bb8b0f39bcaf618304b2363184fa387839c442bf68d7b2f38e445666c0ae9031194fac924d5eca01889466c4129d057a27b27aa5c77372a4a32dbe1ab51cc7920b4d3dce5968fd11ebf1aa0a3205520001005099d7428468018af85874f0b14f5c3a9aacc6b549b1ddd9c8f87997359261375173683ef9fa4e0d1b37b4296cdd926ef9e924c064d90d783b54a1561831c04a465b68e3a32c308b558daaf923c8228ed4f16f1693920637c8e95bc46b15e44c8ee163f208fd2aad330001005041b84efa9a101d2e03d219a7100c8bd0dd2c7679ff1406237cd010e9298ffe05683d84e33b9f32b421e2cb60245651801f4e618bcad127d2edaf45293faabdd061fb99e38fffa09c8092d9c0e2ca13aaa387cc8b9b23a8f4468360e0f1f960b73c64d14a860609be591e66fe127edc38c70162ff679569e49f9cf299044879f22fb9c9e69b7e43d31452b2d7bc6b8b0b",
+       "hash": "830a5d170bb5f07cf2a4b5ac33087b0d73afb244c4c962d0c44bc9625fd0f436",
+       "result": "fatal",
+       "reason": "bad_wraps",
+       "public_result": "fatal",
+       "public_reason": "bad_wraps",
+       "new_epoch": 5,
+       "new_epoch_secret": "8953d2561f5bbaddc96247ef0e5339e0cade84f77c95fd9432e2162db2c24c75",
+       "wrap_ikm": {
+        "a4a32dbe1ab51cc7920b4d3dce5968fd": "ad677da05982fd559ba5db8bd4b7542eda32ed5c797a5fc84de05dba1a4c01eb",
+        "f16f1693920637c8e95bc46b15e44c8e": "9112cbd33a1bfcff3e22a79e3213811d9bcee8e3a90919a7b40eca450a537277"
+       }
+      }
+     ]
+    },
+    {
+     "name": "lock_with_recovery",
+     "description": "bit 3 may be set while a recovery device, which has no bundle, is in the circle",
+     "base_seq": 13,
+     "entries": [
+      {
+       "seq": 14,
+       "author": "nora/phone",
+       "description": "Nora clears bit 3; everyone is told (6.8)",
+       "raw": "0000010bfbe938e5562e8d46d905702d54b94d2f000000000000000ec6e0bdd0aaae8e3f11fc125c61c724d70f64a1b277855477491c93cbadd2feb2000001a1a2514ec09e1aac699cc366304e87371ee17721c70000000400000004000000000cdfa9fed44e7e964290d033503c4cd9e0e34b8e2a61283b0fe64a786d4f87bcc039c555c291de12c697981a622e843f4a7f8ccd525039400fffbe93dfc09200",
+       "hash": "5849df149472bea8027b768dc943d2a03a0f52567d83b8f89b854454179f62fb",
+       "result": "accepted",
+       "reason": null,
+       "public_result": "accepted",
+       "public_reason": null,
+       "state_after": {
+        "circle_id": "fbe938e5562e8d46d905702d54b94d2f",
+        "seq": 14,
+        "head": "5849df149472bea8027b768dc943d2a03a0f52567d83b8f89b854454179f62fb",
+        "epoch": 4,
+        "rekey_pending": false,
+        "options": 0,
+        "used_invites": [
+         "e954e3ef68dd1f9eb7edf9f736dbe4c6",
+         "fca23d705a42c8102a0f389620b01424"
+        ],
+        "members": [
+         {
+          "account_id": "459a72eb5d16f53c431930a213624112",
+          "ik_pub": "17497ab60166bbd56119f77bbda4254e159f857bb98e85993d43fcfce1eeb75a",
+          "admin": true,
+          "devices": [
+           {
+            "device_id": "a4a32dbe1ab51cc7920b4d3dce5968fd",
+            "kind": 1,
+            "key_id": "11ebf1aa0a320552",
+            "pq_seq": 4,
+            "pq_at": 1793637600000
+           }
+          ],
+          "role": "adult",
+          "teen_until": 0,
+          "guardians": [],
+          "rules": null,
+          "pauses": []
+         },
+         {
+          "account_id": "6083b1166d3a04671438841f3ec411b5",
+          "ik_pub": "a5b61ef696f13f204ecd6ebf6699f2cd21e0b0ab593f0adac6f15a1f7d01b3d1",
+          "admin": false,
+          "devices": [
+           {
+            "device_id": "f16f1693920637c8e95bc46b15e44c8e",
+            "kind": 1,
+            "key_id": "e163f208fd2aad33",
+            "pq_seq": 9,
+            "pq_at": 1793721600000
+           }
+          ],
+          "role": "adult",
+          "teen_until": 0,
+          "guardians": [],
+          "rules": null,
+          "pauses": []
+         },
+         {
+          "account_id": "8182422dd0fd01259e3adf7ac10eedf7",
+          "ik_pub": "e39dcf69b5f151e23c31fd2ec0b32a73e7bdedc79326963c98102963e3b56d3f",
+          "admin": true,
+          "devices": [
+           {
+            "device_id": "6426861b2f41a2e02eb775fd82e12d92",
+            "kind": 2,
+            "key_id": "d2636885df3a7e28",
+            "pq_seq": 3,
+            "pq_at": 1793637000000
+           },
+           {
+            "device_id": "7d09d61c2bd2272640dce39fe0eb4c7a",
+            "kind": 5,
+            "key_id": null,
+            "pq_seq": null,
+            "pq_at": null
+           },
+           {
+            "device_id": "9e1aac699cc366304e87371ee17721c7",
+            "kind": 1,
+            "key_id": "f12a3b38291f94d8",
+            "pq_seq": 0,
+            "pq_at": 1793635200000
+           }
+          ],
+          "role": "adult",
+          "teen_until": 0,
+          "guardians": [],
+          "rules": null,
+          "pauses": []
+         }
+        ],
+        "name": "Ahmadi family",
+        "flags": [],
+        "private_unknown_from": null,
+        "state_hash": "5c28cc30f80a167d"
+       }
+      },
+      {
+       "seq": 15,
+       "author": "theo/phone",
+       "description": "Theo's phone sets bit 3 again; a rekey is pending",
+       "raw": "0000010bfbe938e5562e8d46d905702d54b94d2f000000000000000f5849df149472bea8027b768dc943d2a03a0f52567d83b8f89b854454179f62fb000001a1a25a7680a4a32dbe1ab51cc7920b4d3dce5968fd000000040000000400000008b798132b9d6b4c14ad08ef6c4ee3fb85de9b07e0dc43db4ae594def25822a151447202bbfd72e5fad84ba0c141d8394777fce4f2a8158cfed11e959b50d73208",
+       "hash": "ca073c5fca8f69c4e8eeff75c391dd00d83305e77f793b71dae20228b25df0f9",
+       "result": "accepted",
+       "reason": null,
+       "public_result": "accepted",
+       "public_reason": null,
+       "state_after": {
+        "circle_id": "fbe938e5562e8d46d905702d54b94d2f",
+        "seq": 15,
+        "head": "ca073c5fca8f69c4e8eeff75c391dd00d83305e77f793b71dae20228b25df0f9",
+        "epoch": 4,
+        "rekey_pending": true,
+        "options": 8,
+        "used_invites": [
+         "e954e3ef68dd1f9eb7edf9f736dbe4c6",
+         "fca23d705a42c8102a0f389620b01424"
+        ],
+        "members": [
+         {
+          "account_id": "459a72eb5d16f53c431930a213624112",
+          "ik_pub": "17497ab60166bbd56119f77bbda4254e159f857bb98e85993d43fcfce1eeb75a",
+          "admin": true,
+          "devices": [
+           {
+            "device_id": "a4a32dbe1ab51cc7920b4d3dce5968fd",
+            "kind": 1,
+            "key_id": "11ebf1aa0a320552",
+            "pq_seq": 4,
+            "pq_at": 1793637600000
+           }
+          ],
+          "role": "adult",
+          "teen_until": 0,
+          "guardians": [],
+          "rules": null,
+          "pauses": []
+         },
+         {
+          "account_id": "6083b1166d3a04671438841f3ec411b5",
+          "ik_pub": "a5b61ef696f13f204ecd6ebf6699f2cd21e0b0ab593f0adac6f15a1f7d01b3d1",
+          "admin": false,
+          "devices": [
+           {
+            "device_id": "f16f1693920637c8e95bc46b15e44c8e",
+            "kind": 1,
+            "key_id": "e163f208fd2aad33",
+            "pq_seq": 9,
+            "pq_at": 1793721600000
+           }
+          ],
+          "role": "adult",
+          "teen_until": 0,
+          "guardians": [],
+          "rules": null,
+          "pauses": []
+         },
+         {
+          "account_id": "8182422dd0fd01259e3adf7ac10eedf7",
+          "ik_pub": "e39dcf69b5f151e23c31fd2ec0b32a73e7bdedc79326963c98102963e3b56d3f",
+          "admin": true,
+          "devices": [
+           {
+            "device_id": "6426861b2f41a2e02eb775fd82e12d92",
+            "kind": 2,
+            "key_id": "d2636885df3a7e28",
+            "pq_seq": 3,
+            "pq_at": 1793637000000
+           },
+           {
+            "device_id": "7d09d61c2bd2272640dce39fe0eb4c7a",
+            "kind": 5,
+            "key_id": null,
+            "pq_seq": null,
+            "pq_at": null
+           },
+           {
+            "device_id": "9e1aac699cc366304e87371ee17721c7",
+            "kind": 1,
+            "key_id": "f12a3b38291f94d8",
+            "pq_seq": 0,
+            "pq_at": 1793635200000
+           }
+          ],
+          "role": "adult",
+          "teen_until": 0,
+          "guardians": [],
+          "rules": null,
+          "pauses": []
+         }
+        ],
+        "name": "Ahmadi family",
+        "flags": [],
+        "private_unknown_from": null,
+        "state_hash": "2c4e6f20203daeac"
+       }
+      }
+     ]
+    },
+    {
+     "name": "lock_with_home_assistant",
+     "description": "bit 3 while a Home Assistant install has no X-Wing key",
+     "base_seq": 13,
+     "entries": [
+      {
+       "seq": 14,
+       "author": "nora/phone",
+       "description": "Nora clears bit 3 and allows Home Assistant installs; everyone is told (6.8)",
+       "raw": "0000010bfbe938e5562e8d46d905702d54b94d2f000000000000000ec6e0bdd0aaae8e3f11fc125c61c724d70f64a1b277855477491c93cbadd2feb2000001a1a2514ec09e1aac699cc366304e87371ee17721c700000004000000040000000485e4fe0a9475b4fb1f350429238c70ce5ec13ccfc877bf7ae5f04e5ba7bfeabcaa6664aad5e5c90334c8df504f5ef891c1ee74453ea8d3ed74c3b77bd399330e",
+       "hash": "6f81df021ce511ed46d370d37eaa5952d700a874164e3b9b5b679ae6327f4974",
+       "result": "accepted",
+       "reason": null,
+       "public_result": "accepted",
+       "public_reason": null,
+       "state_after": {
+        "circle_id": "fbe938e5562e8d46d905702d54b94d2f",
+        "seq": 14,
+        "head": "6f81df021ce511ed46d370d37eaa5952d700a874164e3b9b5b679ae6327f4974",
+        "epoch": 4,
+        "rekey_pending": false,
+        "options": 4,
+        "used_invites": [
+         "e954e3ef68dd1f9eb7edf9f736dbe4c6",
+         "fca23d705a42c8102a0f389620b01424"
+        ],
+        "members": [
+         {
+          "account_id": "459a72eb5d16f53c431930a213624112",
+          "ik_pub": "17497ab60166bbd56119f77bbda4254e159f857bb98e85993d43fcfce1eeb75a",
+          "admin": true,
+          "devices": [
+           {
+            "device_id": "a4a32dbe1ab51cc7920b4d3dce5968fd",
+            "kind": 1,
+            "key_id": "11ebf1aa0a320552",
+            "pq_seq": 4,
+            "pq_at": 1793637600000
+           }
+          ],
+          "role": "adult",
+          "teen_until": 0,
+          "guardians": [],
+          "rules": null,
+          "pauses": []
+         },
+         {
+          "account_id": "6083b1166d3a04671438841f3ec411b5",
+          "ik_pub": "a5b61ef696f13f204ecd6ebf6699f2cd21e0b0ab593f0adac6f15a1f7d01b3d1",
+          "admin": false,
+          "devices": [
+           {
+            "device_id": "f16f1693920637c8e95bc46b15e44c8e",
+            "kind": 1,
+            "key_id": "e163f208fd2aad33",
+            "pq_seq": 9,
+            "pq_at": 1793721600000
+           }
+          ],
+          "role": "adult",
+          "teen_until": 0,
+          "guardians": [],
+          "rules": null,
+          "pauses": []
+         },
+         {
+          "account_id": "8182422dd0fd01259e3adf7ac10eedf7",
+          "ik_pub": "e39dcf69b5f151e23c31fd2ec0b32a73e7bdedc79326963c98102963e3b56d3f",
+          "admin": true,
+          "devices": [
+           {
+            "device_id": "6426861b2f41a2e02eb775fd82e12d92",
+            "kind": 2,
+            "key_id": "d2636885df3a7e28",
+            "pq_seq": 3,
+            "pq_at": 1793637000000
+           },
+           {
+            "device_id": "7d09d61c2bd2272640dce39fe0eb4c7a",
+            "kind": 5,
+            "key_id": null,
+            "pq_seq": null,
+            "pq_at": null
+           },
+           {
+            "device_id": "9e1aac699cc366304e87371ee17721c7",
+            "kind": 1,
+            "key_id": "f12a3b38291f94d8",
+            "pq_seq": 0,
+            "pq_at": 1793635200000
+           }
+          ],
+          "role": "adult",
+          "teen_until": 0,
+          "guardians": [],
+          "rules": null,
+          "pauses": []
+         }
+        ],
+        "name": "Ahmadi family",
+        "flags": [],
+        "private_unknown_from": null,
+        "state_hash": "c22b7c78a02c4d0e"
+       }
+      },
+      {
+       "seq": 15,
+       "author": "nora/phone",
+       "description": "Nora adds a Home Assistant install that has no X-Wing key",
+       "raw": "00000104fbe938e5562e8d46d905702d54b94d2f000000000000000f6f81df021ce511ed46d370d37eaa5952d700a874164e3b9b5b679ae6327f4974000001a1a25a76809e1aac699cc366304e87371ee17721c700000004000001360000018182422dd0fd01259e3adf7ac10eedf7a3a7081e52cccbd5b8053b01e14790a7eadd000295b332e4c6f4858086244f1a06000001a197d6d000e39dcf69b5f151e23c31fd2ec0b32a73e7bdedc79326963c98102963e3b56d3fbeb3f9d2689035ca53446a4fa23bbf2f2e999a669fe4d59af4fdd1435e2174bdf9f51e6ca4b41ab19487c0f106d6a361a149273a222a36d5df6c76af23eab2060000018182422dd0fd01259e3adf7ac10eedf751e739228c9d4ce4b324be658b9b52117f3a67b39b6d7d8dc9dca41ea35fc7cbb84c964d47708d4975fe24c9105bef6b000001a197d6d000000001a1dfefd80000000000000000b5c1d86c3888f2e8cb0d89d5ba5b52e90e5443bc6b14f385fb659133ecaf814b445d4deffa8aebcccf0d057c7b5452ca203270ff874c0546ee7ab8f856b967091488d2693b6cc2635df29751fd72804b5612bdae442e3b638ab0929a292c338d0995b39e719f03c7eee63ec0ae42e43aae1bf16a6a3ee6313db1e36029f40b00",
+       "hash": "b324df804fd40bdc9d29db566a25968ca517cfa0fd048f173ba513d561f17d92",
+       "result": "accepted",
+       "reason": null,
+       "public_result": "accepted",
+       "public_reason": null,
+       "state_after": {
+        "circle_id": "fbe938e5562e8d46d905702d54b94d2f",
+        "seq": 15,
+        "head": "b324df804fd40bdc9d29db566a25968ca517cfa0fd048f173ba513d561f17d92",
+        "epoch": 4,
+        "rekey_pending": false,
+        "options": 4,
+        "used_invites": [
+         "e954e3ef68dd1f9eb7edf9f736dbe4c6",
+         "fca23d705a42c8102a0f389620b01424"
+        ],
+        "members": [
+         {
+          "account_id": "459a72eb5d16f53c431930a213624112",
+          "ik_pub": "17497ab60166bbd56119f77bbda4254e159f857bb98e85993d43fcfce1eeb75a",
+          "admin": true,
+          "devices": [
+           {
+            "device_id": "a4a32dbe1ab51cc7920b4d3dce5968fd",
+            "kind": 1,
+            "key_id": "11ebf1aa0a320552",
+            "pq_seq": 4,
+            "pq_at": 1793637600000
+           }
+          ],
+          "role": "adult",
+          "teen_until": 0,
+          "guardians": [],
+          "rules": null,
+          "pauses": []
+         },
+         {
+          "account_id": "6083b1166d3a04671438841f3ec411b5",
+          "ik_pub": "a5b61ef696f13f204ecd6ebf6699f2cd21e0b0ab593f0adac6f15a1f7d01b3d1",
+          "admin": false,
+          "devices": [
+           {
+            "device_id": "f16f1693920637c8e95bc46b15e44c8e",
+            "kind": 1,
+            "key_id": "e163f208fd2aad33",
+            "pq_seq": 9,
+            "pq_at": 1793721600000
+           }
+          ],
+          "role": "adult",
+          "teen_until": 0,
+          "guardians": [],
+          "rules": null,
+          "pauses": []
+         },
+         {
+          "account_id": "8182422dd0fd01259e3adf7ac10eedf7",
+          "ik_pub": "e39dcf69b5f151e23c31fd2ec0b32a73e7bdedc79326963c98102963e3b56d3f",
+          "admin": true,
+          "devices": [
+           {
+            "device_id": "51e739228c9d4ce4b324be658b9b5211",
+            "kind": 6,
+            "key_id": "5d0d1f20eafb76e3",
+            "pq_seq": null,
+            "pq_at": null
+           },
+           {
+            "device_id": "6426861b2f41a2e02eb775fd82e12d92",
+            "kind": 2,
+            "key_id": "d2636885df3a7e28",
+            "pq_seq": 3,
+            "pq_at": 1793637000000
+           },
+           {
+            "device_id": "7d09d61c2bd2272640dce39fe0eb4c7a",
+            "kind": 5,
+            "key_id": null,
+            "pq_seq": null,
+            "pq_at": null
+           },
+           {
+            "device_id": "9e1aac699cc366304e87371ee17721c7",
+            "kind": 1,
+            "key_id": "f12a3b38291f94d8",
+            "pq_seq": 0,
+            "pq_at": 1793635200000
+           }
+          ],
+          "role": "adult",
+          "teen_until": 0,
+          "guardians": [],
+          "rules": null,
+          "pauses": []
+         }
+        ],
+        "name": "Ahmadi family",
+        "flags": [],
+        "private_unknown_from": null,
+        "state_hash": "c9243a1a6e9137c6"
+       }
+      },
+      {
+       "seq": 16,
+       "author": "nora/phone",
+       "description": "Nora sets bit 3 again",
+       "raw": "0000010bfbe938e5562e8d46d905702d54b94d2f0000000000000010b324df804fd40bdc9d29db566a25968ca517cfa0fd048f173ba513d561f17d92000001a1a2639e409e1aac699cc366304e87371ee17721c700000004000000040000000ca84b178d2c7f430b09fb818facf210e0c4b1829040f809a48068b545c4c5d4c927c97b5e7c5dd7c804cf6242f0045fd3092e9ae995f9d184c1a6c1a58d5a7d04",
+       "hash": "0aa140a3ea2e275a7254dd413075d613c54c57259f5db122abc67995dc417ee1",
+       "result": "fatal",
+       "reason": "bad_options",
+       "public_result": "fatal",
+       "public_reason": "bad_options"
+      }
+     ]
+    },
+    {
+     "name": "pq_required_home_assistant",
+     "description": "while bit 3 is set, a Home Assistant install without an X-Wing key can't be added",
+     "base_seq": 13,
+     "entries": [
+      {
+       "seq": 14,
+       "author": "nora/phone",
+       "description": "Nora allows Home Assistant installs and keeps bit 3",
+       "raw": "0000010bfbe938e5562e8d46d905702d54b94d2f000000000000000ec6e0bdd0aaae8e3f11fc125c61c724d70f64a1b277855477491c93cbadd2feb2000001a1a2514ec09e1aac699cc366304e87371ee17721c700000004000000040000000c3aaf96c89f459d3039ff4b6c32203913676f1dd594f8b2e3bf1ac145c534efb77c2a9fe7801dab6c6e26b74f18bc65452f961109c45753291194e982add04d0a",
+       "hash": "aac011b68e86097a8db2fbdb31b7fd9062805b924e62a56ba176b258ea143dec",
+       "result": "accepted",
+       "reason": null,
+       "public_result": "accepted",
+       "public_reason": null,
+       "state_after": {
+        "circle_id": "fbe938e5562e8d46d905702d54b94d2f",
+        "seq": 14,
+        "head": "aac011b68e86097a8db2fbdb31b7fd9062805b924e62a56ba176b258ea143dec",
+        "epoch": 4,
+        "rekey_pending": false,
+        "options": 12,
+        "used_invites": [
+         "e954e3ef68dd1f9eb7edf9f736dbe4c6",
+         "fca23d705a42c8102a0f389620b01424"
+        ],
+        "members": [
+         {
+          "account_id": "459a72eb5d16f53c431930a213624112",
+          "ik_pub": "17497ab60166bbd56119f77bbda4254e159f857bb98e85993d43fcfce1eeb75a",
+          "admin": true,
+          "devices": [
+           {
+            "device_id": "a4a32dbe1ab51cc7920b4d3dce5968fd",
+            "kind": 1,
+            "key_id": "11ebf1aa0a320552",
+            "pq_seq": 4,
+            "pq_at": 1793637600000
+           }
+          ],
+          "role": "adult",
+          "teen_until": 0,
+          "guardians": [],
+          "rules": null,
+          "pauses": []
+         },
+         {
+          "account_id": "6083b1166d3a04671438841f3ec411b5",
+          "ik_pub": "a5b61ef696f13f204ecd6ebf6699f2cd21e0b0ab593f0adac6f15a1f7d01b3d1",
+          "admin": false,
+          "devices": [
+           {
+            "device_id": "f16f1693920637c8e95bc46b15e44c8e",
+            "kind": 1,
+            "key_id": "e163f208fd2aad33",
+            "pq_seq": 9,
+            "pq_at": 1793721600000
+           }
+          ],
+          "role": "adult",
+          "teen_until": 0,
+          "guardians": [],
+          "rules": null,
+          "pauses": []
+         },
+         {
+          "account_id": "8182422dd0fd01259e3adf7ac10eedf7",
+          "ik_pub": "e39dcf69b5f151e23c31fd2ec0b32a73e7bdedc79326963c98102963e3b56d3f",
+          "admin": true,
+          "devices": [
+           {
+            "device_id": "6426861b2f41a2e02eb775fd82e12d92",
+            "kind": 2,
+            "key_id": "d2636885df3a7e28",
+            "pq_seq": 3,
+            "pq_at": 1793637000000
+           },
+           {
+            "device_id": "7d09d61c2bd2272640dce39fe0eb4c7a",
+            "kind": 5,
+            "key_id": null,
+            "pq_seq": null,
+            "pq_at": null
+           },
+           {
+            "device_id": "9e1aac699cc366304e87371ee17721c7",
+            "kind": 1,
+            "key_id": "f12a3b38291f94d8",
+            "pq_seq": 0,
+            "pq_at": 1793635200000
+           }
+          ],
+          "role": "adult",
+          "teen_until": 0,
+          "guardians": [],
+          "rules": null,
+          "pauses": []
+         }
+        ],
+        "name": "Ahmadi family",
+        "flags": [],
+        "private_unknown_from": null,
+        "state_hash": "111ae28d28174d7e"
+       }
+      },
+      {
+       "seq": 15,
+       "author": "nora/phone",
+       "description": "Nora adds a Home Assistant install that has no X-Wing key",
+       "raw": "00000104fbe938e5562e8d46d905702d54b94d2f000000000000000faac011b68e86097a8db2fbdb31b7fd9062805b924e62a56ba176b258ea143dec000001a1a25a76809e1aac699cc366304e87371ee17721c700000004000001360000018182422dd0fd01259e3adf7ac10eedf7a3a7081e52cccbd5b8053b01e14790a7eadd000295b332e4c6f4858086244f1a06000001a197d6d000e39dcf69b5f151e23c31fd2ec0b32a73e7bdedc79326963c98102963e3b56d3fbeb3f9d2689035ca53446a4fa23bbf2f2e999a669fe4d59af4fdd1435e2174bdf9f51e6ca4b41ab19487c0f106d6a361a149273a222a36d5df6c76af23eab2060000018182422dd0fd01259e3adf7ac10eedf751e739228c9d4ce4b324be658b9b52117f3a67b39b6d7d8dc9dca41ea35fc7cbb84c964d47708d4975fe24c9105bef6b000001a197d6d000000001a1dfefd80000000000000000b5c1d86c3888f2e8cb0d89d5ba5b52e90e5443bc6b14f385fb659133ecaf814b445d4deffa8aebcccf0d057c7b5452ca203270ff874c0546ee7ab8f856b967092ec52c93f692fd1726b462bb8d704c7412db050cb09bf2ec8cb23f6981b1599afe9a226b02fdb5ad768032e7bfac2744d369254e304020199ce4516cf9ef180d",
+       "hash": "b3105984560754e0d29ff4a71113165342cdbf8421b8da5d413dbace648a3e9e",
+       "result": "fatal",
+       "reason": "pq_required",
+       "public_result": "fatal",
+       "public_reason": "pq_required"
+      }
+     ]
+    },
+    {
+     "name": "xwing_key_short",
+     "description": "an X-Wing key of 1,215 bytes in UPDATE_KEY, from a phone that had none",
+     "base_seq": 7,
+     "entries": [
+      {
+       "seq": 8,
+       "author": "lena/phone",
+       "description": "Lena's phone publishes an X-Wing key a byte short",
+       "raw": "00000106fbe938e5562e8d46d905702d54b94d2f00000000000000087e3dece1ac414a5a27de0c65ed6672b7c384941c8d7e632ca2857a7484497a0d000001a19d466a00f16f1693920637c8e95bc46b15e44c8e00000001000005590000016083b1166d3a04671438841f3ec411b5f16f1693920637c8e95bc46b15e44c8e987f821dd0994e7f5066b22de53b096d16e9b45100472934d776b224ba507207000001a19d3d4240000001a1e5564a40000000000004bf81e726235b50b75c2b85ea4a97e8007ba659b00428b6c266cf3700eae48f162c995650587dd74ba6ec12800811654949d289b02f4cb7fee9116c946b2c25409ca5495b833f9f796e80982718f1ce0aa939423114ffd6cb023129950316632ccbe3530b729601160ba0c0aa739fca76a9a69092b77a7038ca471c3df7c2ca95d42d6849232e51733e383c5daa97ff860d14e64960e4256404596ff75bd062966045578eb899a3047bcc2a68ba343d801bce2cca486e291bc209562fa82af343017547b55552894270bdcc6972595bbc5b0b9505971ca4b98e942849a7a405c3f3559135cc8c3ac8f4e8bd7b0c1b7588c9ae748260a0bd7e28028e2422b48c61a1548329dc29c40a3311e7a041a58404508f5dbc27d57a989c09c77f4b24ccb87c2022ce45d1c61b925cdff448c8b222745b30c0f18492c02be6fc225726b23159906ee9535f647269b6ba5cc43109704af644c9ce66a075bb0e10cabf62d69fc5918eecb6ba09a2a05b89a305a60f78929fc8cb1aad9945893331ccb78f43fa4b87db476616c2c2f76af9e8bc7b561cfd16cc71a48043caad098a4fd9f7c3faf0542d22872bc6b65d9b2ba829add3d8967064295030678ea7922edc7241a80539f2441dbba269666e0fa272a8f3b30f3347bb5b2e3f103f6bab6163c13ddcf5b01ff6af964ba7a8bc9c3f117fedbb5ddf30644f37c7a9e116b6e609d77282baeacb483987ba92cce10b1cc79695d1c09858646587e29b39647882e200ae3a64b7a38f97b67f00e72ba01832bcb745d3e24e7f020ef1d2cde726485c539de5abc52be1b3a5eba034f592ead8032b008173c399f384ccf11bba0fe21d420605a0684aebe1cfbe765eac1113e1a8cf28c9aebe414274a473449563f905876238398749841cca43a0269e0a2736bdd4322c46421236b58375162b98b2aa891abdc1a76c854392655db1c70ee577240f774911233ffdf8c9cb478964e17e631294df1429aa417d8ae22130a606dd024def5037011654efa61103b88908e2b675234ed719096baca0b0e7bc9a5b20452c62bce3340b0a29413a1cada0bbbe00941af536c23512ac0ac4c0b556bac224b1e36141072922fa958e5120c0d49920bb9d86793247f9902b0a2771c73304f1ace09a25865014ac043ceb09b553e1728763afcb1c2f6910bee88819b3a02d81eb0e7369a65716516fd8cd33e4397e5210c6b2b42d7c062977205da63712b218540101d7a6716872bbd0d1692795ac58212a2c560bd717c906fc7491cc528b550d92a9af59874c19c37d8e77a9f4c11847f137c0d416fb147912b3c0e1b88c10975f8a90aee69219bdc05710148f58171596a89a32174e71929ad36b4c570c5cd578c405328d977b1f51044a47b5b3ec1859d173b3b9030086fb8dfee627782722594c86f7415a8e3ab5b068aaf023556985a6ad33024fb52e83c6890ff3493e5ac34e819e96dc8d5cc3cd4e9734c0f316fad6b625233a86d63f1348284154b01a18b7d4420e9da71b132a2e622294939c84fae3bca3541814a276c8e266d595ac65b95ffe53c6c6150064b82c80c98400b63a72c0b4da526df67aa08e922138b37006e191b4273218595bc2e39a7051b99fb30dac85715f0441727bdf1ee414a1e5346b60179bc2b90aad334372948615cef6a49023ce5a35968865747551c153c36b9e2bd0a68e02761a3fc71bd9b2aafed4ff24e9b41e2e07a1837aa2d372cfa9dbc2379084f111515c2a25bd24a8254dc3d1de9520de45f633c0ea1fc2b3ada5fe39633749f2c36bb14bea520859cdfc0cf7d4e5f01d8d5c9528b354c98e84ee9e40f69fd948a9aa9952ad34f4a4988c63cdc3116b6971835f5b3da900965613aa6f7c7b14e100450d458ccba7bd419408",
+       "hash": "80d0cfb556b7d359480cd244b565699deac7fc0379b4b093ea89e7bade87ee2e",
+       "result": "fatal",
+       "reason": "bad_bundle",
+       "public_result": "fatal",
+       "public_reason": "bad_bundle"
+      }
+     ]
+    },
+    {
+     "name": "xwing_key_long",
+     "description": "an X-Wing key of 1,217 bytes in ADD_DEVICE, while bit 3 is clear",
+     "base_seq": 7,
+     "entries": [
+      {
+       "seq": 8,
+       "author": "nora/phone",
+       "description": "Nora adds a tablet whose X-Wing key is a byte long",
+       "raw": "00000104fbe938e5562e8d46d905702d54b94d2f00000000000000087e3dece1ac414a5a27de0c65ed6672b7c384941c8d7e632ca2857a7484497a0d000001a19d466a009e1aac699cc366304e87371ee17721c700000001000005f70000018182422dd0fd01259e3adf7ac10eedf7810ef4e65d2629275881de7449d73476609eaf2f845dbf3c46043d51d9c26eae02000001a197d6d000e39dcf69b5f151e23c31fd2ec0b32a73e7bdedc79326963c98102963e3b56d3f6ee9fb5b4ac1b7ad566c4276752e7350c5b0c63b7b61a140e86a837b08a443e4e19b981b61d97a3023bc9401555392c6f5d02834c15401310883713f8ec84d070000018182422dd0fd01259e3adf7ac10eedf7f24dd2bdb611a6e9c30fed8911b5d0ea07537b6d103bf1fd32ffe416e4fb1fec26d984b1f42738569507a708b4189403000001a19d3d4240000001a1e5564a40000000000004c181e726235b50b75c2b85ea4a97e8007ba659b00428b6c266cf3700eae48f162c995650587dd74ba6ec12800811654949d289b02f4cb7fee9116c946b2c25409ca5495b833f9f796e80982718f1ce0aa939423114ffd6cb023129950316632ccbe3530b729601160ba0c0aa739fca76a9a69092b77a7038ca471c3df7c2ca95d42d6849232e51733e383c5daa97ff860d14e64960e4256404596ff75bd062966045578eb899a3047bcc2a68ba343d801bce2cca486e291bc209562fa82af343017547b55552894270bdcc6972595bbc5b0b9505971ca4b98e942849a7a405c3f3559135cc8c3ac8f4e8bd7b0c1b7588c9ae748260a0bd7e28028e2422b48c61a1548329dc29c40a3311e7a041a58404508f5dbc27d57a989c09c77f4b24ccb87c2022ce45d1c61b925cdff448c8b222745b30c0f18492c02be6fc225726b23159906ee9535f647269b6ba5cc43109704af644c9ce66a075bb0e10cabf62d69fc5918eecb6ba09a2a05b89a305a60f78929fc8cb1aad9945893331ccb78f43fa4b87db476616c2c2f76af9e8bc7b561cfd16cc71a48043caad098a4fd9f7c3faf0542d22872bc6b65d9b2ba829add3d8967064295030678ea7922edc7241a80539f2441dbba269666e0fa272a8f3b30f3347bb5b2e3f103f6bab6163c13ddcf5b01ff6af964ba7a8bc9c3f117fedbb5ddf30644f37c7a9e116b6e609d77282baeacb483987ba92cce10b1cc79695d1c09858646587e29b39647882e200ae3a64b7a38f97b67f00e72ba01832bcb745d3e24e7f020ef1d2cde726485c539de5abc52be1b3a5eba034f592ead8032b008173c399f384ccf11bba0fe21d420605a0684aebe1cfbe765eac1113e1a8cf28c9aebe414274a473449563f905876238398749841cca43a0269e0a2736bdd4322c46421236b58375162b98b2aa891abdc1a76c854392655db1c70ee577240f774911233ffdf8c9cb478964e17e631294df1429aa417d8ae22130a606dd024def5037011654efa61103b88908e2b675234ed719096baca0b0e7bc9a5b20452c62bce3340b0a29413a1cada0bbbe00941af536c23512ac0ac4c0b556bac224b1e36141072922fa958e5120c0d49920bb9d86793247f9902b0a2771c73304f1ace09a25865014ac043ceb09b553e1728763afcb1c2f6910bee88819b3a02d81eb0e7369a65716516fd8cd33e4397e5210c6b2b42d7c062977205da63712b218540101d7a6716872bbd0d1692795ac58212a2c560bd717c906fc7491cc528b550d92a9af59874c19c37d8e77a9f4c11847f137c0d416fb147912b3c0e1b88c10975f8a90aee69219bdc05710148f58171596a89a32174e71929ad36b4c570c5cd578c405328d977b1f51044a47b5b3ec1859d173b3b9030086fb8dfee627782722594c86f7415a8e3ab5b068aaf023556985a6ad33024fb52e83c6890ff3493e5ac34e819e96dc8d5cc3cd4e9734c0f316fad6b625233a86d63f1348284154b01a18b7d4420e9da71b132a2e622294939c84fae3bca3541814a276c8e266d595ac65b95ffe53c6c6150064b82c80c98400b63a72c0b4da526df67aa08e922138b37006e191b4273218595bc2e39a7051b99fb30dac85715f0441727bdf1ee414a1e5346b60179bc2b90aad334372948615cef6a49023ce5a35968865747551c153c36b9e2bd0a68e02761a3fc71bd9b2aafed46100a224dd40bb5717af6c0b12aa8c2d391101f77c682fb8ee8ef947f51040835f769aa1513ca51bf3119c7686654284a89ddb4de6b7b222b3c9207fbcd1f6fcb509611717dee3450831734160c3ac648b884cbd25112926f0af900c5c004750bd6290ef85d80eddeaa1b85802846cc4ea67f9de573c1c4bee80c67b97a8af026e05",
+       "hash": "ad30ccd5c1ae1418e9cf1e9b6a9bed6971ac3b9e9d9a2ed2fe2e4aa383a8dc67",
+       "result": "fatal",
+       "reason": "bad_bundle",
+       "public_result": "fatal",
+       "public_reason": "bad_bundle"
+      }
+     ]
+    },
+    {
+     "name": "readded",
+     "description": "Nora's tablet, removed in entry 14, added again with an X-Wing key: its pq_seq is the new entry's",
+     "base_seq": 14,
+     "entries": [
+      {
+       "seq": 15,
+       "author": "nora/phone",
+       "description": "Nora adds her tablet again, with the bundle it had",
+       "raw": "00000104fbe938e5562e8d46d905702d54b94d2f000000000000000feb90e578e69b2ec3035e6624617e0f219fb149a9062ab9bf468941e27b47447d000001a1a25a76809e1aac699cc366304e87371ee17721c700000005000005f60000018182422dd0fd01259e3adf7ac10eedf76ef5706c5c38d393621bf42178928799145a8acce348d84c3cb3a81c9a99230f02000001a197d6d000e39dcf69b5f151e23c31fd2ec0b32a73e7bdedc79326963c98102963e3b56d3fa351b97500716ab7c77d3d9048126b2bbdb242e28f0a37b7ef18efb5bbe36a25e5efad97df15c1b9523ddef1b731371a24e1faa9a449d9c826e5c416196d710f0000018182422dd0fd01259e3adf7ac10eedf76426861b2f41a2e02eb775fd82e12d9223adb3eef44cbb60a17c5c91c39246478763dc0d39476cb287adb32da6137e48000001a197d6d000000001a1dfefd800000000000004c081e726235b50b75c2b85ea4a97e8007ba659b00428b6c266cf3700eae48f162c995650587dd74ba6ec12800811654949d289b02f4cb7fee9116c946b2c25409ca5495b833f9f796e80982718f1ce0aa939423114ffd6cb023129950316632ccbe3530b729601160ba0c0aa739fca76a9a69092b77a7038ca471c3df7c2ca95d42d6849232e51733e383c5daa97ff860d14e64960e4256404596ff75bd062966045578eb899a3047bcc2a68ba343d801bce2cca486e291bc209562fa82af343017547b55552894270bdcc6972595bbc5b0b9505971ca4b98e942849a7a405c3f3559135cc8c3ac8f4e8bd7b0c1b7588c9ae748260a0bd7e28028e2422b48c61a1548329dc29c40a3311e7a041a58404508f5dbc27d57a989c09c77f4b24ccb87c2022ce45d1c61b925cdff448c8b222745b30c0f18492c02be6fc225726b23159906ee9535f647269b6ba5cc43109704af644c9ce66a075bb0e10cabf62d69fc5918eecb6ba09a2a05b89a305a60f78929fc8cb1aad9945893331ccb78f43fa4b87db476616c2c2f76af9e8bc7b561cfd16cc71a48043caad098a4fd9f7c3faf0542d22872bc6b65d9b2ba829add3d8967064295030678ea7922edc7241a80539f2441dbba269666e0fa272a8f3b30f3347bb5b2e3f103f6bab6163c13ddcf5b01ff6af964ba7a8bc9c3f117fedbb5ddf30644f37c7a9e116b6e609d77282baeacb483987ba92cce10b1cc79695d1c09858646587e29b39647882e200ae3a64b7a38f97b67f00e72ba01832bcb745d3e24e7f020ef1d2cde726485c539de5abc52be1b3a5eba034f592ead8032b008173c399f384ccf11bba0fe21d420605a0684aebe1cfbe765eac1113e1a8cf28c9aebe414274a473449563f905876238398749841cca43a0269e0a2736bdd4322c46421236b58375162b98b2aa891abdc1a76c854392655db1c70ee577240f774911233ffdf8c9cb478964e17e631294df1429aa417d8ae22130a606dd024def5037011654efa61103b88908e2b675234ed719096baca0b0e7bc9a5b20452c62bce3340b0a29413a1cada0bbbe00941af536c23512ac0ac4c0b556bac224b1e36141072922fa958e5120c0d49920bb9d86793247f9902b0a2771c73304f1ace09a25865014ac043ceb09b553e1728763afcb1c2f6910bee88819b3a02d81eb0e7369a65716516fd8cd33e4397e5210c6b2b42d7c062977205da63712b218540101d7a6716872bbd0d1692795ac58212a2c560bd717c906fc7491cc528b550d92a9af59874c19c37d8e77a9f4c11847f137c0d416fb147912b3c0e1b88c10975f8a90aee69219bdc05710148f58171596a89a32174e71929ad36b4c570c5cd578c405328d977b1f51044a47b5b3ec1859d173b3b9030086fb8dfee627782722594c86f7415a8e3ab5b068aaf023556985a6ad33024fb52e83c6890ff3493e5ac34e819e96dc8d5cc3cd4e9734c0f316fad6b625233a86d63f1348284154b01a18b7d4420e9da71b132a2e622294939c84fae3bca3541814a276c8e266d595ac65b95ffe53c6c6150064b82c80c98400b63a72c0b4da526df67aa08e922138b37006e191b4273218595bc2e39a7051b99fb30dac85715f0441727bdf1ee414a1e5346b60179bc2b90aad334372948615cef6a49023ce5a35968865747551c153c36b9e2bd0a68e02761a3fc71bd9b2aafed461db4a0cf14cd0fba2c0e8164df8e7b75440e5db3590bdb89c390f03e8bd9ef1ee7090379061ac4aebe68d69d93e55baa5b78c553af73f517ee8187c52113fb9033228d29612b5a6ffcac235fd3ca6d61e55777622a46d089142c91cde33c0ec18507151c56eaf0c7399a39b453ce5d64575d3aecb595ca4f5503b99ac75fcb808",
+       "hash": "25a06d6042258c703837d55fd061e67af7d34c1d16e46db91de287f01311db0c",
+       "result": "accepted",
+       "reason": null,
+       "public_result": "accepted",
+       "public_reason": null,
+       "state_after": {
+        "circle_id": "fbe938e5562e8d46d905702d54b94d2f",
+        "seq": 15,
+        "head": "25a06d6042258c703837d55fd061e67af7d34c1d16e46db91de287f01311db0c",
+        "epoch": 5,
+        "rekey_pending": false,
+        "options": 8,
+        "used_invites": [
+         "e954e3ef68dd1f9eb7edf9f736dbe4c6",
+         "fca23d705a42c8102a0f389620b01424"
+        ],
+        "members": [
+         {
+          "account_id": "459a72eb5d16f53c431930a213624112",
+          "ik_pub": "17497ab60166bbd56119f77bbda4254e159f857bb98e85993d43fcfce1eeb75a",
+          "admin": true,
+          "devices": [
+           {
+            "device_id": "a4a32dbe1ab51cc7920b4d3dce5968fd",
+            "kind": 1,
+            "key_id": "11ebf1aa0a320552",
+            "pq_seq": 4,
+            "pq_at": 1793637600000
+           }
+          ],
+          "role": "adult",
+          "teen_until": 0,
+          "guardians": [],
+          "rules": null,
+          "pauses": []
+         },
+         {
+          "account_id": "6083b1166d3a04671438841f3ec411b5",
+          "ik_pub": "a5b61ef696f13f204ecd6ebf6699f2cd21e0b0ab593f0adac6f15a1f7d01b3d1",
+          "admin": false,
+          "devices": [
+           {
+            "device_id": "f16f1693920637c8e95bc46b15e44c8e",
+            "kind": 1,
+            "key_id": "e163f208fd2aad33",
+            "pq_seq": 9,
+            "pq_at": 1793721600000
+           }
+          ],
+          "role": "adult",
+          "teen_until": 0,
+          "guardians": [],
+          "rules": null,
+          "pauses": []
+         },
+         {
+          "account_id": "8182422dd0fd01259e3adf7ac10eedf7",
+          "ik_pub": "e39dcf69b5f151e23c31fd2ec0b32a73e7bdedc79326963c98102963e3b56d3f",
+          "admin": true,
+          "devices": [
+           {
+            "device_id": "6426861b2f41a2e02eb775fd82e12d92",
+            "kind": 2,
+            "key_id": "d2636885df3a7e28",
+            "pq_seq": 15,
+            "pq_at": 1793725200000
+           },
+           {
+            "device_id": "7d09d61c2bd2272640dce39fe0eb4c7a",
+            "kind": 5,
+            "key_id": null,
+            "pq_seq": null,
+            "pq_at": null
+           },
+           {
+            "device_id": "9e1aac699cc366304e87371ee17721c7",
+            "kind": 1,
+            "key_id": "f12a3b38291f94d8",
+            "pq_seq": 0,
+            "pq_at": 1793635200000
+           }
+          ],
+          "role": "adult",
+          "teen_until": 0,
+          "guardians": [],
+          "rules": null,
+          "pauses": []
+         }
+        ],
+        "name": "Ahmadi family",
+        "flags": [],
+        "private_unknown_from": null,
+        "state_hash": "0f1ec87d204b4f7c"
+       }
+      }
+     ]
+    },
+    {
+     "name": "readded_without_xwing",
+     "description": "Nora's tablet added again without an X-Wing key, which it then publishes: its pq_seq is that UPDATE_KEY's",
+     "base_seq": 14,
+     "entries": [
+      {
+       "seq": 15,
+       "author": "nora/phone",
+       "description": "Nora clears bit 3; everyone is told (6.8)",
+       "raw": "0000010bfbe938e5562e8d46d905702d54b94d2f000000000000000feb90e578e69b2ec3035e6624617e0f219fb149a9062ab9bf468941e27b47447d000001a1a25a76809e1aac699cc366304e87371ee17721c7000000050000000400000000a0c6bf35846aba4683998fff6fc2504ef7088f4bbf4c2722579d06c9ca5fe044e49f47fe61796241499927bc289676a6aa296dc168d4608d8ad08bb241e53807",
+       "hash": "08ea330af3f1e173203c61bb3057b8f9d3c9dcdafbed9d9e3d82c259e804885e",
+       "result": "accepted",
+       "reason": null,
+       "public_result": "accepted",
+       "public_reason": null,
+       "state_after": {
+        "circle_id": "fbe938e5562e8d46d905702d54b94d2f",
+        "seq": 15,
+        "head": "08ea330af3f1e173203c61bb3057b8f9d3c9dcdafbed9d9e3d82c259e804885e",
+        "epoch": 5,
+        "rekey_pending": false,
+        "options": 0,
+        "used_invites": [
+         "e954e3ef68dd1f9eb7edf9f736dbe4c6",
+         "fca23d705a42c8102a0f389620b01424"
+        ],
+        "members": [
+         {
+          "account_id": "459a72eb5d16f53c431930a213624112",
+          "ik_pub": "17497ab60166bbd56119f77bbda4254e159f857bb98e85993d43fcfce1eeb75a",
+          "admin": true,
+          "devices": [
+           {
+            "device_id": "a4a32dbe1ab51cc7920b4d3dce5968fd",
+            "kind": 1,
+            "key_id": "11ebf1aa0a320552",
+            "pq_seq": 4,
+            "pq_at": 1793637600000
+           }
+          ],
+          "role": "adult",
+          "teen_until": 0,
+          "guardians": [],
+          "rules": null,
+          "pauses": []
+         },
+         {
+          "account_id": "6083b1166d3a04671438841f3ec411b5",
+          "ik_pub": "a5b61ef696f13f204ecd6ebf6699f2cd21e0b0ab593f0adac6f15a1f7d01b3d1",
+          "admin": false,
+          "devices": [
+           {
+            "device_id": "f16f1693920637c8e95bc46b15e44c8e",
+            "kind": 1,
+            "key_id": "e163f208fd2aad33",
+            "pq_seq": 9,
+            "pq_at": 1793721600000
+           }
+          ],
+          "role": "adult",
+          "teen_until": 0,
+          "guardians": [],
+          "rules": null,
+          "pauses": []
+         },
+         {
+          "account_id": "8182422dd0fd01259e3adf7ac10eedf7",
+          "ik_pub": "e39dcf69b5f151e23c31fd2ec0b32a73e7bdedc79326963c98102963e3b56d3f",
+          "admin": true,
+          "devices": [
+           {
+            "device_id": "7d09d61c2bd2272640dce39fe0eb4c7a",
+            "kind": 5,
+            "key_id": null,
+            "pq_seq": null,
+            "pq_at": null
+           },
+           {
+            "device_id": "9e1aac699cc366304e87371ee17721c7",
+            "kind": 1,
+            "key_id": "f12a3b38291f94d8",
+            "pq_seq": 0,
+            "pq_at": 1793635200000
+           }
+          ],
+          "role": "adult",
+          "teen_until": 0,
+          "guardians": [],
+          "rules": null,
+          "pauses": []
+         }
+        ],
+        "name": "Ahmadi family",
+        "flags": [],
+        "private_unknown_from": null,
+        "state_hash": "8e0fb2c342847746"
+       }
+      },
+      {
+       "seq": 16,
+       "author": "nora/phone",
+       "description": "Nora adds her tablet again, with a bundle that has no X-Wing key",
+       "raw": "00000104fbe938e5562e8d46d905702d54b94d2f000000000000001008ea330af3f1e173203c61bb3057b8f9d3c9dcdafbed9d9e3d82c259e804885e000001a1a2639e409e1aac699cc366304e87371ee17721c700000005000001360000018182422dd0fd01259e3adf7ac10eedf76ef5706c5c38d393621bf42178928799145a8acce348d84c3cb3a81c9a99230f02000001a197d6d000e39dcf69b5f151e23c31fd2ec0b32a73e7bdedc79326963c98102963e3b56d3fa351b97500716ab7c77d3d9048126b2bbdb242e28f0a37b7ef18efb5bbe36a25e5efad97df15c1b9523ddef1b731371a24e1faa9a449d9c826e5c416196d710f0000018182422dd0fd01259e3adf7ac10eedf76426861b2f41a2e02eb775fd82e12d92a56f426867414a1565784fb06f1639cd78d856d3556d9df43e514fcc0c688b6a000001a1a25a7680000001a1ea737e80000000000000006bcc70862025717b5edee1571ac7a85c10f505a0b91de2bf2eff7fdbccca8671085ca79d8f00e1ad7846ee7c2b19cb530e7952bd29de9fd60f79e10d391e470743e7c056715e8c91dc6c88d74180b215ad28fbcc057cd43c603aa4a0a806cdd0eba2d68e6ff9dc08ddbc40e6164b467d7138ab331dc1bf8458774812606a9f0b",
+       "hash": "2dec30e6bf7a561c66f6ff98608f9c13e8de3a5490d61cb732ad37a1f7dca640",
+       "result": "accepted",
+       "reason": null,
+       "public_result": "accepted",
+       "public_reason": null,
+       "state_after": {
+        "circle_id": "fbe938e5562e8d46d905702d54b94d2f",
+        "seq": 16,
+        "head": "2dec30e6bf7a561c66f6ff98608f9c13e8de3a5490d61cb732ad37a1f7dca640",
+        "epoch": 5,
+        "rekey_pending": false,
+        "options": 0,
+        "used_invites": [
+         "e954e3ef68dd1f9eb7edf9f736dbe4c6",
+         "fca23d705a42c8102a0f389620b01424"
+        ],
+        "members": [
+         {
+          "account_id": "459a72eb5d16f53c431930a213624112",
+          "ik_pub": "17497ab60166bbd56119f77bbda4254e159f857bb98e85993d43fcfce1eeb75a",
+          "admin": true,
+          "devices": [
+           {
+            "device_id": "a4a32dbe1ab51cc7920b4d3dce5968fd",
+            "kind": 1,
+            "key_id": "11ebf1aa0a320552",
+            "pq_seq": 4,
+            "pq_at": 1793637600000
+           }
+          ],
+          "role": "adult",
+          "teen_until": 0,
+          "guardians": [],
+          "rules": null,
+          "pauses": []
+         },
+         {
+          "account_id": "6083b1166d3a04671438841f3ec411b5",
+          "ik_pub": "a5b61ef696f13f204ecd6ebf6699f2cd21e0b0ab593f0adac6f15a1f7d01b3d1",
+          "admin": false,
+          "devices": [
+           {
+            "device_id": "f16f1693920637c8e95bc46b15e44c8e",
+            "kind": 1,
+            "key_id": "e163f208fd2aad33",
+            "pq_seq": 9,
+            "pq_at": 1793721600000
+           }
+          ],
+          "role": "adult",
+          "teen_until": 0,
+          "guardians": [],
+          "rules": null,
+          "pauses": []
+         },
+         {
+          "account_id": "8182422dd0fd01259e3adf7ac10eedf7",
+          "ik_pub": "e39dcf69b5f151e23c31fd2ec0b32a73e7bdedc79326963c98102963e3b56d3f",
+          "admin": true,
+          "devices": [
+           {
+            "device_id": "6426861b2f41a2e02eb775fd82e12d92",
+            "kind": 2,
+            "key_id": "91df7a35f44fe5f7",
+            "pq_seq": null,
+            "pq_at": null
+           },
+           {
+            "device_id": "7d09d61c2bd2272640dce39fe0eb4c7a",
+            "kind": 5,
+            "key_id": null,
+            "pq_seq": null,
+            "pq_at": null
+           },
+           {
+            "device_id": "9e1aac699cc366304e87371ee17721c7",
+            "kind": 1,
+            "key_id": "f12a3b38291f94d8",
+            "pq_seq": 0,
+            "pq_at": 1793635200000
+           }
+          ],
+          "role": "adult",
+          "teen_until": 0,
+          "guardians": [],
+          "rules": null,
+          "pauses": []
+         }
+        ],
+        "name": "Ahmadi family",
+        "flags": [],
+        "private_unknown_from": null,
+        "state_hash": "b4203d198e0c2692"
+       }
+      },
+      {
+       "seq": 17,
+       "author": "nora/tablet",
+       "description": "Nora's tablet publishes an X-Wing key",
+       "raw": "00000106fbe938e5562e8d46d905702d54b94d2f00000000000000112dec30e6bf7a561c66f6ff98608f9c13e8de3a5490d61cb732ad37a1f7dca640000001a1a26cc6006426861b2f41a2e02eb775fd82e12d92000000050000055a0000018182422dd0fd01259e3adf7ac10eedf76426861b2f41a2e02eb775fd82e12d928ca6eb94e0de74f1cf8c7ef21292b0952bbf598b791122c80af173560ad68664000001a1a2639e40000001a1ea7ca640000000000004c09ee222f1c12a189c33b4c51d48d2aa23f42454a1a1c9aa551d85ccb3a12e83c54d4d37c1e8820231938130c1779d915345ea675e2a0dce5203a6a56aee17a27e16337cc5b132e14427c8cb22fb1227ec3d6858155c847db453a3fc27b694a4761e1c2e3a701a790a69c6c59c880663784a20efbbaae159a3cc3048abd44609b3ced52a61caa24baac685a506ae844563da240da75049fa291729371b71bab9fba4023ddb01ee961767c149cf288f3d65c8a6a725f55347805c9a9fc08499bbb316899001048515d75202e160b186599ae1c97e434f13d94118c0bf5011cde3e59951e59aea468f5f38243ac27b04a77c0d9538ab2160a90bcb07b11d30209bc376c3d8a213377a18c7598a461c94bbf94bda9c58dac22f8982c73150c106271f1810b3df254c2b947cc50943475575ad75757e60bddf095596ba9acff43d1a149b34faac401372a9f375f08b6e040585a239654eb556d3051c8c2651527453df72828bdb72af27ba8005b3daf71c527914c0590a05d44daca282f71904c40247b6565377c02f12d121756903a892bf14e54e92ba53bb74afee557a26844433c65b1f573606d5319774b3c458978e533d3cf448c4f63d4634a84c8ab33cf14b22b45be2d3a730f4322280c8ceeaa98c3404ed7b0f58ec99205cb86cc73420e479fd6823421a1293b354b43b9fb0fc6ee40b2fdd6c2dbe34956991a1aa199892f36ea51c7f4eeaca25009b225346fb39a216a63c9b722936a633454104b8d925cd593d264071739891e219b927769ad99a664edb82e0b357c0d33ce5db78803872c11049cd35c89348c6a2d9a67c2c644b48154556986116c58786cdb2989099ab6684796bf49413f715b417773c4e031c15f3991176a95c640c8b4b4327a3ce662067219978a8950f419a0f44480211a2042447cb6780ac9d03874d865de81ba2fba580cb194974d6811f34a678e2b52699a2d0117412d13fca44b73582708e76c2259253356796fe5894863bb31dbb807223b9c030147bc60c9b9cc0aea588c949c8d5538f72d41885905e4053a2ebb3952ee288bcf8c2c51695b63542a57401eda625524145e2431c6fba11ff871eaeab8302a34af1d71abda164db5ac7a03959c4c1098d188a86589ca8f7b00748aaa049c05fc8a3f682a85ed6ab5684969d271624e489c6640a0d61abe1687efb0993e5e9cf68730555c51af4312cbcb8573c688745904815e0303b3247d9021d72705812656095337d1a2baaafd338ecf2522fb554a6c58e7b93b40b4a686d373e6c241b9161ce00b95ab2464ccb09055725ba9b3c8e09a2c1e4136bdff1732fa18e373342316b58293c4ecd72c9075299cccc352879684d5ac8f7f23166825b9d501cbf03001abaca643949655850743365d273a15ef6a665ecbc56fb59e4b6cb7db40e34b31e60b07c8cba7a4be6a7038a83c490a0ec865d004019c4931f538c91dc3c7d334b4fa1d94e97d137452920011a2105f580ed7a5e5a703c39c26d6d4c3012a57d9357b028874fceb646864326656050c7c6b1c413c3654958b2a1c30102ae87c253aa6ac6cf47650c92b734691b5d7ba5f398cd0623572ca51211c559fe6a4a4adab7f020cff1ca48877ba843fad83d3d6c2b9352505cdf42f334a4902a4d4bf1ff0093bcafdfbd868737ec3ef85bc5d91460f2d2c3101e185603e7d9db72e388a9efdf04e44b8cca9a6a1c0c6244a392442a1d02896ea0c1163a1d8f27dd558e669225b3b6b4a7b607d8d08f7fb409e6ef0c93c1e58f880cb83787a210eee6c2f824e51c0b00b607da460be34c172e42f2da6d73de31570533b0487a4fd58a312b5f38aa3b07d69bb680a26ca2d270b1f12e4884cc126e36db4370ac586f851c90d4bb9c4d37f54fac0e0b",
+       "hash": "64d3d251f505f49643497704d40a5fb17bf076416c6e13901582b61bdd02aa32",
+       "result": "accepted",
+       "reason": null,
+       "public_result": "accepted",
+       "public_reason": null,
+       "state_after": {
+        "circle_id": "fbe938e5562e8d46d905702d54b94d2f",
+        "seq": 17,
+        "head": "64d3d251f505f49643497704d40a5fb17bf076416c6e13901582b61bdd02aa32",
+        "epoch": 5,
+        "rekey_pending": false,
+        "options": 0,
+        "used_invites": [
+         "e954e3ef68dd1f9eb7edf9f736dbe4c6",
+         "fca23d705a42c8102a0f389620b01424"
+        ],
+        "members": [
+         {
+          "account_id": "459a72eb5d16f53c431930a213624112",
+          "ik_pub": "17497ab60166bbd56119f77bbda4254e159f857bb98e85993d43fcfce1eeb75a",
+          "admin": true,
+          "devices": [
+           {
+            "device_id": "a4a32dbe1ab51cc7920b4d3dce5968fd",
+            "kind": 1,
+            "key_id": "11ebf1aa0a320552",
+            "pq_seq": 4,
+            "pq_at": 1793637600000
+           }
+          ],
+          "role": "adult",
+          "teen_until": 0,
+          "guardians": [],
+          "rules": null,
+          "pauses": []
+         },
+         {
+          "account_id": "6083b1166d3a04671438841f3ec411b5",
+          "ik_pub": "a5b61ef696f13f204ecd6ebf6699f2cd21e0b0ab593f0adac6f15a1f7d01b3d1",
+          "admin": false,
+          "devices": [
+           {
+            "device_id": "f16f1693920637c8e95bc46b15e44c8e",
+            "kind": 1,
+            "key_id": "e163f208fd2aad33",
+            "pq_seq": 9,
+            "pq_at": 1793721600000
+           }
+          ],
+          "role": "adult",
+          "teen_until": 0,
+          "guardians": [],
+          "rules": null,
+          "pauses": []
+         },
+         {
+          "account_id": "8182422dd0fd01259e3adf7ac10eedf7",
+          "ik_pub": "e39dcf69b5f151e23c31fd2ec0b32a73e7bdedc79326963c98102963e3b56d3f",
+          "admin": true,
+          "devices": [
+           {
+            "device_id": "6426861b2f41a2e02eb775fd82e12d92",
+            "kind": 2,
+            "key_id": "2032e636fbba6463",
+            "pq_seq": 17,
+            "pq_at": 1793726400000
+           },
+           {
+            "device_id": "7d09d61c2bd2272640dce39fe0eb4c7a",
+            "kind": 5,
+            "key_id": null,
+            "pq_seq": null,
+            "pq_at": null
+           },
+           {
+            "device_id": "9e1aac699cc366304e87371ee17721c7",
+            "kind": 1,
+            "key_id": "f12a3b38291f94d8",
+            "pq_seq": 0,
+            "pq_at": 1793635200000
+           }
+          ],
+          "role": "adult",
+          "teen_until": 0,
+          "guardians": [],
+          "rules": null,
+          "pauses": []
+         }
+        ],
+        "name": "Ahmadi family",
+        "flags": [],
+        "private_unknown_from": null,
+        "state_hash": "9d98151e49bba2bd"
+       }
+      }
+     ]
     }
    ]
   },
@@ -29661,7 +30985,7 @@
      },
      "payload_bytes": "7b2274223a226c6f63222c227473223a313739333830373939363030302c226c6174223a3433363533323030302c226c6f6e223a2d3739333833323030302c22616363223a31322c22737064223a302c22626174223a38312c22636867223a66616c73652c22616374223a227374696c6c222c2270726563223a226578616374227d",
      "padded_length": 256,
-     "envelope": "00000101fbe938e5562e8d46d905702d54b94d2f9e1aac699cc366304e87371ee17721c70000000000000001000001a1a749e40000093a8019ef7457bb7d03e1c624a6c7d3f8084725bce4533dbde183df5679ab6ce01e4c000000e85e20d0ed4d4a6875335d0974885f79771e962b47577ae33b00014e95c9eb7f400ffce57e7a483fcc0f3a84f78c9602a01e038c60b64d2a9655ef6426861b2f41a2e02eb775fd82e12d92d2636885df3a7e2800023e71c08d0bfbb0334ddd258bdbf996d10d6e4c183b17f6bdd1c8fb0e2eb84d3ca4a32dbe1ab51cc7920b4d3dce5968fd11ebf1aa0a32055200027fbe5d9bf1cab6d10398818ff37d9c8d70fd8c27b05df545f93043eb375ed0baf16f1693920637c8e95bc46b15e44c8ee163f208fd2aad330001fd69346058f4c7ef9bd5dd6d891f5397b924cad4f5677b33fd4e513993fc401200000110182389b9da26b5a0ce587b41e74559c243d5a4fb6e6ba16345c86ba215dd33267cb69d967deee34e127a0dd67bca08c0b73dd7bce11f89bb8db318b0113fb8ed78f9a1b2ca9b2839df643bd26bf91c10048590f364365430274b9dacb0514e2e55f86c3f8d9a1f810aaed4934b39d82faa46e366c426de4089ec7855790ab9b042131a38e56d4cb4a468660916a34ddbc8de9b8458982f12692fa97e168e3df2b01c63496b8cd1e80752fac104e0ea063a3b6fbc6e415f1c2744da714be0fa6b7c0a049c00a37cc2d76b10174474274e2b954595703b308a4e967c4523de8675940721f7b7b663cff8e4af837340f6e75c1bf9e5c60c99d9c13c4d176b776c328985815e05fe7707d98d0f3118fb8c4f88dc848d9bd2f43d1814a136537973c670235ef636135400bf828a4dca892b134f5663502019c94fcd171d237b4c6e8fd687089c7b72c58bf3909d64de4d7901",
+     "envelope": "00000101fbe938e5562e8d46d905702d54b94d2f9e1aac699cc366304e87371ee17721c70000000000000001000001a1a749e40000093a8019ef7457bb7d03e1c624a6c7d3f8084725bce4533dbde183df5679ab6ce01e4c000000e85e20d0ed4d4a6875335d0974885f79771e962b47577ae33b00014e95c9eb7f400ffce57e7a483fcc0f3a84f78c9602a01e038c60b64d2a9655ef6426861b2f41a2e02eb775fd82e12d92d2636885df3a7e2800023e71c08d0bfbb0334ddd258bdbf996d10d6e4c183b17f6bdd1c8fb0e2eb84d3ca4a32dbe1ab51cc7920b4d3dce5968fd11ebf1aa0a32055200027fbe5d9bf1cab6d10398818ff37d9c8d70fd8c27b05df545f93043eb375ed0baf16f1693920637c8e95bc46b15e44c8e7a6fdc5eab66b38a00019a270d3d30f6a94c7a3766215f9e1ed2fd32b0409458a0c9dec7ce436353c89f00000110182389b9da26b5a0ce587b41e74559c243d5a4fb6e6ba16345c86ba215dd33267cb69d967deee34e127a0dd67bca08c0b73dd7bce11f89bb8db318b0113fb8ed78f9a1b2ca9b2839df643bd26bf91c10048590f364365430274b9dacb0514e2e55f86c3f8d9a1f810aaed4934b39d82faa46e366c426de4089ec7855790ab9b042131a38e56d4cb4a468660916a34ddbc8de9b8458982f12692fa97e168e3df2b01c63496b8cd1e80752fac104e0ea063a3b6fbc6e415f1c2744da714be0fa6b7c0a049c00a37cc2d76b10174474274e2b954595703b308a4e967c4523de8675940721f7b7b663cff8e4af837340f6e75c1bf9e5c60c99d9c13c4d176b776c3206df75ebcd272c866036a1207d5a94096ca0c311a4c65b5f5dc3fa80c815ecd2626765f9e6abd33fd112573cc9022564ac42f94e18070bb1d17e709f830c515f59a5fa6b05673be097934d94c269ec0e",
      "payload": {
       "t": "loc",
       "ts": 1793807996000,
@@ -29706,7 +31030,7 @@
         "7a6fdc5eab66b38a": "4682976f177a96b7879528b15f22925695f155bb2e771da1c64fb842ed197b39",
         "e163f208fd2aad33": "b6c137c812fa4ae29ffe66e1f5a9301c7d3eb349b3eba09287d452aff70886ce7703ec517092df4a067694771fae381d62a37741901763f08461ed20ec10d83c"
        },
-       "body": "8a0af4adc5e1874eba685244e00bccc9531203ef189cda7073499078b3e0423c1386431996ef599d85e4bd8783b00efb362171803b20679dcf4c667a0da49fce1c327b027e033bbc8676c45699c0d092"
+       "body": "8a0af4adc5e1874eba685244e00bccc9531203ef189cda7073499078b3e0423ce56086a9e688b48c175a6fb3c96dc06961605d521c5398012a1e8197b7c71928823072b490daaf02bb90a30b130d6f19"
       }
      ],
      "rebuild": false
@@ -29833,8 +31157,8 @@
      "name": "downgraded",
      "description": "an X25519 body to Lena's phone a day after her X-Wing key entered the log, from a phone whose log still hadn't shown it",
      "log_seq": 14,
-     "copy": "00000102fbe938e5562e8d46d905702d54b94d2fa4a32dbe1ab51cc7920b4d3dce5968fd0000000000000001000001a1a749e40000093a8019ef7457bb7d03e1c624a6c7d3f8084725bce4533dbde183df5679ab6ce01e4c0000003af16f1693920637c8e95bc46b15e44c8ee163f208fd2aad3300014391656b0b92c6e03a3dbaf586e1f7c0da9d8ee34ae91fea93b5040114a586e30000011015e158319cadbf941046992754a872d5e1a90ca7107187f885d3bd62097eea2a98fb98538c4103a0c9410e77d8d62a54e22116e5877e07da7be549f5c3f20520e70716ba42b305d41f7bdb1281f996cb671aeb355e4961eb38e41b6c1fd28f602e70f19f76ad86d9afd5511896d10a39c8b24c39cb0cf55affa319b9d24978c2f46530d3e21293317a21b3d9be351a771f9edbd0fcc05bfe366edc6740bbd1db94edbda44c0cd4793af468ad7a7b838d8e86346978c549e9d8ab84f3e6924f37413a465bbc24b9c6d6d38ee726bbe9a3160a2ec33d379e2db8ac4a3f8f2ac2d080cbb5226e2987cdab2404cb4cf642e2f55cd788c6a8e34cc0e1252548fe127e3eb7996a6f6a33d49ad212e91e53e16a495962c95cce6be7f55862b7d58a05957932a02219be4d51e8b6ac01d5dea53001c74c09478dec32ebb8d2bf974cd201f0915ce1f6213be5bc2c0e872ecf1c0cdb997f9f633d58a2746901afc0627cd1757ad40290fedf944f3cca7eea519d692eb233bf4de094039a15fc773955b134da58e9eef7b215b47b7bcd6ec6d67a86f61770486d0e9bfe2563ae3b71f1b108",
-     "upload": "00000102fbe938e5562e8d46d905702d54b94d2fa4a32dbe1ab51cc7920b4d3dce5968fd0000000000000001000001a1a749e40000093a8019ef7457bb7d03e1c624a6c7d3f8084725bce4533dbde183df5679ab6ce01e4c0000003af16f1693920637c8e95bc46b15e44c8ee163f208fd2aad3300014391656b0b92c6e03a3dbaf586e1f7c0da9d8ee34ae91fea93b5040114a586e30000011015e158319cadbf941046992754a872d5e1a90ca7107187f885d3bd62097eea2a98fb98538c4103a0c9410e77d8d62a54e22116e5877e07da7be549f5c3f20520e70716ba42b305d41f7bdb1281f996cb671aeb355e4961eb38e41b6c1fd28f602e70f19f76ad86d9afd5511896d10a39c8b24c39cb0cf55affa319b9d24978c2f46530d3e21293317a21b3d9be351a771f9edbd0fcc05bfe366edc6740bbd1db94edbda44c0cd4793af468ad7a7b838d8e86346978c549e9d8ab84f3e6924f37413a465bbc24b9c6d6d38ee726bbe9a3160a2ec33d379e2db8ac4a3f8f2ac2d080cbb5226e2987cdab2404cb4cf642e2f55cd788c6a8e34cc0e1252548fe127e3eb7996a6f6a33d49ad212e91e53e16a495962c95cce6be7f55862b7d58a05957932a02219be4d51e8b6ac01d5dea53001c74c09478dec32ebb8d2bf974cd201f0915ce1f6213be5bc2c0e872ecf1c0cdb997f9f633d58a2746901afc0627cd1757ad40290fedf944f3cca7eea519d692eb233bf4de094039a15fc773955b134da58e9eef7b215b47b7bcd6ec6d67a86f61770486d0e9bfe2563ae3b71f1b108",
+     "copy": "00000102fbe938e5562e8d46d905702d54b94d2fa4a32dbe1ab51cc7920b4d3dce5968fd0000000000000001000001a1a749e40000093a8019ef7457bb7d03e1c624a6c7d3f8084725bce4533dbde183df5679ab6ce01e4c0000003af16f1693920637c8e95bc46b15e44c8e7a6fdc5eab66b38a000112ee84c6d9d6d080de712056f9955dcebc6662618235e09eea08bb1b0a46d4af0000011015e158319cadbf941046992754a872d5e1a90ca7107187f885d3bd62097eea2a98fb98538c4103a0c9410e77d8d62a54e22116e5877e07da7be549f5c3f20520e70716ba42b305d41f7bdb1281f996cb671aeb355e4961eb38e41b6c1fd28f602e70f19f76ad86d9afd5511896d10a39c8b24c39cb0cf55affa319b9d24978c2f46530d3e21293317a21b3d9be351a771f9edbd0fcc05bfe366edc6740bbd1db94edbda44c0cd4793af468ad7a7b838d8e86346978c549e9d8ab84f3e6924f37413a465bbc24b9c6d6d38ee726bbe9a3160a2ec33d379e2db8ac4a3f8f2ac2d080cbb5226e2987cdab2404cb4cf642e2f55cd788c6a8e34cc0e1252548fe127e0b7ae2f9103d712e87363c1b5796eebc816b0ad74ff9a342783df4bb99d396a8de62ccebf0c2e90ecdf7d3ec216eb62304f07145e70f2bfa28ea3e30b18ffc1def2ba99f44721cad24b4610744e86902db997f9f633d58a2746901afc0627cd1757ad40290fedf944f3cca7eea519d69e2285c92c2c139a58194a43d52665d6c8533adf1307e36af4bd7606f85278842f83ebcab358903aba857defdefb0a4eb",
+     "upload": "00000102fbe938e5562e8d46d905702d54b94d2fa4a32dbe1ab51cc7920b4d3dce5968fd0000000000000001000001a1a749e40000093a8019ef7457bb7d03e1c624a6c7d3f8084725bce4533dbde183df5679ab6ce01e4c0000003af16f1693920637c8e95bc46b15e44c8e7a6fdc5eab66b38a000112ee84c6d9d6d080de712056f9955dcebc6662618235e09eea08bb1b0a46d4af0000011015e158319cadbf941046992754a872d5e1a90ca7107187f885d3bd62097eea2a98fb98538c4103a0c9410e77d8d62a54e22116e5877e07da7be549f5c3f20520e70716ba42b305d41f7bdb1281f996cb671aeb355e4961eb38e41b6c1fd28f602e70f19f76ad86d9afd5511896d10a39c8b24c39cb0cf55affa319b9d24978c2f46530d3e21293317a21b3d9be351a771f9edbd0fcc05bfe366edc6740bbd1db94edbda44c0cd4793af468ad7a7b838d8e86346978c549e9d8ab84f3e6924f37413a465bbc24b9c6d6d38ee726bbe9a3160a2ec33d379e2db8ac4a3f8f2ac2d080cbb5226e2987cdab2404cb4cf642e2f55cd788c6a8e34cc0e1252548fe127e0b7ae2f9103d712e87363c1b5796eebc816b0ad74ff9a342783df4bb99d396a8de62ccebf0c2e90ecdf7d3ec216eb62304f07145e70f2bfa28ea3e30b18ffc1def2ba99f44721cad24b4610744e86902db997f9f633d58a2746901afc0627cd1757ad40290fedf944f3cca7eea519d69e2285c92c2c139a58194a43d52665d6c8533adf1307e36af4bd7606f85278842f83ebcab358903aba857defdefb0a4eb",
      "receiver": "lena/phone",
      "receiver_device_id": "f16f1693920637c8e95bc46b15e44c8e",
      "receiver_keys": {
@@ -29945,6 +31269,34 @@
      "error": "bad_wrap"
     },
     {
+     "name": "xwing_enc_top_bit",
+     "description": "an X-Wing body whose X25519 half of enc has its top bit set, refused before the library (3.5); the sender signed it, so a server stores it",
+     "log_seq": 14,
+     "copy": "00000102fbe938e5562e8d46d905702d54b94d2fa4a32dbe1ab51cc7920b4d3dce5968fd0000000000000001000001a1a749e40000093a80eb90e578e69b2ec3035e6624617e0f219fb149a9062ab9bf468941e27b47447d0000003a9e1aac699cc366304e87371ee17721c7f12a3b38291f94d80002f8965a51dbba885a35c85197fd6891bf6d704fe4a2cebfca7903dd445d323f400000011015a16d086b533fa885c36ad9cfd4ba0523fbbab360352710b240f5807b6fe815fffad54436c8fa24b0a5eab633343c8e1507f8cea59322983d0cd302cb53d1c2bf3725962871d892c5648d52ee6dd4cb2205ace83f9af525e1bb2ee546b77b8b77227d45deafa305ca2d72acfa902f7954dbdda1198bf408b8a4d8f4047b2178dec894bae92a898b6b472feb82647f7b595e6cdc3dd1e2442e3a52c1cb101d767412c885dfe4138e3522eb6327e07ece2c7b956bdc6c9181f54c8e1ccca00809e404f43f852f8ede381f1e1e5071a88b4afafcb3ba7bbe23f57eb0d789c0859dbe4db412d10ac911179aafbacaf1ff6dab93821a235c378f051f1df4ed8badf3e85100849474291c9e101ae3a596d6bbc7d5a5f0c216173041c8dbef9956ed3c7cb5f40aa95451dc412ca51af643ec965c65a0a133981c0d890f86470f85ee3b81a3f37c4a740255c1429b9ed33d610540d7accfba618f1b4dde781a3e576c5c4c62cb66f361280361e11036bbdac32a8077d1a533139baf2c39fb766ab02cfc0c475e22009a522f1e2be45813e7d1ee2b9056fafeb311a68603b89482831d1db62069379d3519adb071aceb58ab1185401b0aa7c6b4e2c36cd2192649389be0eef4d43b2a6a3c8ec89c1a10f83a1ed50b6b5b2ce22558cd32531d45ad24f157faaf00473b0a5ea0d5cd7d66f030d5df5975ae7875ea20f3c130d67aa657cb3694c8b0fb882425bbf17a48f588714035b9127335b786f619a352a4b078c776426ba82c03a0e2ad89ead181c48dfd8a60e2d6efc3bfe583542bc0c430fd4a68751941d1a3fe2bdabae8b26abb71ea1117e8106607cbf3d53cf3897ea2c351e96e1b828b9edfd6e577b6e5e46fa890784ad9cd6c827e9a177d9c11d80736ec15ec35d6866d3137f0013915c4950b4447c777a2545152a3aca52abef72a684143e4715224d1d1f06f21fd8955dcba85b3e12f7a6afffe139bb35bf973f2e20081758cd29b87bca412c2acd566bf8a6d4863de37cb79468423887f1904123083e168d08af67253d503bff7daf5f7ebbda0ca7f921610632ce8ca53246ee3795acadb0ae24e354da4225398b4bf12194ea8e4fe8c3a7afa31960a0e766e2d89cf479086a6a6562c7b5a577d67b042c730aa1ef69efc4117318085d3f7b962948f77cf17a2475abc2dddcc1eab53923723cf889aa55e7a949c56d2c51b95206076740b62741408fc7f731bbe68f54b7424f2cb2039363c83a4ecf855b0b2eff3e2352a2e360fbb1ba039e20225af97d810e972173d9ae2c5343613d809a0a9e4c81f27e675c3495816be278d700ee8c51f2dd36950770db05b42a8d34a9052aff90ad7469c07ae130e06e2917e9245e18a5403de4b543b110e29c53f71a110b326401502932377a1054ad0ea11f14a56220686ba0533983d6e8cda9d7677b0e40a3967b62fd4876891232d12622ce4aea66d54b80e255103764e336da5fa20a3c57f3c55b719a7d4679cde364498f9bcd94ac98f5d0ba1e11ff465cfeafdf2c8cca28c956a665b7079503eb8b9c65bf10286a4c595214fe56bb8c83fc8322d973f786ae1cdc83d32b82e94e24beba1aff61d3d4d398b72b5d48196dbfec3a2ce49aa2ac23b22e335f76a7169638b12f6660b7043cf85873cbaa54cf121bf6680f5787eb788f92682b08932b32c9d497d5eec7f4fa498714f2d2117085f10f73b11fd9a3b098462df371b227ac56d96b3ae846a96d775c44e73cba76c8d6e4ba799db7a19719bed26e7016002d55a571845eaa428685ea1e7c7a0d2a990cfe872c4b8b4c40e28089c15f8e12eae0b4458f7c67dc2db72c411a68ccab8804112bbf0bedc6c66ae42307915e60259554dcf170dbaa5fdc02e03b7b12142a6bb8d9262a2a85d3d7c1a1763f28183c44746e2f3cddc6888e11dfa09c6dca0190a0570cc89fe06e714b671d5f75feea7942c6cddf29394c4962e2f7576f0d9a3bafba1eea430b0a8b5fbd250e9e7b08844c5dd85d2faf92fbbbacfafd0d52e15c17b4835f321556636332c8149ff02bdae4fa426119cbd324274f5e355e9f34ab87b183fd1981e5a6a704b8d94e35634274ef49c6e7318396bf6db8c273604ea3ce4c6134ffb",
+     "upload": "00000102fbe938e5562e8d46d905702d54b94d2fa4a32dbe1ab51cc7920b4d3dce5968fd0000000000000001000001a1a749e40000093a80eb90e578e69b2ec3035e6624617e0f219fb149a9062ab9bf468941e27b47447d0000003a9e1aac699cc366304e87371ee17721c7f12a3b38291f94d80002f8965a51dbba885a35c85197fd6891bf6d704fe4a2cebfca7903dd445d323f400000011015a16d086b533fa885c36ad9cfd4ba0523fbbab360352710b240f5807b6fe815fffad54436c8fa24b0a5eab633343c8e1507f8cea59322983d0cd302cb53d1c2bf3725962871d892c5648d52ee6dd4cb2205ace83f9af525e1bb2ee546b77b8b77227d45deafa305ca2d72acfa902f7954dbdda1198bf408b8a4d8f4047b2178dec894bae92a898b6b472feb82647f7b595e6cdc3dd1e2442e3a52c1cb101d767412c885dfe4138e3522eb6327e07ece2c7b956bdc6c9181f54c8e1ccca00809e404f43f852f8ede381f1e1e5071a88b4afafcb3ba7bbe23f57eb0d789c0859dbe4db412d10ac911179aafbacaf1ff6dab93821a235c378f051f1df4ed8badf3e85100849474291c9e101ae3a596d6bbc7d5a5f0c216173041c8dbef9956ed3c7cb5f40aa95451dc412ca51af643ec965c65a0a133981c0d890f86470f85ee3b81a3f37c4a740255c1429b9ed33d610540d7accfba618f1b4dde781a3e576c5c4c62cb66f361280361e11036bbdac32a8077d1a533139baf2c39fb766ab02cfc0c475e22009a522f1e2be45813e7d1ee2b9056fafeb311a68603b89482831d1db62069379d3519adb071aceb58ab1185401b0aa7c6b4e2c36cd2192649389be0eef4d43b2a6a3c8ec89c1a10f83a1ed50b6b5b2ce22558cd32531d45ad24f157faaf00473b0a5ea0d5cd7d66f030d5df5975ae7875ea20f3c130d67aa657cb3694c8b0fb882425bbf17a48f588714035b9127335b786f619a352a4b078c776426ba82c03a0e2ad89ead181c48dfd8a60e2d6efc3bfe583542bc0c430fd4a68751941d1a3fe2bdabae8b26abb71ea1117e8106607cbf3d53cf3897ea2c351e96e1b828b9edfd6e577b6e5e46fa890784ad9cd6c827e9a177d9c11d80736ec15ec35d6866d3137f0013915c4950b4447c777a2545152a3aca52abef72a684143e4715224d1d1f06f21fd8955dcba85b3e12f7a6afffe139bb35bf973f2e20081758cd29b87bca412c2acd566bf8a6d4863de37cb79468423887f1904123083e168d08af67253d503bff7daf5f7ebbda0ca7f921610632ce8ca53246ee3795acadb0ae24e354da4225398b4bf12194ea8e4fe8c3a7afa31960a0e766e2d89cf479086a6a6562c7b5a577d67b042c730aa1ef69efc4117318085d3f7b962948f77cf17a2475abc2dddcc1eab53923723cf889aa55e7a949c56d2c51b95206076740b62741408fc7f731bbe68f54b7424f2cb2039363c83a4ecf855b0b2eff3e2352a2e360fbb1ba039e20225af97d810e972173d9ae2c5343613d809a0a9e4c81f27e675c3495816be278d700ee8c51f2dd36950770db05b42a8d34a9052aff90ad7469c07ae130e06e2917e9245e18a5403de4b543b110e29c53f71a110b326401502932377a1054ad0ea11f14a56220686ba0533983d6e8cda9d7677b0e40a3967b62fd4876891232d12622ce4aea66d54b80e255103764e336da5fa20a3c57f3c55b719a7d4679cde364498f9bcd94ac98f5d0ba1e11ff465cfeafdf2c8cca28c956a665b7079503eb8b9c65bf10286a4c595214fe56bb8c83fc8322d973f786ae1cdc83d32b82e94e24beba1aff61d3d4d398b72b5d48196dbfec3a2ce49aa2ac23b22e335f76a7169638b12f6660b7043cf85873cbaa54cf121bf6680f5787eb788f92682b08932b32c9d497d5eec7f4fa498714f2d2117085f10f73b11fd9a3b098462df371b227ac56d96b3ae846a96d775c44e73cba76c8d6e4ba799db7a19719bed26e7016002d55a571845eaa428685ea1e7c7a0d2a990cfe872c4b8b4c40e28089c15f8e12eae0b4458f7c67dc2db72c411a68ccab8804112bbf0bedc6c66ae42307915e60259554dcf170dbaa5fdc02e03b7b12142a6bb8d9262a2a85d3d7c1a1763f28183c44746e2f3cddc6888e11dfa09c6dca0190a0570cc89fe06e714b671d5f75feea7942c6cddf29394c4962e2f7576f0d9a3bafba1eea430b0a8b5fbd250e9e7b08844c5dd85d2faf92fbbbacfafd0d52e15c17b4835f321556636332c8149ff02bdae4fa426119cbd324274f5e355e9f34ab87b183fd1981e5a6a704b8d94e35634274ef49c6e7318396bf6db8c273604ea3ce4c6134ffb",
+     "receiver": "nora/phone",
+     "receiver_device_id": "9e1aac699cc366304e87371ee17721c7",
+     "receiver_keys": {
+      "f12a3b38291f94d8": "cc27f277e7fbdfe35594124e5d444be4653184fb4c94d9a7465bcdb2c038640c761b1dada58c8807b8002b896c54d1eb768a52b1dd50d5671888038478207716"
+     },
+     "server_error": null,
+     "error": "bad_wrap"
+    },
+    {
+     "name": "xwing_enc_p",
+     "description": "an X-Wing body whose X25519 half of enc is p, refused before the library (3.5); the sender signed it, so a server stores it",
+     "log_seq": 14,
+     "copy": "00000102fbe938e5562e8d46d905702d54b94d2fa4a32dbe1ab51cc7920b4d3dce5968fd0000000000000001000001a1a749e40000093a80eb90e578e69b2ec3035e6624617e0f219fb149a9062ab9bf468941e27b47447d0000003a9e1aac699cc366304e87371ee17721c7f12a3b38291f94d8000239fa4c51aaf7a33813bfffcb5386cf953c45deddf62401a675cfbdc7e9a933af0000011015a16d086b533fa885c36ad9cfd4ba0523fbbab360352710b240f5807b6fe815fffad54436c8fa24b0a5eab633343c8e1507f8cea59322983d0cd302cb53d1c2bf3725962871d892c5648d52ee6dd4cb2205ace83f9af525e1bb2ee546b77b8b77227d45deafa305ca2d72acfa902f7954dbdda1198bf408b8a4d8f4047b2178dec894bae92a898b6b472feb82647f7b595e6cdc3dd1e2442e3a52c1cb101d767412c885dfe4138e3522eb6327e07ece2c7b956bdc6c9181f54c8e1ccca00809e404f43f852f8ede381f1e1e5071a88b4afafcb3ba7bbe23f57eb0d789c0859dbe4db412d10ac911179aafbacaf1ff6dab93821a235c378f051f1df4ed8badf392f1dd86ade5d7f90da1392e76d809e06dee7c55d02fe36afb2fdee238cec7f8d973e5c093395b48eac24e96294f10fb2ad245d9fd0067d9eda1d2e8360493e6e4b079d57dbeb7c8c404d32a84839d0e40d7accfba618f1b4dde781a3e576c5c4c62cb66f361280361e11036bbdac32a8077d1a533139baf2c39fb766ab02cfc0c475e22009a522f1e2be45813e7d1ee2b9056fafeb311a68603b89482831d1db62069379d3519adb071aceb58ab1185401b0aa7c6b4e2c36cd2192649389be0eef4d43b2a6a3c8ec89c1a10f83a1ed50b6b5b2ce22558cd32531d45ad24f157faaf00473b0a5ea0d5cd7d66f030d5df5975ae7875ea20f3c130d67aa657cb3694c8b0fb882425bbf17a48f588714035b9127335b786f619a352a4b078c776426ba82c03a0e2ad89ead181c48dfd8a60e2d6efc3bfe583542bc0c430fd4a68751941d1a3fe2bdabae8b26abb71ea1117e8106607cbf3d53cf3897ea2c351e96e1b828b9edfd6e577b6e5e46fa890784ad9cd6c827e9a177d9c11d80736ec15ec35d6866d3137f0013915c4950b4447c777a2545152a3aca52abef72a684143e4715224d1d1f06f21fd8955dcba85b3e12f7a6afffe139bb35bf973f2e20081758cd29b87bca412c2acd566bf8a6d4863de37cb79468423887f1904123083e168d08af67253d503bff7daf5f7ebbda0ca7f921610632ce8ca53246ee3795acadb0ae24e354da4225398b4bf12194ea8e4fe8c3a7afa31960a0e766e2d89cf479086a6a6562c7b5a577d67b042c730aa1ef69efc4117318085d3f7b962948f77cf17a2475abc2dddcc1eab53923723cf889aa55e7a949c56d2c51b95206076740b62741408fc7f731bbe68f54b7424f2cb2039363c83a4ecf855b0b2eff3e2352a2e360fbb1ba039e20225af97d810e972173d9ae2c5343613d809a0a9e4c81f27e675c3495816be278d700ee8c51f2dd36950770db05b42a8d34a9052aff90ad7469c07ae130e06e2917e9245e18a5403de4b543b110e29c53f71a110b326401502932377a1054ad0ea11f14a56220686ba0533983d6e8cda9d7677b0e40a3967b62fd4876891232d12622ce4aea66d54b80e255103764e336da5fa20a3c57f3c55b719a7d4679cde364498f9bcd94ac98f5d0ba1e11ff465cfeafdf2c8cca28c956a665b7079503eb8b9c65bf10286a4c595214fe56bb8c83fc8322d973f786ae1cdc83d32b82e94e24beba1aff61d3d4d398b72b5d48196dbfec3a2ce49aa2ac23b22e335f76a7169638b12f6660b7043cf85873cbaa54cf121bf6680f5787eb788f92682b08932b32c9d497d5eec7f4fa498714f2d2117085f10f73b11fd9a3b098462df371b227ac56d96b3ae846a96d775c44e73cba76c8d6e4ba799db7a19719bed26e7016002d55a571845eaa428685ea1e7c7a0d2a990cfe872c4b8b4c40e28089c15f8e12eae0b4458f7c67dc2db72c411a68ccab8804112bbf0bedc6c66ae42307915e60259554dcf170dbaa5fdc02e03b7b12142a6bb8d9262a2a85d3d7c1a1763f28183c44746e2f3cddc6888e11dfa09c6dca0190a0570cc89fe06e714b671d5f75feea7942c6cddf29394c4962e2f7576f0d9a3bafba1eea430b0a8b5fbd250e9e7b08844c5dd85d2faedffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7fbd324274f5e355e9f34ab87b183fd1981e5a6a704b8d94e35634274ef49c6e7318396bf6db8c273604ea3ce4c6134ffb",
+     "upload": "00000102fbe938e5562e8d46d905702d54b94d2fa4a32dbe1ab51cc7920b4d3dce5968fd0000000000000001000001a1a749e40000093a80eb90e578e69b2ec3035e6624617e0f219fb149a9062ab9bf468941e27b47447d0000003a9e1aac699cc366304e87371ee17721c7f12a3b38291f94d8000239fa4c51aaf7a33813bfffcb5386cf953c45deddf62401a675cfbdc7e9a933af0000011015a16d086b533fa885c36ad9cfd4ba0523fbbab360352710b240f5807b6fe815fffad54436c8fa24b0a5eab633343c8e1507f8cea59322983d0cd302cb53d1c2bf3725962871d892c5648d52ee6dd4cb2205ace83f9af525e1bb2ee546b77b8b77227d45deafa305ca2d72acfa902f7954dbdda1198bf408b8a4d8f4047b2178dec894bae92a898b6b472feb82647f7b595e6cdc3dd1e2442e3a52c1cb101d767412c885dfe4138e3522eb6327e07ece2c7b956bdc6c9181f54c8e1ccca00809e404f43f852f8ede381f1e1e5071a88b4afafcb3ba7bbe23f57eb0d789c0859dbe4db412d10ac911179aafbacaf1ff6dab93821a235c378f051f1df4ed8badf392f1dd86ade5d7f90da1392e76d809e06dee7c55d02fe36afb2fdee238cec7f8d973e5c093395b48eac24e96294f10fb2ad245d9fd0067d9eda1d2e8360493e6e4b079d57dbeb7c8c404d32a84839d0e40d7accfba618f1b4dde781a3e576c5c4c62cb66f361280361e11036bbdac32a8077d1a533139baf2c39fb766ab02cfc0c475e22009a522f1e2be45813e7d1ee2b9056fafeb311a68603b89482831d1db62069379d3519adb071aceb58ab1185401b0aa7c6b4e2c36cd2192649389be0eef4d43b2a6a3c8ec89c1a10f83a1ed50b6b5b2ce22558cd32531d45ad24f157faaf00473b0a5ea0d5cd7d66f030d5df5975ae7875ea20f3c130d67aa657cb3694c8b0fb882425bbf17a48f588714035b9127335b786f619a352a4b078c776426ba82c03a0e2ad89ead181c48dfd8a60e2d6efc3bfe583542bc0c430fd4a68751941d1a3fe2bdabae8b26abb71ea1117e8106607cbf3d53cf3897ea2c351e96e1b828b9edfd6e577b6e5e46fa890784ad9cd6c827e9a177d9c11d80736ec15ec35d6866d3137f0013915c4950b4447c777a2545152a3aca52abef72a684143e4715224d1d1f06f21fd8955dcba85b3e12f7a6afffe139bb35bf973f2e20081758cd29b87bca412c2acd566bf8a6d4863de37cb79468423887f1904123083e168d08af67253d503bff7daf5f7ebbda0ca7f921610632ce8ca53246ee3795acadb0ae24e354da4225398b4bf12194ea8e4fe8c3a7afa31960a0e766e2d89cf479086a6a6562c7b5a577d67b042c730aa1ef69efc4117318085d3f7b962948f77cf17a2475abc2dddcc1eab53923723cf889aa55e7a949c56d2c51b95206076740b62741408fc7f731bbe68f54b7424f2cb2039363c83a4ecf855b0b2eff3e2352a2e360fbb1ba039e20225af97d810e972173d9ae2c5343613d809a0a9e4c81f27e675c3495816be278d700ee8c51f2dd36950770db05b42a8d34a9052aff90ad7469c07ae130e06e2917e9245e18a5403de4b543b110e29c53f71a110b326401502932377a1054ad0ea11f14a56220686ba0533983d6e8cda9d7677b0e40a3967b62fd4876891232d12622ce4aea66d54b80e255103764e336da5fa20a3c57f3c55b719a7d4679cde364498f9bcd94ac98f5d0ba1e11ff465cfeafdf2c8cca28c956a665b7079503eb8b9c65bf10286a4c595214fe56bb8c83fc8322d973f786ae1cdc83d32b82e94e24beba1aff61d3d4d398b72b5d48196dbfec3a2ce49aa2ac23b22e335f76a7169638b12f6660b7043cf85873cbaa54cf121bf6680f5787eb788f92682b08932b32c9d497d5eec7f4fa498714f2d2117085f10f73b11fd9a3b098462df371b227ac56d96b3ae846a96d775c44e73cba76c8d6e4ba799db7a19719bed26e7016002d55a571845eaa428685ea1e7c7a0d2a990cfe872c4b8b4c40e28089c15f8e12eae0b4458f7c67dc2db72c411a68ccab8804112bbf0bedc6c66ae42307915e60259554dcf170dbaa5fdc02e03b7b12142a6bb8d9262a2a85d3d7c1a1763f28183c44746e2f3cddc6888e11dfa09c6dca0190a0570cc89fe06e714b671d5f75feea7942c6cddf29394c4962e2f7576f0d9a3bafba1eea430b0a8b5fbd250e9e7b08844c5dd85d2faedffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7fbd324274f5e355e9f34ab87b183fd1981e5a6a704b8d94e35634274ef49c6e7318396bf6db8c273604ea3ce4c6134ffb",
+     "receiver": "nora/phone",
+     "receiver_device_id": "9e1aac699cc366304e87371ee17721c7",
+     "receiver_keys": {
+      "f12a3b38291f94d8": "cc27f277e7fbdfe35594124e5d444be4653184fb4c94d9a7465bcdb2c038640c761b1dada58c8807b8002b896c54d1eb768a52b1dd50d5671888038478207716"
+     },
+     "server_error": null,
+     "error": "bad_wrap"
+    },
+    {
      "name": "xwing_wrong_info",
      "description": "an X-Wing body sealed under another info",
      "log_seq": 14,
@@ -29976,10 +31328,10 @@
    "server_rejects": [
     {
      "name": "grace",
-     "description": "an X25519 body to Lena's phone half a day after her X-Wing key entered the log, from a phone whose log hadn't shown it yet: Lena's phone takes it; a server, which has her key, refuses it",
+     "description": "an X25519 body to Lena's phone half a day after her X-Wing key entered the log, from a phone whose log hadn't shown it yet, sealed to the earlier key that log held for her, which her phone keeps (4.5): Lena's phone takes it; a server, which has her new key, refuses it",
      "log_seq": 14,
-     "copy": "00000102fbe938e5562e8d46d905702d54b94d2fa4a32dbe1ab51cc7920b4d3dce5968fd0000000000000001000001a1a4b6b60000093a8019ef7457bb7d03e1c624a6c7d3f8084725bce4533dbde183df5679ab6ce01e4c0000003af16f1693920637c8e95bc46b15e44c8ee163f208fd2aad3300013c3ddac17ce5eceb80fcf45c2eb33539b37b36e2b7f80b368121e78ca800c6270000011035da598919b52cd4e4fefcaf72451e15388e071a882855cae75f37fa8d99a837aceaad198976121cc6553163c403ccb862b22a33342c6fa8877141aa502f534c1e7b513adf981f1b3653e927568fd0b3db99777f851d06ef36ff6ba3307104fe66d2988199dbc814a634c64ae24e081bd2e93d400852cc532f43d828699bb38c4bd62b6f8d9f880814bb5413389eea68bc80f3cf2c8edfeab883a1475839e676e51455472c17a07e6e4256fe9def4664dd0cd0e00910fad857a72c2d246ce872e6e8f65a5ab60a7a0b03bf04c0bb5673fe0d162db47cdc32605016a72be5eb0ec1bfab2c9da05b52e7e79cd05860fe984d2574d21bf61d7110e7a5cd53e4259516e1cd359c0bed3492f2162a9ac91bb40c66265a98e533177ef5441c65bcea6b51e909a24788abb57235580a8736a5207d02b5cf007d4d9feda66d09fe31e61de5cf096279f4524f86cb66e3e175bb0f2e6113c1b216b227a1705a49aa17fb3c22f9664a78ed61adc2bd40e569ccaf2f51217f40ad279a16171127d182ae81c554015990038443d3eddad523bb2171f5eba544145a7b4993a0535c70b74ca5e9",
-     "upload": "00000102fbe938e5562e8d46d905702d54b94d2fa4a32dbe1ab51cc7920b4d3dce5968fd0000000000000001000001a1a4b6b60000093a8019ef7457bb7d03e1c624a6c7d3f8084725bce4533dbde183df5679ab6ce01e4c0000003af16f1693920637c8e95bc46b15e44c8ee163f208fd2aad3300013c3ddac17ce5eceb80fcf45c2eb33539b37b36e2b7f80b368121e78ca800c6270000011035da598919b52cd4e4fefcaf72451e15388e071a882855cae75f37fa8d99a837aceaad198976121cc6553163c403ccb862b22a33342c6fa8877141aa502f534c1e7b513adf981f1b3653e927568fd0b3db99777f851d06ef36ff6ba3307104fe66d2988199dbc814a634c64ae24e081bd2e93d400852cc532f43d828699bb38c4bd62b6f8d9f880814bb5413389eea68bc80f3cf2c8edfeab883a1475839e676e51455472c17a07e6e4256fe9def4664dd0cd0e00910fad857a72c2d246ce872e6e8f65a5ab60a7a0b03bf04c0bb5673fe0d162db47cdc32605016a72be5eb0ec1bfab2c9da05b52e7e79cd05860fe984d2574d21bf61d7110e7a5cd53e4259516e1cd359c0bed3492f2162a9ac91bb40c66265a98e533177ef5441c65bcea6b51e909a24788abb57235580a8736a5207d02b5cf007d4d9feda66d09fe31e61de5cf096279f4524f86cb66e3e175bb0f2e6113c1b216b227a1705a49aa17fb3c22f9664a78ed61adc2bd40e569ccaf2f51217f40ad279a16171127d182ae81c554015990038443d3eddad523bb2171f5eba544145a7b4993a0535c70b74ca5e9",
+     "copy": "00000102fbe938e5562e8d46d905702d54b94d2fa4a32dbe1ab51cc7920b4d3dce5968fd0000000000000001000001a1a4b6b60000093a8019ef7457bb7d03e1c624a6c7d3f8084725bce4533dbde183df5679ab6ce01e4c0000003af16f1693920637c8e95bc46b15e44c8e7a6fdc5eab66b38a00017857bd5c87e74b8aab2dbd05e257a1f5c0fecdf8853e7679e6f2899f82e9a1450000011035da598919b52cd4e4fefcaf72451e15388e071a882855cae75f37fa8d99a837aceaad198976121cc6553163c403ccb862b22a33342c6fa8877141aa502f534c1e7b513adf981f1b3653e927568fd0b3db99777f851d06ef36ff6ba3307104fe66d2988199dbc814a634c64ae24e081bd2e93d400852cc532f43d828699bb38c4bd62b6f8d9f880814bb5413389eea68bc80f3cf2c8edfeab883a1475839e676e51455472c17a07e6e4256fe9def4664dd0cd0e00910fad857a72c2d246ce872e6e8f65a5ab60a7a0b03bf04c0bb5673fe0d162db47cdc32605016a72be5eb0ec1bfab2c9da05b52e7e79cd05860fe984d2574d21bf61d7110e7a5cd53e42595d8768904d3e385b0f99ac67a19744a538f41578fcfa5a8c33f08f39c91a97e160b1d0bc2d160b0c1c1ec9132840e960bc1a95329ff20220ddb34ad2092f46e21c4fffe85d9d535dd64dac1f8a7aec2062e6113c1b216b227a1705a49aa17fb3c22f9664a78ed61adc2bd40e569ccaf2fbe2cbca6a15e0ea818ccf46342f12fb0bf5bd85888463b7a0205156d5d817492c3936051d0545c08ca69491dd27b47e5",
+     "upload": "00000102fbe938e5562e8d46d905702d54b94d2fa4a32dbe1ab51cc7920b4d3dce5968fd0000000000000001000001a1a4b6b60000093a8019ef7457bb7d03e1c624a6c7d3f8084725bce4533dbde183df5679ab6ce01e4c0000003af16f1693920637c8e95bc46b15e44c8e7a6fdc5eab66b38a00017857bd5c87e74b8aab2dbd05e257a1f5c0fecdf8853e7679e6f2899f82e9a1450000011035da598919b52cd4e4fefcaf72451e15388e071a882855cae75f37fa8d99a837aceaad198976121cc6553163c403ccb862b22a33342c6fa8877141aa502f534c1e7b513adf981f1b3653e927568fd0b3db99777f851d06ef36ff6ba3307104fe66d2988199dbc814a634c64ae24e081bd2e93d400852cc532f43d828699bb38c4bd62b6f8d9f880814bb5413389eea68bc80f3cf2c8edfeab883a1475839e676e51455472c17a07e6e4256fe9def4664dd0cd0e00910fad857a72c2d246ce872e6e8f65a5ab60a7a0b03bf04c0bb5673fe0d162db47cdc32605016a72be5eb0ec1bfab2c9da05b52e7e79cd05860fe984d2574d21bf61d7110e7a5cd53e42595d8768904d3e385b0f99ac67a19744a538f41578fcfa5a8c33f08f39c91a97e160b1d0bc2d160b0c1c1ec9132840e960bc1a95329ff20220ddb34ad2092f46e21c4fffe85d9d535dd64dac1f8a7aec2062e6113c1b216b227a1705a49aa17fb3c22f9664a78ed61adc2bd40e569ccaf2fbe2cbca6a15e0ea818ccf46342f12fb0bf5bd85888463b7a0205156d5d817492c3936051d0545c08ca69491dd27b47e5",
      "receiver": "lena/phone",
      "receiver_device_id": "f16f1693920637c8e95bc46b15e44c8e",
      "receiver_keys": {
@@ -30117,6 +31469,42 @@
    "response_payload": "{\"cert\":\"AAABgYJCLdD9ASWeOt96wQ7t9271cGxcONOTYhv0IXiSh5kUWorM40jYTDyzqByamSMPAgAAAaGX1tAA453PabXxUeI8Mf0uwLMqc-e97ceTJpY8mBApY-O1bT-jUbl1AHFqt8d9PZBIEmsrvbJC4o8KN7fvGO-1u-NqJeXvrZffFcG5Uj3e8bcxNxok4fqppEnZyCblxBYZbXEP\",\"ik\":\"9bqZagDVXOyX5VVq7c2sfzrqjQCT57MuWCeLIslhY_I\",\"chain\":\"\",\"confirm\":\"aFpe8k6O0Vfi5q8v_0xhxA\",\"circles\":[{\"id\":\"--k45VYujUbZBXAtVLlNLw\",\"epochs\":[\"Mruue8sT0N_2k4yEhgeXQc9_lEnSoQymDCgPVfL-Neo\",\"vdyL0UPDkWY1So_Pe8maA9I2V0t1nAZyJ9ufRZ7XGAU\"]}]}",
    "response_ikm": "d9c7621df759b167dac4f7a7cc4405ad0b7da361879a6119a44e033fc8a2e2e4",
    "response": "00a74f99b6f1d50668a8a2cca4d716237f0000018182422dd0fd01259e3adf7ac10eedf7f1cdd55c8871fde5924779e2852aa2b9c81f61e6989d20e0d77a1867ceff5c1701000001a197d6d000e39dcf69b5f151e23c31fd2ec0b32a73e7bdedc79326963c98102963e3b56d3fe56338aa0288719dd0a905d4d81e67ea331fc256133c68ba814a2170531ce3997b99c51618d1520fa16d3abdb41801b282df88de6ea2a70615445d5e17b059060002c797123774eb6fca857f88114b2858b7f7e473d5666073878f2e431b58407cb326be9c0c2e15257a1cec5c1365c508025f8de4f4f3ffbd1e26a90258b1f3e35c4b8b91d0892c9b0dcd83b85c66b097a8ca9f8f8affd9dcfd4f6a2524278a11351ca08090e7afe792ec5183f5315d863a2765d374fdcddc86a21b51a15c93b97fdf13edc25065d6ff87da58a26ddc8cbf5d730e7cee1b1c849242c3449ce2dadf5b5a87aa4c5fa31e4b1c5c7f1186daa8ef5137a8668902132dcac50ffd59327ab307b69dcbc25bfe8fcf52db7470e25f93f7a700431e2fd29e912c181385a70f2b5a4642b27459905c5215f8eb0dee163393a621a960a60eed9036980b987889747f675498813a5f13b5b729ce8da34fad11f97c12e53fb8f0f461af930fc768151de27031c05877c0849e776dd8bfeaf9c142467b5487a90a019dd810d71a9654ed4e8ea4a54b6325ce427c743801ad7abdeedceb0440e59939866d4075091eafe66a5b076adda70c1851ca640c48904b2189c28fe6f5bdc4a2f4efed28bf8b4e8e8bf0f07fd7127af6f34eef71d509546f528f6e72bc3f27b949dfdf083fa775aec3b9f03e2a1801f544e43b8f0b76c764b093c2e57e2f605009bd664aa4f7bbf23294d4b910a2b69ba73cda29bb980c5ffd80e9d91abe78cdfdd3ee06cbb5a0b1a63ed5d6393a4456eb5d8cb3169c45d33da548dcc8b4a2b64c3a150a407caa0fe1f83b8c4cff317a41619dcbdb81b8e7bba5bfebb4b312793d00260d03771357f028a9261e846909720838da84255e3b2044a073f935aab1eb2ee92374f2834992317afcc026661d31c9307779455b87fb22c3367b84abfc6eed1492553f445e28675223b74fd85e8d636a67d50c6b4c86dacb0526de2545c0201eec6dcb1acb7c4ce053d7d78282e8ac2ba4a66ae8fbf8f65ac16aa152f2ea60880a018c789d0dc4e3be7789573fd912660a9832d55ebc3086fa2abbe8029938ca9bb38758a653267dd326c0acbe1f8f5f9d810852fe757f0cd10e6fba11ebc6036e2515907825c0d2abe4d3d8e118e7bf5f7401d2cf46c9fb592ad893a3d2cfbb542e59ee92db9a310a3df1cdb77350b78a12fecef7c1c44c4adb6d3bfe24f67caecfde5e63cdc3e1f9e4f68d2ff2706240ebd0a5251a02bc5a450e549fcfb8c51c79226fc985d6520be33d853aad971b31c9c4e84cf9df20525a0b7e1c088f32d385db3d0e00de83e181056e1519cdfc6b5027816d99302792307feae822d8add6f452204f8c944843d6661d424362d4a52792bc26512d8a6a8774ce1ba50b631ad89294180412b8d88bda1783018394167986bff18707d01f6183f7c930c892ff710de6dd01f285514a8aa3811664a923de4f9333081de51de53c8162412dd255136d9e580ccb32c18559651f92f88f4bae72777b49f31fdcad35aa30d5e9423022656a8c7667766aa74b41198b8c01f845c70cff1d0835923d4a77dd25d47e82bb21ccce7d5469676cabb73d6875ecea7f41b209c985047e361652115e3481eaffd2dfa9035b4beab7424dd39dad18d04bf31831529822611e08a86065ab772bbb00000001df0eb8c1c619ac6b2d7309895f6859cbe57cb32e3f43ab2f9e4b60ebb384e780013a2c019a896f53e43a9b6f5ecf2ca604749556aaa27a83a19c0aa3e827346f2eda44a51397c711a6cbf91348f15fa1b795d49a31b168dd40f3cd62133f762669dbba27459afa15b88b12784cfe2b151f6281d68447ba393209ba723609273de9cc3b2713ae081cfc3155598ff87bdf227bbfb3426dec841af74a15a5e0d277c4222ff138d57839791e04fcb5a7f2564988144ad83525c3c96b4cde580417f380996b387409c26b36f17576caf644f0187972c661cc3706bb5dc84829298ce87b51d176fa831a494e8980cb3c454e2817924bccfd15f72f3ca8535cf58c5c860dd9fca57524b0de30aea273f776590e8c8c460cd56928786dd0a91a8b11fb03d0b479c1b63a045da536b25751a05d7e3d4bc3b7c8d1b93129c596b5892d5480351d527c84c378a7626745306b0172166fe6e3327c93de6ff0e2ce3135f2699011faff2b17e33496b4eb6a9f004a05f88346fa4f85b57f0303e7336d5c62b262822a1bf2241261f1ff08158ae5c022f6cc0d6c7eaf390cc73815d9611277a03a9b9dac5efb66bcf573ff9c107168d461d5a511071b4308eba3f16730129e55a4cc73eb98b44b1fe3981325bfcd6e905207a1a046a4fd1d56ed83ea0d8f0c5108fb4de585c79952f1977303bc2b7a228dee9a033a8e42a17c1650c6a58b29c536cad174f44f41a7769b1f0341d77d1e38a2600b3f244fe46af75871c92b542b0d"
-  }
+  },
+  "device_link_refused": [
+   {
+    "name": "unknown_suite",
+    "description": "Nora's phone answers her tablet with suite 3, which 3.1 doesn't define",
+    "secret": "b1283bbcf42d3933ddca168af08fc380",
+    "account_id": "8182422dd0fd01259e3adf7ac10eedf7",
+    "ik_pub": "e39dcf69b5f151e23c31fd2ec0b32a73e7bdedc79326963c98102963e3b56d3f",
+    "existing_device": "nora/phone",
+    "new_device": "nora/tablet",
+    "new_device_dek_sk": "6f81748432fba76404e6d42359afac1428440cd70959f3f4c0818420feef2a832530cf757f2ed909b42188d4c51f72f7261ac3880b9abddd259110fd1fa2f1b8",
+    "response": "00a74f99b6f1d50668a8a2cca4d716237f0000018182422dd0fd01259e3adf7ac10eedf7f1cdd55c8871fde5924779e2852aa2b9c81f61e6989d20e0d77a1867ceff5c1701000001a197d6d000e39dcf69b5f151e23c31fd2ec0b32a73e7bdedc79326963c98102963e3b56d3fe56338aa0288719dd0a905d4d81e67ea331fc256133c68ba814a2170531ce3997b99c51618d1520fa16d3abdb41801b282df88de6ea2a70615445d5e17b059060003c797123774eb6fca857f88114b2858b7f7e473d5666073878f2e431b58407cb326be9c0c2e15257a1cec5c1365c508025f8de4f4f3ffbd1e26a90258b1f3e35c4b8b91d0892c9b0dcd83b85c66b097a8ca9f8f8affd9dcfd4f6a2524278a11351ca08090e7afe792ec5183f5315d863a2765d374fdcddc86a21b51a15c93b97fdf13edc25065d6ff87da58a26ddc8cbf5d730e7cee1b1c849242c3449ce2dadf5b5a87aa4c5fa31e4b1c5c7f1186daa8ef5137a8668902132dcac50ffd59327ab307b69dcbc25bfe8fcf52db7470e25f93f7a700431e2fd29e912c181385a70f2b5a4642b27459905c5215f8eb0dee163393a621a960a60eed9036980b987889747f675498813a5f13b5b729ce8da34fad11f97c12e53fb8f0f461af930fc768151de27031c05877c0849e776dd8bfeaf9c142467b5487a90a019dd810d71a9654ed4e8ea4a54b6325ce427c743801ad7abdeedceb0440e59939866d4075091eafe66a5b076adda70c1851ca640c48904b2189c28fe6f5bdc4a2f4efed28bf8b4e8e8bf0f07fd7127af6f34eef71d509546f528f6e72bc3f27b949dfdf083fa775aec3b9f03e2a1801f544e43b8f0b76c764b093c2e57e2f605009bd664aa4f7bbf23294d4b910a2b69ba73cda29bb980c5ffd80e9d91abe78cdfdd3ee06cbb5a0b1a63ed5d6393a4456eb5d8cb3169c45d33da548dcc8b4a2b64c3a150a407caa0fe1f83b8c4cff317a41619dcbdb81b8e7bba5bfebb4b312793d00260d03771357f028a9261e846909720838da84255e3b2044a073f935aab1eb2ee92374f2834992317afcc026661d31c9307779455b87fb22c3367b84abfc6eed1492553f445e28675223b74fd85e8d636a67d50c6b4c86dacb0526de2545c0201eec6dcb1acb7c4ce053d7d78282e8ac2ba4a66ae8fbf8f65ac16aa152f2ea60880a018c789d0dc4e3be7789573fd912660a9832d55ebc3086fa2abbe8029938ca9bb38758a653267dd326c0acbe1f8f5f9d810852fe757f0cd10e6fba11ebc6036e2515907825c0d2abe4d3d8e118e7bf5f7401d2cf46c9fb592ad893a3d2cfbb542e59ee92db9a310a3df1cdb77350b78a12fecef7c1c44c4adb6d3bfe24f67caecfde5e63cdc3e1f9e4f68d2ff2706240ebd0a5251a02bc5a450e549fcfb8c51c79226fc985d6520be33d853aad971b31c9c4e84cf9df20525a0b7e1c088f32d385db3d0e00de83e181056e1519cdfc6b5027816d99302792307feae822d8add6f452204f8c944843d6661d424362d4a52792bc26512d8a6a8774ce1ba50b631ad89294180412b8d88bda1783018394167986bff18707d01f6183f7c930c892ff710de6dd01f285514a8aa3811664a923de4f9333081de51de53c8162412dd255136d9e580ccb32c18559651f92f88f4bae72777b49f31fdcad35aa30d5e9423022656a8c7667766aa74b41198b8c01f845c70cff1d0835923d4a77dd25d47e82bb21ccce7d5469676cabb73d6875ecea7f41b209c985047e361652115e3481eaffd2dfa9035b4beab7424dd39dad18d04bf31831529822611e08a86065ab772bbb00000001df0eb8c1c619ac6b2d7309895f6859cbe57cb32e3f43ab2f9e4b60ebb384e780013a2c019a896f53e43a9b6f5ecf2ca604749556aaa27a83a19c0aa3e827346f2eda44a51397c711a6cbf91348f15fa1b795d49a31b168dd40f3cd62133f762669dbba27459afa15b88b12784cfe2b151f6281d68447ba393209ba723609273de9cc3b2713ae081cfc3155598ff87bdf227bbfb3426dec841af74a15a5e0d277c4222ff138d57839791e04fcb5a7f2564988144ad83525c3c96b4cde580417f380996b387409c26b36f17576caf644f0187972c661cc3706bb5dc84829298ce87b51d176fa831a494e8980cb3c454e2817924bccfd15f72f3ca8535cf58c5c860dd9fca57524b0de30aea273f776590e8c8c460cd56928786dd0a91a8b11fb03d0b479c1b63a045da536b25751a05d7e3d4bc3b7c8d1b93129c596b5892d5480351d527c84c378a7626745306b0172166fe6e3327c93de6ff0e2ce3135f2699011faff2b17e33496b4eb6a9f004a05f88346fa4f85b57f0303e7336d5c62b262822a1bf2241261f1ff08158ae5c022f6cc0d6c7eaf390cc73815d9611277a03a9b9dac5efb66bcf573ff9c107168d461d5a511071b4308eba3f16730129e55a4cc73eb98b44b1fe3981325bfcd6e905207a1a046a4fd1d56ed83ea0d8f0c510820dcce96a661b08d4f6a47803ca1dcc6892854a776421afb83ff902c8f72066c73f9454cda121a26b2f4955bffa9442393cd47aa1e0212f2ae44d980374b7102",
+    "error": "malformed"
+   },
+   {
+    "name": "xwing_enc_top_bit",
+    "description": "Nora's phone answers her tablet with suite 0x0002, and the X25519 half of enc has its top bit set: it fails before the library (3.5)",
+    "secret": "b1283bbcf42d3933ddca168af08fc380",
+    "account_id": "8182422dd0fd01259e3adf7ac10eedf7",
+    "ik_pub": "e39dcf69b5f151e23c31fd2ec0b32a73e7bdedc79326963c98102963e3b56d3f",
+    "existing_device": "nora/phone",
+    "new_device": "nora/tablet",
+    "new_device_dek_sk": "6f81748432fba76404e6d42359afac1428440cd70959f3f4c0818420feef2a832530cf757f2ed909b42188d4c51f72f7261ac3880b9abddd259110fd1fa2f1b8",
+    "response": "00a74f99b6f1d50668a8a2cca4d716237f0000018182422dd0fd01259e3adf7ac10eedf7f1cdd55c8871fde5924779e2852aa2b9c81f61e6989d20e0d77a1867ceff5c1701000001a197d6d000e39dcf69b5f151e23c31fd2ec0b32a73e7bdedc79326963c98102963e3b56d3fe56338aa0288719dd0a905d4d81e67ea331fc256133c68ba814a2170531ce3997b99c51618d1520fa16d3abdb41801b282df88de6ea2a70615445d5e17b059060002c797123774eb6fca857f88114b2858b7f7e473d5666073878f2e431b58407cb326be9c0c2e15257a1cec5c1365c508025f8de4f4f3ffbd1e26a90258b1f3e35c4b8b91d0892c9b0dcd83b85c66b097a8ca9f8f8affd9dcfd4f6a2524278a11351ca08090e7afe792ec5183f5315d863a2765d374fdcddc86a21b51a15c93b97fdf13edc25065d6ff87da58a26ddc8cbf5d730e7cee1b1c849242c3449ce2dadf5b5a87aa4c5fa31e4b1c5c7f1186daa8ef5137a8668902132dcac50ffd59327ab307b69dcbc25bfe8fcf52db7470e25f93f7a700431e2fd29e912c181385a70f2b5a4642b27459905c5215f8eb0dee163393a621a960a60eed9036980b987889747f675498813a5f13b5b729ce8da34fad11f97c12e53fb8f0f461af930fc768151de27031c05877c0849e776dd8bfeaf9c142467b5487a90a019dd810d71a9654ed4e8ea4a54b6325ce427c743801ad7abdeedceb0440e59939866d4075091eafe66a5b076adda70c1851ca640c48904b2189c28fe6f5bdc4a2f4efed28bf8b4e8e8bf0f07fd7127af6f34eef71d509546f528f6e72bc3f27b949dfdf083fa775aec3b9f03e2a1801f544e43b8f0b76c764b093c2e57e2f605009bd664aa4f7bbf23294d4b910a2b69ba73cda29bb980c5ffd80e9d91abe78cdfdd3ee06cbb5a0b1a63ed5d6393a4456eb5d8cb3169c45d33da548dcc8b4a2b64c3a150a407caa0fe1f83b8c4cff317a41619dcbdb81b8e7bba5bfebb4b312793d00260d03771357f028a9261e846909720838da84255e3b2044a073f935aab1eb2ee92374f2834992317afcc026661d31c9307779455b87fb22c3367b84abfc6eed1492553f445e28675223b74fd85e8d636a67d50c6b4c86dacb0526de2545c0201eec6dcb1acb7c4ce053d7d78282e8ac2ba4a66ae8fbf8f65ac16aa152f2ea60880a018c789d0dc4e3be7789573fd912660a9832d55ebc3086fa2abbe8029938ca9bb38758a653267dd326c0acbe1f8f5f9d810852fe757f0cd10e6fba11ebc6036e2515907825c0d2abe4d3d8e118e7bf5f7401d2cf46c9fb592ad893a3d2cfbb542e59ee92db9a310a3df1cdb77350b78a12fecef7c1c44c4adb6d3bfe24f67caecfde5e63cdc3e1f9e4f68d2ff2706240ebd0a5251a02bc5a450e549fcfb8c51c79226fc985d6520be33d853aad971b31c9c4e84cf9df20525a0b7e1c088f32d385db3d0e00de83e181056e1519cdfc6b5027816d99302792307feae822d8add6f452204f8c944843d6661d424362d4a52792bc26512d8a6a8774ce1ba50b631ad89294180412b8d88bda1783018394167986bff18707d01f6183f7c930c892ff710de6dd01f285514a8aa3811664a923de4f9333081de51de53c8162412dd255136d9e580ccb32c18559651f92f88f4bae72777b49f31fdcad35aa30d5e9423022656a8c7667766aa74b41198b8c01f845c70cff1d0835923d4a77dd25d47e82bb21ccce7d5469676cabb73d6875ecea7f41b209c985047e361652115e3481eaffd2dfa9035b4beab7424dd39dad18d04bf31831529822611e08a86065ab772bbb80000001df0eb8c1c619ac6b2d7309895f6859cbe57cb32e3f43ab2f9e4b60ebb384e780013a2c019a896f53e43a9b6f5ecf2ca604749556aaa27a83a19c0aa3e827346f2eda44a51397c711a6cbf91348f15fa1b795d49a31b168dd40f3cd62133f762669dbba27459afa15b88b12784cfe2b151f6281d68447ba393209ba723609273de9cc3b2713ae081cfc3155598ff87bdf227bbfb3426dec841af74a15a5e0d277c4222ff138d57839791e04fcb5a7f2564988144ad83525c3c96b4cde580417f380996b387409c26b36f17576caf644f0187972c661cc3706bb5dc84829298ce87b51d176fa831a494e8980cb3c454e2817924bccfd15f72f3ca8535cf58c5c860dd9fca57524b0de30aea273f776590e8c8c460cd56928786dd0a91a8b11fb03d0b479c1b63a045da536b25751a05d7e3d4bc3b7c8d1b93129c596b5892d5480351d527c84c378a7626745306b0172166fe6e3327c93de6ff0e2ce3135f2699011faff2b17e33496b4eb6a9f004a05f88346fa4f85b57f0303e7336d5c62b262822a1bf2241261f1ff08158ae5c022f6cc0d6c7eaf390cc73815d9611277a03a9b9dac5efb66bcf573ff9c107168d461d5a511071b4308eba3f16730129e55a4cc73eb98b44b1fe3981325bfcd6e905207a1a046a4fd1d56ed83ea0d8f0c5108f00a7eccd377135fa7cdc7de5a84f6b81642cb8548e83f16917b7f16dca2e2c37149508eda1b3ff485af85be90f4d393cd024970d60e5b5d1def216a3ee4e60b"
+   },
+   {
+    "name": "xwing_to_classical",
+    "description": "Jordan's phone answers his tablet, whose request offered no X-Wing key, with suite 0x0002 sealed to another device's X-Wing key: the tablet has none to open it with",
+    "secret": "d0d5227868729edf0fdfe688989170c0",
+    "account_id": "05c7437fbb2d478e7c1f7adf8ee21836",
+    "ik_pub": "2757616b7c7659001de55c3ca9c571e5bb427e9852da9f3007e03e24a2182b18",
+    "existing_device": "jordan/phone",
+    "new_device": "jordan/tablet",
+    "new_device_dek_sk": "15217797bb6dd0e85ab4ea99e3ad91b4869b2ef426093a888a4673cb4daf4e09",
+    "response": "00619560d756dff7d2ea3f36b12be249c100000105c7437fbb2d478e7c1f7adf8ee21836157db09bae3fd3590badcc8d09d145b25a122f59689ca33677e68c19f4a347e901000001a197d6d0002757616b7c7659001de55c3ca9c571e5bb427e9852da9f3007e03e24a2182b180e5d09d05f60584a084f4e673c94a65608ca5921f757d0ef8eb386e1eae2b08944c21ec0a0c3d73becce9af46c1b0263ae902bf7e66ea41273718fb6335faf0200027ee9616f5c6b6f1793a39260d39566a4dc514ec0753162d3233eba4f1d5171d95ebcade21ffd206f5621c95b9d6711aa4e2abb96e5cf9905ebed932ffee19ff2284b9a5c908d8249e46e3b05c0246dd78e6d0c3dc868b18ae142f8a7e36bb4c3c30377171dd3d1cf466eaa8090016141b090e29ee7e9a70962d7d38198eefddd8242d1e25617a6d022bd0d6b1538d22a2ca463195913d62ec11127a2efd85126e672de3896052ac03d1ec214a339811657e5f60e47851df355531a5557340bdf0c9831e5f061f35a10316761bb2a98da672c69a382ac22b221f63703190a76468804f18fa659f51aae33fe510d631ac0ba79007578de0c39ae31fbc59280bfc0a3f8f134a403d3168b58faeab30ee43d54d01312f5545600030e6da0155e94f5a134e9fd5bd914933c92d3a377d564a946689fe93d18d71433a60b930bdd92de756a937b3c024eda570b9ad04ad1ce0a110ac0d2cf0396dbbaec6e7f3f82117115fb25baf5944b327afe3426560102c704834cfa6ff99820b586dd6d1e582c55cc9be233a3eeb17356e78d910feb3cd36f8b90cc5eaa4d0895d03e03180d36d68f82937733335621a19b5a23a0a0c4ac8ec973f67676ec548d5fa7152111efc7bacadfd9b1729e0078d05217573c83e5274dc970b1d226d95c44c8ce0b93bc7e31f0cd5f71e1d7f6505db61fff2f28a3f3471285621034d7ca1aa37e0ebe0bb5b8489dd278c558116166fb47a9dd6479dfbd235a74aac26d8e00804ab33ded13235c7f475a9ebe566784ca75bf6ab5b9161b6e4b8400fd9c39b14d8ad6fb02c281fd7e0bab12c7e3d7f89f9a0248418ea13ebb7e8c9a315ebeff454024097c39d94b4eb75e399b5c5ac50c17bc35936dcda495da0488cf7d3ddb9ad58ee8221024555b83fdd4928b33f0850d11100f4efcff3682f18694fc82db995f7105141ffeec7283ee69f292978c1d4654f2fb445980b78f6e8c4f9d30a21c9fd1ed2272d20f0167e85e02a1ab3c37b8bd5b613e884c6c35510547578edccd564a8285317b3b8ea8accd261306c9012747a495fd65c7728e227eaf2015c16342e69597e1278cccf8f17793d9c031a852738b17bc2b7a3bc67ed2b8d8e3f78db6113f6f099b6275115c9f6e9ee4df6b3062cba37b4a7b92ac0b3cb293c5e7c0b978aa80f09655098a531963d714d3ea822f1a00896cc37f379441b0e12a87ade40edd2fde93819c8b9a1b045680bef43577db41aff26e791403dbfd5f1d526a535bef34de06dedddecaecf9bf8ab4fe2576a68e826514a5b84c5767097ab7bccdf0b67fcd0500c3cee1207f57f13d64fd7ff320d00c0a7b8f6d5e1eb4ab6155a6fbd14333e07d73c728ee2af42b6bb39f1a3619045f9e90c31d74fcc1c39077e2c9158e21427e13b9b8dfda12f2adac34f46ca933398b4b862b8eef9534cafbf4a6749f7a135fd6a520a4573eb7b89b15aee288e205d0d47c31a06a94f04ab2ae9e62b4369baefa854986b7efbfda95488988b5ff7c51bc5f9066ed031442e3ff167a6c753b03efd16e582e62c500a0060ebd5e33e51a06a5c56db8b5649d9f7c6a328b17000001b1b7cfa2728e66ad3d1f84f0444f3ef7fb5800fc67be5a38ffa78fe36c9f505e31ca277fe501cd8d7fb838c17e4975198fee89213e56a40a96a95bf73467c5353a49fc9b971cf17302664a53e0b21c19e3cbbd65f42667b2264574e4ab2decb129a78df737fa687a64b5c95b784e6ba48f261002f785d561b114d58f34fa6f9577c3b587ba68bbf1f48aa77d54be42076657b3b5700703c7a3ae0d9bc31ff76613c451423a51617dd6f99a9e3de7d8c8e94b8cf46c997d489313c24fb68b3f431eb4b302e8fa22d8113bbcf499213032a17e6ab424ae3d8e462d91ffb24cd6b8ab2109372fbdbe06df3b40f20c970a7bc6035423ef404b2857db7c6fcc32426ace4ab30b3ecc7f53393031cc3567747a9420ad71f6f15de9cfb8ef7261eb02723e334cc4d4c6fe89fcb8d840c3bad5777575ca25acdff50f660d216f38f666ebc0a3992e683e10029ee14914a4b0db1c3df373be92ed32358f34e76d8ef5084bf76a009760ef12f1736335f2522407a99194f4c9f864e1f970c2bf396a9aa0cb263b6c956358c17e3304023ec50e32c36e0352e70abd2c8cd93e81d961b3804f709549673bda386e02eec6612703f40a228d0ef408e25d383c1059df906cac9d8433af3ae52530f811095149d127f3f979333d382e67af891fc5c7f6dcffe6b4fe63e4e7109b408c4c91a0ca0930f16d8909"
+   }
+  ]
  }
 }

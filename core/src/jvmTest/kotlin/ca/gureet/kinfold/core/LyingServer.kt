@@ -55,6 +55,9 @@ import kotlinx.coroutines.runBlocking
 /** What the client told its listener. */
 internal class Seen : ClientListener {
     val refused = ArrayList<Reason>()
+
+    /** The sender each refusal named, or null where it named none. */
+    val refusedFrom = ArrayList<Device?>()
     val delivered = ArrayList<Delivery>()
     val differs = ArrayList<Device>()
     val failed = ArrayList<String>()
@@ -64,8 +67,9 @@ internal class Seen : ClientListener {
         delivered.add(delivery)
     }
 
-    override suspend fun refused(circleId: Bytes?, reason: Reason) {
+    override suspend fun refused(circleId: Bytes?, reason: Reason, sender: Device?) {
         refused.add(reason)
+        refusedFrom.add(sender)
     }
 
     override suspend fun stateDiffers(circleId: Bytes, sender: Device) {

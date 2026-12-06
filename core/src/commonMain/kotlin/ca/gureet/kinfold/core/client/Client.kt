@@ -127,8 +127,14 @@ sealed class StreamChange {
 interface ClientListener {
     suspend fun delivered(delivery: Delivery) {}
 
-    /** An envelope was discarded for [reason]; [circleId] is null when even that couldn't be read. */
-    suspend fun refused(circleId: Bytes?, reason: Reason) {}
+    /**
+     * An envelope was discarded for [reason]; [circleId] is null when even that couldn't be read.
+     * [sender] is the device whose signature on it verified (PROTOCOL.md §7.6 step 6), with the
+     * account it belongs to in the verified log; null for a refusal before that, which names no one.
+     * A `downgraded` one is how a server that holds the log back from [sender] comes to light, so
+     * the app MUST tell its person, naming [sender] (§7.6).
+     */
+    suspend fun refused(circleId: Bytes?, reason: Reason, sender: Device? = null) {}
 
     suspend fun silence(alert: SilenceAlert) {}
 
@@ -1176,7 +1182,7 @@ class Client private constructor(
                     val h = Envelope.parse(raw).header
                     markForked(circleId, h.sender, h.logHead)
                 }
-                listener.refused(circleId, receipt.reason)
+                listener.refused(circleId, receipt.reason, receipt.sender)
             }
             is Receipt.Held -> lock.withLock { views[circleId]?.held?.add(record) }
             is Receipt.Accepted -> {
