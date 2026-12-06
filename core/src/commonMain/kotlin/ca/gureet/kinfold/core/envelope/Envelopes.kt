@@ -61,26 +61,37 @@ object Envelopes {
     const val MAX_AHEAD_MS: ULong = 86_400_000UL
 
     /**
-     * How long after a receiver's X-Wing key appears a sender's log may still be behind it, so that
-     * a suite 0x0001 body to it is no downgrade (§7.6).
+     * How long after an X-Wing key enters the log a sender whose head lacked it may still use suite
+     * 0x0001 with that device (§7.6).
      */
     const val PQ_GRACE_MS: ULong = 86_400_000UL
 
     /**
      * The suite the log allows for one receiver's body, as that receiver judges it (§7.6): null,
-     * `bad_wraps` (X-Wing where either bundle has no X-Wing key) or `downgraded` (X25519 where both
-     * have one, from a sender whose own key was in the log, a day or more after the receiver's).
-     * [sender] and [receiver] are devices in the receiver's verified log.
+     * `bad_wraps` or `downgraded`. [sender] and [receiver] are devices in the receiver's verified
+     * log, and [headSeq] is the `seq` of the envelope's `log_head` in it: the log as the sender saw
+     * it. [suite] is one this device supports.
+     *
+     * Where both devices had their X-Wing keys at that head, the suite is X-Wing, with no grace: the
+     * sender's own signed head shows it knew both keys. Otherwise it is X25519; and where both have
+     * X-Wing keys now, only within a day after each key that entered the log after that head.
      */
-    fun suiteRefusal(suite: Int, sender: Device, receiver: Device?, sentAt: ULong): Reason? {
-        val both = sender.pq && receiver?.pq == true
-        if (suite == Protocol.SUITE_XWING) return if (both) null else Reason.BAD_WRAPS
-        if (!both) return null
-        val senderFrom = checkNotNull(sender.pqFrom)
-        val receiverFrom = checkNotNull(receiver.pqFrom) // both: the receiver is in the log, with an X-Wing key
-        // Written without sums or negative differences: sent_at is the sender's to choose (Appendix C).
-        return if (sentAt >= senderFrom && sentAt >= receiverFrom && sentAt - receiverFrom >= PQ_GRACE_MS) Reason.DOWNGRADED else null
+    fun suiteRefusal(suite: Int, sender: Device, receiver: Device?, sentAt: ULong, headSeq: Long): Reason? {
+        if (!sender.pq || receiver?.pq != true) return if (suite == Protocol.SUITE_XWING) Reason.BAD_WRAPS else null
+        // Both are in the log with X-Wing keys, so both know the entry that gave them one.
+        val senderLate = checkNotNull(sender.pqSeq) > headSeq
+        val receiverLate = checkNotNull(receiver.pqSeq) > headSeq
+        if (!senderLate && !receiverLate) return if (suite == Protocol.SUITE_XWING) null else Reason.DOWNGRADED
+        if (suite == Protocol.SUITE_XWING) return Reason.BAD_WRAPS
+        val late = senderLate && dayPast(sentAt, checkNotNull(sender.pqAt)) || receiverLate && dayPast(sentAt, checkNotNull(receiver.pqAt))
+        return if (late) Reason.DOWNGRADED else null
     }
+
+    /**
+     * Whether [sentAt] is a day or more after [from]. Written without sums or negative differences:
+     * `sent_at` is the sender's to choose (Appendix C), and one before [from] is within the day.
+     */
+    private fun dayPast(sentAt: ULong, from: ULong): Boolean = sentAt >= from && sentAt - from >= PQ_GRACE_MS
 
     /**
      * Steps 1 to 15 of §7.6 on [raw], the copy delivered to this device: the envelope and its own
@@ -110,8 +121,9 @@ object Envelopes {
         val mine = env.recipients.firstOrNull { it.id == me } ?: return Receipt.Refused(Reason.NOT_A_RECIPIENT) // 11
         // A suite this device doesn't support can't be opened; other recipients' suites are theirs.
         val size = Protocol.bodySize(mine.suite) ?: return Receipt.Refused(Reason.BAD_WRAP)
-        // The suite the sender signed for this device must be the one the log allows (§4.6).
-        suiteRefusal(mine.suite, sender, state.device(me), env.header.sentAt)?.let { return Receipt.Refused(it) }
+        // The suite the sender signed for this device must be the one the log allowed at the head it signed (§4.6, §7.6).
+        val headSeq = checkNotNull(state.seqOf(env.header.logHead)) // step 7 found it
+        suiteRefusal(mine.suite, sender, state.device(me), env.header.sentAt, headSeq)?.let { return Receipt.Refused(it) }
         val body = env.rest
         // A body that isn't the one the sender hashed is the server's or the network's doing (§7.6).
         if (body.size != size || !p.h(Label.WRAP_BODY, body).contentEquals(mine.bodyHash.toByteArray())) {

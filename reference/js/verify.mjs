@@ -1687,17 +1687,24 @@ for (const ev of PQE.server_rejects) {
   });
 }
 await attempt('pq downgrade edges', async () => {
-  // §7.6 step 11 by hand, on two devices with X-Wing keys.
+  // §7.6 step 11 by hand, on two devices with X-Wing keys: `a`, whose key entered the log first, and
+  // `b`, judged at a head that holds both keys and at the head just before b's.
   const st = pqStates[PQL.final_seq].client;
-  const [a, b] = K.receivingDevices(st).filter(d => K.hasPq(d));
+  const pqs = K.receivingDevices(st).filter(d => K.hasPq(d)).sort((x, y) => (x.pq_seq < y.pq_seq ? -1 : 1));
+  const [a, b] = [pqs[0], pqs[pqs.length - 1]];
   const day = K.PQ_GRACE_MS;
-  const max = (x, y) => (x > y ? x : y);
-  checkEq('X25519 within a day of the receiver\'s key: allowed', K.suiteRefusal(K.SUITE, a, b, max(a.pq_from, b.pq_from + day - 1n)),
-    a.pq_from >= b.pq_from + day ? 'downgraded' : null);
-  checkEq('X25519 a day after both keys: downgraded', K.suiteRefusal(K.SUITE, a, b, max(a.pq_from, b.pq_from) + day), 'downgraded');
-  checkEq('X25519 sent before the sender had its key: allowed', K.suiteRefusal(K.SUITE, a, b, a.pq_from - 1n), null);
-  checkEq('X-Wing between two devices with X-Wing keys: allowed', K.suiteRefusal(K.SUITE_XWING, a, b, max(a.pq_from, b.pq_from) + day), null);
-  checkEq('X-Wing to a device without one: bad_wraps', K.suiteRefusal(K.SUITE_XWING, a, { ...b, pq_pub: new Uint8Array(0) }, a.pq_from), 'bad_wraps');
+  const both = b.pq_seq, before = b.pq_seq - 1n;
+  checkEq('X25519 on a head with both keys: downgraded at once', K.suiteRefusal(K.SUITE, a, b, b.pq_at, both), 'downgraded');
+  checkEq('X-Wing on a head with both keys: allowed', K.suiteRefusal(K.SUITE_XWING, a, b, b.pq_at + 2n * day, both), null);
+  for (const [s, r, who] of [[a, b, 'receiver'], [b, a, 'sender']]) {
+    checkEq(`X-Wing on a head before the ${who}'s key: bad_wraps`, K.suiteRefusal(K.SUITE_XWING, s, r, b.pq_at, before), 'bad_wraps');
+    checkEq(`X25519 before the ${who}'s key: allowed`, K.suiteRefusal(K.SUITE, s, r, b.pq_at - 1n, before), null);
+    checkEq(`X25519 in the last millisecond of the ${who}'s day: allowed`, K.suiteRefusal(K.SUITE, s, r, b.pq_at + day - 1n, before), null);
+    checkEq(`X25519 a day after the ${who}'s key: downgraded`, K.suiteRefusal(K.SUITE, s, r, b.pq_at + day, before), 'downgraded');
+  }
+  const classical = { ...b, pq_pub: new Uint8Array(0) };
+  checkEq('X-Wing to a device without one: bad_wraps', K.suiteRefusal(K.SUITE_XWING, a, classical, a.pq_at, both), 'bad_wraps');
+  checkEq('X25519 to a device without one: allowed', K.suiteRefusal(K.SUITE, a, classical, b.pq_at + 30n * day, both), null);
 });
 await checkLink('post_quantum.device_link', PQ.device_link, PQL, pqStates);
 

@@ -10,6 +10,7 @@ import ca.gureet.kinfold.core.envelope.MemoryReplayRecord
 import ca.gureet.kinfold.core.envelope.Receipt
 import ca.gureet.kinfold.core.envelope.ReplayRecord
 import ca.gureet.kinfold.core.log.CircleState
+import ca.gureet.kinfold.core.log.Device
 import ca.gureet.kinfold.core.log.MemberLog
 import ca.gureet.kinfold.core.payload.Approx
 import ca.gureet.kinfold.core.payload.EpochSecrets
@@ -232,7 +233,7 @@ class EnvelopeTest {
         assertTrue(opened >= 5, "the X25519 bodies open everywhere")
 
         val invalid = pq.list("invalid")
-        assertEquals(6, invalid.size)
+        assertEquals(10, invalid.size)
         for (t in invalid) {
             val name = t.str("name")
             val state = pqStateAt(t.int("log_seq"))
@@ -243,7 +244,10 @@ class EnvelopeTest {
         }
 
         val rejects = pq.list("server_rejects")
-        assertEquals(listOf("grace", "before_sender_key"), rejects.map { it.str("name") })
+        assertEquals(
+            listOf("grace", "before_sender_key", "grace_last_ms", "before_receiver_key", "sender_key_in_flight", "sender_grace_last_ms"),
+            rejects.map { it.str("name") },
+        )
         for (t in rejects) {
             val name = t.str("name")
             val state = pqStateAt(t.int("log_seq"))
@@ -251,6 +255,41 @@ class EnvelopeTest {
             val got = Envelopes.open(p, t.hex("copy"), state, Bytes.of(t.hex("receiver_device_id")), keys(t.getAsJsonObject("receiver_keys")), MemoryReplayRecord(), pqNow)
             assertEquals(objOf(t.getAsJsonObject("payload")), assertIs<Receipt.Accepted>(got, "$name: the receiver opens it").payload, name)
         }
+    }
+
+    /**
+     * Step 11's suite by hand (§7.6), on the post-quantum log's last state: `a`, whose X-Wing key
+     * entered the log first, and `b`, judged on a head that holds both keys and on the head just
+     * before b's.
+     */
+    @Test
+    fun theSuiteIsJudgedAtTheHead() = sync {
+        val log = Vectors.group("post_quantum").getAsJsonObject("log")
+        val state = pqStateAt(log.int("final_seq"))
+        val pqs = state.receivingDevices().filter { it.pq }.sortedBy { it.pqSeq }
+        val a = pqs.first()
+        val b = pqs.last()
+        val x1 = Protocol.SUITE
+        val x2 = Protocol.SUITE_XWING
+        val day = Envelopes.PQ_GRACE_MS
+        val at = checkNotNull(b.pqAt)
+        val both = checkNotNull(b.pqSeq)
+        val before = both - 1
+        assertTrue(checkNotNull(a.pqSeq) <= before, "a had its key before b")
+        fun refusal(suite: Int, sender: Device, receiver: Device, sentAt: ULong, head: Long) =
+            Envelopes.suiteRefusal(suite, sender, receiver, sentAt, head)
+
+        assertEquals(Reason.DOWNGRADED, refusal(x1, a, b, at, both), "X25519 on a head with both keys, at once")
+        assertNull(refusal(x2, a, b, at + day * 2UL, both), "X-Wing on a head with both keys")
+        for ((s, r, who) in listOf(Triple(a, b, "receiver"), Triple(b, a, "sender"))) {
+            assertEquals(Reason.BAD_WRAPS, refusal(x2, s, r, at, before), "X-Wing on a head before the $who's key")
+            assertNull(refusal(x1, s, r, at - 1UL, before), "X25519 before the $who's key")
+            assertNull(refusal(x1, s, r, at + day - 1UL, before), "X25519 in the last millisecond of the $who's day")
+            assertEquals(Reason.DOWNGRADED, refusal(x1, s, r, at + day, before), "X25519 a day after the $who's key")
+        }
+        val classical = Device(b.id, b.accountId, b.dskPub, b.kind, null, null, b.addedBy)
+        assertEquals(Reason.BAD_WRAPS, refusal(x2, a, classical, at, both), "X-Wing to a device without a key")
+        assertNull(refusal(x1, a, classical, at + day * 30UL, both), "X25519 to a device without a key")
     }
 
     /** A circle envelope built from the log as it stands is one a server stores, at either log position. */

@@ -14,7 +14,7 @@ CIRCLE, DIRECT = 1, 2
 ENV_HEADER_LEN = 88
 MAX_RECIPIENTS = 255
 RECIPIENT_LEN = 58
-PQ_GRACE_MS = DAY_MS               # a sender's log may be this far behind a receiver's X-Wing key (7.6)
+PQ_GRACE_MS = DAY_MS               # how long an X25519 body may follow a key its sender's head lacked (7.6)
 __all__ = ["BUCKETS", "MAX_PAYLOAD", "pad", "unpad"]      # re-exported: section 7.4 lives in encoding.py
 
 
@@ -171,14 +171,23 @@ def _common_checks(raw: bytes, state, now: int, seen) -> dict:
     return env
 
 
-def suite_refusal(suite: int, sender, receiver, sent_at: int):
-    """The suite the log allows for one receiver's body, as that receiver judges it (7.6):
-    None, "bad_wraps" or "downgraded". sender and receiver are Devices in its log."""
+def suite_refusal(suite: int, sender, receiver, sent_at: int, head_seq: int):
+    """The suite the log allows for one receiver's body, as that receiver judges it (7.6): None,
+    "bad_wraps" or "downgraded". sender and receiver are Devices in its current log; head_seq is
+    the seq of the envelope's log_head in that log, the log as the sender saw it. suite is one
+    the receiver supports (0x0001 or 0x0002)."""
     both = sender.pq and receiver is not None and receiver.pq
+    if not both:
+        return "bad_wraps" if suite == SUITE_XWING else None
+    late = [d for d in (sender, receiver) if d.pq_seq > head_seq]    # no X-Wing key yet at that head
+    if not late:
+        # Both keys were in the log the sender signed: X-Wing, with no grace.
+        return None if suite == SUITE_XWING else "downgraded"
     if suite == SUITE_XWING:
-        return None if both else "bad_wraps"
-    if both and sent_at >= sender.pq_from and sent_at - receiver.pq_from >= PQ_GRACE_MS:
-        return "downgraded"                       # the sender's log was a day behind the receiver's key
+        return "bad_wraps"
+    # A day after each key that entered the log later; sent_at before it is within the day.
+    if any(sent_at - d.pq_at >= PQ_GRACE_MS for d in late):
+        return "downgraded"
     return None
 
 
@@ -190,7 +199,8 @@ def open_wrap_body(env: dict, state, me: bytes, my_keys: dict):
     rid, kid, suite, digest = mine[0]
     if suite not in BODY_LEN:
         return None, "bad_wrap"                   # the sender signed a suite this device doesn't support
-    why = suite_refusal(suite, env["sender_device"], state.device(me), env["sent_at"])
+    why = suite_refusal(suite, env["sender_device"], state.device(me), env["sent_at"],
+                        state.hashes.index(env["log_head"]))
     if why:
         return None, why
     body = env["rest"]

@@ -1018,14 +1018,17 @@ function newMember(accountId, ikPub, admin) {
   };
 }
 /**
- * bundle is null for a recovery device. added_by: the account that authored the adding entry (§8.2 `welcome`).
- * pq_from: the not_before of the device's first bundle with an X-Wing key since it was added (§6.1).
+ * The device the entry e adds. bundle is null for a recovery device. added_by: the account that
+ * authored the adding entry (§8.2 `welcome`). pq_seq and pq_at: the seq and created_at of the entry
+ * that first gave the device an X-Wing key since it was added (§6.1), here e if its bundle has one.
  */
-async function deviceRecord(cert, bundle, addedBy) {
+async function deviceRecord(e, cert, bundle, addedBy) {
+  const pq = hasPq(bundle);
   return {
     device_id: await deviceIdOf(cert.dsk_pub), dsk_pub: cert.dsk_pub, kind: cert.device_kind,
     bundle, dek_pub: bundle ? bundle.dek_pub : null, pq_pub: bundle ? bundle.pq_pub : null,
-    key_id: bundle ? await keyIdOf(bundle.dek_pub, bundle.pq_pub) : null, pq_from: hasPq(bundle) ? bundle.not_before : null,
+    key_id: bundle ? await keyIdOf(bundle.dek_pub, bundle.pq_pub) : null,
+    pq_seq: pq ? e.seq : null, pq_at: pq ? e.created_at : null,
     added_by: toHex(addedBy),
   };
 }
@@ -1291,7 +1294,7 @@ export async function processEntry(state, raw, opts = {}) {
       s.epoch = 0;
       s.commits.set(0, b.epoch_commit);
       const m = newMember(fc.account_id, fc.ik_pub, true);
-      const d = await deviceRecord(fc, fb, fc.account_id);
+      const d = await deviceRecord(e, fc, fb, fc.account_id);
       m.devices.set(toHex(d.device_id), d);
       s.members.set(toHex(m.account_id), m);
       if (priv) {
@@ -1322,7 +1325,7 @@ export async function processEntry(state, raw, opts = {}) {
       const consentData = concat(state.circle_id, b.invite_id, cert.raw, bundle.raw, b.terms_commit);
       if (!await verify(cert.ik_pub, 'join-consent', consentData, b.consent_sig)) return fatal('bad_consent');
       const m = newMember(cert.account_id, cert.ik_pub, b.admin);
-      const d = await deviceRecord(cert, bundle, authorMember.account_id);
+      const d = await deviceRecord(e, cert, bundle, authorMember.account_id);
       m.devices.set(toHex(d.device_id), d);
       s.usedInvites.add(toHex(b.invite_id));
       if (priv) {
@@ -1373,7 +1376,7 @@ export async function processEntry(state, raw, opts = {}) {
       if (!await keyBundleValidFor(bundle, cert.dsk_pub, cert.account_id) || !keyBundleCurrent(bundle, e.created_at)) return fatal('bad_bundle');
       if (pqMissing(bundle)) return fatal('pq_required');
       if (findDevice(state, await deviceIdOf(cert.dsk_pub))) return fatal('device_active');
-      const d = await deviceRecord(cert, bundle, authorMember.account_id);
+      const d = await deviceRecord(e, cert, bundle, authorMember.account_id);
       authorInClone().devices.set(toHex(d.device_id), d);
       break;
     }
@@ -1385,7 +1388,7 @@ export async function processEntry(state, raw, opts = {}) {
       const mine = [...authorMember.devices.values()];
       if (mine.some(d => d.kind === KIND.RECOVERY) || mine.length >= MAX_DEVICES) return fatal('too_many_devices');
       if (findDevice(state, await deviceIdOf(b.cert.dsk_pub))) return fatal('device_active');
-      const d = await deviceRecord(b.cert, null, authorMember.account_id);
+      const d = await deviceRecord(e, b.cert, null, authorMember.account_id);
       authorInClone().devices.set(toHex(d.device_id), d);
       break;
     }
@@ -1416,7 +1419,7 @@ export async function processEntry(state, raw, opts = {}) {
         && !(hasPq(author.device) && !hasPq(b.bundle));   // once a device has an X-Wing key, it keeps one (§4.4)
       if (!valid) return fatal('bad_bundle');
       const d = authorInClone().devices.get(toHex(author.device.device_id));
-      if (hasPq(b.bundle) && !hasPq(d)) d.pq_from = b.bundle.not_before;
+      if (hasPq(b.bundle) && !hasPq(d)) { d.pq_seq = e.seq; d.pq_at = e.created_at; }   // its first X-Wing key (§6.1)
       d.bundle = b.bundle; d.dek_pub = b.bundle.dek_pub; d.pq_pub = b.bundle.pq_pub; d.key_id = kid;
       break;
     }
@@ -1515,7 +1518,7 @@ export function stateBytes(s) {
     }
     parts.push(u16(m.devices.size));
     for (const d of [...m.devices.values()].sort((a, b) => compareBytes(a.device_id, b.device_id))) {
-      parts.push(d.device_id, u8(d.kind), d.key_id ?? new Uint8Array(8), u8(hasPq(d) ? 1 : 0), u64(hasPq(d) ? d.pq_from : 0n));
+      parts.push(d.device_id, u8(d.kind), d.key_id ?? new Uint8Array(8), u8(hasPq(d) ? 1 : 0), u64(hasPq(d) ? d.pq_seq : 0n), u64(hasPq(d) ? d.pq_at : 0n));
     }
   }
   return concat(...parts);
@@ -1534,7 +1537,7 @@ export function stateToJSON(s, { publicOnly = false } = {}) {
         .sort((a, b) => compareBytes(a.device_id, b.device_id))
         .map(d => ({
           device_id: toHex(d.device_id), kind: d.kind, key_id: d.key_id ? toHex(d.key_id) : null,
-          pq_from: hasPq(d) ? Number(d.pq_from) : null,
+          pq_seq: hasPq(d) ? Number(d.pq_seq) : null, pq_at: hasPq(d) ? Number(d.pq_at) : null,
         }));
       const pub = { account_id: toHex(m.account_id), ik_pub: toHex(m.ik_pub), admin: m.admin, devices };
       if (publicOnly) return pub;
@@ -1569,7 +1572,7 @@ export const ENV_HEADER_LEN = 88;
 export const BUCKETS = [256, 512, 1024, 2048, 4096, 8192, 16384, 65536];
 export const MAX_RECIPIENTS = 255;
 export const RECIPIENT_LEN = 58;
-/** How far a sender's log may lag a receiver's X-Wing key before an X25519 body to it is `downgraded` (§7.6). */
+/** How long after an X-Wing key its sender's head lacked an X25519 body may still be sealed (§7.6), else `downgraded`. */
 export const PQ_GRACE_MS = 86400000n;
 
 /** §7.4 PadTo(p, n) = p ‖ 0x80 ‖ zero bytes, to exactly n bytes. */
@@ -1870,14 +1873,18 @@ async function envelopeSteps1to10(ctx, raw) {
 
 /**
  * The suite the log allows for one receiver's body, as that receiver judges it (§7.6 step 11): null,
- * 'bad_wraps' or 'downgraded'. sender and receiver are device records in the receiver's log.
+ * 'bad_wraps' or 'downgraded'. sender and receiver are device records in the receiver's current log;
+ * headSeq is the seq of the envelope's log_head in that log, the log as the sender saw it. suite is
+ * one the receiver supports.
  */
-export function suiteRefusal(suite, sender, receiver, sentAt) {
-  const both = hasPq(sender) && hasPq(receiver);
-  if (suite === SUITE_XWING) return both ? null : 'bad_wraps';
-  // The sender's log was a day behind the receiver's X-Wing key: a server held it back.
-  if (both && sentAt >= sender.pq_from && sentAt - receiver.pq_from >= PQ_GRACE_MS) return 'downgraded';
-  return null;
+export function suiteRefusal(suite, sender, receiver, sentAt, headSeq) {
+  if (!hasPq(sender) || !hasPq(receiver)) return suite === SUITE_XWING ? 'bad_wraps' : null;
+  const late = [sender, receiver].filter(d => d.pq_seq > headSeq);   // no X-Wing key yet at that head
+  // Both keys were in the log the sender signed: X-Wing, with no grace.
+  if (!late.length) return suite === SUITE_XWING ? null : 'downgraded';
+  if (suite === SUITE_XWING) return 'bad_wraps';
+  // A day after each key that entered the log later; sent_at before it is within the day.
+  return late.some(d => sentAt - d.pq_at >= PQ_GRACE_MS) ? 'downgraded' : null;
 }
 
 /**
@@ -1888,7 +1895,8 @@ async function openWrapBody(v, ctx, sender) {
   const x = v.recipients.find(r => bytesEqual(r.device_id, ctx.deviceId));
   if (!x) return { error: 'not_a_recipient' };
   if (!BODY_LEN.has(x.suite)) return { error: 'bad_wrap' };   // the sender signed a suite this device doesn't support
-  const why = suiteRefusal(x.suite, sender.device, findDevice(ctx.state, ctx.deviceId)?.device, v.sent_at);
+  const why = suiteRefusal(x.suite, sender.device, findDevice(ctx.state, ctx.deviceId)?.device, v.sent_at,
+    ctx.state.hashes.get(toHex(v.log_head)));
   if (why) return { error: why };
   const body = v.rest;
   if (body.length !== BODY_LEN.get(x.suite) || !bytesEqual(await wrapBodyHash(body), x.body_hash)) return { error: 'bad_wrap_body' };

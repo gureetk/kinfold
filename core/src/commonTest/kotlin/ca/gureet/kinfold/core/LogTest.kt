@@ -79,7 +79,7 @@ class LogTest {
         }
         assertEquals(pq.int("final_seq").toLong(), client.seq)
         assertTrue(client.options and Options.PQ_ONLY != 0L, "the log ends locked to X-Wing")
-        assertTrue(client.receivingDevices().all { it.pq && it.pqFrom != 0UL }, "every receiving device has an X-Wing key")
+        assertTrue(client.receivingDevices().all { it.pq && it.pqSeq != null && it.pqAt != null }, "every receiving device has an X-Wing key")
         val cases = pq.list("cases")
         assertEquals(15, cases.size)
         for (c in cases) {
@@ -165,7 +165,8 @@ class LogTest {
                                 addProperty("device_id", d.id.hex)
                                 addProperty("kind", d.kind.code)
                                 add("key_id", d.keyId?.let { JsonPrimitive(it.hex) } ?: JsonNull.INSTANCE)
-                                add("pq_from", d.pqFrom?.let { JsonPrimitive(it.toLong()) } ?: JsonNull.INSTANCE)
+                                add("pq_seq", d.pqSeq?.let { JsonPrimitive(it) } ?: JsonNull.INSTANCE)
+                                add("pq_at", d.pqAt?.let { JsonPrimitive(it.toLong()) } ?: JsonNull.INSTANCE)
                             },
                         )
                     }

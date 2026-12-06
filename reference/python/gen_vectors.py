@@ -2995,7 +2995,10 @@ epoch_entry(QB, lg.REMOVE_DEVICE, qnr, "Nora's recovery device removes her table
 QFINAL = QB.state.seq
 QLOGS[QFINAL] = (QB.state, QB.state.head)
 assert QB.state.options & lg.OPT_PQ_ONLY and all(d.pq for d in QB.state.receiving_devices())
-assert QB.state.device(qlp.id).pq_from == T0 + DAY and QB.state.device(qnp.id).pq_from == T0 - DAY
+QLENA_SEQ = QMIXED + 1
+QLOGS[QLENA_SEQ] = (QLENA.state, QLENA.state.head)
+assert (QB.state.device(qlp.id).pq_seq, QB.state.device(qlp.id).pq_at) == (QLENA_SEQ, T0 + DAY)
+assert (QB.state.device(qnp.id).pq_seq, QB.state.device(qnp.id).pq_at) == (0, T0)
 
 PRETEND_PQ_SEED = rnd("pq/pretend-seed")
 PRETEND_PQ = xwing_public(PRETEND_PQ_SEED)
@@ -3199,6 +3202,45 @@ q_record(q_invalid, "downgraded", "an X25519 body to Lena's phone a day after he
 NOW_X1, _ = q_env("now-x25519", qtp, ev.DIRECT, [qnp], LIVE_REQ, QFINAL, sent_at=QSENT, suites={qnp.id: X1})
 q_record(q_invalid, "downgraded_current_head", "an X25519 body between two phones with X-Wing keys, from a sender "
          "whose log was up to date", NOW_X1.copy(qnp.id), NOW_X1.upload(), qnp, QFINAL, "downgraded", "bad_wraps")
+
+# The receiver judges the suite at the envelope's head (7.6). Lena's X-Wing key entered the log at entry QLENA_SEQ,
+# made at T0 + DAY, so on the head before it either side may still seal with X25519, for a day after that entry.
+LENA_AT = T0 + DAY
+LENA_OLD = (qlp.id, qlp.keyset(0), X1)        # the key Theo's log held for Lena before that entry
+
+
+def q_head_case(group, name, desc, tag, sender, receiver, recips, at_seq, sent_at, error, server_error, **kw):
+    sealed, _ = q_env(tag, sender, ev.DIRECT, recips, LIVE_REQ, at_seq, sent_at=sent_at, **kw)
+    q_record(group, name, desc, sealed.copy(receiver.id), sealed.upload(), receiver, QFINAL, error, server_error)
+
+
+q_head_case(q_server_rejects, "grace_last_ms", "an X25519 body to Lena's phone, on the head before her X-Wing key, "
+            "sent in the last millisecond of the day after that key entered the log: Lena's phone takes it",
+            "grace-last", qtp, qlp, [LENA_OLD], QMIXED, LENA_AT + DAY - 1, None, "bad_wraps")
+q_head_case(q_server_rejects, "before_receiver_key", "an X25519 body to Lena's phone, sent an hour before her X-Wing "
+            "key entered the log and opened after it: Lena's phone takes it", "before-receiver", qtp, qlp, [LENA_OLD],
+            QMIXED, LENA_AT - HOUR, None, "bad_wraps")
+q_head_case(q_server_rejects, "sender_key_in_flight", "an X25519 body from Lena's phone, on the head before her own "
+            "UPDATE_KEY, sealed 30 seconds after that entry was made and after its bundle's not_before, while the entry "
+            "was still on its way: Theo's phone takes it; a server refuses it, and Lena's phone builds it again",
+            "in-flight", qlp, qtp, [qtp], QMIXED, LENA_AT + 30_000, None, "bad_wraps")
+q_head_case(q_server_rejects, "sender_grace_last_ms", "an X25519 body from Lena's phone, on the head before her own "
+            "X-Wing key, sent in the last millisecond of the day after that key entered the log: Theo's phone takes it",
+            "sender-grace-last", qlp, qtp, [qtp], QMIXED, LENA_AT + DAY - 1, None, "bad_wraps")
+q_head_case(q_invalid, "downgraded_sender", "an X25519 body from Lena's phone, on the head before her own X-Wing key, "
+            "a day after that key entered the log, as from a phone that a server keeps telling its UPDATE_KEY failed",
+            "sender-late", qlp, qtp, [qtp], QMIXED, LENA_AT + DAY, "downgraded", "bad_wraps")
+q_head_case(q_invalid, "downgraded_known_keys", "an X25519 body to Lena's phone, on a head that holds both phones' "
+            "X-Wing keys, half a day after hers entered the log: the sender's own head shows her key, so there is no "
+            "grace", "known-keys", qtp, qlp, [qlp], QLENA_SEQ, LENA_AT + 12 * HOUR, "downgraded", "bad_wraps",
+            suites={qlp.id: X1})
+q_head_case(q_invalid, "xwing_before_receiver_key", "an X-Wing body to Lena's phone, on the head before her X-Wing key, "
+            "which that head doesn't hold: her phone refuses it; a server, which judges by its own log, stores it",
+            "xwing-early-receiver", qtp, qlp, [(qlp.id, qlp.keyset(), X2)], QMIXED, LENA_AT + 12 * HOUR, "bad_wraps",
+            None)
+q_head_case(q_invalid, "xwing_before_sender_key", "an X-Wing body from Lena's phone, on the head before her own X-Wing "
+            "key: Theo's phone refuses it; a server, which judges by its own log, stores it", "xwing-early-sender", qlp,
+            qtp, [qtp], QMIXED, LENA_AT + 12 * HOUR, "bad_wraps", None, suites={qtp.id: X2})
 TO_WEB, _ = q_env("to-web", qnp, ev.DIRECT, [(qnw.id, Keyset(qnw.dek_pub, PRETEND_PQ), X2)], LIVE_REQ, QMIXED,
                   sent_at=QSENT)
 q_record(q_invalid, "xwing_to_classical", "an X-Wing body to the browser, which has no X-Wing key",

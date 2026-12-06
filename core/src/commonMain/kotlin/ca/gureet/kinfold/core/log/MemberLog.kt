@@ -214,11 +214,14 @@ object MemberLog {
             }
         }
 
-        suspend fun newDevice(cert: DeviceCert, bundle: KeyBundle?, addedBy: Bytes): Device =
-            Device(
+        /** The device this entry adds; with an X-Wing key, this entry is what first gave it one (§6.1). */
+        suspend fun newDevice(cert: DeviceCert, bundle: KeyBundle?, addedBy: Bytes): Device {
+            val pq = bundle?.pq == true
+            return Device(
                 cert.deviceId(p), cert.accountId, cert.dskPub, checkNotNull(cert.kind), bundle, bundle?.keyId(p), addedBy,
-                bundle?.takeIf { it.pq }?.notBefore,
+                if (pq) h.seq.toLong() else null, if (pq) h.createdAt else null,
             )
+        }
 
         /** While option bit 3 is set, a new member or device needs an X-Wing key (§6.4). */
         fun pqRequired(bundle: KeyBundle) {
@@ -366,8 +369,11 @@ object MemberLog {
             ) {
                 fatal(Reason.BAD_BUNDLE)
             }
-            val pqFrom = if (bundle.pq && !d.pq) bundle.notBefore else d.pqFrom
-            s.members.getValue(d.accountId).devices[d.id] = Device(d.id, d.accountId, d.dskPub, d.kind, bundle, bundle.keyId(p), d.addedBy, pqFrom)
+            // Its first X-Wing key: this entry is when it came (§6.1).
+            val first = bundle.pq && !d.pq
+            val pqSeq = if (first) h.seq.toLong() else d.pqSeq
+            val pqAt = if (first) h.createdAt else d.pqAt
+            s.members.getValue(d.accountId).devices[d.id] = Device(d.id, d.accountId, d.dskPub, d.kind, bundle, bundle.keyId(p), d.addedBy, pqSeq, pqAt)
         }
 
         fun rekey(b: Body.Rekey) {
