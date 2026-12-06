@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 package ca.gureet.kinfold.core.app
 
+import ca.gureet.kinfold.core.client.PostQuantum
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -11,6 +12,38 @@ import kotlin.test.assertTrue
  * show as they are: they say no more than the protocol gives, and no less than it takes away.
  */
 class PostQuantumWordsTest {
+    @Test
+    fun aPhoneThatLostItSaysWhatHappens() {
+        val text = PostQuantumWords.explain(PostQuantum.LOST)
+        // The key stays in use and is never renewed (§4.4): no ending to promise, and no date.
+        assertTrue("key stays in use and can't be renewed" in text, text)
+        assertTrue("remove this phone from your family and add it again from another device" in text, text)
+        assertFalse("stop receiving" in text, text)
+        assertFalse(text.any { it.isDigit() }, text)
+    }
+
+    @Test
+    fun startingCoversAKeyNotYetInTheLog() {
+        val text = PostQuantumWords.explain(PostQuantum.STARTING)
+        assertTrue("key hasn't reached your family yet" in text, text)
+        assertTrue("protected as before" in text, text)
+    }
+
+    @Test
+    fun protectionIsPromisedOnlyWhereEveryDeviceCanUseIt() {
+        val on = PostQuantumWords.explain(PostQuantum.ON)
+        assertTrue("as long as every device it's sent to can use post-quantum encryption too" in on, on)
+        assertFalse("wherever" in on, on)
+
+        // One device that can't makes every circle envelope as weak as X25519 (§4.6).
+        val waiting = PostQuantumWords.family(requires = false, waitsFor = listOf("Sam", "Jo"))
+        assertTrue("Sam, Jo" in waiting, waiting)
+        assertTrue("only as strong as today's encryption" in waiting, waiting)
+        assertFalse("already do with each other" in waiting, waiting)
+    }
+
+    /** The admin's warning and everyone's alert say the same things (§16.7, §6.8). */
+
     @Test
     fun lettingInAnOlderDeviceIsToldAsItIs() {
         for (text in listOf(PostQuantumWords.older("Sam's phone"), PostQuantumWords.stoppedRequiring("Alex"))) {
@@ -33,5 +66,13 @@ class PostQuantumWordsTest {
         // A presence device gets no circle envelope, so only what is sent to it is weak.
         val presence = PostQuantumWords.noXWing("It", presence = true)
         assertEquals("It can't use post-quantum encryption, so what's sent to it is only as strong as today's encryption.", presence)
+    }
+
+    @Test
+    fun theWordsForSomeoneWhoIsNotAnAdminNameNoKindOfDevice() {
+        val text = PostQuantumWords.NOT_ADMIN
+        // It is shown for a phone, a tablet, a browser and Home Assistant alike.
+        for (kind in listOf("iOS", "Android", "phone", "tablet", "browser", "Home Assistant")) assertFalse(kind in text, text)
+        assertTrue("an admin can't let it in for you" in text, text)
     }
 }

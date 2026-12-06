@@ -28,9 +28,9 @@ object PostQuantumWords {
     fun explain(pq: PostQuantum): String = when (pq) {
         PostQuantum.ON ->
             "What this phone sends and receives is sealed so that even a future quantum computer couldn't open a recording of it, " +
-                "wherever the other device can do the same."
+                "as long as every device it's sent to can use post-quantum encryption too."
         PostQuantum.STARTING ->
-            "This phone can use it, and turns it on with its next key, which it sends to your family the next time it connects."
+            "This phone's post-quantum key hasn't reached your family yet. Until it does, what this phone sends and receives is protected as before."
         PostQuantum.UNSUPPORTED ->
             "This phone's system doesn't offer it yet: it needs iOS 26 or later, or a recent Android. " +
                 "Until then this phone uses today's encryption, as before."
@@ -39,14 +39,15 @@ object PostQuantumWords {
                 "A system update may fix it. Until then this phone uses today's encryption."
         PostQuantum.LOST ->
             "This phone used post-quantum encryption and no longer can, perhaps since a system update. " +
-                "It can't renew its keys, so it will stop receiving from your family. Remove this phone from your family and add it again."
+                "Its key stays in use and can't be renewed, so remove this phone from your family and add it again from another device."
     }
 
     /** Whether the family requires it, or which of its people have a device that can't use it yet, by name. */
     fun family(requires: Boolean, waitsFor: List<String>): String = when {
         requires -> "Required: every device in your family uses it, and one that can't is added only if an admin allows it."
         waitsFor.isEmpty() -> "Every device in your family can use it, so an admin's phone will require it soon."
-        else -> "Not required yet, since some devices can't use it: ${waitsFor.joinToString(", ")}. Devices that can use it already do with each other."
+        else -> "Not required yet, since some devices can't use it: ${waitsFor.joinToString(", ")}. " +
+            "While they stay in your family, what your family shares is only as strong as today's encryption."
     }
 
     const val OLDER_TITLE = "This device can't use post-quantum encryption"
@@ -83,8 +84,12 @@ object PostQuantumWords {
         "Your family requires post-quantum encryption, and this phone can't use it, so your recovery kit can't add it. " +
             "Recover on a phone that can: iOS 26 or later, or a recent Android."
 
-    /** Why a device can't be added where the person isn't an admin, who alone can let one in. */
+    /**
+     * Why a device can't be added where the person isn't an admin, who alone can let one in. It is
+     * shown for any kind of device, so it names none; an admin lets in only their own devices and
+     * new members, never another member's device.
+     */
     const val NOT_ADMIN =
-        "Your family requires post-quantum encryption, and this device can't use it, so it can't be added. " +
-            "A device on iOS 26 or later, or a recent Android, can."
+        "Your family requires post-quantum encryption, and this device can't use it, so it can't be added, and an admin can't let it in for you. " +
+            "Use a device that can use post-quantum encryption instead."
 }
