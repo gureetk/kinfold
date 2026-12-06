@@ -208,8 +208,9 @@ suspend fun Client.joinAsks(pending: PendingInvite): List<JoinAsk> {
  * posts the result. The invite is used up.
  *
  * [PostQuantumRequiredException] when the phone asking can't use post-quantum encryption
- * ([JoinAsk.postQuantum]) and the family requires it, or every device in it can ([olderNeedsAdmin],
- * §16.7). With [allowOlder], once the admin has been told what it means and agreed, the family
+ * ([JoinAsk.postQuantum]) and the family requires it, or every device in it can and no day for
+ * older devices is under way ([olderNeedsAdmin], §16.7), judged on the state the `ADD_MEMBER`
+ * builds on. With [allowOlder], once the admin has been told what it means and agreed, the family
  * stops requiring it first, if it does; but only once the `ADD_MEMBER` is known to pass the log's
  * rules without it, and if the add still fails, the family requires it again at once.
  */
@@ -234,7 +235,7 @@ suspend fun Client.admit(pending: PendingInvite, ask: JoinAsk, asAdmin: Boolean 
     val cleared = if (allowOlder && older) letOlderIn(listOf(invite.circleId), build) else emptyList()
     val entry = try {
         appendEntry(invite.circleId) { state, secrets ->
-            if (older && (requiresPostQuantum(state) || !allowOlder && olderNeedsAdmin(state))) {
+            if (older && (requiresPostQuantum(state) || !allowOlder && olderNeedsAdmin(state, liveEntries(invite.circleId)))) {
                 throw PostQuantumRequiredException(state.members[keys.accountId]?.admin == true)
             }
             build(state, secrets)

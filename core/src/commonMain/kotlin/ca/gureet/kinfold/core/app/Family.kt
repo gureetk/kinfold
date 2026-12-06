@@ -889,14 +889,15 @@ class Family(internal val host: FamilyHost) {
     /**
      * What to read before adding [ask]'s device, if it can't use the post-quantum encryption the
      * family requires, or that every device in it uses ([olderNeedsAdmin], §16.7); null if nothing
-     * needs saying.
+     * needs saying, as during a day an admin opened for older devices.
      */
     suspend fun olderDevice(ask: LinkAsk): OlderDevice? = client()?.let { olderDevice(it, ask.postQuantum, "this ${deviceWord(ask.kind)}") }
 
     private suspend fun olderDevice(c: Client, postQuantum: Boolean, what: String): OlderDevice? {
         if (postQuantum) return null
-        val st = c.circles().firstOrNull()?.let { c.state(it) } ?: return null
-        if (!olderNeedsAdmin(st)) return null
+        val id = c.circles().firstOrNull() ?: return null
+        val st = c.state(id) ?: return null
+        if (!c.olderNeedsAdmin(id)) return null
         val admin = st.members[c.keys.accountId]?.admin == true
         return OlderDevice(admin, if (admin) PostQuantumWords.older(what) else PostQuantumWords.NOT_ADMIN)
     }

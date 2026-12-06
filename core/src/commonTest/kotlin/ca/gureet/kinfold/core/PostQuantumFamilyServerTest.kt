@@ -13,6 +13,7 @@ import ca.gureet.kinfold.core.client.DeviceLink
 import ca.gureet.kinfold.core.client.HttpRequest
 import ca.gureet.kinfold.core.client.HttpResponse
 import ca.gureet.kinfold.core.client.JoinAsk
+import ca.gureet.kinfold.core.client.LinkAsk
 import ca.gureet.kinfold.core.client.MemoryStorage
 import ca.gureet.kinfold.core.client.Names
 import ca.gureet.kinfold.core.client.OLDER_DEVICES_AHEAD_MS
@@ -36,7 +37,9 @@ import ca.gureet.kinfold.core.client.leave
 import ca.gureet.kinfold.core.client.makeRecoveryKit
 import ca.gureet.kinfold.core.client.offerLink
 import ca.gureet.kinfold.core.client.olderDevicesUntil
+import ca.gureet.kinfold.core.client.olderNeedsAdmin
 import ca.gureet.kinfold.core.client.recover
+import ca.gureet.kinfold.core.client.removeDevice
 import ca.gureet.kinfold.core.client.removeLost
 import ca.gureet.kinfold.core.client.requirePostQuantum
 import ca.gureet.kinfold.core.client.requiresPostQuantum
@@ -72,9 +75,10 @@ import kotlin.test.assertTrue
  * can go through, and an add that fails after all sets it again at once. A phone that has lost
  * X-Wing doesn't set it. A recovered phone takes the lost phone out itself, so the new epoch is
  * wrapped with X-Wing to every device, though bit 3 is clear. While every device has X-Wing and
- * bit 3 is still clear, an older device needs an admin's agreement, as under bit 3. An entry that
- * clears it dated more than 10 minutes ahead opens no day. An admin's phone that can't set bit 3
- * for a day says so, once.
+ * bit 3 is still clear, an older device needs an admin's agreement, as under bit 3, except within
+ * the day after an admin cleared it: then anyone in the family, and a recovery kit, adds one with
+ * nobody's agreement. An entry that clears it dated more than 10 minutes ahead opens no day. An
+ * admin's phone that can't set bit 3 for a day says so, once.
  */
 class PostQuantumFamilyServerTest {
     private val pq get() = Primitives(TestXWingCrypto(platformCrypto()))
@@ -217,15 +221,17 @@ class PostQuantumFamilyServerTest {
 
     @Test
     fun olderDevicesNeedAnAdminOnceEveryDeviceHasXWing() = withServer { transport, code ->
-        val a = Client.setUp(pq, transport, MemoryStorage(), code)
+        // The server refuses the SET_OPTIONS that would set bit 3, so it stays clear, as for the
+        // minute before an admin's phone sets it; and since no admin cleared it, no day is open.
+        val refusing = Refusing(transport, EntryType.SET_OPTIONS)
+        val a = Client.setUp(pq, refusing, MemoryStorage(), code)
         val circle = a.createCircle("Home")
         val b = joined(pq, transport, a, circle, "B")
         val kit = a.makeRecoveryKit()
-        // Bit 3 is clear, as for the minute before an admin's phone sets it, or while the server refuses it.
-        assertTrue(a.allowOlderDevices(circle))
         b.sync(circle)
         assertFalse(requiresPostQuantum(a.state(circle)!!))
         assertTrue(withoutPostQuantum(a.state(circle)!!).isEmpty())
+        assertNull(a.olderDevicesUntil(circle))
 
         // A recovery kit can't add a phone without X-Wing, as under bit 3.
         assertFalse(assertFailsWith<PostQuantumRequiredException> { Client.recover(classical, transport, MemoryStorage(), kit.code, othersLost = false) }.canAllow)
@@ -311,6 +317,63 @@ class PostQuantumFamilyServerTest {
     }
 
     @Test
+    fun anyoneAddsAnOlderDeviceOnlyWithinTheDay() = withServer { transport, code ->
+        val a = Client.setUp(pq, transport, MemoryStorage(), code)
+        val circle = a.createCircle("Home")
+        val bTransport = Shifted(transport)
+        val b = joined(pq, bTransport, a, circle, "B")
+        val kit = a.makeRecoveryKit()
+        assertTrue(requiresPostQuantum(a.state(circle)!!))
+
+        // A lets older devices in for a day (§16.7). B isn't an admin: B's app warns of nothing,
+        // and B adds a tablet without X-Wing with nobody's agreement.
+        assertTrue(a.allowOlderDevices(circle))
+        b.sync(circle)
+        val bFamily = Family(Host(MemoryStorage()).also { it.client = b })
+        val (ask, link) = tabletAsking(b, transport)
+        assertNull(bFamily.olderDevice(ask), "nothing to agree to within the day")
+        val finishing = async { link.finish() }
+        b.confirmLink(ask)
+        val tablet = assertNotNull(finishing.await())
+        a.sync(circle)
+        assertEquals(setOf(b.keys.accountId), withoutPostQuantum(a.state(circle)!!))
+
+        // B takes it out again: every device has X-Wing, and bit 3 is still clear.
+        b.removeDevice(circle, tablet.keys.deviceId)
+        val st = b.state(circle)!!
+        assertTrue(withoutPostQuantum(st).isEmpty())
+        assertFalse(requiresPostQuantum(st))
+
+        // Within the day an older device takes nobody's agreement; from its end, with bit 3 not
+        // yet set, it takes an admin's again, by the rule every gate asks.
+        val entries = b.entries(circle)
+        val until = assertNotNull(b.olderDevicesUntil(circle))
+        assertFalse(olderNeedsAdmin(st, entries, until - 1UL, heard = true))
+        assertTrue(olderNeedsAdmin(st, entries, until, heard = true))
+
+        // A day on by B's trusted time, B's app refuses the tablet: B isn't an admin.
+        bTransport.shift = OLDER_DEVICES_FOR_MS
+        b.sync(circle)
+        assertTrue(b.clock.now() >= until)
+        assertFalse(assertNotNull(bFamily.olderDevice(ask), "refused after the day").canAllow)
+
+        // So does a recovery kit, on a phone without X-Wing whose trusted time is a day on, with
+        // nothing written; within the day, the same kit adds such a phone.
+        a.sync(circle)
+        val head = a.state(circle)!!.head
+        val late = assertFailsWith<PostQuantumRequiredException> {
+            Client.recover(classical, Shifted(transport, OLDER_DEVICES_FOR_MS), MemoryStorage(), kit.code, othersLost = false)
+        }
+        assertFalse(late.canAllow)
+        a.sync(circle)
+        assertEquals(head, a.state(circle)!!.head, "nothing was written")
+        val recovered = Client.recover(classical, transport, MemoryStorage(), kit.code, othersLost = false)
+        assertEquals(listOf(circle), recovered.circles)
+        a.sync(circle)
+        assertFalse(assertNotNull(a.state(circle)!!.device(recovered.client.keys.deviceId)).pq)
+    }
+
+    @Test
     fun aClearingDatedFarAheadOpensNoDay() = withServer { transport, code ->
         val a = Client.setUp(pq, transport, MemoryStorage(), code)
         val circle = a.createCircle("Home")
@@ -325,9 +388,12 @@ class PostQuantumFamilyServerTest {
         // The entry that cleared bit 3, as seen by a device whose trusted time is behind its
         // `created_at`, as when a server pushed the admin's trusted time forward first (§8.4). Up
         // to 10 minutes ahead, which an honest server allows (§6.7), the day ends a day after it;
-        // further ahead, for a device that has heard its server, there is none.
+        // further ahead, for a device that has heard its server, there is none, and an older
+        // device takes an admin's agreement again.
         assertEquals(at + day, olderDevicesUntil(st, entries, at - ahead, heard = true))
+        assertFalse(olderNeedsAdmin(st, entries, at - ahead, heard = true))
         assertNull(olderDevicesUntil(st, entries, at - ahead - 1UL, heard = true))
+        assertTrue(olderNeedsAdmin(st, entries, at - ahead - 1UL, heard = true))
         // Before a device has heard its server since it started, its trusted time can lag a day
         // opened in good faith, so it doesn't judge.
         assertEquals(at + day, olderDevicesUntil(st, entries, at - ahead - 1UL, heard = false))
@@ -371,6 +437,17 @@ class PostQuantumFamilyServerTest {
         return Asking(pending, asks.single(), joining)
     }
 
+    /**
+     * A tablet without X-Wing asking to be added to [b]'s account: [b]'s view of its request, and
+     * the tablet's side, which [DeviceLink.finish] completes once [b] confirms.
+     */
+    private suspend fun CoroutineScope.tabletAsking(b: Client, transport: Transport): Pair<LinkAsk, DeviceLink> {
+        val offer = b.offerLink()
+        val starting = async { DeviceLink.start(classical, transport, MemoryStorage(), offer.qr, "B's old tablet", DeviceKind.TABLET) }
+        val ask = assertNotNull(b.awaitLinkAsk(offer))
+        return ask to starting.await()
+    }
+
     /** [name], with X-Wing where [p] has it, let into [circle] by [a]. */
     private suspend fun CoroutineScope.joined(p: Primitives, transport: Transport, a: Client, circle: Bytes, name: String, asAdmin: Boolean = false): Client {
         val pending = a.invite(circle, "Home", "A")
@@ -404,6 +481,26 @@ class PostQuantumFamilyServerTest {
                 }
             }
             return inner.exchange(request)
+        }
+    }
+
+    /**
+     * Moves the unsigned server time of every answer [shift] ms on, as a server that pushes a
+     * device's trusted time forward does (§8.4), to pass a day without waiting. A login's signed
+     * time it can't move, and every later answer moves trusted time on again.
+     */
+    private class Shifted(private val inner: Transport, @kotlin.concurrent.Volatile var shift: Long = 0L) : Transport by inner {
+        override suspend fun exchange(request: HttpRequest): HttpResponse {
+            val r = inner.exchange(request)
+            if (shift == 0L) return r
+            val time = r.header("Kinfold-Time")?.toLongOrNull() ?: return r
+            val kept = KEPT.mapNotNull { name -> r.header(name)?.let { name to it } }.toMap()
+            return HttpResponse(r.status, kept + ("Kinfold-Time" to (time + shift).toString()), r.body)
+        }
+
+        private companion object {
+            /** Every other header the client reads. */
+            val KEPT = listOf("Content-Type", "Kinfold-Seq", "Kinfold-Head", "Kinfold-More", "Kinfold-Cursor", "Retry-After")
         }
     }
 

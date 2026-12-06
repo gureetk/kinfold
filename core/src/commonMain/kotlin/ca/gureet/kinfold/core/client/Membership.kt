@@ -333,19 +333,34 @@ suspend fun Client.olderDevicesUntil(circleId: Bytes): ULong? = lock.withLock {
 
 /**
  * Whether adding a member or device without an X-Wing key to [st] takes an admin's agreement, as
- * the apps decide it (§16.7): while the family requires post-quantum encryption (bit 3), and also
- * while it doesn't yet but every device with a bundle has an X-Wing key. Bit 3 then follows from
- * an admin's phone after a wait, by an append the server can refuse, so the apps don't wait for
- * it: they warn an admin, who may let the device in, and refuse anyone else and a recovery kit,
- * just as under bit 3. With bit 3 clear the admin's yes has nothing to clear. The log's rules
+ * the apps decide it (§16.7), with [entries] the log [st] comes from, at trusted time [now]:
+ * while the family requires post-quantum encryption (bit 3), and also while it doesn't yet but
+ * every device with a bundle has an X-Wing key. Bit 3 then follows from an admin's phone after a
+ * wait, by an append the server can refuse, so the apps don't wait for it: they warn an admin, who
+ * may let the device in, and refuse anyone else and a recovery kit, just as under bit 3. With bit
+ * 3 clear the admin's yes has nothing to clear.
+ *
+ * The exception is the day after an admin cleared bit 3 ([olderDevicesUntil]): that is what the
+ * admin cleared it for, so that anyone in the family, and a recovery kit, can add a device
+ * without an X-Wing key, which takes nobody's agreement until the day ends. The log's rules
  * (§6.4) look at bit 3 alone; this is the apps' rule, and every gate asks it here.
  */
-fun olderNeedsAdmin(st: CircleState): Boolean {
+fun olderNeedsAdmin(st: CircleState, entries: List<ByteArray>, now: ULong, heard: Boolean): Boolean {
     if (requiresPostQuantum(st)) return true
-    // A time after an admin has let an older device in, during which anyone may add one without
-    // asking, would be checked here, before the rule below, so that the warning, the refusals and
-    // the admin's choice keep to one rule.
+    if (olderDevicesUntil(st, entries, now, heard) != null) return false
     return withoutPostQuantum(st).isEmpty()
+}
+
+/**
+ * [olderNeedsAdmin] for [st] and [entries], its log, at this device's trusted time: for a caller
+ * holding [Client.lock], as inside an append, which judges by the state it builds on.
+ */
+internal fun Client.olderNeedsAdmin(st: CircleState, entries: List<ByteArray>): Boolean = olderNeedsAdmin(st, entries, clock.now(), clock.hasHeard)
+
+/** [olderNeedsAdmin] for [circleId] as this device holds it now; false if the device isn't in it. */
+suspend fun Client.olderNeedsAdmin(circleId: Bytes): Boolean = lock.withLock {
+    val st = liveState(circleId) ?: return false
+    olderNeedsAdmin(st, liveEntries(circleId))
 }
 
 /**
