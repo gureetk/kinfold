@@ -674,6 +674,16 @@ for t in QE["server_rejects"]:
           client(hx(t["copy"]), state, hx(t["receiver_device_id"]), keys(t["receiver_keys"])) == t["payload"])
 check_link("pq", PQ["device_link"], q_raws, q_secrets)
 check("pq", "link suite", hx(PQ["device_link"]["response"])[17 + idn.CERT_LEN:19 + idn.CERT_LEN] == b"\x00\x02")
+for t in PQ["device_link_refused"]:
+    nd = devices[t["new_device"]]
+    try:
+        rv.open_link_response(hx(t["secret"]), hx(t["ik_pub"]), hx(t["response"]), hx(t["new_device_dek_sk"]),
+                              hx(nd["dsk_pub"]), nd["kind"], hx(t["account_id"]))
+        why = None
+    except rv.RendezvousError as e:
+        why = e.reason
+    # Refused, and for the reason 10.3 names where it names one.
+    check("pq", "link refused: " + t["name"], why is not None and t.get("error", why) == why)
 
 for g, n in counts.items():
     print(f"{g:12} {n:4} checks")

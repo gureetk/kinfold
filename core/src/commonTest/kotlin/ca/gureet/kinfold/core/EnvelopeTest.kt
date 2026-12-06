@@ -234,7 +234,7 @@ class EnvelopeTest {
         assertTrue(opened >= 5, "the X25519 bodies open everywhere")
 
         val invalid = pq.list("invalid")
-        assertEquals(10, invalid.size)
+        assertEquals(12, invalid.size)
         for (t in invalid) {
             val name = t.str("name")
             val state = pqStateAt(t.int("log_seq"))

@@ -81,7 +81,7 @@ class LogTest {
         assertTrue(client.options and Options.PQ_ONLY != 0L, "the log ends locked to X-Wing")
         assertTrue(client.receivingDevices().all { it.pq && it.pqSeq != null && it.pqAt != null }, "every receiving device has an X-Wing key")
         val cases = pq.list("cases")
-        assertEquals(15, cases.size)
+        assertEquals(24, cases.size)
         for (c in cases) {
             var cClient = replay(c.int("base_seq"), pqSecrets, pqEntries)
             var cServer = replay(c.int("base_seq"), null, pqEntries)
