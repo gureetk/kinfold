@@ -80,10 +80,19 @@ class KeyRenewal(val rotated: Boolean, val published: Int, val dropped: Int)
 
 /** Whether this device uses post-quantum encryption (PROTOCOL.md §4.4), for its person to see. */
 enum class PostQuantum {
-    /** Its bundle has an X-Wing key, which it can use: wraps to and from devices that have one are X-Wing. */
+    /**
+     * Its bundle has an X-Wing key, which it can use, and the verified log of every family it is in
+     * holds that bundle: wraps to and from devices that have one are X-Wing. A device in no family
+     * yet has nothing to wait for, so it counts as on.
+     */
     ON,
 
-    /** Its platform passes the self-test, and its next bundle, made on the next round of [Client.renewKeys], has an X-Wing key. */
+    /**
+     * Its platform passes the self-test, but its X-Wing key isn't in every family's log yet: its
+     * next bundle, made on the next round of [Client.renewKeys], will have one, or it has one that
+     * the server refused or hasn't shown. Senders wrap to the key the log holds, so until it does,
+     * what the device sends and receives is protected as before.
+     */
     STARTING,
 
     /** Its system has no X-Wing (before iOS 26, or an Android without it): it is a classical device. */
@@ -944,17 +953,34 @@ class Client private constructor(
 
     // ---- keys ----
 
-    /** Where this device stands with post-quantum encryption, which the self-test of §4.4 decides. */
+    /**
+     * Where this device stands with post-quantum encryption, which the self-test of §4.4 decides.
+     * It is [PostQuantum.ON] only once every circle's verified log holds this device's current
+     * bundle with an X-Wing key: a bundle made and stored here changes nothing for a sender, which
+     * wraps to the key its log holds (§4.6), so a server that refuses or holds back the
+     * `UPDATE_KEY` leaves every wrap to this device on X25519 while the device holds the key.
+     */
     suspend fun postQuantum(): PostQuantum {
         val k = keys
         val ready = p.xwingReady()
         return when {
-            k.bundle.pq -> if (ready && k.encryptionPq != null) PostQuantum.ON else PostQuantum.LOST
+            k.bundle.pq -> when {
+                !ready || k.encryptionPq == null -> PostQuantum.LOST
+                lock.withLock { publishedEverywhere(k) } -> PostQuantum.ON
+                else -> PostQuantum.STARTING
+            }
             p.crypto.xwing == null -> PostQuantum.UNSUPPORTED
             !ready -> PostQuantum.FAILED
             else -> PostQuantum.STARTING
         }
     }
+
+    /**
+     * Whether every circle this device is in holds its current bundle, with an X-Wing key, in the
+     * verified log; true for a device in no circle, which has nothing to wait for. Under [lock].
+     */
+    private fun publishedEverywhere(k: DeviceKeys): Boolean =
+        views.values.all { v -> v.state.device(k.deviceId)?.let { it.pq && it.keyId == k.keyId } ?: true }
 
     /** Whether this run has already made a bundle to gain an X-Wing key: once, so a key that fails its own self-test doesn't mean a new bundle every round. Under [lock]. */
     private var gainedPq = false
