@@ -201,6 +201,14 @@ interface ClientListener {
      */
     suspend fun branched(circleId: Bytes) {}
 
+    /**
+     * This device's X-Wing key has stayed out of a circle's verified log for a day, though it kept
+     * trying to publish it (PROTOCOL.md §4.5): the server may be refusing it, or holding it back.
+     * Until it is there, senders wrap to the key the log holds. Called once for each stretch of
+     * failing, which the key reaching every log ends; the app tells the person.
+     */
+    suspend fun keyNotPublished() {}
+
     /** A push was dropped without telling anyone (PROTOCOL.md §14.2); the reason is only for logs. */
     suspend fun pushDropped(reason: PushReceipt.Drop) {}
 
@@ -982,6 +990,59 @@ class Client private constructor(
     private fun publishedEverywhere(k: DeviceKeys): Boolean =
         views.values.all { v -> v.state.device(k.deviceId)?.let { it.pq && it.keyId == k.keyId } ?: true }
 
+    /**
+     * Run at the end of each round of [renewKeys]. While the device's X-Wing key is missing from a
+     * circle's log after a round, whether the server refused the `UPDATE_KEY` or took it and never
+     * showed it, the first such round starts a day, kept in [Names.PQ_UNPUBLISHED]; when it is up
+     * the listener hears of it once ([ClientListener.keyNotPublished]), and the record keeps that
+     * across restarts. The key reaching every log clears the record, so the next stretch of
+     * failing is told again. The day runs by this device's own clock, as for [notePq]: nobody
+     * sets it, and a person who moves it only changes when they are told.
+     */
+    private suspend fun watchPublishing() {
+        val tell = lock.withLock {
+            val k = keys
+            if (!k.bundle.pq || publishedEverywhere(k)) {
+                if (storage.read(Names.PQ_UNPUBLISHED) != null) storage.delete(Names.PQ_UNPUBLISHED)
+                return@withLock false
+            }
+            val now = clock.wallNow()
+            var due = false
+            storage.update(Names.PQ_UNPUBLISHED) { stored ->
+                val since = stored?.let { decodeUnpublished(it) }
+                when {
+                    // The first round that ended without the key in a log, or a record that can't be read.
+                    since == null -> encodeUnpublished(now, told = false)
+                    // The device's clock was set back past the start: start again from here.
+                    since.at > now -> encodeUnpublished(now, since.told)
+                    since.told || now - since.at < PUBLISH_TELL_AFTER_MS -> null
+                    else -> {
+                        due = true
+                        encodeUnpublished(since.at, told = true)
+                    }
+                }
+            }
+            due
+        }
+        if (!tell) return
+        try {
+            listener.keyNotPublished()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            listener.failed("telling the person the device's key isn't published", e)
+        }
+    }
+
+    private class Unpublished(val at: ULong, val told: Boolean)
+
+    private fun encodeUnpublished(at: ULong, told: Boolean): ByteArray = encode {
+        u64(at)
+        flag(told)
+    }
+
+    private fun decodeUnpublished(raw: ByteArray): Unpublished? = attempt { readAll(raw) { Unpublished(u64(), flag()) } }.getOrNull()
+
     /** Whether this run has already made a bundle to gain an X-Wing key: once, so a key that fails its own self-test doesn't mean a new bundle every round. Under [lock]. */
     private var gainedPq = false
 
@@ -1050,6 +1111,7 @@ class Client private constructor(
             ok.exceptionOrNull()?.let { listener.failed("publishing the device's new key", it) }
             if (ok.isSuccess) published++
         }
+        watchPublishing()
         return KeyRenewal(rotated, published, dropped)
     }
 
@@ -1674,6 +1736,9 @@ class Client private constructor(
 
         private const val PUBLISH_RETRY_MS = 15 * 60_000L
 
+        /** How long the X-Wing key may stay out of a circle's log before the person is told (see [watchPublishing]). */
+        private const val PUBLISH_TELL_AFTER_MS: ULong = 86_400_000UL
+
         /** A ping a minute: well inside the 35 minutes after which the server closes a quiet stream. */
         const val DEFAULT_PING_MS = 60_000L
 
@@ -1709,12 +1774,15 @@ class Client private constructor(
         private val RESEAL = setOf(Reason.STALE_HEAD, Reason.BAD_WRAPS, Reason.UNKNOWN_LOG_HEAD)
 
         /** The device kept in [storage] before, or null if it holds none. Call [start] next. */
-        suspend fun load(p: Primitives, transport: Transport, storage: Storage): Client? {
+        suspend fun load(p: Primitives, transport: Transport, storage: Storage): Client? = load(p, transport, storage, ::wallMillis)
+
+        /** [load] with [wall] as the device's own clock, which tests move to pass a day. */
+        internal suspend fun load(p: Primitives, transport: Transport, storage: Storage, wall: () -> Long): Client? {
             val server = storage.read(Names.SERVER) ?: return null
             val device = storage.read(Names.DEVICE) ?: return null
             val (url, key) = readAll(server) { utf8() to Bytes.of(bytes(32)) }
             val (saved, highest) = storage.read(Names.CLOCK)?.let { readClock(it) } ?: (0UL to 0UL)
-            return Client(p, transport, storage, TrustedClock(saved, savedHighest = highest), url, key, DeviceKeys.decode(p, device)).also { it.loadState() }
+            return Client(p, transport, storage, TrustedClock(saved, wall = wall, savedHighest = highest), url, key, DeviceKeys.decode(p, device)).also { it.loadState() }
         }
 
         /**
@@ -1817,6 +1885,12 @@ internal object Names {
 
     /** The `seq` of the entry that gave this device its X-Wing key in a circle, and when by its own clock it first verified it (§7.6). */
     fun pqSince(circleId: Bytes): String = "pqsince-" + circleId.hex
+
+    /**
+     * Present while the device's X-Wing key is missing from a circle's log after a round of publishing:
+     * `u64 first_round_at ‖ flag told`, by the device's own clock ([Client.renewKeys]).
+     */
+    const val PQ_UNPUBLISHED = "pq-unpublished"
 
     fun invite(inviteId: Bytes): String = "invite-" + inviteId.hex
 
