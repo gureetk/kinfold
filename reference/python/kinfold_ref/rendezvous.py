@@ -252,7 +252,7 @@ ENC_LEN = {SUITE: 32, SUITE_XWING: XWING_ENC_LEN}
 
 
 def make_link_response(secret, sender_dsk_seed, sender_cert_raw, new_bundle, new_device_id, payload: bytes,
-                       ikm_e: bytes, suite: int = SUITE, xwing_seal=None) -> bytes:
+                       ikm_e: bytes, suite: int, xwing_seal=None) -> bytes:
     """Sealed with suite 0x0002 when the new device's bundle has an X-Wing key and this device can
     use it (10.3); ikm_e fixes suite 0x0001's ephemeral key, xwing_seal seals suite 0x0002."""
     info = link_response_info(secret, new_device_id, suite)

@@ -132,6 +132,12 @@ class TrustedClock(
         }
     }
 
+    /**
+     * The device's own wall clock now, which no server sets, in milliseconds since the epoch (0
+     * before 1970). The person may have changed it.
+     */
+    fun wallNow(): ULong = wall().coerceAtLeast(0).toULong()
+
     /** The phone's own clock less trusted time, once the server has been heard since this clock was made; null before. */
     fun wallDriftMs(): Long? {
         val h = heard.load() ?: return null

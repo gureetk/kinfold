@@ -227,6 +227,35 @@ class RendezvousTest {
         }
     }
 
+    /**
+     * Link responses the new device refuses (§10.3, §3.5): one of a suite §3.1 doesn't define is
+     * `malformed`, as §10.3 says; an X-Wing one whose `enc` has an invalid X25519 half, or one sent
+     * to a device whose request offered no X-Wing key, doesn't open. On a platform without X-Wing the
+     * last two fail to open for that reason too, which is still a refusal.
+     */
+    @Test
+    fun refusedLinkResponses() = sync {
+        val expected = mapOf(
+            "unknown_suite" to Failure.MALFORMED,
+            "xwing_enc_top_bit" to Failure.BAD_CIPHERTEXT,
+            "xwing_to_classical" to Failure.BAD_CIPHERTEXT,
+        )
+        val cases = Vectors.group("post_quantum").list("device_link_refused")
+        assertEquals(expected.keys, cases.map { it.str("name") }.toSet())
+        for (t in cases) {
+            val name = t.str("name")
+            val nd = devices.getValue(t.str("new_device"))
+            val failure = refusal {
+                Linking.openResponse(
+                    p, Bytes.of(t.hex("secret")), Bytes.of(t.hex("account_id")), Bytes.of(t.hex("ik_pub")), t.hex("response"),
+                    DeviceKey.of(crypto, t.hex("new_device_dek_sk")), Bytes.of(nd.hex("dsk_pub")), checkNotNull(DeviceKind.of(nd.int("kind"))),
+                )
+            }
+            assertEquals(expected[name], failure, name)
+            if (t.has("error")) assertEquals(t.str("error"), failure.name.lowercase(), "$name: the reason §10.3 names")
+        }
+    }
+
     @Test
     fun recoveryKits() = sync {
         val cases = Vectors.root.getAsJsonArray("recovery_kits").map { it.asJsonObject }
