@@ -418,7 +418,7 @@ struct LogEntry {                   // at most 327,680 bytes
   bytes circle_id[16];              // all zero in GENESIS
   u64   seq;                        // 0 for GENESIS, then +1
   bytes prev_hash[32];              // all zero in GENESIS
-  u64   created_at;
+  u64   created_at;                 // the author's trusted time (§8.4)
   bytes author_device_id[16];
   u32   epoch;                      // the circle's current epoch when written
   // ---
@@ -738,7 +738,7 @@ struct EnvelopeHeader {             // 88 bytes
   bytes circle_id[16];
   bytes sender_device_id[16];
   u64   seq;                        // per sender device and circle; strictly increasing; starts at 1
-  u64   sent_at;
+  u64   sent_at;                    // the sender's trusted time (§8.4), the clock of its entries' created_at
   u32   ttl_s;                      // seconds the server keeps it: 60 to 2,592,000 (30 days)
   bytes log_head[32];               // the sender's verified log head
 }
@@ -822,7 +822,9 @@ A receiver with a verified log runs these checks in order; the first failure dis
 14. Parse the payload within the limits of §8.1: UTF-8 JSON whose top level is an object with a string `"t"`. → `bad_payload`
 15. The sender may send this payload type, in this kind of envelope (§8.2). → `not_allowed`
 
-**The suite at step 11.** Suite 0x0002 is allowed only when the sender's and the receiver's current bundles both have an X-Wing key (→ `bad_wraps`). Suite 0x0001 is allowed when either has none; and when both have one, only for an envelope whose `sent_at` is before the sender's `pq_from`, or less than a day (86,400,000 ms) after the receiver's own (→ `downgraded`). That day is the grace for an honest sender whose log hadn't yet shown it the receiver's X-Wing key. A server can hold a log back from a sender, which then keeps sealing with suite 0x0001; an honest server refuses that (§7.5), and a receiver refuses it once its key has been in the log for a day, so a dishonest server gets at most a day of classical envelopes to a device, and after that can only stop them being read, which it could already do by dropping them. Both times are in bundles their own devices signed, and `sent_at` is the sender's, so the server can't move either. A `downgraded` envelope is one an honest server would have refused, so a receiver SHOULD tell its person, naming the sender, when it refuses one.
+**The suite at step 11.** Suite 0x0002 is allowed only when the sender's and the receiver's current bundles both have an X-Wing key (→ `bad_wraps`). Suite 0x0001 is allowed when either has none; and when both have one, only for an envelope whose `sent_at` is before the sender's `pq_from`, or less than a day (86,400,000 ms) after the receiver's own (→ `downgraded`). That day is the grace for an honest sender whose log hadn't yet shown it the receiver's X-Wing key. `sent_at` is the sender's trusted time (§8.4), and a `pq_from` is a `not_before` its device wrote by its own trusted time, so a server that pushes a device's trusted time forward moves them.
+
+A server can hold the log back from a sender, which then keeps sealing with suite 0x0001 to a device whose X-Wing key it hasn't seen. An honest server refuses those envelopes (§7.5). A dishonest one stores them: the receiver opens them for a day and then refuses them as `downgraded`, but the sender keeps sealing them until its log catches up or someone acts, and a recording of them is only as strong as X25519. To keep the sender from noticing, the server must also drop what the receiver sends it on a later head, or the sender finds that head unknown and sees a fork (§7.7). A `downgraded` envelope is one an honest server would have refused, so a receiver MUST tell its person when it refuses one, naming the sender: that is how a hold-back comes to light.
 
 Only after all of these succeed does the receiver record `(sender_device_id, seq)` and act on the payload. It MUST remember each recorded pair until its highest time (§8.4) is at least 31 days after the envelope's `sent_at`, and MAY keep it a little longer; with step 8, judged by the same time, that bounds the replay record to about 32 days of envelopes without ever letting an old one back in. A second copy of an envelope it has already accepted is dropped silently, not reported. A receiver MUST NOT let an envelope with a lower `seq` replace state set by a higher one from the same sender (for example a newer position); older envelopes can still fill in history.
 
@@ -1480,7 +1482,7 @@ The relay opens the capability, checks `relay_sig` against the server key inside
 - **Post-quantum.** Someone who records Kinfold's traffic today, on the server or the network, could keep it until a quantum computer can break X25519. Suite 0x0002 (§3.1) seals each secret with X-Wing wherever both ends have an X-Wing key (§4.6), with nothing for anyone to choose, so a recording of a circle whose devices all have one can't be opened that way. What it can't do:
   - A circle with one device that has no X-Wing key gets suite 0x0001 wraps to that device, and one such wrap opens the whole envelope or epoch (§4.6). Option bit 3 (§16.7) keeps a circle whose devices all have X-Wing keys that way: an older device can join only after an admin clears it, with an alert to everyone.
   - What was sent with suite 0x0001 stays as weak as X25519; setting bit 3 starts a new epoch (§6.4), but earlier envelopes and details can't be sealed again. A device added after bit 3 is cleared needs every earlier epoch secret to read the log, and gets them as its own wraps and link response allow.
-  - A dishonest server that holds the log back from a sender gets at most a day of suite 0x0001 envelopes to a device after it publishes its X-Wing key (§7.6).
+  - A dishonest server that holds the log back from a sender can keep it sealing suite 0x0001 to a device that has published an X-Wing key, for as long as it holds the log back. The receiver refuses those envelopes after a day and tells its person (§7.6); to keep the sender from noticing, the server must also drop what the receiver sends it, or the sender sees a fork (§7.7).
   - Signatures are still Ed25519. A quantum computer can't forge yesterday's log; it could forge entries, envelopes and certificates from the day it exists, until signatures move to a post-quantum scheme, which a later version will do. It still couldn't read a circle protected as above.
   - Pushes stay on suite 0x0001 (§14.2), and the link-code and invite secrets are 16 bytes behind AES-256-GCM; neither depends on X25519.
   - X-Wing is not yet an RFC. Its KEM code 0x647A is registered, the bytes haven't changed since the version Apple ships, and the vectors pin them (§17). If a final RFC changes them, that becomes another suite. The self-test of §4.4 keeps a library on another version from advertising a key.
