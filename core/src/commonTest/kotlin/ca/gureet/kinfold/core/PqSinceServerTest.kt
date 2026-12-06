@@ -150,7 +150,8 @@ class PqSinceServerTest {
             delay(200)
             asks = a.joinAsks(pending)
         }
-        a.admit(pending, asks.single())
+        // The family requires post-quantum encryption from its founding: A lets R in as an admin would.
+        a.admit(pending, asks.single(), allowOlder = true)
         assertEquals(circle, joining.await().circleId)
         return d
     }

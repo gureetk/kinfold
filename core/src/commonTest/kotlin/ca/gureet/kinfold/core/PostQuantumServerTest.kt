@@ -141,7 +141,8 @@ class PostQuantumServerTest {
         val a = Client.setUp(Primitives(TestXWingCrypto(platformCrypto())), aTransport, MemoryStorage(), code)
         val circle = a.createCircle("Home")
         val cStorage = MemoryStorage()
-        val c = joined(Primitives(ClassicalCrypto(platformCrypto())), transport, a, circle, "C", cStorage)
+        // The family requires post-quantum encryption from its founding, so A lets C in as an admin would.
+        val c = joined(Primitives(ClassicalCrypto(platformCrypto())), transport, a, circle, "C", cStorage, expectOlder = true)
         assertEquals(PostQuantum.UNSUPPORTED, c.postQuantum())
 
         // C's system gains X-Wing, but the server turns away the UPDATE_KEY that would publish it.
