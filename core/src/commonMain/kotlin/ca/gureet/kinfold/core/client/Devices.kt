@@ -331,6 +331,7 @@ class DeviceLink private constructor(
         }
         val client = Client.adopt(p, transport, storage, clock, link.serverUrl, link.serverKey, keys)
         client.listener = listener
+        client.checkKeptPqKey()
         adopted(client)
         client.start()
         client.takeLinkedCircles((obj["circles"] as? Json.Arr)?.items ?: emptyList())
@@ -593,6 +594,7 @@ suspend fun Client.Companion.recover(
     }
     val client = adopt(p, transport, storage, clock, kit.serverUrl, kit.serverKey, keys)
     client.listener = listener
+    client.checkKeptPqKey()
     adopted(client)
     client.start()
     for (id in done) {

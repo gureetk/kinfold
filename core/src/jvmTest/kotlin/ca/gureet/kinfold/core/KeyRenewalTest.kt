@@ -5,19 +5,22 @@ import ca.gureet.kinfold.core.client.Client
 import ca.gureet.kinfold.core.client.DeviceKeys
 import ca.gureet.kinfold.core.client.Names
 import ca.gureet.kinfold.core.client.PostQuantum
+import ca.gureet.kinfold.core.client.Storage
 import ca.gureet.kinfold.core.crypto.Primitives
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
- * How a phone renews its keys (PROTOCOL.md §4.5). It dates them by the highest time held on the
- * server's signature (§8.4), never by trusted time, which takes any later unsigned time: a server
- * that pushes trusted time ahead can neither date a bundle ahead nor keep retired keys for as long
- * as it likes.
+ * How a phone renews its keys (PROTOCOL.md §4.4, §4.5). It dates them by the highest time held on
+ * the server's signature (§8.4), never by trusted time, which takes any later unsigned time: a
+ * server that pushes trusted time ahead can neither date a bundle ahead nor keep retired keys for
+ * as long as it likes. A round that gains an X-Wing key and doesn't finish leaves the next round
+ * to try again. And a new X-Wing key is published only once it opens as read back from storage.
  */
 class KeyRenewalTest {
     private val p = Primitives(platformCrypto())
@@ -88,5 +91,99 @@ class KeyRenewalTest {
         val kept = DeviceKeys.decode(p, assertNotNull(t.storage.read(Names.DEVICE)))
         assertEquals(a.keys.keyId, kept.keyId)
         assertEquals(a.keys.retired.map { it.lastCurrentAt }, kept.retired.map { it.lastCurrentAt })
+    }
+
+    /** [inner], whose next [failWrites] writes of the device's keys fail, and whose reads of them fail while [failReads]. */
+    private class Flaky(private val inner: Storage) : Storage by inner {
+        var failWrites = 0
+        var failReads = false
+
+        override fun write(name: String, data: ByteArray) {
+            if (name == Names.DEVICE && failWrites > 0) {
+                failWrites--
+                throw IllegalStateException("no room")
+            }
+            inner.write(name, data)
+        }
+
+        override fun read(name: String): ByteArray? {
+            if (name == Names.DEVICE && failReads) throw IllegalStateException("can't open $name")
+            return inner.read(name)
+        }
+    }
+
+    /** A round that gains an X-Wing key and can't store it leaves nothing behind: the next one gains it. */
+    @Test
+    fun aGainThatCantBeStoredIsTriedAgain() = runBlocking {
+        val t = two(p)
+        val storage = Flaky(t.storage)
+        val a = assertNotNull(Client.load(pq, t.server, storage))
+        a.listener = t.saw
+        a.login()
+        storage.failWrites = 1
+        assertFailsWith<IllegalStateException> { a.renewKeys() }
+        assertFalse(a.keys.bundle.pq)
+        assertEquals(PostQuantum.STARTING, a.postQuantum())
+        val again = a.renewKeys()
+        assertTrue(again.rotated)
+        assertEquals(1, again.published)
+        assertTrue(a.keys.bundle.pq)
+        assertTrue(a.state(t.circle)!!.device(a.keys.deviceId)!!.pq)
+    }
+
+    /**
+     * A phone whose X-Wing key doesn't come back from storage (§4.4): its record goes back to the
+     * classical keys it had, it publishes nothing, says its check failed, and doesn't try again
+     * this run. Its next weekly key is classical.
+     */
+    @Test
+    fun aKeyThatCantBeReadBackIsNeverPublished() = runBlocking {
+        val t = two(p)
+        val storage = Flaky(t.storage)
+        val a = assertNotNull(Client.load(Primitives(TestXWingCrypto(platformCrypto())), t.server, storage))
+        a.listener = t.saw
+        a.login()
+        val before = a.keys
+        val entries = t.server.entries.size
+        storage.failReads = true
+        val r = a.renewKeys()
+        storage.failReads = false
+        assertFalse(r.rotated)
+        assertEquals(0, r.published)
+        assertEquals(entries, t.server.entries.size, "nothing reached the log")
+        assertEquals(before.keyId, a.keys.keyId)
+        assertEquals(before.keyId, DeviceKeys.decode(p, assertNotNull(t.storage.read(Names.DEVICE))).keyId, "the record is the one from before")
+        assertEquals(PostQuantum.FAILED, a.postQuantum())
+        assertTrue(t.saw.failed.any { it.startsWith("keeping the device's new post-quantum key") }, t.saw.failed.toString())
+        assertFalse(a.renewKeys().rotated, "it doesn't try again this run")
+        val weekly = a.renewKeys(force = true)
+        assertTrue(weekly.rotated)
+        assertFalse(a.keys.bundle.pq)
+    }
+
+    /**
+     * A phone that has an X-Wing key, and whose next one doesn't come back from storage, keeps
+     * the key it has, which the logs hold, and has lost support: it makes no bundle without one.
+     */
+    @Test
+    fun aRatchetedKeyThatCantBeReadBackLeavesTheDeviceLost() = runBlocking {
+        val t = two(p)
+        val storage = Flaky(t.storage)
+        val x = Primitives(TestXWingCrypto(platformCrypto()))
+        val a = assertNotNull(Client.load(x, t.server, storage))
+        a.listener = t.saw
+        a.login()
+        assertTrue(a.renewKeys().rotated)
+        val held = a.keys
+        assertTrue(held.bundle.pq)
+        storage.failReads = true
+        val r = a.renewKeys(force = true)
+        storage.failReads = false
+        assertFalse(r.rotated)
+        assertEquals(held.keyId, a.keys.keyId)
+        assertEquals(held.keyId, a.state(t.circle)!!.device(a.keys.deviceId)!!.keyId)
+        assertEquals(PostQuantum.LOST, a.postQuantum())
+        assertFalse(a.renewKeys(force = true).rotated)
+        assertTrue(t.saw.failed.any { it.startsWith("making the device's next key bundle") }, t.saw.failed.toString())
     }
 }

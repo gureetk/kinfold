@@ -250,17 +250,21 @@ class DeviceKeys private constructor(
 
         /**
          * A new X-Wing key for the next bundle, or null where the platform has none or fails the
-         * self-test (§4.4), with the platform's own X-Wing first, then the new key itself.
+         * self-test (§4.4), with the platform's own X-Wing first, then the new key itself. A new
+         * key that fails is the platform failing: it is classical for the rest of the run, and
+         * says so, rather than trying again with every bundle.
          */
         internal suspend fun newPqKey(p: Primitives): XWingKeyPair? {
             if (!p.xwingReady()) return null
-            return try {
+            val key = try {
                 checkNotNull(p.crypto.xwing).generate().takeIf { XWingSelfTest.passes(p.crypto, it) }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 null
             }
+            if (key == null) p.xwingFailed()
+            return key
         }
 
         /** [pq] as a key that opens, or null where there is none or the platform can't use it. */

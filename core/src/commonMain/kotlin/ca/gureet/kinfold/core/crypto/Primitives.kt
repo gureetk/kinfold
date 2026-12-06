@@ -81,6 +81,16 @@ class Primitives(val crypto: Crypto) {
         return ok
     }
 
+    /**
+     * Records that this platform's X-Wing failed the self-test after all, for the rest of the run:
+     * a new key failed its own round trip, or the device couldn't open with its key as it read it
+     * back from where it keeps it (§4.4). The device is then classical, or has lost support if
+     * its bundle has an X-Wing key, and says so ([ca.gureet.kinfold.core.client.Client.postQuantum]).
+     */
+    internal fun xwingFailed() {
+        xwingVerdict = false
+    }
+
     @Volatile
     private var xwingVerdict: Boolean? = null
 
