@@ -176,8 +176,9 @@ object Envelopes {
         if (highest > h.sentAt && highest - h.sentAt > MAX_AGE_MS) refuse(Reason.EXPIRED)
         if (h.sentAt > now && h.sentAt - now > MAX_AHEAD_MS) refuse(Reason.BAD_TIME)
         if (replay != null && replay.contains(h.sender, h.seq)) refuse(Reason.REPLAY) // 9
-        val ids = env.recipients.map { it.id } // 10
-        if (ids.size !in 1..MAX_RECIPIENTS || !ids.zipWithNext().all { (a, b) -> a < b }) refuse(Reason.BAD_WRAPS)
+        // 10: the count comes from the length, so the list is built only once it is known to be short
+        if (env.recipientCount !in 1..MAX_RECIPIENTS) refuse(Reason.BAD_WRAPS)
+        if (!env.recipients.zipWithNext().all { (a, b) -> a.id < b.id }) refuse(Reason.BAD_WRAPS)
         return env to sender
     }
 

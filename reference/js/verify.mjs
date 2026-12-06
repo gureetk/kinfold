@@ -664,6 +664,20 @@ for (const ev of V.envelopes.invalid) {
     checkEq(`invalid ${ev.name}: server outcome`, serverOutcome(await K.serverCheckEnvelope(serverCtx(ev.log_seq), X(ev.upload))), ev.server_error ?? 'stored');
   });
 }
+await attempt('a forged envelope with a long recipient list', async () => {
+  // §7.6 steps 6 and 10: a list as long as the record is refused for its signature, with the same
+  // reason as before, and isn't built until the signature has verified and the count is known to be short.
+  const ev = V.envelopes.valid[0];
+  const rcp = ev.recipients[0];
+  const real = X(ev.envelope);
+  const n = 70000;
+  const forge = list => concat(real.slice(0, 88), K.vec32(list), K.vec32(new Uint8Array(272)), new Uint8Array(64));
+  const forged = forge(new Uint8Array(n * K.RECIPIENT_LEN).fill(1));
+  checkEq('a forged long list: its count comes from its length', K.parseEnvelope(forged).recipientCount, n);
+  const ctx = await receiverCtx(ev.log_seq, rcp.device_id, rcp.keys);
+  checkEq('a forged long list is refused for its signature', outcome(await K.receiveEnvelope(ctx, forged)), 'bad_signature');
+  checkEq('a list cut off mid-recipient is malformed', outcome(await K.receiveEnvelope(ctx, forge(new Uint8Array(n * K.RECIPIENT_LEN - 1)))), 'malformed');
+});
 await attempt('replay', async () => {
   const rp = V.envelopes.replay;
   const ctx = await receiverCtx(rp.log_seq, rp.receiver_device_id, rp.receiver_keys);

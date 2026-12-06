@@ -18,6 +18,7 @@ import ca.gureet.kinfold.core.payload.PositionE7
 import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
 import ca.gureet.kinfold.core.wire.Padding
+import ca.gureet.kinfold.core.wire.encode
 import ca.gureet.kinfold.core.wire.hexBytes
 import ca.gureet.kinfold.core.wire.toHex
 import kotlin.test.Test
@@ -192,6 +193,28 @@ class EnvelopeTest {
             assertNull(Envelopes.serverRefusal(p, raw, state, now), "at seq $seq")
             assertEquals(state.receivingDevices().size - 1, Envelope.parse(raw).recipients.size)
         }
+    }
+
+    /**
+     * A record that claims a recipient for every 58 bytes it has is refused for its signature
+     * before any of them is built (§7.6 steps 6 and 10): the reason is the same one the vectors give,
+     * and the list isn't parsed in the meantime.
+     */
+    @Test
+    fun forgedLongListIsRefusedForItsSignature() = sync {
+        val t = e.list("valid").first()
+        val state = stateAt(t.int("log_seq"))
+        val real = t.hex("envelope")
+        val list = ByteArray(Envelope.parse(real).recipientCount * 58 + 58 * 70_000) { 1 }
+        val forged = real.copyOf(EnvelopeHeader.SIZE) + encode { vec32(list) } + encode { vec32(ByteArray(272)) } + ByteArray(64)
+        val me = Bytes.of(t.list("recipients").first().hex("device_id"))
+        val got = Envelopes.open(p, forged, state, me, emptyMap(), MemoryReplayRecord(), now)
+        assertIs<Receipt.Refused>(got)
+        assertEquals(Reason.BAD_SIGNATURE, got.reason)
+        assertEquals(70_000 + Envelope.parse(real).recipientCount, Envelope.parse(forged).recipientCount)
+        // One byte short of a whole recipient is a structure fault, found at once.
+        val ragged = real.copyOf(EnvelopeHeader.SIZE) + encode { vec32(list.copyOf(list.size - 1)) } + encode { vec32(ByteArray(272)) } + ByteArray(64)
+        assertEquals(Reason.MALFORMED, (Envelopes.open(p, ragged, state, me, emptyMap(), MemoryReplayRecord(), now) as Receipt.Refused).reason)
     }
 
     /** The secrets in the `welcome` and `refresh` vectors, checked against the log (§8.5). */

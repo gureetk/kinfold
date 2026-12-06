@@ -210,7 +210,7 @@ for t in E["valid"]:
               ev.copy_for(upload, hx(r["device_id"])) == copy_of(t, r))
     check("envelopes", f"{t['name']} server", server(upload, state) is None)
     # deterministic rebuild ("seal" test): optional for platforms that cannot fix the HPKE ephemeral key
-    env = ev.parse_envelope(envelope)
+    env = ev.read_recipients(ev.parse_envelope(envelope))
     hdr = ev.env_header(t["kind"], state.circle_id, hx(devices[t["sender"]]["device_id"]), t["seq"], t["sent_at"],
                         t["ttl_s"], hx(t["log_head"]))
     recips = [(rid, dek_pub[kid]) for rid, kid, _, _ in env["recipients"]]
@@ -243,6 +243,24 @@ for raw in t["sequence"]:
     except ev.EnvelopeError as e:
         got.append(e.reason)
 check("envelopes", "server repost", got == t["results"])
+
+# 7.6 steps 6 and 10, beyond the vector file: a record whose recipient list is as long as the record
+# is refused for its signature, and the list isn't built until the signature has verified.
+t = E["valid"][0]
+r = t["recipients"][0]
+head, many = hx(t["envelope"])[:88], 70_000 * 58
+
+
+def forge(blob):
+    return head + len(blob).to_bytes(4, "big") + blob + (272).to_bytes(4, "big") + bytes(272) + bytes(64)
+
+
+check("envelopes", "forged long list: counted from its length", ev.parse_envelope(forge(b"\1" * many))["recipient_count"] == 70_000
+      and "recipients" not in ev.parse_envelope(forge(b"\1" * many)))
+check("envelopes", "forged long list: bad_signature",
+      client(forge(b"\1" * many), state_at(t["log_seq"]), hx(r["device_id"]), keys(r["keys"])) == "bad_signature")
+check("envelopes", "forged list cut off mid-recipient: malformed",
+      client(forge(b"\1" * (many - 1)), state_at(t["log_seq"]), hx(r["device_id"]), keys(r["keys"])) == "malformed")
 
 # 7.6, beyond the vector file: a device whose private state is frozen (6.5) holds the payloads whose
 # sender rule needs roles, and opens them once it has caught up. Rules that need no roles still apply.

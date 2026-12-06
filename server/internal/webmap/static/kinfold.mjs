@@ -1481,7 +1481,13 @@ export function parseEnvelope(raw) {
   v.sender_device_id = r.bytes(16); v.seq = r.u64(); v.sent_at = r.u64(); v.ttl_s = r.u32(); v.log_head = r.bytes(32);
   v.header = raw.slice(0, ENV_HEADER_LEN);
   const recipientBytes = r.vec32();
-  v.recipients = parseRecipients(recipientBytes);
+  if (recipientBytes.length % RECIPIENT_LEN !== 0) throw new ParseError('recipient list length is not a multiple of 58');
+  // The list stays as bytes until `recipients` is read, which a receiver does only after the
+  // signature has verified and the count is known to be at most 255 (§7.6 steps 6 and 10): a list
+  // a record could make as long as the record itself costs nothing until then.
+  v.recipientCount = recipientBytes.length / RECIPIENT_LEN;
+  let list;
+  Object.defineProperty(v, 'recipients', { enumerable: true, get: () => list ?? (list = parseRecipients(recipientBytes)) });
   v.throughRecipients = raw.slice(0, ENV_HEADER_LEN + 4 + recipientBytes.length);
   v.ciphertext = r.vec32();
   v.sig = r.bytes(64);
@@ -1713,9 +1719,10 @@ async function envelopeSteps1to10(ctx, raw) {
   if (v.sent_at - now > MAX_CLOCK_AHEAD_MS) return { error: 'bad_time' };
   const replayKey = `${toHex(v.sender_device_id)}:${v.seq}`;                                                          // 9
   if (ctx.replay.has(replayKey)) return { error: 'replay', v, replayKey };
-  const rs = v.recipients;                                                                                            // 10
-  if (rs.length < 1 || rs.length > MAX_RECIPIENTS
-      || !rs.every((x, i) => i === 0 || compareBytes(rs[i - 1].device_id, x.device_id) < 0)) return { error: 'bad_wraps' };
+  // 10: the count comes from the length, so the list is built only once it is known to be short
+  if (v.recipientCount < 1 || v.recipientCount > MAX_RECIPIENTS) return { error: 'bad_wraps' };
+  const rs = v.recipients;
+  if (!rs.every((x, i) => i === 0 || compareBytes(rs[i - 1].device_id, x.device_id) < 0)) return { error: 'bad_wraps' };
   return { v, replayKey, sender };
 }
 
