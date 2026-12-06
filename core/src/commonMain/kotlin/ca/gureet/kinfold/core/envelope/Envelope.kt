@@ -151,9 +151,10 @@ class Envelope private constructor(
          * Builds an envelope (§7.3, §7.5) with a fresh message secret: [payload], padded, for the
          * [recipients], which must be receiving devices taken from the verified log, each with its
          * current key. Each body has the suite §4.6 requires between the sender, whose bundle in
-         * that log has an X-Wing key if [senderPq], and its recipient. Returns the upload: the
-         * envelope and each recipient's wrap body, in the envelope's order. The sender must store
-         * `header.seq` as used before posting it.
+         * that log has an X-Wing key if [senderPq], and its recipient. The caller says whether it
+         * does, with no default: a forgotten argument would seal suite 0x0001 between two X-Wing
+         * devices. Returns the upload: the envelope and each recipient's wrap body, in the
+         * envelope's order. The sender must store `header.seq` as used before posting it.
          */
         suspend fun seal(
             p: Primitives,
@@ -161,7 +162,7 @@ class Envelope private constructor(
             header: EnvelopeHeader,
             recipients: List<Device>,
             payload: ByteArray,
-            senderPq: Boolean = false,
+            senderPq: Boolean,
         ): ByteArray {
             val secret = p.random(32)
             val hdr = header.encode()

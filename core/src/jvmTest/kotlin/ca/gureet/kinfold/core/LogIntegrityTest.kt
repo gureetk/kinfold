@@ -80,6 +80,7 @@ class LogIntegrityTest {
             EnvelopeHeader(EnvelopeHeader.CIRCLE, t.circle, t.b.deviceId, 1UL, now, 3_600L, head),
             listOf(st.device(t.a.keys.deviceId)!!),
             sos.encode(),
+            st.device(t.b.deviceId)!!.pq,
         )
         return encode {
             u64(now)

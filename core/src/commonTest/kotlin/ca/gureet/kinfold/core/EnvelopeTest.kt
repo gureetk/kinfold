@@ -168,7 +168,8 @@ class EnvelopeTest {
                 logHead = Bytes.of(t.hex("log_head")),
             )
             val recipients = original.recipients.map { checkNotNull(state.device(it.id)) }
-            val upload = Envelope.seal(p, crypto.ed25519(sender.hex("dsk_seed")), header, recipients, t.hex("payload_bytes"))
+            val senderPq = checkNotNull(state.device(header.sender)).pq
+            val upload = Envelope.seal(p, crypto.ed25519(sender.hex("dsk_seed")), header, recipients, t.hex("payload_bytes"), senderPq)
             assertEquals(uploadOf(t).size, upload.size, "$name: size")
             assertContentEquals(t.hex("envelope").copyOf(EnvelopeHeader.SIZE), upload.copyOf(EnvelopeHeader.SIZE), "$name: header")
             for (r in t.list("recipients")) {
@@ -328,7 +329,7 @@ class EnvelopeTest {
             val header = EnvelopeHeader(EnvelopeHeader.CIRCLE, checkNotNull(state.circleId), id, 7UL, now, 3600, state.head)
             val payload = """{"t":"hb","ts":${now.toLong()},"flags":["sharing"]}""".encodeToByteArray()
             val recipients = Envelopes.circleRecipients(state, id)
-            val raw = Envelope.seal(p, crypto.ed25519(sender.hex("dsk_seed")), header, recipients, payload)
+            val raw = Envelope.seal(p, crypto.ed25519(sender.hex("dsk_seed")), header, recipients, payload, checkNotNull(state.device(id)).pq)
             assertNull(Envelopes.serverRefusal(p, raw, state, now), "at seq $seq")
             assertEquals(state.receivingDevices().size - 1, Envelope.parse(raw).recipients.size)
         }
