@@ -46,11 +46,32 @@ object XWingSelfTest {
     /** A fresh secret sealed to [candidate]'s public key opens with its seed. */
     private suspend fun roundTrip(crypto: Crypto, x: XWing, candidate: XWingKeyPair): Boolean {
         if (candidate.seed.size != 32 || XWingChecks.isInvalidKey(candidate.publicKey)) return false
+        return sealOpen(crypto, x, candidate.publicKey, x.key(candidate.seed, candidate.publicKey))
+    }
+
+    /**
+     * Whether [key] opens a fresh secret sealed to [publicKey] with [crypto]'s X-Wing: the round
+     * trip again, on the key as the device read it back from where it keeps it (§4.4). False for
+     * anything the platform throws, as in [passes].
+     */
+    suspend fun opens(crypto: Crypto, publicKey: ByteArray, key: HpkeKey): Boolean {
+        val x = crypto.xwing ?: return false
+        return try {
+            sealOpen(crypto, x, publicKey, key)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private suspend fun sealOpen(crypto: Crypto, x: XWing, publicKey: ByteArray, key: HpkeKey): Boolean {
+        if (XWingChecks.isInvalidKey(publicKey)) return false
         val secret = crypto.randomBytes(32)
         val info = hexBytes(INFO)
-        val sealed = x.seal(candidate.publicKey, info, secret)
+        val sealed = x.seal(publicKey, info, secret)
         if (XWingChecks.isInvalidEnc(sealed.enc) || sealed.ciphertext.size != 48) return false
-        return x.key(candidate.seed, candidate.publicKey).open(sealed.enc, info, sealed.ciphertext)?.contentEquals(secret) == true
+        return key.open(sealed.enc, info, sealed.ciphertext)?.contentEquals(secret) == true
     }
 
     // post_quantum.self_test in spec/vectors/kinfold-v0.json; XWingTest checks that they match.

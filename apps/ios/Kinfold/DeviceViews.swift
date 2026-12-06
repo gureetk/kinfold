@@ -587,6 +587,8 @@ struct AddWebView: View {
 /** A recovery kit just made, shown this once, to print. Closing it forgets the kit. */
 struct RecoveryKitView: View {
     let kit: String
+    /// What the kit can't do where the family requires post-quantum encryption, and a warning to an only admin (§16.7); nil if neither applies.
+    let note: String?
     let done: () -> Void
     @State private var warning = false
 
@@ -599,7 +601,10 @@ struct RecoveryKitView: View {
                     Text("Print this and keep it somewhere safe, as you would a passport. If you lose your phones, it lets a new phone into your account.")
                         .textCase(nil)
                 } footer: {
-                    Text("Anyone who has it can add a phone to your account, and your family would be told. Print it on paper: don't save it as a PDF or photograph it.")
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Anyone who has it can add a phone to your account, and your family would be told. Print it on paper: don't save it as a PDF or photograph it.")
+                        if let note { Text(note) }
+                    }
                 }
                 Section {
                     Button("Print") { warning = true }

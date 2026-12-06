@@ -78,8 +78,8 @@ class WebLinkServerTest {
         val none = assertFailsWith<ClientException> { a.scanWebLink(browser.code) }
         assertTrue("allows" in none.message.orEmpty(), none.message)
         b.sync(home)
-        assertFails { b.setOptions(home, Options.WEB) }
-        a.setOptions(home, Options.WEB)
+        assertFails { b.setOptions(home, set = Options.WEB) }
+        a.setOptions(home, set = Options.WEB)
         assertEquals(Options.WEB, a.state(home)!!.options)
         b.sync(home)
         assertEquals(Options.WEB, b.state(home)!!.options, "everyone in the family sees the change")
@@ -115,7 +115,7 @@ class WebLinkServerTest {
         assertTrue(Base64Url.encode(webId.toByteArray()) in admin(listOf("accounts")), "the server knows the browser")
 
         // Turning browsers off adds no more, and leaves this one in.
-        a.setOptions(home, 0)
+        a.setOptions(home, clear = Options.WEB)
         assertEquals(0L, a.state(home)!!.options)
         assertNotNull(a.state(home)!!.device(webId))
         val later = Browser(p, TrustedClock(), server, a)

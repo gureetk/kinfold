@@ -366,6 +366,11 @@ struct FamilyView: View {
         let devices = state?.myDevices ?? []
         let spare = devices.contains { !$0.thisPhone && ($0.kind.isPhoneOrTablet || $0.kind.name == "RECOVERY") }
         let hasKit = devices.contains { $0.kind.name == "RECOVERY" }
+        let kitText = hasKit
+            ? "You have a recovery kit. If you've lost the paper, make a new one: the old one then stops working."
+            : "A printed kit gets you back into your account on a new phone if you lose all of yours. Anyone who has it can add a phone to your account, and the family would be told."
+        // §10.4, §16.7: where the family requires post-quantum encryption, a kit can add only a phone that can use it.
+        let kitRule = state?.requiresPostQuantum == true ? " " + PostQuantumWords.shared.KIT_RULE : ""
         Form {
             if let failed {
                 Section { Text(failed).foregroundStyle(.red) }
@@ -374,6 +379,13 @@ struct FamilyView: View {
             if admin && people.count > 1 && people.filter({ $0.admin }).count == 1 && !spare {
                 Section {
                     Text("You're the family's only admin, on this one phone. If you lose it, nobody can remove it, invite anyone or make another admin. Make another adult an admin, add a second phone or tablet, or make a recovery kit.")
+                        .foregroundStyle(.red)
+                }
+            }
+            // §10.4, §16.7: where the family requires post-quantum encryption, a recovery kit can't add a phone that can't use it.
+            if let state, let warning = PostQuantumWords.shared.lockout(f: state) {
+                Section {
+                    Text(warning)
                         .foregroundStyle(.red)
                 }
             }
@@ -563,9 +575,7 @@ struct FamilyView: View {
             } header: {
                 Text("Recovery kit")
             } footer: {
-                Text(hasKit
-                    ? "You have a recovery kit. If you've lost the paper, make a new one: the old one then stops working."
-                    : "A printed kit gets you back into your account on a new phone if you lose all of yours. Anyone who has it can add a phone to your account, and the family would be told.")
+                Text(kitText + kitRule)
             }
             Section("Leaving") {
                 if state?.teen != nil {
@@ -592,7 +602,7 @@ struct FamilyView: View {
         }
         .sheet(isPresented: Binding(get: { kit != nil }, set: { if !$0 { kit = nil } })) {
             if let kit {
-                RecoveryKitView(kit: kit) { self.kit = nil }
+                RecoveryKitView(kit: kit, note: model.family.flatMap { PostQuantumWords.shared.kitNote(f: $0) }) { self.kit = nil }
             }
         }
         .alert(

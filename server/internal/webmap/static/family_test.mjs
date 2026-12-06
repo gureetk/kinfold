@@ -193,5 +193,60 @@ const ctx = (me, st = state(), now = NOW) => ({ state: st, me: toHex(me), now })
   check('an older record takes it', old.stopped[t] === NOW);
 }
 
+// A `downgraded` refusal (§7.6) names its sender once a day for each sender device in each family, and
+// keeps nothing of what the envelope held.
+{
+  const sender = { accountId: OTHER, deviceId: id(41), kind: 1 };
+  const refusal = (over = {}) => ({ what: 'envelope', circleId: circle, error: 'downgraded', sender, ...over });
+  const f = F.emptyFamily();
+  check('shown the first time', F.downgraded(f, refusal(), NOW) === true && f.events.length === 1);
+  const e = f.events[0];
+  check('it names the person, the device and its kind', e.k === 'downgraded' && e.account === toHex(OTHER) && e.device === toHex(id(41)) && e.kind === 1
+    && e.family === toHex(circle) && e.ts === NOW);
+  check('and nothing else: no position, no message', Object.keys(e).sort().join() === 'account,device,family,id,k,kind,ts');
+  check('not again within the day', F.downgraded(f, refusal(), NOW + DAY - 1) === false && f.events.length === 1);
+  const reloaded = structuredClone(f);   // IndexedDB keeps a structured clone
+  check('nor after a reload', F.downgraded(reloaded, refusal(), NOW + 1000) === false && reloaded.events.length === 1);
+  check('another device of theirs is another notice', F.downgraded(f, refusal({ sender: { ...sender, deviceId: id(42) } }), NOW + 1000) === true && f.events.length === 2);
+  check('and so is the same device in another family', F.downgraded(f, refusal({ circleId: id(8) }), NOW + 2000) === true && f.events.length === 3);
+  check('a day later it is shown again', F.downgraded(f, refusal(), NOW + DAY) === true && f.events.length === 4);
+  check('and then not again', F.downgraded(f, refusal(), NOW + DAY + 1) === false);
+  // A clock that was moved far ahead can't silence it: a stamp more than a day away is forgotten.
+  const ahead = F.emptyFamily();
+  F.downgraded(ahead, refusal(), NOW + 30 * DAY);
+  check('a stamp from far in the future doesn\'t hold it back', F.downgraded(ahead, refusal(), NOW) === true);
+  // A family stored before this existed has no record of it.
+  const old = F.emptyFamily();
+  delete old.downgradedAt;
+  check('an older record takes it', F.downgraded(old, refusal(), NOW) === true && Object.keys(old.downgradedAt).length === 1);
+  // Pruning forgets the old stamps, and the events of someone who left.
+  const st = state();
+  F.prune(f, [st], toHex(GUARDIAN), NOW + 2 * DAY);
+  check('pruning forgets stamps older than a day', Object.keys(f.downgradedAt).length === 0);
+  const g = F.emptyFamily();
+  F.downgraded(g, refusal(), NOW);
+  F.prune(g, [{ ...st, members: new Map([...st.members].filter(([k]) => k !== toHex(OTHER))) }], toHex(GUARDIAN), NOW);
+  check('someone who left: their notice goes', g.events.length === 0);
+}
+
+// Whether the families require post-quantum encryption (option bit 3), and who has a device that can't use it yet.
+{
+  const withKeys = (st, options, ...unready) => {
+    const members = new Map([...st.members].map(([k, m]) => [k, { ...m, devices: new Map([...m.devices].map(([dk, dv]) => [dk,
+      { ...dv, bundle: {}, pq_pub: unready.includes(k) ? new Uint8Array(0) : new Uint8Array(1216) }])) }]));
+    return { ...st, members, options };
+  };
+  const everyone = withKeys(state(), 0);
+  check('every device can use it, bit 3 clear: none, waiting for nobody', JSON.stringify(F.postQuantumFamily([everyone])) === '{"required":"none","waitsFor":[]}');
+  const older = withKeys(state(), 0, toHex(OTHER));
+  const w = F.postQuantumFamily([older]);
+  check('one person without it: none, and who', w.required === 'none' && w.waitsFor.join() === toHex(OTHER));
+  check('bit 3 set: required', F.postQuantumFamily([withKeys(state(), 8)]).required === 'all');
+  check('bit 3 among other bits', F.postQuantumFamily([withKeys(state(), 1 | 8)]).required === 'all' && F.postQuantumFamily([withKeys(state(), 1 | 4)]).required === 'none');
+  check('one family of two requires it: some', F.postQuantumFamily([withKeys(state(), 8), withKeys(state(), 0)]).required === 'some');
+  check('a recovery kit has no key to want', F.postQuantumFamily([{ ...everyone, members: new Map([...everyone.members].map(([k, m]) => [k,
+    { ...m, devices: new Map([...m.devices, ['kit', { device_id: id(99), kind: 5, bundle: null, pq_pub: null }]]) }])) }]).waitsFor.length === 0);
+}
+
 if (failed) process.exit(1);
 console.log('family.mjs: ok');

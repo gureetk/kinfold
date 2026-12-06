@@ -13,6 +13,8 @@ import ca.gureet.kinfold.core.client.Payloads
 import ca.gureet.kinfold.core.client.PendingInvite
 import ca.gureet.kinfold.core.client.PostQuantum
 import ca.gureet.kinfold.core.client.PostQuantumRequiredException
+import ca.gureet.kinfold.core.client.olderNeedsAdmin
+import ca.gureet.kinfold.core.client.removeLost
 import ca.gureet.kinfold.core.client.requirePostQuantum
 import ca.gureet.kinfold.core.client.requiresPostQuantum
 import ca.gureet.kinfold.core.client.withoutPostQuantum
@@ -483,11 +485,18 @@ class Family(internal val host: FamilyHost) {
             outOfFamily(c)
             return
         }
+        // Devices its person said were lost when recovering this phone, which it couldn't take out then (§10.4).
+        attempt("removing lost devices") { c.removeLost() }
         if (st.rekeyPending && st.members[c.keys.accountId]?.admin == true) rekeySoon(c, id)
-        // Every device can use post-quantum encryption: an admin's phone makes the family require it,
-        // unless an admin let older devices in less than a day ago (§16.7).
-        if (st.members[c.keys.accountId]?.admin == true && !requiresPostQuantum(st) && withoutPostQuantum(st).isEmpty() && c.olderDevicesUntil(id) == null) {
+        // Every device can use post-quantum encryption: an admin's phone that uses it too makes the
+        // family require it (§16.7), unless an admin let older devices in less than a day ago. One
+        // that has lost it couldn't write the new epoch that follows.
+        if (st.members[c.keys.accountId]?.admin == true && !requiresPostQuantum(st) && withoutPostQuantum(st).isEmpty() &&
+            c.postQuantum() == PostQuantum.ON && c.olderDevicesUntil(id) == null
+        ) {
             requireSoon(c, id)
+        } else {
+            requireTried(c, failed = false)
         }
         attempt("asking for epoch secrets") {
             val asked = c.askForMissingSecrets(id)
@@ -857,8 +866,8 @@ class Family(internal val host: FamilyHost) {
     suspend fun allowHomeAssistant(allow: Boolean) {
         val c = client() ?: return
         val id = c.circles().firstOrNull() ?: return
-        val st = c.state(id) ?: return
-        c.setOptions(id, if (allow) st.options or Options.HOME_ASSISTANT else st.options and Options.HOME_ASSISTANT.inv())
+        // Only this switch's bit changes, whatever the log holds by the time it is written.
+        if (allow) c.setOptions(id, set = Options.HOME_ASSISTANT) else c.setOptions(id, clear = Options.HOME_ASSISTANT)
         log("add_device", "state" to if (allow) "home_assistant_allowed" else "home_assistant_stopped")
         refresh()
     }
@@ -871,22 +880,23 @@ class Family(internal val host: FamilyHost) {
     suspend fun allowWebDevices(allow: Boolean) {
         val c = client() ?: return
         val id = c.circles().firstOrNull() ?: return
-        val st = c.state(id) ?: return
-        c.setOptions(id, if (allow) st.options or Options.WEB else st.options and Options.WEB.inv())
+        // Only this switch's bit changes, whatever the log holds by the time it is written.
+        if (allow) c.setOptions(id, set = Options.WEB) else c.setOptions(id, clear = Options.WEB)
         log("add_device", "state" to if (allow) "web_allowed" else "web_stopped")
         refresh()
     }
 
     /**
      * What to read before adding [ask]'s device, if it can't use the post-quantum encryption the
-     * family requires (§16.7); null if nothing needs saying.
+     * family requires, or that every device in it uses ([olderNeedsAdmin], §16.7); null if nothing
+     * needs saying.
      */
     suspend fun olderDevice(ask: LinkAsk): OlderDevice? = client()?.let { olderDevice(it, ask.postQuantum, "this ${deviceWord(ask.kind)}") }
 
     private suspend fun olderDevice(c: Client, postQuantum: Boolean, what: String): OlderDevice? {
         if (postQuantum) return null
         val st = c.circles().firstOrNull()?.let { c.state(it) } ?: return null
-        if (!requiresPostQuantum(st)) return null
+        if (!olderNeedsAdmin(st)) return null
         val admin = st.members[c.keys.accountId]?.admin == true
         return OlderDevice(admin, if (admin) PostQuantumWords.older(what) else PostQuantumWords.NOT_ADMIN)
     }
@@ -996,7 +1006,7 @@ class Family(internal val host: FamilyHost) {
     }
 
     @Volatile
-    private var requiring: Job? = null
+    internal var requiring: Job? = null
 
     /** Held while this phone lets in a device without post-quantum encryption, so that it doesn't require it again in between. */
     private val olderLock = Mutex()
@@ -1012,13 +1022,63 @@ class Family(internal val host: FamilyHost) {
         val wait = Random.nextLong(rekeyWithinMs + 1)
         requiring = background.launch {
             delay(wait)
-            attempt("requiring post-quantum encryption") {
+            val failed = try {
                 if (olderLock.withLock { c.requirePostQuantum(id) }) {
                     log("circle", "state" to "post_quantum_required", "circle" to b64(id))
                     refresh()
                 }
+                false
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("failed", "what" to "requiring post-quantum encryption", "error" to describe(e))
+                // The rekey that follows can fail on its own; the family requires it then, and the rekey is [rekeySoon]'s.
+                c.state(id)?.let { requiresPostQuantum(it) } != true
+            }
+            requireTried(c, failed)
+        }
+    }
+
+    /**
+     * Keeps track of how long this admin's phone has failed to make the family require post-quantum
+     * encryption (§16.7), as the client does for its own key ([Client.renewKeys]), since otherwise
+     * the family screen would say "soon" for as long as the server refuses. The first try that
+     * [failed] starts a day by the phone's own clock, and the first that fails once the day is up
+     * tells the person, once for each stretch of failing. A try that succeeds or finds nothing to
+     * do, or a round on which this phone has no reason to try, ends the stretch. Nobody sets the
+     * phone's own clock, and a person who moves it only changes when they are told.
+     */
+    private suspend fun requireTried(c: Client, failed: Boolean) {
+        val now = c.clock.wallNow().toLong()
+        val tell = lock.withLock {
+            val since = rec.requireFailingSince
+            when {
+                !failed -> {
+                    if (since != null) {
+                        rec.requireFailingSince = null
+                        rec.requireFailingTold = false
+                        save()
+                    }
+                    false
+                }
+                // The first try that failed, or the phone's clock set back past the start: start again from here.
+                since == null || since > now -> {
+                    if (since == null) rec.requireFailingTold = false
+                    rec.requireFailingSince = now
+                    save()
+                    false
+                }
+                rec.requireFailingTold || now - since < REQUIRE_TELL_AFTER_MS -> false
+                else -> {
+                    rec.requireFailingTold = true
+                    save()
+                    true
+                }
             }
         }
+        if (!tell) return
+        log("circle", "state" to "post_quantum_not_required")
+        addAlert(AlertKind.PQ_REQUIRE, null, PostQuantumWords.REQUIRE_FAILED_TITLE, PostQuantumWords.REQUIRE_FAILED)
     }
 
     /**
@@ -2103,6 +2163,52 @@ class Family(internal val host: FamilyHost) {
     }
 
     /**
+     * This phone was just added to its person's account by [sender], which had lost post-quantum
+     * encryption: its answer came with today's encryption alone, though both had X-Wing keys in
+     * the family's log (§10.3). What it carried, the account's key and the family's secrets, has
+     * arrived by now, so the person is told what happened and what to do about the other device.
+     */
+    suspend fun linkedWithoutPostQuantum(sender: Device) {
+        log("linked_classical", "device" to b64(sender.id))
+        val word = deviceWord(sender.kind)
+        addAlert(
+            AlertKind.DEVICE,
+            sender.accountId,
+            "This phone was added without post-quantum encryption",
+            "The $word that added it can no longer use post-quantum encryption, so your account's key and your family's secrets " +
+                "came to this phone with today's encryption only, which a future quantum computer could open from a recording. " +
+                "That $word's key stays in use and can't be renewed: remove it from your family and add it again.",
+        )
+    }
+
+    /**
+     * This phone, recovered with a kit, couldn't take out the phones and tablets its person said
+     * were lost (§10.4). The client keeps trying on each round and tells once for the recovery; the
+     * person can remove them another way meanwhile.
+     */
+    suspend fun lostNotRemoved() {
+        log("recovery", "state" to "lost_not_removed")
+        addAlert(AlertKind.DEVICE, client()?.keys?.accountId, PostQuantumWords.LOST_TITLE, PostQuantumWords.LOST)
+    }
+
+    /**
+     * This phone's post-quantum key has stayed out of the family's log for a day, though it kept
+     * trying to publish it (§4.5). The client tells once for each stretch of failing, so the person
+     * hears of it once; the log holds the fact and nothing else.
+     */
+    suspend fun keyNotPublished() {
+        log("key", "state" to "not_published")
+        addAlert(
+            AlertKind.PQ_KEY,
+            null,
+            "This phone can't publish its post-quantum key",
+            "For a day this phone has tried to give your family its post-quantum key, and couldn't. Your server may be refusing it. " +
+                "Until your family has it, what this phone sends and receives is protected as before. " +
+                "If it keeps happening, tell whoever runs your server.",
+        )
+    }
+
+    /**
      * The server's log of the family has branched from the one this phone checked (§6.7). The
      * client has stopped sending, and keeps the mark until the server serves this phone's
      * history again; the person hears of it once each time it is set.
@@ -2403,6 +2509,9 @@ class Family(internal val host: FamilyHost) {
     companion object {
         const val FILE = "app-family"
         const val REKEY_WITHIN_MS = 60_000L
+
+        /** How long this admin's phone tries to make the family require post-quantum encryption before telling the person ([requireTried]). */
+        const val REQUIRE_TELL_AFTER_MS = 86_400_000L
         const val PROFILE_EVERY_MS = 6 * 86_400_000L
 
         /** The longest wait before a profile the server refused for rate is tried again. */
@@ -2597,6 +2706,13 @@ internal class Records {
     /** When each device that sent without post-quantum encryption was last told of (§7.6), by circle and device ID. */
     val downgradedAt = HashMap<String, Long>()
 
+    /**
+     * Since when this admin's phone has failed to make the family require post-quantum encryption,
+     * by its own clock, and whether the person has been told; null while it isn't failing (§16.7).
+     */
+    var requireFailingSince: Long? = null
+    var requireFailingTold = false
+
     fun encode(): ByteArray {
         val o = LinkedHashMap<String, Json>()
         myName?.let { o["name"] = Json.Str(it) }
@@ -2645,6 +2761,7 @@ internal class Records {
         o["differs_at"] = Json.Obj(differsAt.mapValues { Json.Num(it.value) })
         if (forkTold.isNotEmpty()) o["fork_told"] = Json.Arr(forkTold.sorted().map { Json.Str(it) })
         if (downgradedAt.isNotEmpty()) o["downgraded_at"] = Json.Obj(downgradedAt.mapValues { Json.Num(it.value) })
+        requireFailingSince?.let { o["require_failing"] = Json.Arr(listOf(Json.Num(it), Json.Bool(requireFailingTold))) }
         mySos?.let { m ->
             o["my_sos"] = Json.Arr(
                 listOf(
@@ -2726,6 +2843,10 @@ internal class Records {
             (o.fields["differs_at"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.differsAt[k] = it } }
             (o.fields["fork_told"] as? Json.Arr)?.items?.forEach { (it as? Json.Str)?.value?.let(r.forkTold::add) }
             (o.fields["downgraded_at"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.downgradedAt[k] = it } }
+            arr(o.fields["require_failing"])?.let { a ->
+                r.requireFailingSince = num(a.getOrNull(0))
+                r.requireFailingTold = r.requireFailingSince != null && (a.getOrNull(1) as? Json.Bool)?.value == true
+            }
             arr(o.fields["my_sos"])?.let { a ->
                 val n = a.map { (it as? Json.Num)?.value }
                 val delivered = (a.getOrNull(1) as? Json.Bool)?.value ?: false

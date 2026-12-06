@@ -1873,16 +1873,17 @@ async function envelopeSteps1to10(ctx, raw) {
   const sender = findDevice(ctx.state, v.sender_device_id);                                                           // 5
   if (!sender || !isReceivingKind(sender.device.kind)) return { error: 'sender_not_active' };
   if (!await verify(sender.device.dsk_pub, 'envelope', v.signed, v.sig)) return { error: 'bad_signature' };           // 6
-  if (!ctx.state.hashes.has(toHex(v.log_head))) return { error: 'unknown_log_head' };                                 // 7
+  // From here on the signature has verified, so every refusal names the sender (§7.6).
+  if (!ctx.state.hashes.has(toHex(v.log_head))) return { error: 'unknown_log_head', sender };                         // 7
   const now = BigInt(ctx.now ?? Date.now());                                                                          // 8
-  if (now - v.sent_at > MAX_ENVELOPE_AGE_MS) return { error: 'expired' };
-  if (v.sent_at - now > MAX_CLOCK_AHEAD_MS) return { error: 'bad_time' };
+  if (now - v.sent_at > MAX_ENVELOPE_AGE_MS) return { error: 'expired', sender };
+  if (v.sent_at - now > MAX_CLOCK_AHEAD_MS) return { error: 'bad_time', sender };
   const replayKey = `${toHex(v.sender_device_id)}:${v.seq}`;                                                          // 9
-  if (ctx.replay.has(replayKey)) return { error: 'replay', v, replayKey };
+  if (ctx.replay.has(replayKey)) return { error: 'replay', v, replayKey, sender };
   // 10: the count comes from the length, so the list is built only once it is known to be short
-  if (v.recipientCount < 1 || v.recipientCount > MAX_RECIPIENTS) return { error: 'bad_wraps' };
+  if (v.recipientCount < 1 || v.recipientCount > MAX_RECIPIENTS) return { error: 'bad_wraps', sender };
   const rs = v.recipients;
-  if (!rs.every((x, i) => i === 0 || compareBytes(rs[i - 1].device_id, x.device_id) < 0)) return { error: 'bad_wraps' };
+  if (!rs.every((x, i) => i === 0 || compareBytes(rs[i - 1].device_id, x.device_id) < 0)) return { error: 'bad_wraps', sender };
   return { v, replayKey, sender };
 }
 
@@ -1890,16 +1891,21 @@ async function envelopeSteps1to10(ctx, raw) {
  * The suite the log allows for one receiver's body, as that receiver judges it (§7.6 step 11): null,
  * 'bad_wraps' or 'downgraded'. sender and receiver are device records in the receiver's current log;
  * headSeq is the seq of the envelope's log_head in that log, the log as the sender saw it. suite is
- * one the receiver supports.
+ * one the receiver supports. receiverSince, optional, is when, by the receiver's own wall clock (ms),
+ * its X-Wing key first entered its log of the circle, if it kept that: the receiver's own day runs
+ * from the earlier of that and its pq_at, so a server that pushed forward the trusted time its entry
+ * was dated by can't stretch the day.
  */
-export function suiteRefusal(suite, sender, receiver, sentAt, headSeq) {
+export function suiteRefusal(suite, sender, receiver, sentAt, headSeq, receiverSince = null) {
   if (!hasPq(sender) || !hasPq(receiver)) return suite === SUITE_XWING ? 'bad_wraps' : null;
-  const late = [sender, receiver].filter(d => d.pq_seq > headSeq);   // no X-Wing key yet at that head
+  const senderLate = sender.pq_seq > headSeq, receiverLate = receiver.pq_seq > headSeq;   // no X-Wing key yet at that head
   // Both keys were in the log the sender signed: X-Wing, with no grace.
-  if (!late.length) return suite === SUITE_XWING ? null : 'downgraded';
+  if (!senderLate && !receiverLate) return suite === SUITE_XWING ? null : 'downgraded';
   if (suite === SUITE_XWING) return 'bad_wraps';
   // A day after each key that entered the log later; sent_at before it is within the day.
-  return late.some(d => sentAt - d.pq_at >= PQ_GRACE_MS) ? 'downgraded' : null;
+  const since = receiverSince === null || receiverSince === undefined ? null : BigInt(receiverSince);
+  const receiverAt = since !== null && since < receiver.pq_at ? since : receiver.pq_at;
+  return (senderLate && sentAt - sender.pq_at >= PQ_GRACE_MS) || (receiverLate && sentAt - receiverAt >= PQ_GRACE_MS) ? 'downgraded' : null;
 }
 
 /**
@@ -1911,7 +1917,7 @@ async function openWrapBody(v, ctx, sender) {
   if (!x) return { error: 'not_a_recipient' };
   if (!BODY_LEN.has(x.suite)) return { error: 'bad_wrap' };   // not 0x0001 or 0x0002 (§7.6 step 11)
   const why = suiteRefusal(x.suite, sender.device, findDevice(ctx.state, ctx.deviceId)?.device, v.sent_at,
-    ctx.state.hashes.get(toHex(v.log_head)));
+    ctx.state.hashes.get(toHex(v.log_head)), ctx.pqSince);
   if (why) return { error: why };
   const body = v.rest;
   if (body.length !== BODY_LEN.get(x.suite) || !bytesEqual(await wrapBodyHash(body), x.body_hash)) return { error: 'bad_wrap_body' };
@@ -1925,14 +1931,18 @@ async function openWrapBody(v, ctx, sender) {
 /**
  * §7.6 Receive the copy of an envelope delivered to this device: the envelope and its own wrap body.
  * ctx = { state (verified log state, with its private fields), now (ms, the
- * receiver's clock), deviceId, keys: Map keyIdHex -> {key, pub}, replay: Map from newReplayRecord() }.
- * Returns { ok: true, payload, payloadBytes, padded, envelope }, { ok: false, error }, or
- * { ok: false, held: true } for a payload that must wait for this client's private state.
- * Steps 5 and 7's "fetch new log entries first" is the caller's job.
+ * receiver's clock), deviceId, keys: Map keyIdHex -> {key, pub}, replay: Map from newReplayRecord(),
+ * pqSince (optional: when, by the receiver's own wall clock in ms, its X-Wing key first entered its
+ * log of the circle; see suiteRefusal) }.
+ * Returns { ok: true, payload, payloadBytes, padded, envelope }, { ok: false, error, sender }, or
+ * { ok: false, held: true } for a payload that must wait for this client's private state. A refusal
+ * from step 7 on carries the sender, { member, device } from the receiver's log, since the signature
+ * has verified (§7.6); an earlier one carries none. Steps 5 and 7's "fetch new log entries first" is
+ * the caller's job.
  */
 export async function receiveEnvelope(ctx, raw) {
-  const fail = error => ({ ok: false, error });
   const pre = await envelopeSteps1to10(ctx, raw);
+  const fail = error => ({ ok: false, error, ...(pre.sender ? { sender: pre.sender } : {}) });
   if (pre.error) return fail(pre.error);
   const { v, replayKey, sender } = pre;
   const opened = await openWrapBody(v, ctx, sender);                                          // 11

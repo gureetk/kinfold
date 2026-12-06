@@ -26,7 +26,9 @@ import kotlin.test.assertTrue
 /**
  * What everyone in a circle is told (PROTOCOL.md §6.8), entry by entry, over the `log` vectors:
  * the main log, and the cases where people leave, teen settings end, guardians are repaired, a
- * recovery kit is used and the rules refuse an entry.
+ * recovery kit is used and the rules refuse an entry. The main log's devices have no X-Wing keys,
+ * so each member and device it adds is told as one that can't use post-quantum encryption; the
+ * post-quantum log tells both ways.
  */
 class CircleChangesTest {
     private val p = Primitives(platformCrypto())
@@ -59,27 +61,52 @@ class CircleChangesTest {
         val oldKey = states[18].members.getValue(alex).ikPub
         val newKey = states[19].members.getValue(alex).ikPub
         val expected = mapOf(
-            1 to listOf(CircleChange.Joined(alex, admin = true, teen = false, guardians = emptyList(), by = jordan)),
-            2 to listOf(CircleChange.Joined(maya, admin = false, teen = true, guardians = guardians, by = alex)),
+            1 to listOf(CircleChange.Joined(alex, admin = true, teen = false, guardians = emptyList(), by = jordan, noXWing = true)),
+            2 to listOf(CircleChange.Joined(maya, admin = false, teen = true, guardians = guardians, by = alex, noXWing = true)),
             3 to listOf(CircleChange.Rules(maya, jordan)),
-            5 to listOf(CircleChange.DeviceAdded(jordan, DeviceKind.TABLET, byRecovery = false, by = jordan)),
+            5 to listOf(CircleChange.DeviceAdded(jordan, DeviceKind.TABLET, byRecovery = false, by = jordan, noXWing = true)),
             7 to listOf(CircleChange.DeviceRemoved(jordan, DeviceKind.TABLET, jordan)),
             8 to listOf(CircleChange.Admin(alex, admin = false, by = jordan)),
             9 to listOf(CircleChange.Renamed(states[9].name, jordan)),
             12 to listOf(CircleChange.Refused(PolicyChange.GRANT_PAUSE, maya, Reason.NOT_GUARDIAN, maya)),
             13 to listOf(CircleChange.Guardians(maya, listOf(jordan), alex)),
             14 to listOf(CircleChange.Options(allowed = Options.WEB or Options.HOME_ASSISTANT, stopped = 0, by = jordan)),
-            15 to listOf(CircleChange.DeviceAdded(jordan, DeviceKind.WEB, byRecovery = false, by = jordan)),
-            16 to listOf(CircleChange.DeviceAdded(jordan, DeviceKind.HOME_ASSISTANT, byRecovery = false, by = jordan)),
+            15 to listOf(CircleChange.DeviceAdded(jordan, DeviceKind.WEB, byRecovery = false, by = jordan, noXWing = true)),
+            16 to listOf(CircleChange.DeviceAdded(jordan, DeviceKind.HOME_ASSISTANT, byRecovery = false, by = jordan, noXWing = true)),
             17 to listOf(CircleChange.RecoveryAdded(jordan, jordan)),
             19 to listOf(CircleChange.KeyRotated(alex, oldKey, newKey, alex)),
-            20 to listOf(CircleChange.DeviceAdded(alex, DeviceKind.TABLET, byRecovery = false, by = alex)),
+            20 to listOf(CircleChange.DeviceAdded(alex, DeviceKind.TABLET, byRecovery = false, by = alex, noXWing = true)),
         )
         // Genesis, a pause granted and revoked, new encryption keys and new epochs tell nobody anything.
         for (seq in entries.indices) {
             val before = if (seq == 0) CircleState() else states[seq - 1]
             assertEquals(expected[seq] ?: emptyList(), changes(before, entries[seq], secrets), "entry $seq")
         }
+    }
+
+    /** A member or device whose bundle has no X-Wing key is told as such (§6.8), and one with a key is not. */
+    @Test
+    fun aDeviceWithoutAnXWingKeyIsTold() = sync {
+        val log = Vectors.group("post_quantum").getAsJsonObject("log")
+        val pqSecrets = log.getAsJsonObject("epoch_secrets").entrySet().associate { it.key.toLong() to hexBytes(it.value.asString) }
+        var st = CircleState()
+        val told = ArrayList<List<CircleChange>>()
+        val states = ArrayList<CircleState>()
+        for (e in log.list("entries")) {
+            val raw = e.hex("raw")
+            val o = MemberLog.apply(p, st, raw, pqSecrets) as Outcome.Applied
+            told += CircleChanges.of(p, st, o, raw, emptySet(), pqSecrets)
+            st = o.state
+            states += st
+        }
+        val nora = states[0].members.keys.single()
+        val theo = (states[4].members.keys - nora).single()
+        val lena = (states[7].members.keys - nora - theo).single()
+        assertEquals(listOf(CircleChange.DeviceAdded(nora, DeviceKind.TABLET, byRecovery = false, by = nora, noXWing = false)), told[3])
+        assertEquals(listOf(CircleChange.Joined(theo, admin = true, teen = false, guardians = emptyList(), by = nora, noXWing = false)), told[4])
+        assertEquals(listOf(CircleChange.Options(allowed = Options.WEB, stopped = Options.PQ_ONLY, by = nora)), told[5])
+        assertEquals(listOf(CircleChange.DeviceAdded(nora, DeviceKind.WEB, byRecovery = false, by = nora, noXWing = true)), told[6])
+        assertEquals(listOf(CircleChange.Joined(lena, admin = false, teen = false, guardians = emptyList(), by = nora, noXWing = true)), told[7])
     }
 
     @Test
@@ -127,7 +154,7 @@ class CircleChangesTest {
     fun recoveryKitUsed() = sync {
         assertEquals(
             listOf(
-                listOf(CircleChange.DeviceAdded(jordan, DeviceKind.PHONE, byRecovery = true, by = jordan)),
+                listOf(CircleChange.DeviceAdded(jordan, DeviceKind.PHONE, byRecovery = true, by = jordan, noXWing = true)),
                 listOf(CircleChange.DeviceRemoved(jordan, DeviceKind.PHONE, jordan)),
             ),
             case("accepted_recovery_kit_used"),
@@ -139,7 +166,7 @@ class CircleChangesTest {
     fun badTermsAreToldToAdmins() = sync {
         val told = case("accepted_add_member_teen_guardian").single()
         val sam = (told.first() as CircleChange.Joined).account
-        assertEquals(listOf(CircleChange.Joined(sam, admin = false, teen = false, guardians = emptyList(), by = jordan), CircleChange.BadTerms(sam, jordan)), told)
+        assertEquals(listOf(CircleChange.Joined(sam, admin = false, teen = false, guardians = emptyList(), by = jordan, noXWing = true), CircleChange.BadTerms(sam, jordan)), told)
     }
 
     /** Without an epoch's secret, only public changes are told: a new member, but not that she is a teen, nor her rules (§6.5). */
@@ -155,8 +182,8 @@ class CircleChangesTest {
         assertEquals(
             listOf(
                 emptyList(),
-                listOf(CircleChange.Joined(alex, admin = true, teen = false, guardians = emptyList(), by = jordan)),
-                listOf(CircleChange.Joined(maya, admin = false, teen = false, guardians = emptyList(), by = alex)),
+                listOf(CircleChange.Joined(alex, admin = true, teen = false, guardians = emptyList(), by = jordan, noXWing = true)),
+                listOf(CircleChange.Joined(maya, admin = false, teen = false, guardians = emptyList(), by = alex, noXWing = true)),
                 emptyList(),
             ),
             told,

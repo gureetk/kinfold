@@ -7,6 +7,7 @@ import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.core.log.Body
 import ca.gureet.kinfold.core.log.CircleState
+import ca.gureet.kinfold.core.log.Device
 import ca.gureet.kinfold.core.log.Details
 import ca.gureet.kinfold.core.log.EntryType
 import ca.gureet.kinfold.core.log.LogEntry
@@ -24,8 +25,18 @@ import ca.gureet.kinfold.core.wire.Bytes
 sealed class CircleChange {
     abstract val by: Bytes?
 
-    /** A new member, let in by [by]. [guardians] are a teen's, as the terms they accepted named them. */
-    data class Joined(val account: Bytes, val admin: Boolean, val teen: Boolean, val guardians: List<Bytes>, override val by: Bytes) : CircleChange()
+    /**
+     * A new member, let in by [by]. [guardians] are a teen's, as the terms they accepted named them.
+     * [noXWing] when a device they came with has no X-Wing key, which the alert says (§6.8).
+     */
+    data class Joined(
+        val account: Bytes,
+        val admin: Boolean,
+        val teen: Boolean,
+        val guardians: List<Bytes>,
+        override val by: Bytes,
+        val noXWing: Boolean = false,
+    ) : CircleChange()
 
     /** A member who left on their own; a teen may (§6.4). [guardians] were theirs, if they were a teen. */
     data class Left(val account: Bytes, val wasTeen: Boolean, val guardians: List<Bytes>) : CircleChange() {
@@ -35,8 +46,11 @@ sealed class CircleChange {
     /** A member an admin removed. */
     data class Removed(val account: Bytes, override val by: Bytes) : CircleChange()
 
-    /** A device added to [account], by one of its own devices; [byRecovery] when that was its recovery device (§10.4). */
-    data class DeviceAdded(val account: Bytes, val kind: DeviceKind, val byRecovery: Boolean, override val by: Bytes) : CircleChange()
+    /**
+     * A device added to [account], by one of its own devices; [byRecovery] when that was its recovery
+     * device (§10.4). [noXWing] when its bundle has no X-Wing key, which the alert says (§6.8).
+     */
+    data class DeviceAdded(val account: Bytes, val kind: DeviceKind, val byRecovery: Boolean, override val by: Bytes, val noXWing: Boolean = false) : CircleChange()
 
     /** A device of [account]'s removed, by that account or by an admin. */
     data class DeviceRemoved(val account: Bytes, val kind: DeviceKind, override val by: Bytes) : CircleChange()
@@ -110,7 +124,7 @@ object CircleChanges {
             when {
                 was == null && now != null -> {
                     val teen = known && now.role == Role.TEEN
-                    out += CircleChange.Joined(account, now.admin, teen, if (teen) now.guardians else emptyList(), by)
+                    out += CircleChange.Joined(account, now.admin, teen, if (teen) now.guardians else emptyList(), by, now.devices.values.any { it.withoutXWing() })
                     if (known && applied.reason == Reason.BAD_DETAILS) out += CircleChange.BadTerms(account, by)
                     if (now.ikPub in retired) out += CircleChange.OldKeyBack(account, by)
                 }
@@ -124,7 +138,7 @@ object CircleChanges {
                         val d1 = now.devices[id]
                         when {
                             d0 == null && d1 != null && d1.kind == DeviceKind.RECOVERY -> out += CircleChange.RecoveryAdded(account, by)
-                            d0 == null && d1 != null -> out += CircleChange.DeviceAdded(account, d1.kind, author.kind == DeviceKind.RECOVERY, by)
+                            d0 == null && d1 != null -> out += CircleChange.DeviceAdded(account, d1.kind, author.kind == DeviceKind.RECOVERY, by, d1.withoutXWing())
                             d0 != null && d1 == null -> out += CircleChange.DeviceRemoved(account, d0.kind, by)
                         }
                     }
@@ -180,3 +194,6 @@ object CircleChanges {
         }
     }
 }
+
+/** Whether the device has a bundle without an X-Wing key (§4.4); a recovery device has no bundle, so it never does. */
+private fun Device.withoutXWing(): Boolean = bundle != null && !pq

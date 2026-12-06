@@ -322,6 +322,183 @@ const bundleOf = d => K.parseKeyBundle(d.rec.bundle);
   check('a device it can read: not lost', !await holdsLostDevice((await linked(false)).store));
 }
 
+// ---- what the page says: 'on' only once the logs have the key, and the browser's own clock ----
+
+/** A hand-made log state for a family that holds d's device as it was published: with `key`, its current one or an older one, and its X-Wing half or not. */
+async function logOf(d, { key = 'current', xwing: withPq = true, pqSeq = 5n, pqAt = NOW } = {}) {
+  const b = bundleOf(d);
+  const pqPub = withPq ? b.pq_pub : new Uint8Array(0);
+  const rec = {
+    device_id: d.deviceId, kind: K.KIND.WEB, dek_pub: b.dek_pub, pq_pub: pqPub,
+    key_id: key === 'current' ? await K.keyIdOf(b.dek_pub, pqPub) : K.randomBytes(8),
+    pq_seq: K.hasPq({ pq_pub: pqPub }) ? pqSeq : null, pq_at: K.hasPq({ pq_pub: pqPub }) ? BigInt(pqAt) : null,
+  };
+  return { members: new Map([['a', { account_id: d.accountId, devices: new Map([[K.toHex(d.deviceId), rec]]) }]]), head: K.randomBytes(32), seq: 9n };
+}
+
+/** A family the device is in, its log as logOf says. */
+async function inFamily(d, how) {
+  const c = { id: K.randomBytes(16), removed: false, state: await logOf(d, how), pqSince: null };
+  d.circles.set(K.toHex(c.id), c);
+  return c;
+}
+
+// A browser says 'on' only once every family's verified log holds its current X-Wing key. One whose
+// UPDATE_KEY the server refuses says 'starting', and after a day by its own clock, that the server
+// may be refusing it; once the log has the key, 'on'.
+{
+  const { d } = await linked(false);
+  d.xwing = xwing('ready');
+  const wall = { now: 1_800_000_000_000 };
+  d.wallNow = () => wall.now;
+  const c = await inFamily(d, { key: 'old', xwing: false });
+  let refuse = true;
+  d.append = async family => {
+    if (refuse) throw new Error('unavailable');
+    family.state = await logOf(d);   // the server took it, and the log the browser syncs holds it
+  };
+  let threw = false;
+  try { await d.renewKey(); } catch { threw = true; }
+  check('a server that refuses the key: the round fails', threw && K.hasPq(bundleOf(d)));
+  check('the bundle has the key, the log doesn\'t: starting, not on', d.postQuantum === 'starting' && !d.postQuantumStalled);
+  wall.now += DAY - 1;
+  check('just under a day: not stalled', !d.postQuantumStalled);
+  wall.now += 1;
+  check('a day by the browser\'s own clock: stalled', d.postQuantumStalled);
+  threw = false;
+  try { await d.renewKey(); } catch { threw = true; }
+  check('six hours later it still fails, and still says so', threw && d.postQuantum === 'starting' && d.postQuantumStalled);
+  await d.saveDevice();
+  check('the time it began waiting is kept with the record', (await d.store.get('device')).pqWaitingSince !== undefined);
+  refuse = false;
+  check('the server takes it: renewKey publishes', await d.renewKey() === false && c.state.members.get('a').devices.size === 1);
+  check('and now it is on', d.postQuantum === 'on' && !d.postQuantumStalled && d.rec.pqWaitingSince === undefined);
+}
+
+// With two families, one holding the key is not enough; a log that catches up changes the page at once.
+{
+  const { d } = await linked(true);
+  d.xwing = xwing('ready');
+  d.append = async () => {};
+  const first = await inFamily(d), second = await inFamily(d, { key: 'old', xwing: false });
+  await d.renewKey();
+  check('one family has the key, the other has an older one: starting', d.postQuantum === 'starting');
+  second.state = await logOf(d);
+  d.refreshPostQuantum();
+  check('the second log catches up: on', d.postQuantum === 'on');
+  second.state = await logOf(d, { key: 'current', xwing: false });
+  d.refreshPostQuantum();
+  check('a log that holds the key without its X-Wing half: starting', d.postQuantum === 'starting');
+  first.removed = true;
+  second.removed = true;
+  d.refreshPostQuantum();
+  check('in no family: the browser\'s own bundle decides', d.postQuantum === 'on');
+}
+
+// A lost browser says lost, however the logs stand; one without X-Wing says what it is.
+{
+  const { d } = await linked(true);
+  await inFamily(d, { key: 'old', xwing: false });
+  d.append = async () => {};
+  d.xwing = xwing('failed');
+  await d.renewKey(true);
+  check('lost whatever the logs hold', d.postQuantum === 'lost' && !d.postQuantumStalled);
+  const plain = await linked(false);
+  plain.d.xwing = xwing('unsupported');
+  await inFamily(plain.d, { xwing: false });
+  await plain.d.renewKey();
+  check('no X-Wing: unsupported, never stalled', plain.d.postQuantum === 'unsupported' && !plain.d.postQuantumStalled);
+}
+check('state: has the key, logs don\'t: starting', postQuantumState(true, 'ready', false, false) === 'starting');
+check('state: lost wins over the logs', postQuantumState(true, 'ready', true, false) === 'lost');
+
+// The browser's own clock for its day of grace (§7.6): noted once for the entry that gave it an
+// X-Wing key, kept with the family's record, and used for the receiver's half of the day.
+{
+  const { d, store } = await linked(true);
+  const wall = { now: 1_800_000_000_000 };
+  d.wallNow = () => wall.now;
+  const c = await inFamily(d, { pqSeq: 5n, pqAt: NOW });
+  check('before it is noted: nothing', d.pqSinceOf(c) === null);
+  check('noted at the first sight', d.notePq(c) === true && c.pqSince.seq === 5 && c.pqSince.at === wall.now && d.pqSinceOf(c) === wall.now);
+  const first = wall.now;
+  wall.now += 3 * DAY;
+  check('not again for the same entry: the earlier time stands', d.notePq(c) === false && d.pqSinceOf(c) === first);
+  c.state = await logOf(d, { pqSeq: 8n, pqAt: NOW });
+  check('a time for another entry is not this one\'s', d.pqSinceOf(c) === null && d.notePq(c) === true && d.pqSinceOf(c) === wall.now);
+  c.state = await logOf(d, { xwing: false });
+  check('no X-Wing key in the log: nothing to note', d.pqSinceOf(c) === null && d.notePq(c) === false);
+
+  // A sync with nothing new still notes it, and saves it with the family's record: a record from
+  // before this time was kept has none.
+  const g = await inFamily(d, { pqSeq: 2n, pqAt: NOW });
+  d.api.token = 'session';
+  d.api.tokenEnds = NOW + 30 * DAY;
+  d.api.call = async () => ({ status: 200, headers: new Map([['Kinfold-Seq', String(g.state.seq)], ['Kinfold-Head', K.b64uEncode(g.state.head)]]), bytes: new Uint8Array(0) });
+  wall.now += DAY;
+  check('a sync with no new entries', await d.sync(g) === false);
+  check('it noted the time, and saved it', g.pqSince.seq === 2 && g.pqSince.at === wall.now
+    && (await store.get('circle:' + K.toHex(g.id))).pqSince.at === wall.now);
+  wall.now += DAY;
+  await d.sync(g);
+  check('a later sync leaves it', (await store.get('circle:' + K.toHex(g.id))).pqSince.at === wall.now - DAY);
+}
+
+// An envelope without X-Wing, sent when the receiver's own X-Wing key had been in its log for under a
+// day by the server's dating but for over a day by its own clock, is refused as `downgraded` and
+// names its sender; without that time it is opened. The refusal carries who sent it, and nothing else.
+{
+  const SENT = NOW - 8 * 3_600_000;
+  /** One delivery: the browser, in a family with a phone whose log head lacks the browser's X-Wing key, receives an X25519 body. */
+  async function delivery(pqSince) {
+    const { d } = await linked(true);
+    const b = bundleOf(d);
+    const phoneDsk = await K.generateSigningKey(), phoneDek = await K.generateDecryptionKey();
+    const phoneId = await K.deviceIdOf(phoneDsk.pub);
+    const phoneAccount = K.randomBytes(16);
+    const sentAt = SENT;
+    const phone = {
+      device_id: phoneId, dsk_pub: phoneDsk.pub, kind: K.KIND.PHONE, dek_pub: phoneDek.pub, pq_pub: new Uint8Array(1216),
+      key_id: await K.keyIdOf(phoneDek.pub, new Uint8Array(1216)), pq_seq: 1n, pq_at: BigInt(NOW - 40 * DAY),
+    };
+    const c = await inFamily(d, { pqSeq: 5n, pqAt: NOW - 20 * 3_600_000 });   // the browser's key entered the log 20 hours ago
+    c.state.members.set('p', { account_id: phoneAccount, devices: new Map([[K.toHex(phoneId), phone]]) });
+    const head = K.randomBytes(32);
+    c.state.circle_id = c.id;
+    c.state.hashes = new Map([[K.toHex(head), 4n]]);   // the head the phone signed holds its key, not the browser's
+    if (pqSince !== undefined) c.pqSince = { seq: 5, at: pqSince };
+    const header = {
+      kind: 1, circle_id: c.id, sender_device_id: phoneId, seq: 1n, sent_at: BigInt(sentAt), ttl_s: 3600, log_head: head,
+    };
+    const me = { device_id: d.deviceId, key_id: K.fromHex(d.rec.deks.at(-1).keyId), dek_pub: b.dek_pub, pq_pub: b.pq_pub, suite: K.SUITE };
+    const { upload } = await K.sealEnvelope({
+      header, recipients: [me], payload: enc.encode(JSON.stringify({ t: 'hb', ts: sentAt, flags: ['sharing'] })), signer: phoneDsk, senderPq: false,
+    });
+    const got = { delivered: [], refused: [] };
+    d.listeners.onDelivery = x => got.delivered.push(x);
+    d.listeners.onRefused = x => got.refused.push(x);
+    await d.receiveNow(K.concat(K.u64(BigInt(NOW)), K.copyFor(upload, d.deviceId)));
+    await d.flush();
+    return { got, phone, phoneAccount, sentAt };
+  }
+  const enc = new TextEncoder();
+
+  const open = await delivery(undefined);
+  check('X25519 within a day of the key, no time of its own kept: opened', open.got.delivered.length === 1 && open.got.refused.length === 0);
+  const early = await delivery(SENT - DAY);   // its own clock saw the key a day before sent_at
+  check('its own clock says the day is over: refused as downgraded', early.got.delivered.length === 0 && early.got.refused.length === 1
+    && early.got.refused[0].error === 'downgraded' && early.got.refused[0].what === 'envelope');
+  const r = early.got.refused[0];
+  check('the refusal names the sender', K.bytesEqual(r.sender.accountId, early.phoneAccount) && K.bytesEqual(r.sender.deviceId, early.phone.device_id)
+    && r.sender.kind === K.KIND.PHONE);
+  check('and carries no more than who and which family', Object.keys(r).sort().join() === 'circleId,error,sender,what'
+    && Object.keys(r.sender).sort().join() === 'accountId,deviceId,kind');
+  const later = await delivery(NOW + 5 * DAY);   // an own time later than the log's doesn't stretch the day
+  check('a later own time doesn\'t stretch the day', later.got.delivered.length === 1);
+  const justIn = await delivery(SENT - DAY + 1);
+  check('an own time a millisecond short of the day: opened', justIn.got.delivered.length === 1);
+}
+
 // ---- linking ----
 
 /**
