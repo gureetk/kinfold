@@ -2020,6 +2020,23 @@ class Family(internal val host: FamilyHost) {
     }
 
     /**
+     * This phone's post-quantum key has stayed out of the family's log for a day, though it kept
+     * trying to publish it (§4.5). The client tells once for each stretch of failing, so the person
+     * hears of it once; the log holds the fact and nothing else.
+     */
+    suspend fun keyNotPublished() {
+        log("key", "state" to "not_published")
+        addAlert(
+            AlertKind.PQ_KEY,
+            null,
+            "This phone can't publish its post-quantum key",
+            "For a day this phone has tried to give your family its post-quantum key, and couldn't. Your server may be refusing it. " +
+                "Until your family has it, what this phone sends and receives is protected as before. " +
+                "If it keeps happening, tell whoever runs your server.",
+        )
+    }
+
+    /**
      * The server's log of the family has branched from the one this phone checked (§6.7). The
      * client has stopped sending, and keeps the mark until the server serves this phone's
      * history again; the person hears of it once each time it is set.
