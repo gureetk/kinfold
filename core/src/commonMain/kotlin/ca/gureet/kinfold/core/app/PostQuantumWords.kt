@@ -91,7 +91,7 @@ object PostQuantumWords {
      */
     const val NOT_ADMIN =
         "Your family requires post-quantum encryption, and this device can't use it, so it can't be added, and an admin can't let it in for you. " +
-            "Use one that can: a phone or tablet on iOS 26 or later or a recent Android, or Chrome or Edge 155 or later."
+            "Use a device that can use post-quantum encryption instead."
 
     /**
      * What a recovery kit can't do where the family requires post-quantum encryption: it can add
