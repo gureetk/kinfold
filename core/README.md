@@ -69,6 +69,7 @@ Kotlin/Native then downloads its own LLVM and libffi from JetBrains, outside Gra
 | Kotlin Gradle plugin 2.4.21 | Builds Kotlin Multiplatform |
 | Tink 1.24.0, JVM only | Ed25519, X25519, HKDF and HPKE from a vendor library, with the protobuf, Gson and annotation libraries it depends on |
 | tink-android 1.24.0, Android only | The same Tink, built for Android with protobuf-lite |
+| Conscrypt 2.9.0 (`conscrypt-openjdk-uber`), JVM tests only | BoringSSL behind the provider that Android's platform has, which Tink hands X-Wing to. A desktop JVM has none, so this runs Tink's half of that route in `ConscryptXWingTest`. The version `reference/platforms/jvm` already pins, with the same hashes; nothing in the core or the apps ships it |
 | Android Gradle plugin 9.5.1 (`com.android.kotlin.multiplatform.library`) | Builds the Android target. It comes from Google's Maven repository, which the build asks only for Android's own groups |
 | androidx.test runner 1.7.0, device tests only | Runs the tests on a phone or an emulator |
 | OkHttp 5.5.1, Android only, with Okio 3.18.1, androidx.startup 1.2.0 (and androidx.tracing 1.0.0) and androidx.annotation 1.10.0 | The client's HTTPS and WebSocket on Android, which has no public WebSocket client of its own. Square's; since 2026 its project lives at lysine.dev, and it is still published as `com.squareup`. It needs `compileSdk` 37 |
