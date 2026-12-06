@@ -280,7 +280,8 @@ class Device:
     kind: int
     bundle: Bundle                 # None for a recovery device
     added_by: bytes = None         # account that authored the entry adding this device (for `welcome`, 8.2)
-    pq_from: int = None            # not_before of its first bundle with an X-Wing key since it was added (6.1)
+    pq_seq: int = None             # seq and created_at of the entry that first gave it an X-Wing key
+    pq_at: int = None              # since it was added (6.1); None while it has none
 
     @property
     def pq(self) -> bool:
@@ -500,9 +501,12 @@ def _new_epoch(s, body, secrets):
     s.commits[s.epoch] = body["commit"]
 
 
-def _new_device(cert, bundle, added_by) -> Device:
-    pq_from = bundle.not_before if bundle is not None and bundle.pq else None
-    return Device(cert.device_id, cert.account_id, cert.dsk_pub, cert.kind, bundle, added_by, pq_from)
+def _new_device(e, cert, bundle, added_by) -> Device:
+    """The device an entry e adds; with an X-Wing key, e is what first gave it one (6.1)."""
+    d = Device(cert.device_id, cert.account_id, cert.dsk_pub, cert.kind, bundle, added_by)
+    if d.pq:
+        d.pq_seq, d.pq_at = e.seq, e.created_at
+    return d
 
 
 def _pq_required(s, bundle):
@@ -520,7 +524,7 @@ def _genesis(s, e, b, author_acc, secrets):
     s.circle_id = circle_id_of(e.raw)
     s.commits = {0: b["commit"]}
     m = Member(c.account_id, c.ik_pub, admin=True)
-    m.devices[c.device_id] = _new_device(c, bu, c.account_id)
+    m.devices[c.device_id] = _new_device(e, c, bu, c.account_id)
     s.members[c.account_id] = m
     if secrets is None:
         return
@@ -565,7 +569,7 @@ def _add_member(s, e, b, author_acc, secrets):
     if not verify(c.ik_pub, "join-consent", signed, b["consent"]):
         raise Fatal("bad_consent")
     m = Member(c.account_id, c.ik_pub, admin=b["admin"])
-    m.devices[c.device_id] = _new_device(c, bu, author_acc)
+    m.devices[c.device_id] = _new_device(e, c, bu, author_acc)
     s.used_invites.add(b["invite_id"])
     if secrets is not None:
         ok = False
@@ -623,7 +627,7 @@ def _add_device(s, e, b, author_acc, secrets):
     _pq_required(s, bu)
     if s.device(c.device_id) is not None:
         raise Fatal("device_active")
-    s.members[author_acc].devices[c.device_id] = _new_device(c, bu, author_acc)
+    s.members[author_acc].devices[c.device_id] = _new_device(e, c, bu, author_acc)
 
 
 def _add_recovery(s, e, b, author_acc, secrets):
@@ -636,7 +640,7 @@ def _add_recovery(s, e, b, author_acc, secrets):
         raise Fatal("too_many_devices")
     if s.device(c.device_id) is not None:
         raise Fatal("device_active")
-    devices[c.device_id] = _new_device(c, None, author_acc)
+    devices[c.device_id] = _new_device(e, c, None, author_acc)
 
 
 def _remove_device(s, e, b, author_acc, secrets):
@@ -664,7 +668,7 @@ def _update_key(s, e, b, author_acc, secrets):
             or bu.key_id == dev.bundle.key_id or (dev.pq and not bu.pq)):
         raise Fatal("bad_bundle")
     if bu.pq and not dev.pq:
-        dev.pq_from = bu.not_before
+        dev.pq_seq, dev.pq_at = e.seq, e.created_at          # its first X-Wing key (6.1)
     dev.bundle = bu
 
 
@@ -825,7 +829,7 @@ def state_bytes(s: State) -> bytes:
         out += u16(len(m.devices))
         for dv in sorted(m.devices.values(), key=lambda d: d.device_id):
             out += (dv.device_id + u8(dv.kind) + (dv.bundle.key_id if dv.bundle else bytes(8))
-                    + u8(dv.pq) + u64(dv.pq_from if dv.pq else 0))
+                    + u8(dv.pq) + u64(dv.pq_seq if dv.pq else 0) + u64(dv.pq_at if dv.pq else 0))
     return out
 
 
@@ -848,7 +852,7 @@ def state_json(s: State, private: bool = True) -> dict:
         d = dict(account_id=acc.hex(), ik_pub=m.ik_pub.hex(), admin=m.admin,
                  devices=[dict(device_id=dv.device_id.hex(), kind=dv.kind,
                                key_id=dv.bundle.key_id.hex() if dv.bundle else None,
-                               pq_from=dv.pq_from if dv.pq else None)
+                               pq_seq=dv.pq_seq if dv.pq else None, pq_at=dv.pq_at if dv.pq else None)
                           for dv in sorted(m.devices.values(), key=lambda x: x.device_id)])
         if private:
             d.update(role="teen" if m.role == TEEN else "adult", teen_until=m.teen_until,

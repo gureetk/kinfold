@@ -192,8 +192,20 @@ class RendezvousTest {
                 Ids.device(p, nd.hex("dsk_pub")), d.str("response_payload").encodeToByteArray(),
             )
             assertEquals(want, Linking.openResponse(p, secret, account, ikPub, sealed, dek, Bytes.of(nd.hex("dsk_pub")), kind), name)
+            // A platform whose X-Wing fails the self-test seals with suite 0x0001, whatever the new device's bundle holds (§4.4, §10.3).
+            val failing = Primitives(BrokenXWing(crypto, xwingThatAnswers(opens = { false }, sealing = { throw IllegalStateException("not reached") })))
+            val classical = Linking.response(
+                failing, secret, crypto.ed25519(ed.hex("dsk_seed")), DeviceCert.parse(ed.hex("cert")), req.bundle,
+                Ids.device(p, nd.hex("dsk_pub")), d.str("response_payload").encodeToByteArray(),
+            )
+            assertEquals(Protocol.SUITE, suiteOf(classical), name)
+            assertEquals(want, Linking.openResponse(p, secret, account, ikPub, classical, dek, Bytes.of(nd.hex("dsk_pub")), kind), name)
         }
     }
+
+    /** The suite a link response is sealed with: the two bytes after the sender's certificate (§10.3). */
+    private fun suiteOf(response: ByteArray): Int =
+        (response[1 + 16 + DeviceCert.SIZE].toInt() and 0xFF) shl 8 or (response[2 + 16 + DeviceCert.SIZE].toInt() and 0xFF)
 
     @Test
     fun refusedLinkRequests() = sync {
@@ -212,6 +224,47 @@ class RendezvousTest {
                 )
             }
             assertEquals(expected[t.str("name")], failure, t.str("name"))
+        }
+    }
+
+    /**
+     * Link responses the new device refuses (§10.3, §3.5): one of a suite §3.1 doesn't define is
+     * `malformed`, as §10.3 says; an X-Wing one whose `enc` has an invalid X25519 half, or one sent
+     * to a device whose request offered no X-Wing key, doesn't open. On a platform without X-Wing the
+     * last two fail to open for that reason too, which is still a refusal.
+     */
+    @Test
+    fun refusedLinkResponses() = sync {
+        val expected = mapOf(
+            "unknown_suite" to Failure.MALFORMED,
+            "xwing_enc_top_bit" to Failure.BAD_CIPHERTEXT,
+            "xwing_to_classical" to Failure.BAD_CIPHERTEXT,
+        )
+        val cases = Vectors.group("post_quantum").list("device_link_refused")
+        assertEquals(expected.keys, cases.map { it.str("name") }.toSet())
+        // A key of 64 bytes holds an X-Wing seed, which goes with its public key (DeviceKey.of): the
+        // tablet's, from the request of the post-quantum link whose keys these cases share.
+        val linked = Vectors.group("post_quantum").getAsJsonObject("device_link")
+        val linkedPq = LinkCode.parse(linked.hex("link")).let { link ->
+            val rOld = Linking.open(p, link.secret, Linking.NONCE, linked.hex("nonce_message"))
+            Linking.openRequest(
+                p, link.secret, link.direction, Bytes.of(linked.hex("account_id")), linked.hex("commit_message"), rOld,
+                linked.hex("request"), linked.get("now").asLong.toULong(),
+            ).bundle.pqPub.toByteArray()
+        }
+        for (t in cases) {
+            val name = t.str("name")
+            val nd = devices.getValue(t.str("new_device"))
+            val sk = t.hex("new_device_dek_sk")
+            if (sk.size == 64) assertContentEquals(linked.hex("new_device_dek_sk"), sk, "$name: the linked tablet's keys")
+            val failure = refusal {
+                Linking.openResponse(
+                    p, Bytes.of(t.hex("secret")), Bytes.of(t.hex("account_id")), Bytes.of(t.hex("ik_pub")), t.hex("response"),
+                    DeviceKey.of(crypto, sk, if (sk.size == 64) linkedPq else ByteArray(0)), Bytes.of(nd.hex("dsk_pub")), checkNotNull(DeviceKind.of(nd.int("kind"))),
+                )
+            }
+            assertEquals(expected[name], failure, name)
+            if (t.has("error")) assertEquals(t.str("error"), failure.name.lowercase(), "$name: the reason §10.3 names")
         }
     }
 

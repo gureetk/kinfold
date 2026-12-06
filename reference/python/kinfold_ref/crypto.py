@@ -236,8 +236,10 @@ def xwing_public(seed: bytes) -> bytes:
 
 
 def xwing_seal(pub: bytes, info: bytes, pt: bytes):
-    """Seal(0x0002, ...): (enc, ct) with fresh randomness from the library. The key must
-    already have passed xwing_key_invalid."""
+    """Seal(0x0002, ...): (enc, ct) with fresh randomness from the library. A key that fails
+    xwing_key_invalid is refused before the library sees it (3.5)."""
+    if xwing_key_invalid(pub):
+        raise ValueError("sealing to an invalid X-Wing key")
     key = MLKEM768X25519PublicKey(MLKEM768PublicKey.from_public_bytes(pub[:1184]),
                                   X25519PublicKey.from_public_bytes(pub[1184:]))
     out = _XWING.encrypt(pt, key, info=info)

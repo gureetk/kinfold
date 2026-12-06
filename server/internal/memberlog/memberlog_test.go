@@ -87,7 +87,7 @@ func TestMainLogAndCases(t *testing.T) {
 }
 
 // The post-quantum log (§17): bit 3, pq_required, the ratchet, mixed suites in wraps and
-// pq_from in the state.
+// pq_seq and pq_at in the state.
 func TestPostQuantumLog(t *testing.T) {
 	lg := tv.Obj(tv.Obj(tv.Load(t)["post_quantum"])["log"])
 	states := runLog(t, lg, "pq ")
@@ -96,7 +96,7 @@ func TestPostQuantumLog(t *testing.T) {
 		t.Error("the post-quantum log ends without bit 3")
 	}
 	for _, d := range last.ReceivingDevices(nil) {
-		if !d.PQ() || d.PQFrom == 0 {
+		if !d.PQ() || d.PQAt == 0 {
 			t.Errorf("device %x: no X-Wing key at the end of the post-quantum log", d.ID)
 		}
 	}

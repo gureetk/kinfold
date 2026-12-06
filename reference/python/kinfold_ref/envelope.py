@@ -14,7 +14,7 @@ CIRCLE, DIRECT = 1, 2
 ENV_HEADER_LEN = 88
 MAX_RECIPIENTS = 255
 RECIPIENT_LEN = 58
-PQ_GRACE_MS = DAY_MS               # a sender's log may be this far behind a receiver's X-Wing key (7.6)
+PQ_GRACE_MS = DAY_MS               # how long an X25519 body may follow a key its sender's head lacked (7.6)
 __all__ = ["BUCKETS", "MAX_PAYLOAD", "pad", "unpad"]      # re-exported: section 7.4 lives in encoding.py
 
 
@@ -31,7 +31,7 @@ def env_header(kind, circle_id, sender, seq, sent_at, ttl_s, log_head) -> bytes:
             + u32(ttl_s) + log_head)
 
 
-def wrap_info(hdr: bytes, rid: bytes, kid: bytes, suite: int = SUITE) -> bytes:
+def wrap_info(hdr: bytes, rid: bytes, kid: bytes, suite: int) -> bytes:
     return H("wrap", hdr + rid + kid + u16(suite))
 
 
@@ -82,7 +82,7 @@ def build_envelope(sender_dsk_seed, hdr, recipients, payload: bytes, message_sec
 def split_upload(upload: bytes):
     """Returns (envelope, recipients, bodies) for an upload whose bodies are exactly as its recipients
     say; raises DecodeError otherwise. Every recipient's suite must be known (7.5)."""
-    env = parse_envelope(upload)
+    env = read_recipients(parse_envelope(upload))
     rest, bodies = env["rest"], []
     for _, _, suite, _ in env["recipients"]:
         n = BODY_LEN.get(suite)
@@ -118,17 +118,31 @@ def parse_recipients(blob: bytes) -> list:
 
 def parse_envelope(raw: bytes) -> dict:
     """Parses the Envelope at the start of a copy or an upload; `rest` is whatever follows it:
-    the receiver's body in a copy, every body in an upload."""
+    the receiver's body in a copy, every body in an upload.
+
+    The list of recipients stays as bytes, with its count taken from its length, until
+    read_recipients builds it: a receiver does that only after the signature has verified and the
+    count is known to be at most 255 (7.6 steps 6 and 10), so that a list as long as the record
+    itself costs nothing until then."""
     r = Reader(raw)
     version, suite, kind = r.u8(), r.u16(), r.u8()
     cid, sender, seq, sent_at, ttl, head = r.take(16), r.take(16), r.u64(), r.u64(), r.u32(), r.take(32)
     recips = r.vec32()
+    if len(recips) % RECIPIENT_LEN:
+        raise DecodeError("recipient list length")
     recips_end = r.pos
     ct, sig = r.vec32(), r.take(64)
     return dict(version=version, suite=suite, kind=kind, circle_id=cid, sender=sender, seq=seq,
                 sent_at=sent_at, ttl_s=ttl, log_head=head, header=raw[:ENV_HEADER_LEN],
-                recipients=parse_recipients(recips), recipients_part=raw[:recips_end], ct=ct, sig=sig,
+                recipient_bytes=recips, recipient_count=len(recips) // RECIPIENT_LEN,
+                recipients_part=raw[:recips_end], ct=ct, sig=sig,
                 envelope=raw[:r.pos], rest=raw[r.pos:])
+
+
+def read_recipients(env: dict) -> dict:
+    """Builds the recipients of a parsed envelope, `env["recipients"]`, and returns the envelope."""
+    env["recipients"] = parse_recipients(env["recipient_bytes"])
+    return env
 
 
 MAX_AGE_MS = 31 * 86_400_000         # 30-day maximum TTL plus a day of clock skew
@@ -164,21 +178,32 @@ def _common_checks(raw: bytes, state, now: int, seen) -> dict:
         raise EnvelopeError("bad_time")
     if (env["sender"], env["seq"]) in seen:                               # 9
         raise EnvelopeError("replay")
-    recips = env["recipients"]                                            # 10
-    if not 1 <= len(recips) <= MAX_RECIPIENTS or not strictly_ascending([x[0] for x in recips]):
+    # 10: the count comes from the length, so the list is built only once it is known to be short
+    if not 1 <= env["recipient_count"] <= MAX_RECIPIENTS:
+        raise EnvelopeError("bad_wraps")
+    if not strictly_ascending([x[0] for x in read_recipients(env)["recipients"]]):
         raise EnvelopeError("bad_wraps")
     env["sender_device"] = dev
     return env
 
 
-def suite_refusal(suite: int, sender, receiver, sent_at: int):
-    """The suite the log allows for one receiver's body, as that receiver judges it (7.6):
-    None, "bad_wraps" or "downgraded". sender and receiver are Devices in its log."""
+def suite_refusal(suite: int, sender, receiver, sent_at: int, head_seq: int):
+    """The suite the log allows for one receiver's body, as that receiver judges it (7.6): None,
+    "bad_wraps" or "downgraded". sender and receiver are Devices in its current log; head_seq is
+    the seq of the envelope's log_head in that log, the log as the sender saw it. suite is one
+    the receiver supports (0x0001 or 0x0002)."""
     both = sender.pq and receiver is not None and receiver.pq
+    if not both:
+        return "bad_wraps" if suite == SUITE_XWING else None
+    late = [d for d in (sender, receiver) if d.pq_seq > head_seq]    # no X-Wing key yet at that head
+    if not late:
+        # Both keys were in the log the sender signed: X-Wing, with no grace.
+        return None if suite == SUITE_XWING else "downgraded"
     if suite == SUITE_XWING:
-        return None if both else "bad_wraps"
-    if both and sent_at >= sender.pq_from and sent_at - receiver.pq_from >= PQ_GRACE_MS:
-        return "downgraded"                       # the sender's log was a day behind the receiver's key
+        return "bad_wraps"
+    # A day after each key that entered the log later; sent_at before it is within the day.
+    if any(sent_at - d.pq_at >= PQ_GRACE_MS for d in late):
+        return "downgraded"
     return None
 
 
@@ -189,8 +214,9 @@ def open_wrap_body(env: dict, state, me: bytes, my_keys: dict):
         return None, "not_a_recipient"
     rid, kid, suite, digest = mine[0]
     if suite not in BODY_LEN:
-        return None, "bad_wrap"                   # the sender signed a suite this device doesn't support
-    why = suite_refusal(suite, env["sender_device"], state.device(me), env["sent_at"])
+        return None, "bad_wrap"                   # not 0x0001 or 0x0002 (7.6 step 11)
+    why = suite_refusal(suite, env["sender_device"], state.device(me), env["sent_at"],
+                        state.hashes.index(env["log_head"]))
     if why:
         return None, why
     body = env["rest"]
