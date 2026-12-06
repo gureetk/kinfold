@@ -444,9 +444,12 @@ func TestScripts(t *testing.T) {
 			t.Fatalf("%s: %v\n%s", f, err, out)
 		}
 	}
-	// The browser of core's WebMapServerTest, which runs it.
-	if out, err := exec.Command(node, "--check", "testdata/peer.mjs").CombinedOutput(); err != nil {
-		t.Fatalf("peer.mjs: %v\n%s", err, out)
+	// The browser of core's WebMapServerTest, which runs it, and the real-browser test, which CI
+	// runs in Chrome (testdata/browser.mjs).
+	for _, name := range []string{"peer.mjs", "browser.mjs", "browser_page.mjs"} {
+		if out, err := exec.Command(node, "--check", "testdata/"+name).CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v\n%s", name, err, out)
+		}
 	}
 	for _, name := range []string{"app.js"} {
 		src, err := os.ReadFile("static/" + name)
