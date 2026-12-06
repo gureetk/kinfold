@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 package ca.gureet.kinfold.core
 
+import ca.gureet.kinfold.core.app.Alert
+import ca.gureet.kinfold.core.app.AlertKind
 import ca.gureet.kinfold.core.app.Family
 import ca.gureet.kinfold.core.app.FamilyHost
 import ca.gureet.kinfold.core.client.ApiException
@@ -36,6 +38,7 @@ import ca.gureet.kinfold.core.client.removeLost
 import ca.gureet.kinfold.core.client.requirePostQuantum
 import ca.gureet.kinfold.core.client.requiresPostQuantum
 import ca.gureet.kinfold.core.client.setOptions
+import ca.gureet.kinfold.core.client.wallMillis
 import ca.gureet.kinfold.core.client.withoutPostQuantum
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.identity.DeviceKind
@@ -66,7 +69,8 @@ import kotlin.test.assertTrue
  * can go through, and an add that fails after all sets it again at once. A phone that has lost
  * X-Wing doesn't set it. A recovered phone takes the lost phone out itself, so the new epoch is
  * wrapped with X-Wing to every device, though bit 3 is clear. While every device has X-Wing and
- * bit 3 is still clear, an older device needs an admin's agreement, as under bit 3.
+ * bit 3 is still clear, an older device needs an admin's agreement, as under bit 3. An admin's
+ * phone that can't set bit 3 for a day says so, once.
  */
 class PostQuantumFamilyServerTest {
     private val pq get() = Primitives(TestXWingCrypto(platformCrypto()))
@@ -249,6 +253,59 @@ class PostQuantumFamilyServerTest {
         a.decline(e.pending)
     }
 
+    @Test
+    fun aRequirementTheServerRefusesIsToldOnce() = withServer { transport, code ->
+        val refusing = Refusing(transport, EntryType.SET_OPTIONS)
+        val storage = MemoryStorage()
+        val first = Client.setUp(pq, refusing, storage, code)
+        val circle = first.createCircle("Home")
+        assertFalse(requiresPostQuantum(first.state(circle)!!), "the founding's try was refused")
+        assertEquals(1, refusing.refused)
+
+        // The admin's phone keeps trying on each round. Its own clock is moved by [skew], to pass a day.
+        var skew = 0L
+        val a = assertNotNull(Client.load(pq, refusing, storage) { wallMillis() + skew })
+        a.start()
+        assertEquals(PostQuantum.ON, a.postQuantum())
+        val host = Host(MemoryStorage()).also { it.client = a }
+        val shown = ArrayList<Alert>()
+        suspend fun round(family: Family) {
+            family.maintain("test")
+            family.requiring?.join()
+        }
+        fun told() = shown.count { it.kind == AlertKind.PQ_REQUIRE }
+
+        val family = Family(host).also { it.rekeyWithinMs = 0 }
+        family.onAlert = { shown.add(it) }
+        round(family)
+        assertEquals(2, refusing.refused)
+        skew = DAY_MS - 600_000
+        round(family)
+        assertEquals(0, told(), "nothing within the day")
+
+        // A day after the first try that failed, the admin is told, once.
+        skew = DAY_MS
+        round(family)
+        assertEquals(1, told())
+        skew = 3 * DAY_MS
+        round(family)
+        assertEquals(1, told())
+
+        // After a restart it is still once.
+        val again = Family(host).also { it.rekeyWithinMs = 0 }
+        again.onAlert = { shown.add(it) }
+        round(again)
+        assertEquals(1, told())
+        assertEquals(6, refusing.refused)
+
+        // The server takes it: the family requires post-quantum encryption, and that stretch is over.
+        refusing.refuse = false
+        round(again)
+        a.sync(circle)
+        assertTrue(requiresPostQuantum(a.state(circle)!!))
+        assertEquals(1, told())
+    }
+
     // ---- helpers ----
 
     private fun withServer(body: suspend CoroutineScope.(Transport, String) -> Unit) {
@@ -340,5 +397,9 @@ class PostQuantumFamilyServerTest {
         override fun now(): ULong = client?.clock?.now() ?: 0UL
 
         override fun timeOfDay(ms: Long): String = "noon"
+    }
+
+    private companion object {
+        const val DAY_MS = 86_400_000L
     }
 }

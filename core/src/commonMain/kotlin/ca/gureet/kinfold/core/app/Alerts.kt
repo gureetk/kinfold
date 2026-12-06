@@ -102,6 +102,12 @@ enum class AlertKind(val wire: String, val notifies: Boolean, val urgent: Boolea
      */
     PQ_KEY("pq_key", notifies = true, urgent = false),
 
+    /**
+     * For an admin: this phone has tried for a day to make the family require post-quantum
+     * encryption and can't (PROTOCOL.md §16.7): the server may be refusing it.
+     */
+    PQ_REQUIRE("pq_require", notifies = true, urgent = false),
+
     /** Someone arrived at one of the family's places or left it (§8.2 `evt`). */
     PLACE("place", notifies = true, urgent = false),
 
@@ -175,6 +181,7 @@ enum class AlertKind(val wire: String, val notifies: Boolean, val urgent: Boolea
             FORKED -> "Your family's server may be tampering with it"
             DOWNGRADED -> "A device in your family sent without post-quantum encryption"
             PQ_KEY -> "This phone can't publish its post-quantum key"
+            PQ_REQUIRE -> PostQuantumWords.REQUIRE_FAILED_TITLE
             PLACE -> "Someone arrived at a place or left it"
             PLACE_TROUBLE -> "Something is wrong with your places"
             SPEED -> "A teen's phone went over their speed limit"

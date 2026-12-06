@@ -483,7 +483,11 @@ class Family(internal val host: FamilyHost) {
         if (st.rekeyPending && st.members[c.keys.accountId]?.admin == true) rekeySoon(c, id)
         // Every device can use post-quantum encryption: an admin's phone that uses it too makes the
         // family require it (§16.7). One that has lost it couldn't write the new epoch that follows.
-        if (st.members[c.keys.accountId]?.admin == true && !requiresPostQuantum(st) && withoutPostQuantum(st).isEmpty() && c.postQuantum() == PostQuantum.ON) requireSoon(c, id)
+        if (st.members[c.keys.accountId]?.admin == true && !requiresPostQuantum(st) && withoutPostQuantum(st).isEmpty() && c.postQuantum() == PostQuantum.ON) {
+            requireSoon(c, id)
+        } else {
+            requireTried(c, failed = false)
+        }
         attempt("asking for epoch secrets") {
             val asked = c.askForMissingSecrets(id)
             if (asked.isNotEmpty()) log("refresh", "state" to "asked", "epochs" to asked.size)
@@ -994,13 +998,63 @@ class Family(internal val host: FamilyHost) {
         val wait = Random.nextLong(rekeyWithinMs + 1)
         requiring = background.launch {
             delay(wait)
-            attempt("requiring post-quantum encryption") {
+            val failed = try {
                 if (olderLock.withLock { c.requirePostQuantum(id) }) {
                     log("circle", "state" to "post_quantum_required", "circle" to b64(id))
                     refresh()
                 }
+                false
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("failed", "what" to "requiring post-quantum encryption", "error" to describe(e))
+                // The rekey that follows can fail on its own; the family requires it then, and the rekey is [rekeySoon]'s.
+                c.state(id)?.let { requiresPostQuantum(it) } != true
+            }
+            requireTried(c, failed)
+        }
+    }
+
+    /**
+     * Keeps track of how long this admin's phone has failed to make the family require post-quantum
+     * encryption (§16.7), as the client does for its own key ([Client.renewKeys]), since otherwise
+     * the family screen would say "soon" for as long as the server refuses. The first try that
+     * [failed] starts a day by the phone's own clock, and the first that fails once the day is up
+     * tells the person, once for each stretch of failing. A try that succeeds or finds nothing to
+     * do, or a round on which this phone has no reason to try, ends the stretch. Nobody sets the
+     * phone's own clock, and a person who moves it only changes when they are told.
+     */
+    private suspend fun requireTried(c: Client, failed: Boolean) {
+        val now = c.clock.wallNow().toLong()
+        val tell = lock.withLock {
+            val since = rec.requireFailingSince
+            when {
+                !failed -> {
+                    if (since != null) {
+                        rec.requireFailingSince = null
+                        rec.requireFailingTold = false
+                        save()
+                    }
+                    false
+                }
+                // The first try that failed, or the phone's clock set back past the start: start again from here.
+                since == null || since > now -> {
+                    if (since == null) rec.requireFailingTold = false
+                    rec.requireFailingSince = now
+                    save()
+                    false
+                }
+                rec.requireFailingTold || now - since < REQUIRE_TELL_AFTER_MS -> false
+                else -> {
+                    rec.requireFailingTold = true
+                    save()
+                    true
+                }
             }
         }
+        if (!tell) return
+        log("circle", "state" to "post_quantum_not_required")
+        addAlert(AlertKind.PQ_REQUIRE, null, PostQuantumWords.REQUIRE_FAILED_TITLE, PostQuantumWords.REQUIRE_FAILED)
     }
 
     /**
@@ -2430,6 +2484,9 @@ class Family(internal val host: FamilyHost) {
     companion object {
         const val FILE = "app-family"
         const val REKEY_WITHIN_MS = 60_000L
+
+        /** How long this admin's phone tries to make the family require post-quantum encryption before telling the person ([requireTried]). */
+        const val REQUIRE_TELL_AFTER_MS = 86_400_000L
         const val PROFILE_EVERY_MS = 6 * 86_400_000L
 
         /** The longest wait before a profile the server refused for rate is tried again. */
@@ -2624,6 +2681,13 @@ internal class Records {
     /** When each device that sent without post-quantum encryption was last told of (§7.6), by circle and device ID. */
     val downgradedAt = HashMap<String, Long>()
 
+    /**
+     * Since when this admin's phone has failed to make the family require post-quantum encryption,
+     * by its own clock, and whether the person has been told; null while it isn't failing (§16.7).
+     */
+    var requireFailingSince: Long? = null
+    var requireFailingTold = false
+
     fun encode(): ByteArray {
         val o = LinkedHashMap<String, Json>()
         myName?.let { o["name"] = Json.Str(it) }
@@ -2672,6 +2736,7 @@ internal class Records {
         o["differs_at"] = Json.Obj(differsAt.mapValues { Json.Num(it.value) })
         if (forkTold.isNotEmpty()) o["fork_told"] = Json.Arr(forkTold.sorted().map { Json.Str(it) })
         if (downgradedAt.isNotEmpty()) o["downgraded_at"] = Json.Obj(downgradedAt.mapValues { Json.Num(it.value) })
+        requireFailingSince?.let { o["require_failing"] = Json.Arr(listOf(Json.Num(it), Json.Bool(requireFailingTold))) }
         mySos?.let { m ->
             o["my_sos"] = Json.Arr(
                 listOf(
@@ -2753,6 +2818,10 @@ internal class Records {
             (o.fields["differs_at"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.differsAt[k] = it } }
             (o.fields["fork_told"] as? Json.Arr)?.items?.forEach { (it as? Json.Str)?.value?.let(r.forkTold::add) }
             (o.fields["downgraded_at"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.downgradedAt[k] = it } }
+            arr(o.fields["require_failing"])?.let { a ->
+                r.requireFailingSince = num(a.getOrNull(0))
+                r.requireFailingTold = r.requireFailingSince != null && (a.getOrNull(1) as? Json.Bool)?.value == true
+            }
             arr(o.fields["my_sos"])?.let { a ->
                 val n = a.map { (it as? Json.Num)?.value }
                 val delivered = (a.getOrNull(1) as? Json.Bool)?.value ?: false

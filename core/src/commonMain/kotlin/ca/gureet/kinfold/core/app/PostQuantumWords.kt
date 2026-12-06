@@ -68,6 +68,13 @@ object PostQuantumWords {
 
     // ---- When a step that keeps the family post-quantum keeps failing ----
 
+    const val REQUIRE_FAILED_TITLE = "Your family couldn't be made to require post-quantum encryption"
+
+    /** An admin's phone has tried for a day to make the family require post-quantum encryption (§16.7), and couldn't. */
+    const val REQUIRE_FAILED =
+        "For a day this phone has tried to make your family require post-quantum encryption, and couldn't. Your server may be refusing it. " +
+            "Your family's devices still use it with each other. If it keeps happening, tell whoever runs your server."
+
     const val LOST_TITLE = "Your lost devices are still in your family"
 
     /** A phone recovered with a kit couldn't take out the devices its person said were lost (§10.4). */
