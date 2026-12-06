@@ -88,7 +88,20 @@ class EnvelopeTest {
             assertEquals(t.str("error"), (got as? Receipt.Refused)?.reason?.code, name)
             val serverError = t.get("server_error").takeUnless { it.isJsonNull }?.asString
             assertEquals(serverError, Envelopes.serverRefusal(p, t.hex("upload"), state, now)?.code, "$name (server)")
+            // A refusal names the sender once its signature has verified (§7.6 step 6), and no one before.
+            val sender = (got as Receipt.Refused).sender
+            if (t.str("error") in BEFORE_SIGNATURE) {
+                assertNull(sender, "$name names no one")
+            } else {
+                namesItsSender(sender, t.hex("copy"), state, name)
+            }
         }
+    }
+
+    private fun namesItsSender(sender: Device?, copy: ByteArray, state: CircleState, name: String) {
+        val signer = Envelope.parse(copy).header.sender
+        assertEquals(signer, assertNotNull(sender, "$name names its sender").id, name)
+        assertEquals(assertNotNull(state.device(signer)).accountId, sender.accountId, "$name: the sender's account in the log")
     }
 
     @Test
@@ -242,6 +255,8 @@ class EnvelopeTest {
             assertEquals(t.str("error"), (got as? Receipt.Refused)?.reason?.code, name)
             val serverError = t.get("server_error").takeUnless { it.isJsonNull }?.asString
             assertEquals(serverError, Envelopes.serverRefusal(p, t.hex("upload"), state, pqNow)?.code, "$name (server)")
+            // Each comes after the signature, so the receiver can name who sent it: `downgraded` must (§7.6).
+            namesItsSender((got as Receipt.Refused).sender, t.hex("copy"), state, name)
         }
 
         val rejects = pq.list("server_rejects")
@@ -422,4 +437,8 @@ class EnvelopeTest {
         return MemberLog.replay(p, log.list("entries").take(seq + 1).map { it.hex("raw") }, keys).first
     }
 
+    private companion object {
+        /** The reasons of §7.6 steps 1 to 6, which come before the sender's signature has verified. */
+        val BEFORE_SIGNATURE = setOf("malformed", "bad_version", "bad_kind", "wrong_circle", "sender_not_active", "bad_signature")
+    }
 }
