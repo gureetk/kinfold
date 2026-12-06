@@ -92,4 +92,29 @@ object PostQuantumWords {
     const val NOT_ADMIN =
         "Your family requires post-quantum encryption, and this device can't use it, so it can't be added, and an admin can't let it in for you. " +
             "Use a device that can use post-quantum encryption instead."
+
+    /**
+     * What a recovery kit can't do where the family requires post-quantum encryption: it can add
+     * only a phone that can use it (§10.4), whoever's kit it is.
+     */
+    const val KIT_RULE = "Your family requires post-quantum encryption, so this kit can add only a phone that can use it."
+
+    /**
+     * What an only admin of a family that requires post-quantum encryption should do (§10.4,
+     * §16.7): a recovery kit can't add a phone that can't use it, and can't stop the family
+     * requiring it, so with every phone that can lost, they would be locked out.
+     */
+    const val LOCKOUT =
+        "Your family requires post-quantum encryption and you're its only admin, so if every phone of yours that can use it is lost, " +
+            "a recovery kit can't add one that can't, and you can't get back in. " +
+            "Keep a phone that can use post-quantum encryption, or make another person an admin."
+
+    /** Whether this phone's person is the family's only admin, for whom a recovery kit is the way back in. */
+    fun onlyAdmin(f: FamilyState): Boolean = f.people.count { it.admin } == 1 && f.people.any { it.isMe && it.admin }
+
+    /** [LOCKOUT] for an only admin of a family that requires post-quantum encryption, else null. */
+    fun lockout(f: FamilyState): String? = LOCKOUT.takeIf { f.requiresPostQuantum && onlyAdmin(f) }
+
+    /** What to read where a recovery kit is shown: [LOCKOUT] for an only admin, else [KIT_RULE]; null where the family doesn't require it. */
+    fun kitNote(f: FamilyState): String? = lockout(f) ?: KIT_RULE.takeIf { f.requiresPostQuantum }
 }

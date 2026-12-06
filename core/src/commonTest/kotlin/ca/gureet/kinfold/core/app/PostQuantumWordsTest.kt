@@ -2,9 +2,12 @@
 package ca.gureet.kinfold.core.app
 
 import ca.gureet.kinfold.core.client.PostQuantum
+import ca.gureet.kinfold.core.wire.Bytes
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -12,6 +15,11 @@ import kotlin.test.assertTrue
  * show as they are: they say no more than the protocol gives, and no less than it takes away.
  */
 class PostQuantumWordsTest {
+    private fun person(id: Int, me: Boolean, admin: Boolean) =
+        Person(Bytes.of(ByteArray(16) { id.toByte() }), "P$id", me, admin, devices = 1, seen = null, heardAt = null, watchedByMe = false)
+
+    private fun family(requires: Boolean, vararg people: Person) = FamilyState(people = people.toList(), requiresPostQuantum = requires)
+
     @Test
     fun aPhoneThatLostItSaysWhatHappens() {
         val text = PostQuantumWords.explain(PostQuantum.LOST)
@@ -43,7 +51,6 @@ class PostQuantumWordsTest {
     }
 
     /** The admin's warning and everyone's alert say the same things (§16.7, §6.8). */
-
     @Test
     fun lettingInAnOlderDeviceIsToldAsItIs() {
         for (text in listOf(PostQuantumWords.older("Sam's phone"), PostQuantumWords.stoppedRequiring("Alex"))) {
@@ -74,5 +81,29 @@ class PostQuantumWordsTest {
         // It is shown for a phone, a tablet, a browser and Home Assistant alike.
         for (kind in listOf("iOS", "Android", "phone", "tablet", "browser", "Home Assistant")) assertFalse(kind in text, text)
         assertTrue("an admin can't let it in for you" in text, text)
+    }
+
+    @Test
+    fun anOnlyAdminOfAFamilyThatRequiresItIsWarnedOfBeingLockedOut() {
+        val me = person(1, me = true, admin = true)
+        val other = person(2, me = false, admin = false)
+
+        val locked = family(true, me, other)
+        assertTrue(PostQuantumWords.onlyAdmin(locked))
+        assertEquals(PostQuantumWords.LOCKOUT, PostQuantumWords.lockout(locked))
+        assertEquals(PostQuantumWords.LOCKOUT, PostQuantumWords.kitNote(locked))
+        // What to do: keep a phone that can, or make another person an admin.
+        assertTrue("Keep a phone that can use post-quantum encryption, or make another person an admin." in PostQuantumWords.LOCKOUT)
+
+        // A family of one has only one admin too.
+        assertNotNull(PostQuantumWords.lockout(family(true, me)))
+
+        // Not where the family doesn't require it, or where there is a second admin, or for a member who isn't one.
+        assertNull(PostQuantumWords.lockout(family(false, me, other)))
+        assertNull(PostQuantumWords.kitNote(family(false, me, other)))
+        assertNull(PostQuantumWords.lockout(family(true, me, person(3, me = false, admin = true))))
+        assertNull(PostQuantumWords.lockout(family(true, person(1, me = true, admin = false), person(2, me = false, admin = true))))
+        // Someone else's kit still can add only a phone that can use it.
+        assertEquals(PostQuantumWords.KIT_RULE, PostQuantumWords.kitNote(family(true, me, person(3, me = false, admin = true))))
     }
 }
