@@ -31,7 +31,7 @@ def env_header(kind, circle_id, sender, seq, sent_at, ttl_s, log_head) -> bytes:
             + u32(ttl_s) + log_head)
 
 
-def wrap_info(hdr: bytes, rid: bytes, kid: bytes, suite: int = SUITE) -> bytes:
+def wrap_info(hdr: bytes, rid: bytes, kid: bytes, suite: int) -> bytes:
     return H("wrap", hdr + rid + kid + u16(suite))
 
 

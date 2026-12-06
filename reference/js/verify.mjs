@@ -1365,7 +1365,7 @@ await attempt('fresh round trips', async () => {
   const payload = utf8(JSON.stringify({ t: 'chat', id: K.b64uEncode(K.randomBytes(8)), text: 'dinner at 7?' }));
   const { upload } = await K.sealEnvelope({
     header: { kind: 1, circle_id: st.circle_id, sender_device_id: X(sender.device_id), seq: 99, sent_at: 1793808360000, ttl_s: 86400, log_head: st.head },
-    recipients, payload, signer: sender.signer,
+    recipients, payload, signer: sender.signer, senderPq: K.hasPq(K.findDevice(st, X(sender.device_id))?.device),
   });
   checkEq('fresh envelope stored by the server', serverOutcome(await K.serverCheckEnvelope({ state: mainStates[L.final_seq].pub, now: 1793808370000, replay: K.newReplayRecord() }, upload)), 'stored');
   for (const d of recipients) {
@@ -1540,6 +1540,19 @@ group('post_quantum');
 const PQ = V.post_quantum;
 if (REQUIRE_XWING) check('this platform has X-Wing (KINFOLD_REQUIRE_XWING=1)', XWING);
 for (const t of PQ.xwing_keys) checkEq(`X-Wing key ${t.name} (${t.description}) invalid`, K.xwingKeyInvalid(X(t.pub)), t.invalid);
+// Nothing seals a suite by default: a caller that leaves the sender's X-Wing status, or a suite, out gets an error,
+// not suite 0x0001.
+{
+  const st = mainStates[L.final_seq].client;
+  const dev = K.receivingDevices(st)[0];
+  const alex = devices.get('alex/phone');
+  const header = { kind: 1, circle_id: st.circle_id, sender_device_id: X(alex.device_id), seq: 1, sent_at: 0, ttl_s: 3600, log_head: st.head };
+  const refused = async f => { try { await f(); return false; } catch (e) { return e instanceof TypeError; } };
+  check('sealEnvelope without senderPq or a suite is refused', await refused(() => K.sealEnvelope({ header, recipients: [dev], payload: new Uint8Array(0), signer: alex.signer })));
+  check('sealLinkResponse without a suite is refused', await refused(() => K.sealLinkResponse({ lid: new Uint8Array(16), senderCert: new Uint8Array(0),
+    senderSigner: alex.signer, newDeviceId: dev.device_id, newDekPub: dev.dek_pub, payload: new Uint8Array(0) })));
+  check('envelopeWrapInfo without a suite is refused', await refused(() => K.envelopeWrapInfo(new Uint8Array(0), dev.device_id, dev.key_id)));
+}
 await attempt('self-test', async () => {
   // §4.4: open a known wrap, then seal to the key and open again.
   const t = PQ.self_test;

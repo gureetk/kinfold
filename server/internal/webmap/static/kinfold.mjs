@@ -1647,7 +1647,11 @@ export function parseEnvelope(raw) {
   return v;
 }
 
-export const envelopeWrapInfo = (header, deviceId, keyId, suite = SUITE) => H('wrap', header, deviceId, keyId, u16(suite));
+/** The HPKE `info` of one wrap of an envelope (§7.3). The suite has no default: a caller says which. */
+export function envelopeWrapInfo(header, deviceId, keyId, suite) {
+  if (suite !== SUITE && suite !== SUITE_XWING) throw new TypeError('envelopeWrapInfo needs a suite');
+  return H('wrap', header, deviceId, keyId, u16(suite));
+}
 export const wrapBodyHash = body => H('wrap-body', body);
 
 /**
@@ -1682,17 +1686,20 @@ async function payloadKeys(messageSecret) {
 
 /**
  * §7.3/§7.5 Build an envelope. `recipients`: [{device_id, key_id, dek_pub, pq_pub?, suite?, ikmE?}], such
- * as device records from receivingDevices. A recipient's suite defaults to the one §4.6 requires
- * between it and a sender that has an X-Wing key in its current bundle when `senderPq` is true.
+ * as device records from receivingDevices. A recipient's suite is its `suite` when it has one, and
+ * otherwise the one §4.6 requires between it and the sender, whose current bundle in the verified log
+ * has an X-Wing key when `senderPq` is true. There is no default: a caller that gives neither throws,
+ * so that a forgotten argument can't seal suite 0x0001 between two X-Wing devices.
  * `messageSecret` and per-recipient `ikmE` are only for byte-exact test vectors.
  * Returns { envelope, bodies: [{device_id, body}] in the envelope's order, upload }: the server
  * gets the upload, and each recipient the envelope with its own body (§7.1).
  */
-export async function sealEnvelope({ header, recipients, payload, signer, senderPq = false, messageSecret = randomBytes(32) }) {
+export async function sealEnvelope({ header, recipients, payload, signer, senderPq, messageSecret = randomBytes(32) }) {
   const hdr = serializeEnvelopeHeader(header);
   const sorted = [...recipients].sort((a, b) => compareBytes(a.device_id, b.device_id));
   const bodies = [], list = [];
   for (const r of sorted) {
+    if (r.suite === undefined && typeof senderPq !== 'boolean') throw new TypeError('sealEnvelope needs senderPq or a suite for each recipient');
     const suite = r.suite ?? wrapSuite(senderPq, hasPq(r));
     const body = await sealBody(suite, r, await envelopeWrapInfo(hdr, r.device_id, r.key_id, suite), messageSecret, r.ikmE);
     bodies.push({ device_id: r.device_id, body });
@@ -2344,9 +2351,10 @@ export const linkResponseInfo = (lid, newDeviceId, suite) => H('link-info', lid,
 /**
  * Build a LinkResponse. `payload` is the JSON plaintext bytes. It is sealed with suite 0x0002 to
  * `newPqPub` when the request's bundle has an X-Wing key and this device can use X-Wing (§10.3);
- * the caller decides. `ikmE` fixes suite 0x0001's ephemeral key, for test vectors only.
+ * the caller decides, with no default. `ikmE` fixes suite 0x0001's ephemeral key, for test vectors only.
  */
-export async function sealLinkResponse({ lid, senderCert, senderSigner, newDeviceId, newDekPub, newPqPub = EMPTY, suite = SUITE, payload, ikmE }) {
+export async function sealLinkResponse({ lid, senderCert, senderSigner, newDeviceId, newDekPub, newPqPub = EMPTY, suite, payload, ikmE }) {
+  if (suite !== SUITE && suite !== SUITE_XWING) throw new TypeError('sealLinkResponse needs a suite');
   const info = await linkResponseInfo(lid, newDeviceId, suite);
   const { enc, ct } = suite === SUITE_XWING ? await xwingSeal(newPqPub, info, payload) : await hpkeSeal(newDekPub, info, payload, ikmE);
   const unsigned = concat(u8(0), lid, senderCert, u16(suite), enc, vec32(ct));
