@@ -477,8 +477,9 @@ class Family(internal val host: FamilyHost) {
             return
         }
         if (st.rekeyPending && st.members[c.keys.accountId]?.admin == true) rekeySoon(c, id)
-        // Every device can use post-quantum encryption: an admin's phone makes the family require it (§16.7).
-        if (st.members[c.keys.accountId]?.admin == true && !requiresPostQuantum(st) && withoutPostQuantum(st).isEmpty()) requireSoon(c, id)
+        // Every device can use post-quantum encryption: an admin's phone that uses it too makes the
+        // family require it (§16.7). One that has lost it couldn't write the new epoch that follows.
+        if (st.members[c.keys.accountId]?.admin == true && !requiresPostQuantum(st) && withoutPostQuantum(st).isEmpty() && c.postQuantum() == PostQuantum.ON) requireSoon(c, id)
         attempt("asking for epoch secrets") {
             val asked = c.askForMissingSecrets(id)
             if (asked.isNotEmpty()) log("refresh", "state" to "asked", "epochs" to asked.size)
@@ -972,7 +973,7 @@ class Family(internal val host: FamilyHost) {
     }
 
     @Volatile
-    private var requiring: Job? = null
+    internal var requiring: Job? = null
 
     /** Held while this phone lets in a device without post-quantum encryption, so that it doesn't require it again in between. */
     private val olderLock = Mutex()

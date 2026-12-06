@@ -5,6 +5,7 @@ import ca.gureet.kinfold.core.app.Family
 import ca.gureet.kinfold.core.app.FamilyHost
 import ca.gureet.kinfold.core.client.Client
 import ca.gureet.kinfold.core.client.MemoryStorage
+import ca.gureet.kinfold.core.client.PostQuantum
 import ca.gureet.kinfold.core.client.Storage
 import ca.gureet.kinfold.core.client.Transport
 import ca.gureet.kinfold.core.client.admit
@@ -16,6 +17,7 @@ import ca.gureet.kinfold.core.client.joinAsks
 import ca.gureet.kinfold.core.client.requirePostQuantum
 import ca.gureet.kinfold.core.client.requiresPostQuantum
 import ca.gureet.kinfold.core.client.setOptions
+import ca.gureet.kinfold.core.client.withoutPostQuantum
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.log.Options
 import ca.gureet.kinfold.core.rendezvous.Invite
@@ -29,6 +31,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -36,7 +39,7 @@ import kotlin.test.assertTrue
  * real server; only on the JVM, whose phones with X-Wing use [TestXWingCrypto].
  *
  * A switch for web browsers, shown from a copy of the family from before an admin's phone set bit
- * 3, leaves bit 3 set.
+ * 3, leaves bit 3 set. A phone that has lost X-Wing doesn't set it.
  */
 class PostQuantumFamilyServerTest {
     private val pq get() = Primitives(TestXWingCrypto(platformCrypto()))
@@ -67,6 +70,30 @@ class PostQuantumFamilyServerTest {
         assertFailsWith<IllegalArgumentException> { b.setOptions(circle, clear = Options.PQ_ONLY) }
         b.sync(circle)
         assertTrue(requiresPostQuantum(b.state(circle)!!))
+    }
+
+    @Test
+    fun aPhoneThatLostXWingDoesntRequireIt() = withServer { transport, code ->
+        val storage = MemoryStorage()
+        val first = Client.setUp(pq, transport, storage, code)
+        val circle = first.createCircle("Home")
+        assertTrue(first.allowOlderDevices(circle))
+        assertTrue(withoutPostQuantum(first.state(circle)!!).isEmpty())
+
+        // Every device has an X-Wing key and bit 3 is clear, but this admin's phone has lost X-Wing:
+        // it would set bit 3 and then fail to write the new epoch. It leaves it, and so does its app.
+        val a = assertNotNull(Client.load(Primitives(BrokenXWingCrypto(platformCrypto())), transport, storage))
+        a.start()
+        assertEquals(PostQuantum.LOST, a.postQuantum())
+        val head = a.state(circle)!!.head
+        assertFalse(a.requirePostQuantum(circle))
+        val family = Family(Host(MemoryStorage()).also { it.client = a })
+        family.rekeyWithinMs = 0
+        family.maintain("test")
+        assertNull(family.requiring, "no job to require it")
+        a.sync(circle)
+        assertEquals(head, a.state(circle)!!.head, "nothing was written")
+        assertFalse(a.state(circle)!!.rekeyPending)
     }
 
     // ---- helpers ----

@@ -276,9 +276,14 @@ fun withoutPostQuantum(st: CircleState): Set<Bytes> = st.activeDevices().filter 
  * by itself once every device with a bundle has an X-Wing key, and then starts the new epoch that
  * setting it calls for (§6.4), so that the next secret has never travelled under X25519 alone.
  * False when there is nothing to do: this person isn't an admin, the family requires it already,
- * or some device can't yet. A rekey that fails stays pending, for an admin's next try.
+ * or some device can't yet. False too while this phone's own post-quantum encryption isn't
+ * [PostQuantum.ON]: one that has lost it would set bit 3 and then fail to write the new epoch,
+ * whose wraps must all be suite 0x0002, and the rekey left pending would refuse new members and
+ * teens' rules until another admin's phone wrote it. A rekey that fails stays pending, for an
+ * admin's next try.
  */
 suspend fun Client.requirePostQuantum(circleId: Bytes): Boolean {
+    if (postQuantum() != PostQuantum.ON) return false
     try {
         appendEntry(circleId) { st, _ ->
             if (st.members[keys.accountId]?.admin != true || requiresPostQuantum(st) || withoutPostQuantum(st).isNotEmpty()) throw AlreadyDone()
