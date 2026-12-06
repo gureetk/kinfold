@@ -6,11 +6,13 @@ import ca.gureet.kinfold.core.app.FamilyHost
 import ca.gureet.kinfold.core.client.ApiException
 import ca.gureet.kinfold.core.client.Client
 import ca.gureet.kinfold.core.client.ClientException
+import ca.gureet.kinfold.core.client.ClientListener
 import ca.gureet.kinfold.core.client.DeviceLink
 import ca.gureet.kinfold.core.client.HttpRequest
 import ca.gureet.kinfold.core.client.HttpResponse
 import ca.gureet.kinfold.core.client.JoinAsk
 import ca.gureet.kinfold.core.client.MemoryStorage
+import ca.gureet.kinfold.core.client.Names
 import ca.gureet.kinfold.core.client.PendingInvite
 import ca.gureet.kinfold.core.client.PostQuantum
 import ca.gureet.kinfold.core.client.PostQuantumRequiredException
@@ -30,12 +32,14 @@ import ca.gureet.kinfold.core.client.leave
 import ca.gureet.kinfold.core.client.makeRecoveryKit
 import ca.gureet.kinfold.core.client.offerLink
 import ca.gureet.kinfold.core.client.recover
+import ca.gureet.kinfold.core.client.removeLost
 import ca.gureet.kinfold.core.client.requirePostQuantum
 import ca.gureet.kinfold.core.client.requiresPostQuantum
 import ca.gureet.kinfold.core.client.setOptions
 import ca.gureet.kinfold.core.client.withoutPostQuantum
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.identity.DeviceKind
+import ca.gureet.kinfold.core.log.Body
 import ca.gureet.kinfold.core.log.EntryType
 import ca.gureet.kinfold.core.log.LogEntry
 import ca.gureet.kinfold.core.log.Options
@@ -54,14 +58,15 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * How a family comes to require post-quantum encryption, and stays so (PROTOCOL.md §16.7), with a
- * real server; only on the JVM, whose phones with X-Wing use [TestXWingCrypto].
+ * How a family comes to require post-quantum encryption, and stays so (PROTOCOL.md §4.6, §10.4,
+ * §16.7), with a real server; only on the JVM, whose phones with X-Wing use [TestXWingCrypto].
  *
  * A switch for web browsers, shown from a copy of the family from before an admin's phone set bit
  * 3, leaves bit 3 set. An admin's agreement to an older phone clears bit 3 only for an add that
  * can go through, and an add that fails after all sets it again at once. A phone that has lost
- * X-Wing doesn't set it. While every device has X-Wing and bit 3 is still clear, an older device
- * needs an admin's agreement, as under bit 3.
+ * X-Wing doesn't set it. A recovered phone takes the lost phone out itself, so the new epoch is
+ * wrapped with X-Wing to every device, though bit 3 is clear. While every device has X-Wing and
+ * bit 3 is still clear, an older device needs an admin's agreement, as under bit 3.
  */
 class PostQuantumFamilyServerTest {
     private val pq get() = Primitives(TestXWingCrypto(platformCrypto()))
@@ -156,6 +161,50 @@ class PostQuantumFamilyServerTest {
         a.sync(circle)
         assertEquals(head, a.state(circle)!!.head, "nothing was written")
         assertFalse(a.state(circle)!!.rekeyPending)
+    }
+
+    @Test
+    fun aRecoveredPhoneTakesTheLostOneOutWithXWing() = withServer { transport, code ->
+        val a = Client.setUp(pq, transport, MemoryStorage(), code)
+        val circle = a.createCircle("Home")
+        val b = joined(pq, transport, a, circle, "B")
+        val kit = a.makeRecoveryKit()
+        assertTrue(a.allowOlderDevices(circle))
+        assertFalse(requiresPostQuantum(a.state(circle)!!))
+        assertTrue(withoutPostQuantum(a.state(circle)!!).isEmpty(), "every device has an X-Wing key")
+
+        // A's phone is lost. The new phone's recovery adds it with the kit; the server turns away
+        // its removal of the lost phone for a while, and the person is told, once.
+        val refusing = Refusing(transport, EntryType.REMOVE_DEVICE)
+        val told = Told()
+        val recovered = Client.recover(pq, refusing, MemoryStorage(), kit.code, othersLost = true, listener = told)
+        val phone = recovered.client
+        assertEquals(listOf(circle), recovered.circles)
+        assertEquals(1, told.lost)
+        assertNotNull(phone.state(circle)!!.device(a.keys.deviceId), "the lost phone is still in")
+        assertFalse(phone.removeLost())
+        assertEquals(1, told.lost, "told once")
+
+        // The server takes it on the next try.
+        refusing.refuse = false
+        assertTrue(phone.removeLost())
+        b.sync(circle)
+        val st = b.state(circle)!!
+        assertNull(st.device(a.keys.deviceId), "the lost phone is out")
+        assertNotNull(st.device(phone.keys.deviceId))
+        assertFalse(requiresPostQuantum(st), "bit 3 is still clear")
+
+        // The removal is the new phone's, not the kit's, and its new epoch is wrapped with X-Wing
+        // to every device: a removal by the kit's recovery device would use X25519 here (§4.6).
+        val removals = refusing.posted.map { LogEntry.parse(it) }.filter { it.header.typeCode == EntryType.REMOVE_DEVICE.code }
+        assertTrue(removals.all { it.header.author == phone.keys.deviceId }, "every removal is the new phone's")
+        // The last one posted is the one the server took.
+        val removal = removals.last()
+        val wraps = (Body.parse(EntryType.REMOVE_DEVICE, removal.body) as Body.RemoveDevice).wraps
+        assertEquals(setOf(b.keys.deviceId, phone.keys.deviceId), wraps.map { it.recipient }.toSet())
+        assertEquals(setOf(Protocol.SUITE_XWING), wraps.map { it.suite }.toSet())
+        assertTrue(st.epoch in b.secrets(circle), "B opens it")
+        assertNull(phone.storageRead(Names.LOST), "nothing left to remove")
     }
 
     @Test
@@ -262,6 +311,15 @@ class PostQuantumFamilyServerTest {
                 }
             }
             return inner.exchange(request)
+        }
+    }
+
+    /** Counts what a recovered phone's client tells its app about lost devices it couldn't take out. */
+    private class Told : ClientListener {
+        var lost = 0
+
+        override suspend fun lostNotRemoved() {
+            lost++
         }
     }
 

@@ -225,6 +225,14 @@ interface ClientListener {
      */
     suspend fun keyNotPublished() {}
 
+    /**
+     * Some of the devices the person said were lost when recovering this phone with a kit are still
+     * in a circle: this phone couldn't take them out ([removeLost], PROTOCOL.md §10.4). It keeps
+     * trying on each round. Called once for the recovery; the app tells the person, who can remove
+     * them another way.
+     */
+    suspend fun lostNotRemoved() {}
+
     /** A push was dropped without telling anyone (PROTOCOL.md §14.2); the reason is only for logs. */
     suspend fun pushDropped(reason: PushReceipt.Drop) {}
 
@@ -1997,6 +2005,9 @@ internal object Names {
      * `u64 first_round_at ‖ flag told`, by the device's own clock ([Client.renewKeys]).
      */
     const val PQ_UNPUBLISHED = "pq-unpublished"
+
+    /** The devices its person said were lost when recovering this phone with a kit, until it has taken them out (§10.4, [removeLost]). */
+    const val LOST = "lost"
 
     fun invite(inviteId: Bytes): String = "invite-" + inviteId.hex
 

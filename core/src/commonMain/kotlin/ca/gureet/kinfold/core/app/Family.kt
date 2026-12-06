@@ -14,6 +14,7 @@ import ca.gureet.kinfold.core.client.PendingInvite
 import ca.gureet.kinfold.core.client.PostQuantum
 import ca.gureet.kinfold.core.client.PostQuantumRequiredException
 import ca.gureet.kinfold.core.client.olderNeedsAdmin
+import ca.gureet.kinfold.core.client.removeLost
 import ca.gureet.kinfold.core.client.requirePostQuantum
 import ca.gureet.kinfold.core.client.requiresPostQuantum
 import ca.gureet.kinfold.core.client.withoutPostQuantum
@@ -477,6 +478,8 @@ class Family(internal val host: FamilyHost) {
             outOfFamily(c)
             return
         }
+        // Devices its person said were lost when recovering this phone, which it couldn't take out then (§10.4).
+        attempt("removing lost devices") { c.removeLost() }
         if (st.rekeyPending && st.members[c.keys.accountId]?.admin == true) rekeySoon(c, id)
         // Every device can use post-quantum encryption: an admin's phone that uses it too makes the
         // family require it (§16.7). One that has lost it couldn't write the new epoch that follows.
@@ -2098,6 +2101,16 @@ class Family(internal val host: FamilyHost) {
                 "came to this phone with today's encryption only, which a future quantum computer could open from a recording. " +
                 "That $word's key stays in use and can't be renewed: remove it from your family and add it again.",
         )
+    }
+
+    /**
+     * This phone, recovered with a kit, couldn't take out the phones and tablets its person said
+     * were lost (§10.4). The client keeps trying on each round and tells once for the recovery; the
+     * person can remove them another way meanwhile.
+     */
+    suspend fun lostNotRemoved() {
+        log("recovery", "state" to "lost_not_removed")
+        addAlert(AlertKind.DEVICE, client()?.keys?.accountId, PostQuantumWords.LOST_TITLE, PostQuantumWords.LOST)
     }
 
     /**

@@ -65,4 +65,14 @@ object PostQuantumWords {
     const val NOT_ADMIN =
         "Your family requires post-quantum encryption, and this device can't use it, so it can't be added. " +
             "A device on iOS 26 or later, or a recent Android, can."
+
+    // ---- When a step that keeps the family post-quantum keeps failing ----
+
+    const val LOST_TITLE = "Your lost devices are still in your family"
+
+    /** A phone recovered with a kit couldn't take out the devices its person said were lost (§10.4). */
+    const val LOST =
+        "This phone couldn't take your lost phones and tablets out of your family, and keeps trying. " +
+            "Until they're out, whoever has them can still see what your family shares. " +
+            "If it lasts, remove them yourself or ask an admin to, and tell whoever runs your server."
 }
