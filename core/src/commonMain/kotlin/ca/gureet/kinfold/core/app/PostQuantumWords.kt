@@ -5,9 +5,12 @@ import ca.gureet.kinfold.core.client.PostQuantum
 
 /**
  * Post-quantum encryption in words, the same in both apps: this phone's state (PROTOCOL.md §4.4),
- * the family's (§16.7), and the warning an admin reads before letting in a device that can't use
- * it, which says what §16.7 asks: that what is sent to it from then on is as weak as X25519, and
- * that what the family set before can be read with its key too.
+ * the family's (§16.7), the warning an admin reads before letting in a device that can't use it,
+ * and what everyone is told when that happens (§6.8). Both say what §16.7 asks. Whoever opens any
+ * one wrap of a message has its secret (§4.6), so with that device in the family everything the
+ * family shares is only as strong as X25519 from then on, not just what goes to that device. The
+ * family's settings and places from before can be read with its key too, since it receives every
+ * earlier epoch secret. Positions and messages sent before were never sealed to it.
  */
 object PostQuantumWords {
     const val TITLE = "Post-quantum encryption"
@@ -53,8 +56,27 @@ object PostQuantumWords {
     /** The admin's warning before letting in [what], such as "Sam's phone", where the family requires post-quantum encryption (§16.7). */
     fun older(what: String): String =
         "Your family requires post-quantum encryption, and $what can't use it. If you let it in, your family stops requiring it, and everyone is told. " +
-            "What's sent to it from then on uses only today's encryption, which a future quantum computer could open from a recording, " +
-            "and your family's settings and places from before can be read with its key too. What was sent before stays protected."
+            "What your family shares from then on is only as strong as today's encryption, which a future quantum computer could open from a recording, " +
+            "because it goes to that device too. Your family's settings and places from before can be read with its key as well. " +
+            "Positions and messages sent before stay protected."
+
+    /** What everyone is told when [by], such as "Sam" or "You", stops the family requiring post-quantum encryption to let in a device that can't use it (§6.8). */
+    fun stoppedRequiring(by: String): String =
+        "$by stopped requiring post-quantum encryption, to let in a device that can't use it. " +
+            "What your family shares from now on is only as strong as today's encryption, which a future quantum computer could open from a recording. " +
+            "Your family's settings and places from before can be read with that device's key. Positions and messages sent before stay protected."
+
+    /**
+     * The sentence an alert adds when the device it tells of has no X-Wing key (§6.8): [who] is
+     * "It" or "Their device". A presence device hears only `presence` and gets no circle envelope
+     * or epoch secret (§4.7), so for one only what is sent to it is weak.
+     */
+    fun noXWing(who: String, presence: Boolean = false): String =
+        if (presence) {
+            "$who can't use post-quantum encryption, so what's sent to it is only as strong as today's encryption."
+        } else {
+            "$who can't use post-quantum encryption, so while it stays, what your family shares is only as strong as today's encryption."
+        }
 
     /** Why a recovery kit can't add this phone: the family requires post-quantum encryption, and only an admin's phone or tablet can stop that. */
     const val RECOVERY =

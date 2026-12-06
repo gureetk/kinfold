@@ -93,11 +93,13 @@ internal class CircleAlerts(private val f: Family) {
         val by = ch.by?.let { who(it, me) }
         when (ch) {
             is CircleChange.Joined -> {
-                val text = when {
+                val who = when {
                     ch.teen -> "$by let them in as a teen, with ${people(ch.guardians, me)} as ${guardians(ch.guardians)}."
                     ch.admin -> "$by let them in as an admin."
                     else -> "$by let them in. They can see where everyone in the family is."
                 }
+                // §6.8: a device that can't use post-quantum encryption weakens what the family shares while it stays.
+                val text = listOfNotNull(who, PostQuantumWords.noXWing("Their device").takeIf { ch.noXWing }).joinToString(" ")
                 alert(AlertKind.FAMILY, ch.account, "${f.nameOf(ch.account) ?: "Someone new"} joined the family", text)
             }
             is CircleChange.Left -> {
@@ -109,20 +111,24 @@ internal class CircleAlerts(private val f: Family) {
                 alert(AlertKind.FAMILY, ch.account, "${name(ch.account)} left the family", text)
             }
             is CircleChange.Removed -> alert(AlertKind.FAMILY, ch.account, "${name(ch.account)} is no longer in the family", "$by removed them.")
-            is CircleChange.DeviceAdded -> if (ch.account == me) {
-                val text = if (ch.byRecovery) {
-                    "With your recovery kit. If you didn't do this, someone has your kit: remove the ${noun(ch.kind)} in Settings now."
+            is CircleChange.DeviceAdded -> {
+                // §6.8: a device that can't use post-quantum encryption weakens what the family shares while it stays.
+                val older = PostQuantumWords.noXWing("It", ch.kind.isPresence).takeIf { ch.noXWing }
+                if (ch.account == me) {
+                    val text = if (ch.byRecovery) {
+                        "With your recovery kit. If you didn't do this, someone has your kit: remove the ${noun(ch.kind)} in Settings now."
+                    } else {
+                        "From another of your devices. If you didn't do this, remove it in Settings now."
+                    }
+                    alert(AlertKind.DEVICE, ch.account, "${upper(a(ch.kind))} was added to your account", listOfNotNull(text, older).joinToString(" "))
                 } else {
-                    "From another of your devices. If you didn't do this, remove it in Settings now."
+                    val text = when {
+                        ch.byRecovery -> "With their recovery kit, as when a phone is lost. If that surprises you, check with them."
+                        ch.kind.isPresence -> "It sees only whether people who allow it are home, and nothing until you do."
+                        else -> "It can see where everyone in the family is."
+                    }
+                    alert(AlertKind.DEVICE, ch.account, "${name(ch.account)} added ${a(ch.kind)}", listOfNotNull(text, older).joinToString(" "))
                 }
-                alert(AlertKind.DEVICE, ch.account, "${upper(a(ch.kind))} was added to your account", text)
-            } else {
-                val text = when {
-                    ch.byRecovery -> "With their recovery kit, as when a phone is lost. If that surprises you, check with them."
-                    ch.kind.isPresence -> "It sees only whether people who allow it are home, and nothing until you do."
-                    else -> "It can see where everyone in the family is."
-                }
-                alert(AlertKind.DEVICE, ch.account, "${name(ch.account)} added ${a(ch.kind)}", text)
             }
             is CircleChange.DeviceRemoved -> {
                 val title = when {
@@ -165,7 +171,7 @@ internal class CircleAlerts(private val f: Family) {
                     (ch.allowed and pq.inv()).takeIf { it != 0L }?.let { "$by allowed ${kinds(it)} in the family." },
                     (ch.stopped and pq.inv()).takeIf { it != 0L }?.let { "$by stopped allowing ${kinds(it)}; any already added stay until removed." },
                     "Every device in the family can use post-quantum encryption, so it's now required (set by $setBy): a device that can't use it is added only if an admin allows it.".takeIf { ch.allowed and pq != 0L },
-                    "$by stopped requiring post-quantum encryption, to let in a device that can't use it. What was sent before stays protected; what's sent to that device from now on uses only today's encryption.".takeIf { ch.stopped and pq != 0L },
+                    PostQuantumWords.stoppedRequiring(by ?: "An admin").takeIf { ch.stopped and pq != 0L },
                 ).joinToString(" ")
                 alert(AlertKind.SETTINGS, null, "The family's settings changed", text)
             }
