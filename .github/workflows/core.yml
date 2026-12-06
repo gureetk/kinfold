@@ -73,14 +73,17 @@ jobs:
           exit 1
 
   # The same tests on Android itself, in an emulator running stock Android (no Google
-  # services): the oldest version the core supports and the newest.
+  # services): the oldest version the core supports, the last before Android 17, and Android 17
+  # (API 37), the first with X-Wing in the platform (PROTOCOL.md Appendix C). `XWingDeviceTest`
+  # tests X-Wing: it skips before API 37, and from API 37 it fails if X-Wing is missing or fails
+  # its self-test, and this job fails if the test didn't run there.
   android:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        api: [29, 36]
+        api: [29, 36, 37]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -121,11 +124,21 @@ jobs:
           API: ${{ matrix.api }}
         run: |
           sdk="$ANDROID_HOME/cmdline-tools/latest/bin"
-          "$sdk/sdkmanager" --install "platforms;android-37.0" "build-tools;36.0.0" "platform-tools" "emulator" "system-images;android-$API;default;x86_64" > /dev/null
+          # Android 17's system image is named for its SDK platform, android-37.0, like the platform
+          # package installed here; the older ones are named for the API level alone.
+          case "$API" in
+            37) image=android-37.0 ;;
+            *) image="android-$API" ;;
+          esac
+          if ! "$sdk/sdkmanager" --install "platforms;android-37.0" "build-tools;36.0.0" "platform-tools" "emulator" "system-images;$image;default;x86_64" > /dev/null; then
+            echo "sdkmanager could not install system-images;$image;default;x86_64. The system images it lists for Android $API:"
+            "$sdk/sdkmanager" --list 2> /dev/null | grep "system-images;android-$API" || true
+            exit 1
+          fi
           # avdmanager and the emulator look for AVDs in different places on the runner unless told one.
           export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
           mkdir -p "$ANDROID_AVD_HOME"
-          echo no | "$sdk/avdmanager" create avd --force -n kinfold -k "system-images;android-$API;default;x86_64"
+          echo no | "$sdk/avdmanager" create avd --force -n kinfold -k "system-images;$image;default;x86_64"
           adb="$ANDROID_HOME/platform-tools/adb"
           # Start adb first: it makes the key the emulator hands the device, so adb is let in.
           "$adb" start-server
@@ -150,6 +163,8 @@ jobs:
 
       - name: The vectors on Android ${{ matrix.api }}
         working-directory: core
+        env:
+          API: ${{ matrix.api }}
         run: |
           log="$RUNNER_TEMP/gradle.log"
           for attempt in 1 2 3 4; do
@@ -163,13 +178,21 @@ jobs:
             sleep $((attempt * 30))
           done
           python3 - <<'PY'
-          import glob, xml.etree.ElementTree as ET
+          import glob, os, xml.etree.ElementTree as ET
           tests = failed = 0
+          xwing = []  # the X-Wing device test's results: "ran", or what else happened to it
           for f in glob.glob("build/outputs/androidTest-results/connected/**/*.xml", recursive=True):
               t = ET.parse(f).getroot()
               tests += int(t.get("tests", 0))
               failed += int(t.get("failures", 0)) + int(t.get("errors", 0))
+              for c in t.iter("testcase"):
+                  if c.get("classname", "").endswith(".XWingDeviceTest"):
+                      xwing.append(next((x.tag for x in c if x.tag in ("skipped", "failure", "error")), "ran"))
           print(f"{tests} tests on the device, {failed} failed")
+          # Android 17 is the first with X-Wing in the platform, so its test mustn't be skipped there.
+          if int(os.environ["API"]) >= 37 and xwing != ["ran"]:
+              print(f"The X-Wing device test has to run and pass on Android {os.environ['API']}; its result: {xwing or 'not found'}")
+              failed += 1
           raise SystemExit(1 if failed or not tests else 0)
           PY
 
