@@ -266,7 +266,7 @@ def main():
     b.send(b_state, ev.CIRCLE, dict(b_loc))
     got = b.fetch(b_state)
     check(got == [a_loc], f"B opens A's position: {got}")
-    check([x[2] for x in ev.parse_envelope(raw_ab)["recipients"]] == [cr.SUITE_XWING], "A sealed to B with X-Wing")
+    check([x[2] for x in ev.read_recipients(ev.parse_envelope(raw_ab))["recipients"]] == [cr.SUITE_XWING], "A sealed to B with X-Wing")
     got = a.fetch(a_state)
     check(got == [b_loc], f"A opens B's position: {got}")
     check(b.fetch(b_state) == [], "the cursor moved past what B has read")

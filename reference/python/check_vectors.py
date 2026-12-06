@@ -654,7 +654,7 @@ for t in QE["valid"]:
         check("pq", f"{t['name']} copy for {r['device']}", ev.copy_for(upload, hx(r["device_id"])) == copy_of(t, r))
     check("pq", f"{t['name']} server", server(upload, state) is None)
     if t["rebuild"]:            # X25519 bodies only: an X-Wing seal can't be made again (3.5)
-        env = ev.parse_envelope(envelope)
+        env = ev.read_recipients(ev.parse_envelope(envelope))
         hdr = ev.env_header(t["kind"], state.circle_id, hx(devices[t["sender"]]["device_id"]), t["seq"],
                             t["sent_at"], t["ttl_s"], hx(t["log_head"]))
         recips = [(rid, dek_pub[kid], suite) for rid, kid, suite, _ in env["recipients"]]
