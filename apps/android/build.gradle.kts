@@ -60,6 +60,12 @@ android {
         // What goes on the phones: not debuggable, so that battery and timing are the app's own,
         // and signed with the build machine's debug key until the project has a key of its own.
         release {
+            // R8 is off, so nothing is stripped. If it is ever turned on, X-Wing needs a keep rule
+            // that tink-android doesn't ship: the system's Conscrypt makes the key specs Tink asks
+            // for through their one public constructor, by reflection, and nothing else calls it:
+            //   -keep class com.google.crypto.tink.hybrid.internal.HpkeKeyCreator$HpkeRawKeySpec { <init>(byte[]); }
+            // Without it key generation would fail in release builds only, and the phone would be
+            // classical; the core's device test of X-Wing runs unminified and would not see it.
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName("debug")
         }

@@ -222,8 +222,8 @@ class Harness(
         )
     }
 
-    override suspend fun refused(circleId: Bytes?, reason: Reason) {
-        log.write(now(), "refused", "reason" to reason.code)
+    override suspend fun refused(circleId: Bytes?, reason: Reason, sender: Device?) {
+        log.write(now(), "refused", "reason" to reason.code, "device" to sender?.let { id(it.id) })
     }
 
     override suspend fun silence(alert: SilenceAlert) {

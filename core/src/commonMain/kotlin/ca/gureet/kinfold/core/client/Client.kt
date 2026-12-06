@@ -145,8 +145,14 @@ sealed class StreamChange {
 interface ClientListener {
     suspend fun delivered(delivery: Delivery) {}
 
-    /** An envelope was discarded for [reason]; [circleId] is null when even that couldn't be read. */
-    suspend fun refused(circleId: Bytes?, reason: Reason) {}
+    /**
+     * An envelope was discarded for [reason]; [circleId] is null when even that couldn't be read.
+     * [sender] is the device whose signature on it verified (PROTOCOL.md §7.6 step 6), with the
+     * account it belongs to in the verified log; null for a refusal before that, which names no one.
+     * A `downgraded` one is how a server that holds the log back from [sender] comes to light, so
+     * the app MUST tell its person, naming [sender] (§7.6).
+     */
+    suspend fun refused(circleId: Bytes?, reason: Reason, sender: Device? = null) {}
 
     suspend fun silence(alert: SilenceAlert) {}
 
@@ -324,10 +330,16 @@ class Client private constructor(
 
         /** Set while the server's log has branched from the one this device verified (§6.7), and kept, so that no process sends meanwhile. */
         var branched = false
+
+        /** When, by this device's own clock, its X-Wing key first entered this log (§7.6); see [notePq]. */
+        var pqSince: PqSince? = null
     }
 
     /** Entry [seq] of a circle's log, whose hash is [head]. */
     private class Top(val seq: Long, val head: Bytes)
+
+    /** Entry [seq] of a circle's log gave this device its X-Wing key, and was first in its verified log at [at] by the device's own clock (§7.6). */
+    private class PqSince(val seq: Long, val at: ULong)
 
     /** [device], whose signature verified, named [head], which the server doesn't serve to this device. */
     private class Fork(val device: Bytes, val head: Bytes)
@@ -654,6 +666,7 @@ class Client private constructor(
                 v.top = top
                 writeTop(v.id, top)
             }
+            notePq(v)
         }
         val top = v.top
         val cur = v.staged?.state ?: v.state
@@ -691,6 +704,44 @@ class Client private constructor(
 
     /** The top of [id]'s log as stored, which another process may have raised. */
     private fun readTop(id: Bytes): Top? = storage.read(Names.logTop(id))?.let { decodeTop(it) }
+
+    /**
+     * Notes the time, by this device's own clock, at which its X-Wing key first entered its verified
+     * log of [v]'s circle, once for each entry that gave it one (§7.6). A sender whose head lacked
+     * the key may still seal suite 0x0001 to this device for a day after that entry's `created_at`,
+     * which is the trusted time of the device that wrote it, and a server can push trusted time
+     * forward; the day runs from the earlier of the two, so the server can't stretch it. Kept on the
+     * device only. Under [lock].
+     */
+    private fun notePq(v: CircleView) {
+        val seq = v.state.device(keys.deviceId)?.takeIf { it.pq }?.pqSeq ?: return
+        if (v.pqSince?.seq == seq) return
+        val now = PqSince(seq, clock.wallNow())
+        var kept = now
+        storage.update(Names.pqSince(v.id)) { stored ->
+            // Another process of this device may have noted it first: the earlier time stands.
+            val earlier = stored?.let { decodePqSince(it) }?.takeIf { it.seq == seq }
+            if (earlier != null) {
+                kept = earlier
+                null
+            } else {
+                encode {
+                    u64(now.seq.toULong())
+                    u64(now.at)
+                }
+            }
+        }
+        v.pqSince = kept
+    }
+
+    private fun decodePqSince(raw: ByteArray): PqSince? = attempt { readAll(raw) { PqSince(u64().toLong(), u64()) } }.getOrNull()
+
+    /** [v]'s [PqSince] time, if it is for the entry that gave this device its current X-Wing key. Under [lock]. */
+    private fun pqSince(v: CircleView): ULong? {
+        notePq(v)
+        val seq = v.state.device(keys.deviceId)?.takeIf { it.pq }?.pqSeq ?: return null
+        return v.pqSince?.takeIf { it.seq == seq }?.at
+    }
 
     private fun decodeTop(raw: ByteArray): Top? = attempt { readAll(raw) { Top(u64().toLong(), Bytes.of(bytes(32))) } }.getOrNull()
 
@@ -796,7 +847,7 @@ class Client private constructor(
         lock.withLock {
             if (views.remove(id) == null) return false
             objectViews.remove(id)
-            for (name in listOf(Names.log(id), Names.logTop(id), Names.forked(id), Names.branched(id), Names.letThrough(id), Names.secrets(id), Names.replay(id), Names.objects(id), Names.objectState(id))) {
+            for (name in listOf(Names.log(id), Names.logTop(id), Names.forked(id), Names.branched(id), Names.letThrough(id), Names.secrets(id), Names.replay(id), Names.objects(id), Names.objectState(id), Names.pqSince(id))) {
                 storage.delete(name)
             }
             storage.write(Names.CIRCLES, frames(*views.keys.map { it.toByteArray() }.toTypedArray()))
@@ -1174,7 +1225,7 @@ class Client private constructor(
                     val h = Envelope.parse(raw).header
                     markForked(circleId, h.sender, h.logHead)
                 }
-                listener.refused(circleId, receipt.reason)
+                listener.refused(circleId, receipt.reason, receipt.sender)
             }
             is Receipt.Held -> lock.withLock { views[circleId]?.held?.add(record) }
             is Receipt.Accepted -> {
@@ -1193,7 +1244,7 @@ class Client private constructor(
     /** §7.6 for one envelope of a circle the device is in, keeping the replay record; null for any other circle. */
     private suspend fun open(circleId: Bytes, raw: ByteArray): Receipt? {
         val v = views[circleId] ?: return null
-        val receipt = Envelopes.open(p, raw, v.state, keys.deviceId, keys.hpkeKeys, v.replay, clock.now(), clock.highest())
+        val receipt = Envelopes.open(p, raw, v.state, keys.deviceId, keys.hpkeKeys, v.replay, clock.now(), clock.highest(), pqSince(v))
         if (v.replay.added.isNotEmpty()) {
             storage.append(Names.replay(circleId), concat(*v.replay.added.toTypedArray()))
             v.replay.added.clear()
@@ -1501,6 +1552,7 @@ class Client private constructor(
             storage.read(Names.secrets(id))?.let { v.secrets.putAll(decodeSecrets(it)) }
             storage.read(Names.forked(id))?.let { f -> attempt { readAll(f) { Fork(Bytes.of(bytes(16)), Bytes.of(bytes(32))) } }.getOrNull() }?.let { v.fork = it }
             v.branched = storage.read(Names.branched(id)) != null
+            v.pqSince = storage.read(Names.pqSince(id))?.let { decodePqSince(it) }
             storage.read(Names.letThrough(id))?.let { raw ->
                 for (i in 0 until raw.size / 32) v.letThrough.add(Bytes.of(raw.copyOfRange(i * 32, i * 32 + 32)))
             }
@@ -1736,6 +1788,9 @@ internal object Names {
     fun secrets(circleId: Bytes): String = "secrets-" + circleId.hex
 
     fun replay(circleId: Bytes): String = "replay-" + circleId.hex
+
+    /** The `seq` of the entry that gave this device its X-Wing key in a circle, and when by its own clock it first verified it (§7.6). */
+    fun pqSince(circleId: Bytes): String = "pqsince-" + circleId.hex
 
     fun invite(inviteId: Bytes): String = "invite-" + inviteId.hex
 

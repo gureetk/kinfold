@@ -423,7 +423,7 @@ type device struct {
 	id, acc, dsk []byte
 	kind         int
 	b            bundle // no bundle (raw == nil) for a recovery device
-	pqFrom       uint64 // not_before of its first bundle with an X-Wing key since it was added (§6.1)
+	pqSeq, pqAt  uint64 // seq and created_at of the entry that first gave it an X-Wing key since it was added (§6.1)
 }
 
 // pq: the device's current bundle has an X-Wing key.
@@ -756,7 +756,7 @@ func apply(s0 *state, raw []byte) (*state, string) {
 	newDevice := func() *device {
 		d := &device{id: b.c.deviceID(), acc: b.c.acc, dsk: b.c.dsk, kind: b.c.kind, b: b.bu}
 		if d.pq() {
-			d.pqFrom = b.bu.nb
+			d.pqSeq, d.pqAt = seq, createdAt
 		}
 		return d
 	}
@@ -877,8 +877,8 @@ func apply(s0 *state, raw []byte) (*state, string) {
 			(d.pq() && len(b.bu.pq) == 0) { // once a device has an X-Wing key, it keeps one
 			return nil, "bad_bundle"
 		}
-		if len(b.bu.pq) > 0 && !d.pq() {
-			d.pqFrom = b.bu.nb
+		if len(b.bu.pq) > 0 && !d.pq() { // its first X-Wing key (§6.1)
+			d.pqSeq, d.pqAt = seq, createdAt
 		}
 		d.b = b.bu
 	case 7: // POLICY: its content is opaque to servers
@@ -967,15 +967,15 @@ func (s *state) publicJSON() any {
 		sort.Slice(ds, func(i, j int) bool { return bytes.Compare(ds[i].id, ds[j].id) < 0 })
 		devs := []any{}
 		for _, d := range ds {
-			var kid, pqFrom any
+			var kid, pqSeq, pqAt any
 			if d.b.raw != nil {
 				kid = hex.EncodeToString(d.b.keyID())
 			}
 			if d.pq() {
-				pqFrom = d.pqFrom
+				pqSeq, pqAt = d.pqSeq, d.pqAt
 			}
 			devs = append(devs, map[string]any{"device_id": hex.EncodeToString(d.id), "kind": d.kind, "key_id": kid,
-				"pq_from": pqFrom})
+				"pq_seq": pqSeq, "pq_at": pqAt})
 		}
 		members = append(members, map[string]any{"account_id": hex.EncodeToString(m.acc), "ik_pub": hex.EncodeToString(m.ik),
 			"admin": m.admin, "devices": devs})

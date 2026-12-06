@@ -200,9 +200,10 @@ type Device struct {
 	DSK     []byte
 	Kind    uint8
 	Bundle  identity.Bundle // the current key bundle; Raw is nil for a recovery device
-	// PQFrom is the not_before of the first bundle with an X-Wing key the device has had since
-	// it was added (§6.1), and 0 while it has none.
-	PQFrom uint64
+	// PQSeq and PQAt are the seq and created_at of the entry that first gave the device an X-Wing
+	// key since it was added (§6.1), and 0 while it has none. Receivers judge a suite 0x0001 wrap
+	// by them (§7.6); a server keeps them for the state it reports.
+	PQSeq, PQAt uint64
 }
 
 // PQ reports whether the device's current bundle has an X-Wing key.
@@ -461,7 +462,7 @@ func Apply(s0 *State, raw []byte) (*State, *Entry, error) {
 	newDevice := func() *Device {
 		d := &Device{ID: b.cert.DeviceID(), Account: b.cert.AccountID, DSK: b.cert.DSK, Kind: b.cert.Kind, Bundle: b.bundle}
 		if d.PQ() {
-			d.PQFrom = b.bundle.NotBefore
+			d.PQSeq, d.PQAt = e.Seq, e.CreatedAt
 		}
 		return d
 	}
@@ -593,8 +594,8 @@ func Apply(s0 *State, raw []byte) (*State, *Entry, error) {
 			(d.PQ() && !b.bundle.HasPQ()) { // once a device has an X-Wing key, it keeps one
 			return nil, nil, fatal("bad_bundle")
 		}
-		if b.bundle.HasPQ() && !d.PQ() {
-			d.PQFrom = b.bundle.NotBefore
+		if b.bundle.HasPQ() && !d.PQ() { // its first X-Wing key (§6.1)
+			d.PQSeq, d.PQAt = e.Seq, e.CreatedAt
 		}
 		d.Bundle = b.bundle
 
@@ -730,15 +731,15 @@ func (s *State) PublicJSON() map[string]any {
 		sort.Slice(ds, func(i, j int) bool { return bytes.Compare(ds[i].ID, ds[j].ID) < 0 })
 		devs := []any{}
 		for _, d := range ds {
-			var kid, pqFrom any
+			var kid, pqSeq, pqAt any
 			if d.Bundle.Raw != nil {
 				kid = hex.EncodeToString(d.Bundle.KeyID())
 			}
 			if d.PQ() {
-				pqFrom = d.PQFrom
+				pqSeq, pqAt = d.PQSeq, d.PQAt
 			}
 			devs = append(devs, map[string]any{"device_id": hex.EncodeToString(d.ID), "kind": int(d.Kind), "key_id": kid,
-				"pq_from": pqFrom})
+				"pq_seq": pqSeq, "pq_at": pqAt})
 		}
 		members = append(members, map[string]any{"account_id": hex.EncodeToString(m.Account),
 			"ik_pub": hex.EncodeToString(m.IK), "admin": m.Admin, "devices": devs})

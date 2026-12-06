@@ -97,16 +97,26 @@ class Recipient(val id: Bytes, val keyId: Bytes, val suite: Int, val bodyHash: B
  * signature, at the start of a copy (the envelope and this device's wrap body) or of an upload
  * (the envelope and every recipient's body). What follows the envelope is [rest]. Parsing checks
  * structure only; [Envelopes.open] runs the rest of §7.6.
+ *
+ * The list of recipients stays as bytes until [recipients] is read, which a receiver does only
+ * once the signature has verified and the count is known to be at most 255 (§7.6 steps 6 and 10):
+ * until then a list a record could make as long as the record itself costs nothing but its bytes.
  */
 class Envelope private constructor(
     private val raw: ByteArray,
     val header: EnvelopeHeader,
-    val recipients: List<Recipient>,
+    private val recipientBytes: ByteArray,
     val ciphertext: ByteArray,
     val sig: ByteArray,
     private val recipientsEnd: Int,
     private val end: Int,
 ) {
+    /** How many recipients the envelope names, counted from the length of the list, without parsing it. */
+    val recipientCount: Int get() = recipientBytes.size / Recipient.SIZE
+
+    /** The recipients, in the envelope's order. Built on first use: a receiver reads this only after step 10 of §7.6. */
+    val recipients: List<Recipient> by lazy { Recipient.parseList(recipientBytes) }
+
     /** The bytes parsed: the envelope and whatever follows it. */
     val bytes: ByteArray get() = raw.copyOf()
 
@@ -129,20 +139,22 @@ class Envelope private constructor(
         fun parse(raw: ByteArray): Envelope {
             val r = Reader(raw)
             val header = EnvelopeHeader.read(r)
-            val recipients = Recipient.parseList(r.vec32())
+            val recipientBytes = r.vec32()
+            if (recipientBytes.size % Recipient.SIZE != 0) malformed()
             val recipientsEnd = r.position
             val ciphertext = r.vec32()
             val sig = r.bytes(64)
-            return Envelope(raw.copyOf(), header, recipients, ciphertext, sig, recipientsEnd, r.position)
+            return Envelope(raw.copyOf(), header, recipientBytes, ciphertext, sig, recipientsEnd, r.position)
         }
 
         /**
          * Builds an envelope (§7.3, §7.5) with a fresh message secret: [payload], padded, for the
          * [recipients], which must be receiving devices taken from the verified log, each with its
          * current key. Each body has the suite §4.6 requires between the sender, whose bundle in
-         * that log has an X-Wing key if [senderPq], and its recipient. Returns the upload: the
-         * envelope and each recipient's wrap body, in the envelope's order. The sender must store
-         * `header.seq` as used before posting it.
+         * that log has an X-Wing key if [senderPq], and its recipient. The caller says whether it
+         * does, with no default: a forgotten argument would seal suite 0x0001 between two X-Wing
+         * devices. Returns the upload: the envelope and each recipient's wrap body, in the
+         * envelope's order. The sender must store `header.seq` as used before posting it.
          */
         suspend fun seal(
             p: Primitives,
@@ -150,7 +162,7 @@ class Envelope private constructor(
             header: EnvelopeHeader,
             recipients: List<Device>,
             payload: ByteArray,
-            senderPq: Boolean = false,
+            senderPq: Boolean,
         ): ByteArray {
             val secret = p.random(32)
             val hdr = header.encode()

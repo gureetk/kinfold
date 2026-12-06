@@ -26,8 +26,9 @@ class FamilyEvents(private val family: Family, private val host: FamilyHost, pri
         if (live != null) hooks.live(live)
     }
 
-    override suspend fun refused(circleId: Bytes?, reason: Reason) {
+    override suspend fun refused(circleId: Bytes?, reason: Reason, sender: Device?) {
         log("refused", "reason" to reason.toString())
+        if (reason == Reason.DOWNGRADED && circleId != null && sender != null) family.downgraded(circleId, sender)
     }
 
     override suspend fun silence(alert: SilenceAlert) {
