@@ -159,4 +159,13 @@ object PostQuantumWords {
         "This phone couldn't take your lost phones and tablets out of your family, and keeps trying. " +
             "Until they're out, whoever has them can still see what your family shares. " +
             "If it lasts, remove them yourself or ask an admin to, and tell whoever runs your server."
+
+    // ---- Ending the day for older devices early ----
+
+    /**
+     * The admin's button, beside [family]'s text while a day for older devices is under way and
+     * every device can use post-quantum encryption ([FamilyState.canRequireNow]): the family
+     * requires it again at once, and everyone is told (§16.7).
+     */
+    const val REQUIRE_NOW = "Require it again now"
 }

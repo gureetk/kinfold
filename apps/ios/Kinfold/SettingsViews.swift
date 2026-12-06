@@ -566,6 +566,13 @@ struct FamilyView: View {
                     }
                     .disabled(busy)
                 }
+                // §16.7: an admin may end that day early, once every device can use it again.
+                if state?.canRequireNow == true {
+                    Button(PostQuantumWords.shared.REQUIRE_NOW) {
+                        go { model.app.requirePostQuantumNow(done: $0) }
+                    }
+                    .disabled(busy)
+                }
             } header: {
                 Text(PostQuantumWords.shared.TITLE)
             }

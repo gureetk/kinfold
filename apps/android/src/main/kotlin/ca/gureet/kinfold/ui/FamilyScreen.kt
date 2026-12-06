@@ -284,6 +284,14 @@ fun FamilyScreen(
                 modifier = Modifier.fillMaxWidth(),
             ) { Text(PostQuantumWords.LET_IN) }
         }
+        // §16.7: an admin may end that day early, once every device can use it again.
+        if (family.canRequireNow) {
+            OutlinedButton(
+                enabled = !busy,
+                onClick = { act("requiring post-quantum encryption") { Kinfold.family.requirePostQuantumNow() } },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(PostQuantumWords.REQUIRE_NOW) }
+        }
 
         HorizontalDivider()
         Text("Recovery kit", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)

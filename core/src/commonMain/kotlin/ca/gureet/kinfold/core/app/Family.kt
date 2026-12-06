@@ -16,6 +16,7 @@ import ca.gureet.kinfold.core.client.PostQuantumRequiredException
 import ca.gureet.kinfold.core.client.olderNeedsAdmin
 import ca.gureet.kinfold.core.client.removeLost
 import ca.gureet.kinfold.core.client.requirePostQuantum
+import ca.gureet.kinfold.core.client.requirePostQuantumNow
 import ca.gureet.kinfold.core.client.requiresPostQuantum
 import ca.gureet.kinfold.core.client.withoutPostQuantum
 import ca.gureet.kinfold.core.client.ShareInfo
@@ -262,6 +263,11 @@ data class FamilyState(
      * then anyone in the family can add one, and admins' phones don't make the family require it.
      */
     val olderDevicesUntil: Long? = null,
+    /**
+     * Whether this person can end that day now ([Family.requirePostQuantumNow]): they are an admin,
+     * every device in the family can use post-quantum encryption, and so can this phone.
+     */
+    val canRequireNow: Boolean = false,
     /**
      * Whether the family's server mints registration tokens with invites (`member_tokens`, API.md
      * §9). An invite made without one on such a server is past the day's tokens for this account.
@@ -854,6 +860,21 @@ class Family(internal val host: FamilyHost) {
         val id = c.circles().firstOrNull() ?: return
         olderLock.withLock { c.allowOlderDevices(id) }
         log("circle", "state" to "older_devices_allowed", "circle" to b64(id))
+        refresh()
+    }
+
+    /**
+     * Ends the day for older devices at once (PROTOCOL.md §16.7): the family requires post-quantum
+     * encryption again, with a new epoch, while [FamilyState.canRequireNow]. Everyone is told. An
+     * admin may, though their phone waits for the day's end before doing it by itself: so a day
+     * opened by mistake, or one in which an older device was added and then removed, needn't run
+     * its course. Nothing happens if the family has changed meanwhile, as when another device
+     * without post-quantum encryption was added; the family screen then says why.
+     */
+    suspend fun requirePostQuantumNow() {
+        val c = client() ?: return
+        val id = c.circles().firstOrNull() ?: return
+        if (olderLock.withLock { c.requirePostQuantumNow(id) }) log("circle", "state" to "post_quantum_required", "circle" to b64(id), "early" to true)
         refresh()
     }
 
@@ -2297,6 +2318,8 @@ class Family(internal val host: FamilyHost) {
         val me = c.keys.accountId
         val nowMs = host.now().toLong()
         val mine = st?.members?.get(me)
+        val pq = c.postQuantum()
+        val olderUntil = id?.let { c.olderDevicesUntil(it) }
         // A teen's phone shares as their rules allow, which can change with the clock alone.
         val precision = if (walks.sharingExactly(nowMs)) {
             Precision.EXACT
@@ -2408,10 +2431,12 @@ class Family(internal val host: FamilyHost) {
                 withoutPresence(st).map { nameOf(it) }.sorted()
             },
             serverTakesHomeAssistant = "presence_devices" in c.features,
-            postQuantum = c.postQuantum(),
+            postQuantum = pq,
             requiresPostQuantum = st != null && requiresPostQuantum(st),
             postQuantumWaitsFor = if (st == null || requiresPostQuantum(st)) emptyList() else withoutPostQuantum(st).map { nameOf(it) }.sorted(),
-            olderDevicesUntil = id?.let { c.olderDevicesUntil(it) }?.let { if (it > Long.MAX_VALUE.toULong()) Long.MAX_VALUE else it.toLong() },
+            olderDevicesUntil = olderUntil?.let { if (it > Long.MAX_VALUE.toULong()) Long.MAX_VALUE else it.toLong() },
+            // The conditions of [Client.requirePostQuantumNow], shown only while a day is under way.
+            canRequireNow = st != null && olderUntil != null && mine?.admin == true && withoutPostQuantum(st).isEmpty() && pq == PostQuantum.ON,
             serverMintsTokens = "member_tokens" in c.features,
             presence = if (st != null) homeAssistant.view(c, st, placeList, places.lastFixAt() > 0, nameOf) else HomeAssistantView(),
             places = placeList,

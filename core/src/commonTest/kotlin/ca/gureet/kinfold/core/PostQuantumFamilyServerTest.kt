@@ -42,6 +42,7 @@ import ca.gureet.kinfold.core.client.recover
 import ca.gureet.kinfold.core.client.removeDevice
 import ca.gureet.kinfold.core.client.removeLost
 import ca.gureet.kinfold.core.client.requirePostQuantum
+import ca.gureet.kinfold.core.client.requirePostQuantumNow
 import ca.gureet.kinfold.core.client.requiresPostQuantum
 import ca.gureet.kinfold.core.client.setOptions
 import ca.gureet.kinfold.core.client.wallMillis
@@ -78,7 +79,7 @@ import kotlin.test.assertTrue
  * bit 3 is still clear, an older device needs an admin's agreement, as under bit 3, except within
  * the day after an admin cleared it: then anyone in the family, and a recovery kit, adds one with
  * nobody's agreement. An entry that clears it dated more than 10 minutes ahead opens no day. An
- * admin's phone that can't set bit 3 for a day says so, once.
+ * admin can end the day early. An admin's phone that can't set bit 3 for a day says so, once.
  */
 class PostQuantumFamilyServerTest {
     private val pq get() = Primitives(TestXWingCrypto(platformCrypto()))
@@ -95,8 +96,9 @@ class PostQuantumFamilyServerTest {
         b.sync(circle)
         assertFalse(requiresPostQuantum(b.state(circle)!!))
 
-        // A's phone requires it again; B's phone hasn't heard, and its person turns web browsers on.
-        assertTrue(a.requirePostQuantum(circle))
+        // A requires it again at once, which ends the day that clearing it opened (§16.7); B's
+        // phone hasn't heard, and its person turns web browsers on.
+        assertTrue(a.requirePostQuantumNow(circle))
         assertFalse(requiresPostQuantum(b.state(circle)!!), "B's copy is from before")
         val family = Family(Host(MemoryStorage()).also { it.client = b })
         family.allowWebDevices(true)
@@ -406,6 +408,54 @@ class PostQuantumFamilyServerTest {
         assertTrue(a.requirePostQuantum(circle, at - ahead - 1UL))
         assertTrue(requiresPostQuantum(a.state(circle)!!))
         assertEquals(epoch + 1, a.state(circle)!!.epoch)
+    }
+
+    @Test
+    fun anAdminEndsTheDayEarly() = withServer { transport, code ->
+        val a = Client.setUp(pq, transport, MemoryStorage(), code)
+        val circle = a.createCircle("Home")
+        val b = joined(pq, transport, a, circle, "B")
+        val family = Family(Host(MemoryStorage()).also { it.client = a })
+
+        // A opens a day, and B adds a tablet without X-Wing. While it is in, the family can't
+        // require post-quantum encryption, and A isn't offered to.
+        assertTrue(a.allowOlderDevices(circle))
+        b.sync(circle)
+        val (ask, link) = tabletAsking(b, transport)
+        val finishing = async { link.finish() }
+        b.confirmLink(ask)
+        val tablet = assertNotNull(finishing.await())
+        a.sync(circle)
+        assertFalse(a.requirePostQuantumNow(circle), "the tablet can't use it")
+        family.refresh()
+        assertNotNull(family.ui.value.olderDevicesUntil)
+        assertFalse(family.ui.value.canRequireNow)
+
+        // A takes the tablet out. Within the day A's phone doesn't require post-quantum
+        // encryption by itself, so B could add the tablet again; A ends the day now instead.
+        // B can't: not an admin.
+        a.removeDevice(circle, tablet.keys.deviceId)
+        b.sync(circle)
+        assertTrue(withoutPostQuantum(a.state(circle)!!).isEmpty())
+        assertNotNull(a.olderDevicesUntil(circle))
+        assertFalse(a.requirePostQuantum(circle), "not by itself within the day")
+        assertFalse(b.requirePostQuantumNow(circle), "B isn't an admin")
+        family.refresh()
+        assertTrue(family.ui.value.canRequireNow)
+        val epoch = a.state(circle)!!.epoch
+        family.requirePostQuantumNow()
+        val st = a.state(circle)!!
+        assertTrue(requiresPostQuantum(st))
+        assertEquals(epoch + 1, st.epoch, "with a new epoch")
+        assertFalse(st.rekeyPending)
+        assertNull(a.olderDevicesUntil(circle))
+        assertFalse(family.ui.value.canRequireNow)
+        assertNull(family.ui.value.olderDevicesUntil)
+
+        // B's tablet can't come back.
+        b.sync(circle)
+        val (again, _) = tabletAsking(b, transport)
+        assertFalse(assertFailsWith<PostQuantumRequiredException> { b.confirmLink(again) }.canAllow)
     }
 
     // ---- helpers ----

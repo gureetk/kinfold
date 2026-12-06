@@ -285,20 +285,24 @@ const val OLDER_DEVICES_FOR_MS: Long = 24 * 60 * 60 * 1000L
  */
 const val OLDER_DEVICES_AHEAD_MS: Long = 600_000L
 
+/** The `SET_OPTIONS` that last cleared option bit 3 (§16.7): when its author dated it, and which device wrote it. */
+internal class PostQuantumCleared(val at: ULong, val by: Bytes)
+
 /**
- * The `created_at` of the `SET_OPTIONS` in [entries] that last cleared option bit 3 (§16.7), or
- * null if none did or the latest one sets it. Every `SET_OPTIONS` in a verified log was accepted:
+ * The `SET_OPTIONS` in [entries] that last cleared option bit 3 (§16.7), or null if none did or
+ * the latest one sets it. A later one that leaves bit 3 clear changes another bit, and neither
+ * moves the day nor counts as clearing it. Every `SET_OPTIONS` in a verified log was accepted:
  * its rules are public, and breaking them is fatal (§6.4).
  */
-internal fun postQuantumClearedAt(entries: List<ByteArray>): ULong? {
-    var cleared: ULong? = null
+internal fun postQuantumCleared(entries: List<ByteArray>): PostQuantumCleared? {
+    var cleared: PostQuantumCleared? = null
     for (raw in entries.asReversed()) {
         // The type code is the header's fourth byte (§5.2): only a SET_OPTIONS is worth parsing.
         if (raw[3].toInt() and 0xFF != EntryType.SET_OPTIONS.code) continue
         val e = LogEntry.parse(raw)
         val options = (Body.parse(EntryType.SET_OPTIONS, e.body) as Body.SetOptions).options
         if (options and Options.PQ_ONLY != 0L) return cleared
-        cleared = e.header.createdAt
+        cleared = PostQuantumCleared(e.header.createdAt, e.header.author)
     }
     return null
 }
@@ -319,7 +323,7 @@ internal fun postQuantumClearedAt(entries: List<ByteArray>): ULong? {
  */
 fun olderDevicesUntil(st: CircleState, entries: List<ByteArray>, now: ULong, heard: Boolean): ULong? {
     if (requiresPostQuantum(st)) return null
-    val at = postQuantumClearedAt(entries) ?: return null
+    val at = postQuantumCleared(entries)?.at ?: return null
     if (heard && at > now && at - now > OLDER_DEVICES_AHEAD_MS.toULong()) return null
     val day = OLDER_DEVICES_FOR_MS.toULong()
     if (at <= now && now - at >= day) return null
@@ -377,12 +381,31 @@ suspend fun Client.olderNeedsAdmin(circleId: Bytes): Boolean = lock.withLock {
  */
 suspend fun Client.requirePostQuantum(circleId: Bytes): Boolean = requirePostQuantum(circleId, clock.now())
 
-internal suspend fun Client.requirePostQuantum(circleId: Bytes, now: ULong): Boolean {
+internal suspend fun Client.requirePostQuantum(circleId: Bytes, now: ULong): Boolean = setPostQuantumOnly(circleId, now) { false }
+
+/**
+ * "Require it again now": what [requirePostQuantum] does, but within the day too, which it ends
+ * (§16.7). An admin may set bit 3 at any time; only their phone's setting it by itself waits for
+ * the day's end. So a day opened by mistake, or one in which someone added an older device that an
+ * admin then removed, needn't run its course. The same conditions apart from the day: this person
+ * is an admin, every device with a bundle has an X-Wing key, and this phone's own post-quantum
+ * encryption is [PostQuantum.ON]. Whether it wrote the entry.
+ */
+suspend fun Client.requirePostQuantumNow(circleId: Bytes): Boolean = setPostQuantumOnly(circleId, clock.now()) { true }
+
+/**
+ * Sets bit 3 of [circleId] and rekeys, unless this person isn't an admin, it is set, some device
+ * can't use X-Wing, this phone's own post-quantum encryption isn't on, or a day for older devices
+ * is under way at [now] and [endsDay] says this one isn't to be ended, given the entry that opened
+ * it. Judged inside the append, on the state and entries it builds on, and again after a conflict.
+ */
+private suspend fun Client.setPostQuantumOnly(circleId: Bytes, now: ULong, endsDay: (PostQuantumCleared) -> Boolean): Boolean {
     if (postQuantum() != PostQuantum.ON) return false
     try {
         appendEntry(circleId) { st, _ ->
-            if (st.members[keys.accountId]?.admin != true || requiresPostQuantum(st) || withoutPostQuantum(st).isNotEmpty()) throw AlreadyDone()
-            if (olderDevicesUntil(st, liveEntries(circleId), now, clock.hasHeard) != null) throw AlreadyDone()
+            if (!isAdmin(st) || requiresPostQuantum(st) || withoutPostQuantum(st).isNotEmpty()) throw AlreadyDone()
+            val entries = liveEntries(circleId)
+            if (olderDevicesUntil(st, entries, now, clock.hasHeard) != null && postQuantumCleared(entries)?.let(endsDay) != true) throw AlreadyDone()
             LogEntry.build(p, keys.signing, nextHeader(st, EntryType.SET_OPTIONS), Body.SetOptions(st.options or Options.PQ_ONLY).encode())
         }
     } catch (_: AlreadyDone) {
