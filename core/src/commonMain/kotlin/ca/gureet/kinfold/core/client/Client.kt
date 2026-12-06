@@ -94,7 +94,11 @@ enum class PostQuantum {
     /** Its system offers X-Wing but fails the self-test: it is a classical device, and says so. */
     FAILED,
 
-    /** It published an X-Wing key and can no longer use one: it can make no new bundle, and has to be removed and added again. */
+    /**
+     * Its bundle has an X-Wing key and it can no longer use one (§4.4): it can make no new bundle, so
+     * its key stays in use and can't be renewed, and it adds no device that has X-Wing. It should be
+     * removed from the family and added again.
+     */
     LOST,
 }
 
@@ -193,6 +197,15 @@ interface ClientListener {
      * log it verified ([Client.branched]). Called once each time the mark is set.
      */
     suspend fun branched(circleId: Bytes) {}
+
+    /**
+     * This device was just linked (PROTOCOL.md §10.3) with a response sealed with X25519 alone,
+     * though its request had an X-Wing key and [sender], the device that linked it, had one in its
+     * bundle in the verified log when it added this device: [sender] had lost post-quantum
+     * support (§4.4). The account's identity key and the family's epoch secrets came without it;
+     * they have crossed, so refusing would protect nothing. The app tells its person.
+     */
+    suspend fun linkedWithoutPostQuantum(sender: Device) {}
 
     /** A push was dropped without telling anyone (PROTOCOL.md §14.2); the reason is only for logs. */
     suspend fun pushDropped(reason: PushReceipt.Drop) {}
