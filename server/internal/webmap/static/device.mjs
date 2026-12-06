@@ -331,7 +331,7 @@ export class Linking {
 const PROBE = 'probe';
 
 /**
- * §4.4, the self-test's second step on the X-Wing key as this browser keeps it. rec is a device
+ * §4.4, the self-test's last step on the X-Wing key as this browser keeps it. rec is a device
  * record whose newest decryption key has a new X-Wing key: it is written to the store under PROBE,
  * read back and deleted, and the key opened from the record as read back must open a fresh round
  * trip. That key, as { key }, or null: the browser then publishes no X-Wing key and stays
@@ -912,7 +912,7 @@ export class WebDevice {
    * its features replaces its bundle at once, so that its family can let Home Assistant in.
    *
    * §4.4: each new bundle has an X-Wing key when this browser can make one that passes the
-   * self-test, the second step on the key as read back from the store (keptXWing), and a
+   * self-test, the last step on the key as read back from the store (keptXWing), and a
    * browser that gains X-Wing, such as by an update, replaces its bundle at once, as does one
    * whose current X-Wing key didn't open when it loaded. Once a bundle had one, every later bundle
    * must: a browser that can no longer make one renews nothing, and postQuantum says 'lost'.

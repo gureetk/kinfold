@@ -440,7 +440,7 @@ if (K.xwingAvailable()) {
       return {
         dek, x, rec: {
           device_id: K.randomBytes(16), kind: K.KIND.PHONE, dek_pub: dek.pub, pq_pub: pqPub,
-          key_id: await K.keyIdOf(dek.pub, pqPub), pq_from: pq ? BigInt(NOW) : null,
+          key_id: await K.keyIdOf(dek.pub, pqPub), pq_seq: pq ? 0n : null, pq_at: pq ? BigInt(NOW) : null,
         },
       };
     };
@@ -448,7 +448,7 @@ if (K.xwingAvailable()) {
     const b = bundleOf(browser);
     const self = {
       device_id: browser.deviceId, kind: K.KIND.WEB, dek_pub: b.dek_pub, pq_pub: b.pq_pub,
-      key_id: await K.keyIdOf(b.dek_pub, b.pq_pub), pq_from: K.hasPq(b) ? b.not_before : null,
+      key_id: await K.keyIdOf(b.dek_pub, b.pq_pub), pq_seq: K.hasPq(b) ? 0n : null, pq_at: K.hasPq(b) ? BigInt(NOW) : null,
     };
     const member = (devs) => ({ account_id: K.randomBytes(16), devices: new Map(devs.map(x => [K.toHex(x.device_id), x])) });
     const state = { members: new Map([['a', member([self])], ['b', member([newer.rec, older.rec])]]), head: K.randomBytes(32) };

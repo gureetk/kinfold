@@ -158,7 +158,7 @@ export async function openXWingKey(sealingKey, kept, deviceId, keyId) {
 }
 
 /**
- * §4.4, the self-test's second step on the key as this browser keeps it: kept, a sealed seed read
+ * §4.4, the self-test's last step on the key as this browser keeps it: kept, a sealed seed read
  * back from where the device keeps it, opens to a key that opens a secret freshly sealed to pub.
  * That key, as { key }, or null: the browser then publishes no X-Wing key.
  */
