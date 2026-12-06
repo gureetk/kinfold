@@ -1672,15 +1672,20 @@ class Sealed:
 
 
 def as_recipients(st, sender, recipients, suites=None):
-    """Devices, wrapped to their current keys with the suite 4.6 requires by the log `st`;
+    """Devices, wrapped to their current keys in the log `st` with the suite 4.6 requires by it;
     (device_id, Keyset or X25519 key) pairs, sealed with suite 0x0001; or (device_id, Keyset, suite)
-    triples. suites: device_id -> a suite to use instead."""
+    triples. suites: device_id -> a suite to use instead.
+
+    A device's keys are those of its bundle in `st`, the log the envelope's head names, not the newest the
+    generator has made for it: a sender whose log ends at that head knows no later key (7.2). A device not
+    in `st` gets its newest keys."""
     sd = st.device(sender.id)
     out = []
     for r in recipients:
         if isinstance(r, Device):
             d = st.device(r.id)
-            r = (r.id, r.keyset(), idn.wrap_suite(sd is not None and sd.pq, d is not None and d.pq))
+            keys = Keyset(d.bundle.dek_pub, d.bundle.pq_pub) if d is not None and d.bundle is not None else r.keyset()
+            r = (r.id, keys, idn.wrap_suite(sd is not None and sd.pq, d is not None and d.pq))
         elif len(r) == 2:
             r = (r[0], r[1] if isinstance(r[1], Keyset) else Keyset(r[1]), idn.SUITE)
         if suites and r[0] in suites:
@@ -3150,6 +3155,9 @@ def q_record_valid(name, desc, sealed, meta, recips, at_seq, payload):
     st = QLOGS[at_seq][0]
     upload = sealed.upload()
     assert server(upload, st) is None, name
+    # Each body is sealed to the key its device had at the head, the only one a sender there knows (7.2).
+    for r in ev.read_recipients(ev.parse_envelope(upload))["recipients"]:
+        assert r[1] == st.device(r[0]).bundle.key_id, (name, r[0].hex())
     rec = []
     for d in sorted(recips, key=lambda x: x.id):
         mine = sealed.copy(d.id)
@@ -3189,7 +3197,8 @@ for name, desc, sender, kind, recips, payload, at_seq in [
 # Theo's phone hasn't seen Lena's X-Wing key: its log ends at entry QMIXED, so its body to her is X25519.
 GRACE, _ = q_env("grace", qtp, ev.DIRECT, [qlp], LIVE_REQ, QMIXED, sent_at=T0 + DAY + 12 * HOUR)
 q_record(q_server_rejects, "grace", "an X25519 body to Lena's phone half a day after her X-Wing key entered the log, "
-         "from a phone whose log hadn't shown it yet: Lena's phone takes it; a server, which has her key, refuses it",
+         "from a phone whose log hadn't shown it yet, sealed to the earlier key that log held for her, which her phone "
+         "keeps (4.5): Lena's phone takes it; a server, which has her new key, refuses it",
          GRACE.copy(qlp.id), GRACE.upload(), qlp, QFINAL, None, "bad_wraps")
 BEFORE, _ = q_env("before", qlp, ev.DIRECT, [qtp], LIVE_REQ, QMIXED, sent_at=T0 + DAY - HOUR)
 q_record(q_server_rejects, "before_sender_key", "an X25519 body from Lena's phone, sent before it had an X-Wing key "
