@@ -293,8 +293,7 @@ async function start() {
   }, HOUR));
   intervals.push(setInterval(() => {
     if (!device) return;
-    device.rec.usedAt = api.clock.now();
-    device.saveDevice().catch(() => {});
+    device.touch().catch(() => {});
     renderSoon();
   }, 60_000));
   F.prune(family, states(), me(), api.clock.now());
