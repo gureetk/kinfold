@@ -75,15 +75,19 @@ object Envelopes {
      * Where both devices had their X-Wing keys at that head, the suite is X-Wing, with no grace: the
      * sender's own signed head shows it knew both keys. Otherwise it is X25519; and where both have
      * X-Wing keys now, only within a day after each key that entered the log after that head.
+     * [receiverSince] is when, by this device's own clock, its X-Wing key first entered its log of
+     * the circle, if it kept that: its own day runs from the earlier of that and its `pq_at`, so a
+     * server that pushed forward the trusted time its entry was dated by can't stretch the day.
      */
-    fun suiteRefusal(suite: Int, sender: Device, receiver: Device?, sentAt: ULong, headSeq: Long): Reason? {
+    fun suiteRefusal(suite: Int, sender: Device, receiver: Device?, sentAt: ULong, headSeq: Long, receiverSince: ULong? = null): Reason? {
         if (!sender.pq || receiver?.pq != true) return if (suite == Protocol.SUITE_XWING) Reason.BAD_WRAPS else null
         // Both are in the log with X-Wing keys, so both know the entry that gave them one.
         val senderLate = checkNotNull(sender.pqSeq) > headSeq
         val receiverLate = checkNotNull(receiver.pqSeq) > headSeq
         if (!senderLate && !receiverLate) return if (suite == Protocol.SUITE_XWING) null else Reason.DOWNGRADED
         if (suite == Protocol.SUITE_XWING) return Reason.BAD_WRAPS
-        val late = senderLate && dayPast(sentAt, checkNotNull(sender.pqAt)) || receiverLate && dayPast(sentAt, checkNotNull(receiver.pqAt))
+        val receiverAt = checkNotNull(receiver.pqAt).let { at -> if (receiverSince != null && receiverSince < at) receiverSince else at }
+        val late = senderLate && dayPast(sentAt, checkNotNull(sender.pqAt)) || receiverLate && dayPast(sentAt, receiverAt)
         return if (late) Reason.DOWNGRADED else null
     }
 
@@ -98,7 +102,9 @@ object Envelopes {
      * wrap body. As device [me] at the clock [now], with its verified log [state],
      * its encryption keys by key ID, and its [replay] record, which an accepted envelope joins.
      * `expired` is judged by [highest], the highest time the device has held on the server's
-     * signature (§8.4), which the replay record forgets pairs by; `bad_time` by [now].
+     * signature (§8.4), which the replay record forgets pairs by; `bad_time` by [now]. [pqSince] is
+     * when, by this device's own clock, its X-Wing key first entered its log of the circle, if it
+     * kept that (see [suiteRefusal]).
      *
      * `sender_not_active` and `unknown_log_head` can mean the log has moved on: the caller fetches
      * new entries and tries again before it treats them as final (§7.6, §7.7).
@@ -112,6 +118,7 @@ object Envelopes {
         replay: ReplayRecord,
         now: ULong,
         highest: ULong = now,
+        pqSince: ULong? = null,
     ): Receipt {
         val (env, sender) = try {
             common(p, raw, state, now, replay, highest)
@@ -123,7 +130,7 @@ object Envelopes {
         val size = Protocol.bodySize(mine.suite) ?: return Receipt.Refused(Reason.BAD_WRAP)
         // The suite the sender signed for this device must be the one the log allowed at the head it signed (§4.6, §7.6).
         val headSeq = checkNotNull(state.seqOf(env.header.logHead)) // step 7 found it
-        suiteRefusal(mine.suite, sender, state.device(me), env.header.sentAt, headSeq)?.let { return Receipt.Refused(it) }
+        suiteRefusal(mine.suite, sender, state.device(me), env.header.sentAt, headSeq, pqSince)?.let { return Receipt.Refused(it) }
         val body = env.rest
         // A body that isn't the one the sender hashed is the server's or the network's doing (§7.6).
         if (body.size != size || !p.h(Label.WRAP_BODY, body).contentEquals(mine.bodyHash.toByteArray())) {

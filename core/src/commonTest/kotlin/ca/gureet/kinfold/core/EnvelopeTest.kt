@@ -260,7 +260,8 @@ class EnvelopeTest {
     /**
      * Step 11's suite by hand (§7.6), on the post-quantum log's last state: `a`, whose X-Wing key
      * entered the log first, and `b`, judged on a head that holds both keys and on the head just
-     * before b's.
+     * before b's; then the receiver's own clock, which no vector holds, whose earlier time shortens
+     * its own day and never lengthens it.
      */
     @Test
     fun theSuiteIsJudgedAtTheHead() = sync {
@@ -272,12 +273,13 @@ class EnvelopeTest {
         val x1 = Protocol.SUITE
         val x2 = Protocol.SUITE_XWING
         val day = Envelopes.PQ_GRACE_MS
+        val half = day / 2UL
         val at = checkNotNull(b.pqAt)
         val both = checkNotNull(b.pqSeq)
         val before = both - 1
         assertTrue(checkNotNull(a.pqSeq) <= before, "a had its key before b")
-        fun refusal(suite: Int, sender: Device, receiver: Device, sentAt: ULong, head: Long) =
-            Envelopes.suiteRefusal(suite, sender, receiver, sentAt, head)
+        fun refusal(suite: Int, sender: Device, receiver: Device, sentAt: ULong, head: Long, since: ULong? = null) =
+            Envelopes.suiteRefusal(suite, sender, receiver, sentAt, head, since)
 
         assertEquals(Reason.DOWNGRADED, refusal(x1, a, b, at, both), "X25519 on a head with both keys, at once")
         assertNull(refusal(x2, a, b, at + day * 2UL, both), "X-Wing on a head with both keys")
@@ -290,6 +292,29 @@ class EnvelopeTest {
         val classical = Device(b.id, b.accountId, b.dskPub, b.kind, null, null, b.addedBy)
         assertEquals(Reason.BAD_WRAPS, refusal(x2, a, classical, at, both), "X-Wing to a device without a key")
         assertNull(refusal(x1, a, classical, at + day * 30UL, both), "X25519 to a device without a key")
+
+        // The receiver's own clock saw its key enter the log half a day before the entry's created_at says.
+        val since = at - half
+        assertEquals(Reason.DOWNGRADED, refusal(x1, a, b, at + half, before, since), "a day by the receiver's own clock")
+        assertNull(refusal(x1, a, b, at + half - 1UL, before, since), "within a day by the receiver's own clock")
+        assertNull(refusal(x1, a, b, at + day - 1UL, before, at + day), "a later time by its own clock changes nothing")
+        assertNull(refusal(x1, b, a, at + day - 1UL, before, since), "the receiver's clock doesn't shorten the sender's day")
+    }
+
+    /** The same through [Envelopes.open]: the vector whose body reached Lena's phone within her day, judged by her own clock too. */
+    @Test
+    fun theReceiversOwnClockShortensItsDay() = sync {
+        val pq = Vectors.group("post_quantum").getAsJsonObject("envelopes")
+        val pqNow = pq.get("receiver_now").asLong.toULong()
+        val t = pq.list("server_rejects").single { it.str("name") == "grace" }
+        val state = pqStateAt(t.int("log_seq"))
+        val me = Bytes.of(t.hex("receiver_device_id"))
+        val at = checkNotNull(checkNotNull(state.device(me)).pqAt)
+        suspend fun open(since: ULong?) =
+            Envelopes.open(p, t.hex("copy"), state, me, keys(t.getAsJsonObject("receiver_keys")), MemoryReplayRecord(), pqNow, pqNow, since)
+        assertIs<Receipt.Accepted>(open(null), "by the log alone")
+        assertIs<Receipt.Accepted>(open(at + 3_600_000UL), "a later time by its own clock")
+        assertEquals(Reason.DOWNGRADED, (open(at - Envelopes.PQ_GRACE_MS) as? Receipt.Refused)?.reason, "a day earlier by its own clock")
     }
 
     /** A circle envelope built from the log as it stands is one a server stores, at either log position. */
