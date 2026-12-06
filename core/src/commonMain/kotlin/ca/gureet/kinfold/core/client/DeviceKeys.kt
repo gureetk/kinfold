@@ -140,13 +140,15 @@ class DeviceKeys private constructor(
 
     /**
      * A new encryption key, with a new X-Wing key beside it where the platform passes the
-     * self-test, and a bundle for them that starts at the trusted time [now] (an hour back, for
-     * clocks) and lasts two weeks (§4.5). The current keys are retired, last current [now]. The
-     * device publishes the bundle with `UPDATE_KEY` in every circle it is in.
+     * self-test, and a bundle for them that starts at [now] (an hour back, for clocks) and lasts
+     * two weeks (§4.5). The current keys are retired, last current [now]. The device publishes the
+     * bundle with `UPDATE_KEY` in every circle it is in. [now] is the highest time held on the
+     * server's signature (§8.4), never trusted time, which an unsigned server time can push
+     * forward ([Client.renewKeys]).
      *
      * A device whose bundle has an X-Wing key must keep one (§4.4): if its platform no longer
-     * passes the self-test, this throws [PostQuantumLostException], and the device has to be
-     * removed and added again.
+     * passes the self-test, this throws [PostQuantumLostException]. Its key then stays in use and
+     * can't be renewed, and the device should be removed and added again.
      */
     suspend fun rotated(p: Primitives, now: ULong): DeviceKeys {
         val pq = newPqKey(p)
@@ -187,21 +189,28 @@ class DeviceKeys private constructor(
     /**
      * These keys with each retired key whose ID is in [stillCurrent] marked current at [now] (to
      * the hour, so that a log that keeps an old key doesn't mean a write every round), and every
-     * other one dropped once it was last current more than [KEEP_RETIRED_MS] before [now]. The
-     * same object when nothing changes.
+     * other one dropped once it was last current more than [KEEP_RETIRED_MS] before [now]. A mark
+     * after [now] is brought back to [now]: one made while a server had pushed trusted time
+     * forward would otherwise keep the key, X-Wing seed and all, for as long as that server
+     * chose. The same object when nothing changes.
      */
     fun withRetired(stillCurrent: Set<Bytes>, now: ULong): DeviceKeys {
         var changed = false
         val kept = ArrayList<Retired>()
         for (r in retired) {
+            val at = minOf(r.lastCurrentAt, now)
             when {
-                r.keyId in stillCurrent -> if (now > r.lastCurrentAt && now - r.lastCurrentAt >= MARK_EVERY_MS) {
+                r.keyId in stillCurrent -> if (at != r.lastCurrentAt || now - at >= MARK_EVERY_MS) {
                     changed = true
                     kept.add(Retired(r.dekPrivate, r.key, r.keyId, now, r.pq, r.pqKey))
                 } else {
                     kept.add(r)
                 }
-                now > r.lastCurrentAt && now - r.lastCurrentAt > KEEP_RETIRED_MS -> changed = true
+                now - at > KEEP_RETIRED_MS -> changed = true
+                at != r.lastCurrentAt -> {
+                    changed = true
+                    kept.add(Retired(r.dekPrivate, r.key, r.keyId, at, r.pq, r.pqKey))
+                }
                 else -> kept.add(r)
             }
         }

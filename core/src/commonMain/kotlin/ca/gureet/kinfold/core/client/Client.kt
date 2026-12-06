@@ -11,6 +11,7 @@ import ca.gureet.kinfold.core.envelope.Envelopes
 import ca.gureet.kinfold.core.envelope.Receipt
 import ca.gureet.kinfold.core.envelope.ReplayRecord
 import ca.gureet.kinfold.core.identity.DeviceKind
+import ca.gureet.kinfold.core.identity.KeyBundle
 import ca.gureet.kinfold.core.log.Body
 import ca.gureet.kinfold.core.log.CircleState
 import ca.gureet.kinfold.core.log.Details
@@ -960,12 +961,30 @@ class Client private constructor(
     private var gainedPq = false
 
     /**
+     * The time this device dates its keys by (§4.5): the highest time held on the server's
+     * signature (§8.4), or null while it holds none in this process, or while trusted time runs
+     * more than [KeyBundle.SKEW_MS] ahead of it. Trusted time takes any later unsigned time, so a
+     * server could push it years ahead. A bundle dated by that would start in the future: the
+     * device would take it for new and stop renewing its keys, and no honest log would take it
+     * until then, so a device gaining X-Wing would stay classical in every log. Retired keys
+     * marked by it would be kept, X-Wing seeds and all, for years. While trusted time runs ahead,
+     * no keys are made.
+     */
+    private fun keyTime(): ULong? {
+        if (!clock.hasHeard) return null
+        val signed = clock.highest()
+        if (signed == 0UL || clock.now() > signed + KeyBundle.SKEW_MS) return null
+        return signed
+    }
+
+    /**
      * Keeps this device's key bundle fresh (§4.5), and costs nothing when there's nothing to do:
      *
-     * - once the bundle is a week old by trusted time heard from the server, a new encryption key
-     *   and a two-week bundle for it ([DeviceKeys.rotated]), stored before anything is sent; and
-     *   at once when the device has just become able to use X-Wing (§4.5), so that its bundle
-     *   gets an X-Wing key;
+     * - once the bundle is a week old by the time held on the server's signature ([keyTime]), a
+     *   new encryption key and a two-week bundle for it ([DeviceKeys.rotated]), stored before
+     *   anything is sent; at once when the device has just become able to use X-Wing (§4.5), so
+     *   that its bundle gets an X-Wing key; and at once when the bundle starts after that time,
+     *   as one made from a server time pushed forward would;
      * - `UPDATE_KEY` with the current bundle in every circle whose log holds an older one of this
      *   device, so that senders wrap to the new key and the server seals pushes to it;
      * - each retired key kept while a log still holds it, then 32 days more, then dropped.
@@ -975,16 +994,17 @@ class Client private constructor(
      * key, which the device still holds.
      */
     suspend fun renewKeys(force: Boolean = false): KeyRenewal {
-        val now = clock.now()
         var rotated = false
         val dropped = lock.withLock {
             val k = keys
+            val now = keyTime() ?: return@withLock 0
             val age = if (now > k.bundle.notBefore) now - k.bundle.notBefore else 0UL
             var next = k
             // A bundle from a version without a feature this one has is replaced at once (§16.7),
             // and so is one without an X-Wing key on a device that has just passed the self-test (§4.5).
             val gainPq = !k.bundle.pq && !gainedPq && p.xwingReady()
-            if (clock.hasHeard && (force || age >= ROTATE_EVERY_MS || k.bundle.features != DeviceKeys.FEATURES || gainPq)) {
+            val ahead = k.bundle.notBefore > now + KeyBundle.SKEW_MS
+            if (force || ahead || age >= ROTATE_EVERY_MS || k.bundle.features != DeviceKeys.FEATURES || gainPq) {
                 if (gainPq) gainedPq = true
                 try {
                     next = k.rotated(p, now)
