@@ -401,6 +401,8 @@ function newCircle(id, secrets = new Map()) {
   return {
     id, state: K.emptyState(), secrets, objects: new Map(), objectsCursor: null, seq: 0, held: [], heldObjects: [],
     removed: false, askedAt: 0,
+    // { seq, at }: when, by this browser's own clock, its X-Wing key first entered its verified log of the family (§7.6).
+    pqSince: null,
   };
 }
 
@@ -551,7 +553,7 @@ export class WebDevice {
 
   /** Fetches and verifies what c's log gained (§6.3). Under the queue. */
   async sync(c) {
-    let changed = false;
+    let changed = false, noted = false;
     for (;;) {
       const after = c.state.empty ? '' : `?after=${c.state.seq}`;
       let r;
@@ -578,6 +580,7 @@ export class WebDevice {
         await this.openEpochWrap(c, before, res);
         changed = true;
       }
+      noted = this.notePq(c) || noted;
       const seq = BigInt(r.headers.get('Kinfold-Seq') ?? '-1');
       const head = r.headers.get('Kinfold-Head');
       if (c.state.seq >= seq) {
@@ -599,12 +602,36 @@ export class WebDevice {
       await this.saveCircle(c);
       this.refreshPostQuantum();
       await this.openHeld(c);
+    } else if (noted) {
+      await this.saveCircle(c);
     }
     return changed;
   }
 
   /** This browser's own wall clock in ms, which no server sets (§7.6); a test replaces it. */
   wallNow() { return Date.now(); }
+
+  /**
+   * Notes the time, by this browser's own clock, at which its X-Wing key first entered c's verified
+   * log, once for each entry that gave it one (§7.6). A sender whose head lacked the key may still
+   * seal suite 0x0001 to this browser for a day after that entry's created_at, which is the trusted
+   * time of the device that wrote it, and a server can push trusted time forward; the day runs from
+   * the earlier of the two, so the server can't stretch it. The caller saves c. True if it noted one.
+   */
+  notePq(c) {
+    const mine = K.findDevice(c.state, this.deviceId)?.device;
+    if (!K.hasPq(mine)) return false;
+    const seq = Number(mine.pq_seq);
+    if (c.pqSince?.seq === seq) return false;
+    c.pqSince = { seq, at: this.wallNow() };
+    return true;
+  }
+
+  /** The time notePq kept for c, if it is for the entry that gave this browser its current X-Wing key. */
+  pqSinceOf(c) {
+    const mine = K.findDevice(c.state, this.deviceId)?.device;
+    return K.hasPq(mine) && c.pqSince?.seq === Number(mine.pq_seq) ? c.pqSince.at : null;
+  }
 
   /** §5.6: the secret of a new epoch, from this device's wrap in the entry that started it. */
   async openEpochWrap(c, before, res) {
@@ -694,7 +721,9 @@ export class WebDevice {
     const raw = record.slice(8);
     const c = this.circles.get(hex(raw.slice(4, 20)));
     if (!c || c.removed) return;
-    const ctx = { state: c.state, now: this.api.clock.now(), deviceId: this.deviceId, keys: this.keys(), replay: this.replay };
+    const ctx = {
+      state: c.state, now: this.api.clock.now(), deviceId: this.deviceId, keys: this.keys(), replay: this.replay, pqSince: this.pqSinceOf(c),
+    };
     const r = await K.receiveEnvelope(ctx, raw);
     if (r.held) {
       c.held.push(record);
