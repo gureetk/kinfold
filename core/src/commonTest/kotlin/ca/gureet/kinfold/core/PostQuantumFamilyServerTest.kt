@@ -3,22 +3,41 @@ package ca.gureet.kinfold.core
 
 import ca.gureet.kinfold.core.app.Family
 import ca.gureet.kinfold.core.app.FamilyHost
+import ca.gureet.kinfold.core.client.ApiException
 import ca.gureet.kinfold.core.client.Client
+import ca.gureet.kinfold.core.client.ClientException
+import ca.gureet.kinfold.core.client.DeviceLink
+import ca.gureet.kinfold.core.client.HttpRequest
+import ca.gureet.kinfold.core.client.HttpResponse
+import ca.gureet.kinfold.core.client.JoinAsk
 import ca.gureet.kinfold.core.client.MemoryStorage
+import ca.gureet.kinfold.core.client.PendingInvite
 import ca.gureet.kinfold.core.client.PostQuantum
+import ca.gureet.kinfold.core.client.PostQuantumRequiredException
 import ca.gureet.kinfold.core.client.Storage
 import ca.gureet.kinfold.core.client.Transport
 import ca.gureet.kinfold.core.client.admit
 import ca.gureet.kinfold.core.client.allowOlderDevices
+import ca.gureet.kinfold.core.client.attempt
+import ca.gureet.kinfold.core.client.awaitLinkAsk
+import ca.gureet.kinfold.core.client.confirmLink
 import ca.gureet.kinfold.core.client.createCircle
+import ca.gureet.kinfold.core.client.decline
 import ca.gureet.kinfold.core.client.invite
 import ca.gureet.kinfold.core.client.join
 import ca.gureet.kinfold.core.client.joinAsks
+import ca.gureet.kinfold.core.client.leave
+import ca.gureet.kinfold.core.client.makeRecoveryKit
+import ca.gureet.kinfold.core.client.offerLink
+import ca.gureet.kinfold.core.client.recover
 import ca.gureet.kinfold.core.client.requirePostQuantum
 import ca.gureet.kinfold.core.client.requiresPostQuantum
 import ca.gureet.kinfold.core.client.setOptions
 import ca.gureet.kinfold.core.client.withoutPostQuantum
 import ca.gureet.kinfold.core.crypto.Primitives
+import ca.gureet.kinfold.core.identity.DeviceKind
+import ca.gureet.kinfold.core.log.EntryType
+import ca.gureet.kinfold.core.log.LogEntry
 import ca.gureet.kinfold.core.log.Options
 import ca.gureet.kinfold.core.rendezvous.Invite
 import ca.gureet.kinfold.core.wire.Bytes
@@ -39,10 +58,14 @@ import kotlin.test.assertTrue
  * real server; only on the JVM, whose phones with X-Wing use [TestXWingCrypto].
  *
  * A switch for web browsers, shown from a copy of the family from before an admin's phone set bit
- * 3, leaves bit 3 set. A phone that has lost X-Wing doesn't set it.
+ * 3, leaves bit 3 set. An admin's agreement to an older phone clears bit 3 only for an add that
+ * can go through, and an add that fails after all sets it again at once. A phone that has lost
+ * X-Wing doesn't set it. While every device has X-Wing and bit 3 is still clear, an older device
+ * needs an admin's agreement, as under bit 3.
  */
 class PostQuantumFamilyServerTest {
     private val pq get() = Primitives(TestXWingCrypto(platformCrypto()))
+    private val classical get() = Primitives(ClassicalCrypto(platformCrypto()))
 
     @Test
     fun aSwitchFromAnOldCopyLeavesBitThreeSet() = withServer { transport, code ->
@@ -73,6 +96,45 @@ class PostQuantumFamilyServerTest {
     }
 
     @Test
+    fun anOlderPhoneThatCantBeAddedLeavesBitThreeSet() = withServer { transport, code ->
+        val refusing = Refusing(transport, EntryType.ADD_MEMBER)
+        refusing.refuse = false
+        val a = Client.setUp(pq, refusing, MemoryStorage(), code)
+        val circle = a.createCircle("Home")
+        val b = joined(pq, transport, a, circle, "B")
+
+        // The admin agrees to C's phone, without X-Wing. Bit 3 is cleared, and then the server
+        // turns the ADD_MEMBER away: A's phone requires post-quantum encryption again at once,
+        // with a new epoch, rather than leave the family open to older devices.
+        val first = asking(classical, transport, a, circle, "C")
+        val epoch = a.state(circle)!!.epoch
+        refusing.refuse = true
+        assertEquals(422, assertFailsWith<ApiException> { a.admit(first.pending, first.ask, allowOlder = true) }.status)
+        a.sync(circle)
+        val after = a.state(circle)!!
+        assertTrue(requiresPostQuantum(after), "required again")
+        assertEquals(epoch + 1, after.epoch, "with a new epoch")
+        assertFalse(after.rekeyPending)
+        assertNull(after.members[first.ask.accountId], "C isn't in")
+        a.decline(first.pending)
+        refusing.refuse = false
+
+        // B leaves, so a rekey is pending and the log would refuse any ADD_MEMBER. The admin agrees
+        // to D's phone, without X-Wing: refused before bit 3 is touched, and nothing is written.
+        b.leave(circle)
+        a.sync(circle)
+        assertTrue(a.state(circle)!!.rekeyPending)
+        val second = asking(classical, transport, a, circle, "D")
+        val head = a.state(circle)!!.head
+        val refused = assertFailsWith<ClientException> { a.admit(second.pending, second.ask, allowOlder = true) }
+        assertTrue("rekey_pending" in refused.message.orEmpty(), refused.message)
+        a.sync(circle)
+        assertEquals(head, a.state(circle)!!.head, "nothing was written")
+        assertTrue(requiresPostQuantum(a.state(circle)!!))
+        a.decline(second.pending)
+    }
+
+    @Test
     fun aPhoneThatLostXWingDoesntRequireIt() = withServer { transport, code ->
         val storage = MemoryStorage()
         val first = Client.setUp(pq, transport, storage, code)
@@ -96,6 +158,48 @@ class PostQuantumFamilyServerTest {
         assertFalse(a.state(circle)!!.rekeyPending)
     }
 
+    @Test
+    fun olderDevicesNeedAnAdminOnceEveryDeviceHasXWing() = withServer { transport, code ->
+        val a = Client.setUp(pq, transport, MemoryStorage(), code)
+        val circle = a.createCircle("Home")
+        val b = joined(pq, transport, a, circle, "B")
+        val kit = a.makeRecoveryKit()
+        // Bit 3 is clear, as for the minute before an admin's phone sets it, or while the server refuses it.
+        assertTrue(a.allowOlderDevices(circle))
+        b.sync(circle)
+        assertFalse(requiresPostQuantum(a.state(circle)!!))
+        assertTrue(withoutPostQuantum(a.state(circle)!!).isEmpty())
+
+        // A recovery kit can't add a phone without X-Wing, as under bit 3.
+        assertFalse(assertFailsWith<PostQuantumRequiredException> { Client.recover(classical, transport, MemoryStorage(), kit.code, othersLost = false) }.canAllow)
+
+        // B isn't an admin, so can't add a tablet without X-Wing, even saying yes.
+        val offer = b.offerLink()
+        val starting = async { DeviceLink.start(classical, transport, MemoryStorage(), offer.qr, "B's old tablet", DeviceKind.TABLET) }
+        val ask = assertNotNull(b.awaitLinkAsk(offer))
+        starting.await()
+        assertFalse(assertFailsWith<PostQuantumRequiredException> { b.confirmLink(ask, allowOlder = true) }.canAllow)
+
+        // A's app shows A the warning for C's phone, without X-Wing; a plain admit is refused with
+        // nothing written, and with A's yes C is in, with no bit to clear.
+        val c = asking(classical, transport, a, circle, "C")
+        val family = Family(Host(MemoryStorage()).also { it.client = a })
+        val older = assertNotNull(family.pollAsks().single().older, "the admin is warned")
+        assertTrue(older.canAllow)
+        val seq = a.state(circle)!!.seq
+        assertTrue(assertFailsWith<PostQuantumRequiredException> { a.admit(c.pending, c.ask) }.canAllow)
+        assertEquals(seq, a.state(circle)!!.seq, "nothing was written")
+        a.admit(c.pending, c.ask, allowOlder = true)
+        assertEquals(seq + 1, a.state(circle)!!.seq, "only the ADD_MEMBER")
+        assertNotNull(a.state(circle)!!.members[c.ask.accountId])
+        assertEquals(circle, c.joining.await().getOrThrow())
+
+        // With a device without X-Wing in, nothing more is asked, as before.
+        val e = asking(classical, transport, a, circle, "E")
+        assertNull(family.pollAsks().single().older)
+        a.decline(e.pending)
+    }
+
     // ---- helpers ----
 
     private fun withServer(body: suspend CoroutineScope.(Transport, String) -> Unit) {
@@ -107,6 +211,22 @@ class PostQuantumFamilyServerTest {
                 body(server.transport, code)
             }
         }
+    }
+
+    /** Someone waiting on an invite to [circle] from [a]: their join request, and their side, still waiting. */
+    private class Asking(val pending: PendingInvite, val ask: JoinAsk, val joining: kotlinx.coroutines.Deferred<Result<Bytes>>)
+
+    private suspend fun CoroutineScope.asking(p: Primitives, transport: Transport, a: Client, circle: Bytes, name: String, storage: Storage = MemoryStorage()): Asking {
+        val pending = a.invite(circle, "Home", "A")
+        val invite = Invite.fromCode(pending.code)
+        val d = Client.forInvite(p, transport, storage, invite)
+        val joining = async { attempt { d.join(invite, name, timeoutMs = 60_000).circleId } }
+        var asks = a.joinAsks(pending)
+        while (asks.isEmpty()) {
+            delay(200)
+            asks = a.joinAsks(pending)
+        }
+        return Asking(pending, asks.single(), joining)
     }
 
     /** [name], with X-Wing where [p] has it, let into [circle] by [a]. */
@@ -123,6 +243,26 @@ class PostQuantumFamilyServerTest {
         a.admit(pending, asks.single(), asAdmin = asAdmin)
         assertEquals(circle, joining.await().circleId)
         return d
+    }
+
+    /** Turns away each log entry of [type] its device posts while [refuse] is set, as a server that won't take it would; keeps every entry posted. */
+    private class Refusing(private val inner: Transport, private val type: EntryType) : Transport by inner {
+        @kotlin.concurrent.Volatile
+        var refuse = true
+        var refused = 0
+        val posted = ArrayList<ByteArray>()
+
+        override suspend fun exchange(request: HttpRequest): HttpResponse {
+            val body = request.body
+            if (request.method == "POST" && request.url.endsWith("/log") && body != null) {
+                posted.add(body)
+                if (refuse && attempt { LogEntry.parse(body).header.typeCode == type.code }.getOrDefault(false)) {
+                    refused++
+                    return HttpResponse(422, mapOf("Content-Type" to "application/json"), "{\"error\":\"bad_entry\",\"message\":\"refused\"}".encodeToByteArray())
+                }
+            }
+            return inner.exchange(request)
+        }
     }
 
     /** A family's host around a client the test makes. */

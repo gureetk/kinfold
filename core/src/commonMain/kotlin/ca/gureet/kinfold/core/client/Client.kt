@@ -21,6 +21,7 @@ import ca.gureet.kinfold.core.log.EntryHeader
 import ca.gureet.kinfold.core.log.EntryType
 import ca.gureet.kinfold.core.log.LogEntry
 import ca.gureet.kinfold.core.log.MemberLog
+import ca.gureet.kinfold.core.log.Options
 import ca.gureet.kinfold.core.log.Outcome
 import ca.gureet.kinfold.core.log.Result as LogResult
 import ca.gureet.kinfold.core.payload.EpochSecrets
@@ -935,7 +936,7 @@ class Client private constructor(
                 val v = views[circleId] ?: notMember()
                 // A device may always leave; nothing else goes on a membership in doubt (§7.7).
                 if (!leaving) checkCanSend(circleId)
-                build(v.state, v.secrets).also { checkOwn(v, it) }
+                build(v.state, v.secrets).also { checkOwn(v.state, v.secrets, it) }
             }
             try {
                 authed { api.append(circleId, raw) }
@@ -950,12 +951,30 @@ class Client private constructor(
     }
 
     /**
+     * Checks, before an admin stops [circleId] requiring post-quantum encryption to let in a device
+     * without an X-Wing key (§16.7), that the entry [build] makes for that device would pass the
+     * log's rules once bit 3 is clear: built on a copy of the circle's state with bit 3 clear, and
+     * checked as [appendEntry] checks each entry it posts (§6.7). Throws what that check would. So a
+     * family doesn't stop requiring post-quantum encryption, with an alert to everyone, for an add
+     * that the log or this device would refuse anyway: one while a rekey is pending, into a full
+     * family, or with an invite whose terms have lapsed.
+     */
+    internal suspend fun checkWithoutPqOnly(circleId: Bytes, build: suspend (CircleState, Map<Long, ByteArray>) -> ByteArray) {
+        lock.withLock {
+            val v = views[circleId] ?: notMember()
+            checkCanSend(circleId)
+            val cleared = v.state.copy().apply { options = options and Options.PQ_ONLY.inv() }
+            checkOwn(cleared, v.secrets, build(cleared, v.secrets))
+        }
+    }
+
+    /**
      * §6.7: a client validates an entry it authors with the full rules before posting, and posts
      * none that would break the log or be refused; nor, while its private state is frozen, a
      * `POLICY` or `ADD_MEMBER` (§6.5).
      */
-    private suspend fun checkOwn(v: CircleView, raw: ByteArray) {
-        when (val o = MemberLog.apply(p, v.state, raw, v.secrets)) {
+    private suspend fun checkOwn(state: CircleState, secrets: Map<Long, ByteArray>, raw: ByteArray) {
+        when (val o = MemberLog.apply(p, state, raw, secrets)) {
             is Outcome.Fatal -> throw ClientException("this device would write an entry the log refuses: ${o.reason.code}")
             is Outcome.Applied -> when (o.result) {
                 LogResult.REJECTED -> throw ClientException("this device would write an entry the rules refuse: ${o.reason?.code}")

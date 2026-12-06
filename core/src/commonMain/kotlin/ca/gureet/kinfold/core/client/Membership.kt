@@ -19,6 +19,7 @@ import ca.gureet.kinfold.core.log.LogEntry
 import ca.gureet.kinfold.core.log.Options
 import ca.gureet.kinfold.core.wire.Bytes
 import ca.gureet.kinfold.core.wire.encode
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Epoch wraps (PROTOCOL.md §5.6): a new epoch's secret, sealed to every receiving device active
@@ -272,6 +273,23 @@ fun requiresPostQuantum(st: CircleState): Boolean = st.options and Options.PQ_ON
 fun withoutPostQuantum(st: CircleState): Set<Bytes> = st.activeDevices().filter { it.bundle != null && !it.pq }.mapTo(LinkedHashSet()) { it.accountId }
 
 /**
+ * Whether adding a member or device without an X-Wing key to [st] takes an admin's agreement, as
+ * the apps decide it (§16.7): while the family requires post-quantum encryption (bit 3), and also
+ * while it doesn't yet but every device with a bundle has an X-Wing key. Bit 3 then follows from
+ * an admin's phone after a wait, by an append the server can refuse, so the apps don't wait for
+ * it: they warn an admin, who may let the device in, and refuse anyone else and a recovery kit,
+ * just as under bit 3. With bit 3 clear the admin's yes has nothing to clear. The log's rules
+ * (§6.4) look at bit 3 alone; this is the apps' rule, and every gate asks it here.
+ */
+fun olderNeedsAdmin(st: CircleState): Boolean {
+    if (requiresPostQuantum(st)) return true
+    // A time after an admin has let an older device in, during which anyone may add one without
+    // asking, would be checked here, before the rule below, so that the warning, the refusals and
+    // the admin's choice keep to one rule.
+    return withoutPostQuantum(st).isEmpty()
+}
+
+/**
  * Makes [circleId] require post-quantum encryption (§16.7, option bit 3), as an admin's phone does
  * by itself once every device with a bundle has an X-Wing key, and then starts the new epoch that
  * setting it calls for (§6.4), so that the next secret has never travelled under X25519 alone.
@@ -301,7 +319,7 @@ suspend fun Client.requirePostQuantum(circleId: Bytes): Boolean {
  * device without an X-Wing key, once told what that means. Everyone is told (§6.8). This is the
  * only call that clears bit 3, and it changes no other bit: the word is worked out inside the
  * append, from the state it builds on. Whether it wrote the entry: false if the family didn't
- * require it.
+ * require it. An add goes through [letOlderIn], which checks the add first.
  */
 suspend fun Client.allowOlderDevices(circleId: Bytes): Boolean {
     try {
@@ -314,6 +332,37 @@ suspend fun Client.allowOlderDevices(circleId: Bytes): Boolean {
         return false
     }
     return true
+}
+
+/**
+ * Readies [circles] for a device without an X-Wing key, as an admin does once told what that
+ * means (§16.7). First the entry that adds it, which [build] makes, is checked in every circle on
+ * its state with bit 3 clear ([Client.checkWithoutPqOnly]): an add the log would refuse anyway
+ * fails here, before anything changes. Only then does each circle that requires post-quantum
+ * encryption stop requiring it ([allowOlderDevices]). The circles where this device cleared bit 3,
+ * for [requireAgain] should the add still fail.
+ */
+internal suspend fun Client.letOlderIn(circles: List<Bytes>, build: suspend (CircleState, Map<Long, ByteArray>) -> ByteArray): List<Bytes> {
+    for (id in circles) checkWithoutPqOnly(id, build)
+    val cleared = ArrayList<Bytes>()
+    try {
+        for (id in circles) if (allowOlderDevices(id)) cleared.add(id)
+    } catch (e: Exception) {
+        if (e !is CancellationException) requireAgain(cleared)
+        throw e
+    }
+    return cleared
+}
+
+/**
+ * An add that [letOlderIn] cleared bit 3 of [circles] for didn't go through after all, as when the
+ * connection dropped or the server refused it: each requires post-quantum encryption again at
+ * once, from this phone, rather than stay open to older devices until an admin's phone next looks
+ * (§16.7). Each finds nothing to do if the device got in after all. One that fails is left to
+ * that next look.
+ */
+internal suspend fun Client.requireAgain(circles: List<Bytes>) {
+    for (id in circles) attempt { requirePostQuantum(id) }.exceptionOrNull()?.let { listener.failed("requiring post-quantum encryption again", it) }
 }
 
 /**

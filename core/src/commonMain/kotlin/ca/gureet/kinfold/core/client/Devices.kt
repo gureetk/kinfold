@@ -216,9 +216,12 @@ private suspend fun Client.waitLinkSlot(offer: LinkOffer, slot: String): ByteArr
  * with too little of the code's time left to finish; if the answer can't be posted, the device is
  * taken out again, since it would never get its keys.
  *
- * [PostQuantumRequiredException], before the passcode, when a family requires post-quantum
- * encryption and the device can't use it ([LinkAsk.postQuantum]). With [allowOlder], once an admin
- * has been told what it means and agreed, those families stop requiring it first (§16.7).
+ * [PostQuantumRequiredException], before the passcode, when the device can't use post-quantum
+ * encryption ([LinkAsk.postQuantum]) and a family requires it, or every device in it can
+ * ([olderNeedsAdmin], §16.7). With [allowOlder], once an admin has been told what it means and
+ * agreed, those families stop requiring it first, if they do; but only once the `ADD_DEVICE` is
+ * known to pass each log's rules without it, and if the device isn't added after all, they
+ * require it again at once.
  *
  * A phone whose bundle has an X-Wing key and which no longer passes the self-test (§4.4) could
  * answer only with suite 0x0001: the identity key and every epoch secret would go under X25519
@@ -231,9 +234,9 @@ suspend fun Client.confirmLink(ask: LinkAsk, allowOlder: Boolean = false) {
     if (keys.bundle.pq && ask.request.bundle.pq && !p.xwingReady()) throw PostQuantumLostException(PostQuantumLostException.LINKING)
     // Before the passcode: a device a family can't take now needn't ask for it.
     if (!ask.postQuantum) {
-        val locked = linkTargets(ask).mapNotNull { state(it) }.filter { requiresPostQuantum(it) }
-        val admin = locked.all { it.members[keys.accountId]?.admin == true }
-        if (locked.isNotEmpty() && !(allowOlder && admin)) throw PostQuantumRequiredException(admin)
+        val guarded = linkTargets(ask).mapNotNull { state(it) }.filter { olderNeedsAdmin(it) }
+        val admin = guarded.all { it.members[keys.accountId]?.admin == true }
+        if (guarded.isNotEmpty() && !(allowOlder && admin)) throw PostQuantumRequiredException(admin)
     }
     withIdentityKey(IdentityUse.ADD_DEVICE) { seed, ik -> confirmLink(ask, seed, ik, allowOlder) }
 }
@@ -243,23 +246,35 @@ private suspend fun Client.linkTargets(ask: LinkAsk): List<Bytes> =
     if (ask.offer.link.direction == Linking.FROM_NEW) webCircles(ask.request.kind) else circles()
 
 private suspend fun Client.confirmLink(ask: LinkAsk, seed: ByteArray, ik: SigningKey, allowOlder: Boolean) {
-    val offer = ask.offer
     // A circle still on an earlier identity key would refuse a certificate under the current one.
     finishRotation(seed)
     val req = ask.request
-    val fromNew = offer.link.direction == Linking.FROM_NEW
     val targets = linkTargets(ask)
     if (targets.isEmpty()) throw ClientException("no family you're in allows ${if (req.kind == DeviceKind.WEB) "web browsers" else "Home Assistant"}")
-    // The admin was told what an older device means, and agreed (§16.7).
-    if (allowOlder && !req.bundle.pq) for (id in targets) allowOlderDevices(id)
     val cert = DeviceCert.issue(p, ik, keys.accountId, req.dskPub.toByteArray(), req.kind, clock.now())
+    // The admin was told what an older device means, and agreed (§16.7).
+    val cleared = if (allowOlder && !req.bundle.pq) letOlderIn(targets) { st, _ -> addDeviceEntry(st, cert, req.bundle) } else emptyList()
+    try {
+        registerDevice(cert, req.bundle)
+        answer(ask, seed, cert, targets, allowOlder)
+    } catch (e: Exception) {
+        // The device isn't in after all: where bit 3 was cleared for it, the family requires post-quantum encryption again.
+        if (e !is CancellationException) requireAgain(cleared)
+        throw e
+    }
+}
+
+/** Adds the registered device [cert] to [targets] and posts [ask]'s answer; takes the device out again if that fails. */
+private suspend fun Client.answer(ask: LinkAsk, seed: ByteArray, cert: DeviceCert, targets: List<Bytes>, allowOlder: Boolean) {
+    val offer = ask.offer
+    val req = ask.request
+    val fromNew = offer.link.direction == Linking.FROM_NEW
     val newId = cert.deviceId(p)
-    registerDevice(cert, req.bundle)
     val added = ArrayList<Bytes>()
     try {
         val answers = ArrayList<Json>()
         for (id in targets) {
-            appendDevice(id, cert, req.bundle)
+            appendDevice(id, cert, req.bundle, allowOlder)
             added.add(id)
             val st = state(id) ?: continue
             val held = secrets(id)
@@ -293,20 +308,30 @@ private suspend fun Client.registerDevice(cert: DeviceCert, bundle: KeyBundle?) 
     }
 }
 
-/** Appends `ADD_DEVICE` for [cert] to [circleId], unless the device is in it already. */
-private suspend fun Client.appendDevice(circleId: Bytes, cert: DeviceCert, bundle: KeyBundle) {
+/**
+ * Appends `ADD_DEVICE` for [cert] to [circleId], unless the device is in it already. A device
+ * without an X-Wing key goes in where [olderNeedsAdmin] holds only with [allowOlder] from an admin,
+ * and never while the family requires post-quantum encryption (§16.7).
+ */
+private suspend fun Client.appendDevice(circleId: Bytes, cert: DeviceCert, bundle: KeyBundle, allowOlder: Boolean) {
     val id = cert.deviceId(p)
     try {
         appendEntry(circleId) { st, _ ->
             if (st.device(id) != null) throw AlreadyDone()
-            if (!presenceGateAllows(st, cert.kind ?: DeviceKind.PHONE, bundle)) {
-                throw ClientException("that device needs a newer version of its app, since this family lets Home Assistant in")
-            }
-            if (requiresPostQuantum(st) && !bundle.pq) throw PostQuantumRequiredException(st.members[keys.accountId]?.admin == true)
-            LogEntry.build(p, keys.signing, nextHeader(st, EntryType.ADD_DEVICE), Body.AddDevice(cert, bundle).encode())
+            val admin = st.members[keys.accountId]?.admin == true
+            if (!bundle.pq && (requiresPostQuantum(st) || olderNeedsAdmin(st) && !(allowOlder && admin))) throw PostQuantumRequiredException(admin)
+            addDeviceEntry(st, cert, bundle)
         }
     } catch (_: AlreadyDone) {
     }
+}
+
+/** `ADD_DEVICE` for [cert] on [st], with every check but whether the family takes a device without an X-Wing key. */
+private suspend fun Client.addDeviceEntry(st: CircleState, cert: DeviceCert, bundle: KeyBundle): ByteArray {
+    if (!presenceGateAllows(st, cert.kind ?: DeviceKind.PHONE, bundle)) {
+        throw ClientException("that device needs a newer version of its app, since this family lets Home Assistant in")
+    }
+    return LogEntry.build(p, keys.signing, nextHeader(st, EntryType.ADD_DEVICE), Body.AddDevice(cert, bundle).encode())
 }
 
 /** Takes out again a device that never got its keys: from [circles], then from the server. */
@@ -576,10 +601,10 @@ class Recovered(val client: Client, val circles: List<Bytes>, val missed: List<B
  * logs in as itself, catches up, and asks each circle for the epoch secrets it lacks
  * (`refresh_req`, §8.5). Every member is told that a kit was used (§6.8). [Recovered.missed] are
  * circles the recovery device isn't in, which the kit can't open. [PostQuantumRequiredException],
- * before anything changes, when a family requires post-quantum encryption and this phone can't
- * use it: a recovery device may not change a circle's options (§6.3), so a kit can't let it in.
- * [listener] hears the new client from its start, and [adopted] has it just before then, so that
- * whatever the listener calls can find it.
+ * before anything changes, when this phone can't use post-quantum encryption and a family requires
+ * it, or every device in it can ([olderNeedsAdmin]): a recovery device may not change a circle's
+ * options (§6.3), so a kit can't let it in. [listener] hears the new client from its start, and
+ * [adopted] has it just before then, so that whatever the listener calls can find it.
  */
 suspend fun Client.Companion.recover(
     p: Primitives,
@@ -635,7 +660,7 @@ suspend fun Client.Companion.recover(
     val done = ArrayList<Bytes>()
     val missed = ArrayList<Bytes>()
     try {
-        // A phone without an X-Wing key looks first, so that a family that requires them stops it before anything changes.
+        // A phone without an X-Wing key looks first, so that a family that won't take one stops it before anything changes.
         if (!keys.bundle.pq) for (head in api.circles()) RecoverySteps(p, api, clock, head.circleId, recovery, recoveryId, keys).checkOlder()
         try {
             api.addDevice(keys.cert, keys.bundle)
@@ -682,7 +707,7 @@ private class RecoverySteps(
             try {
                 var now = st
                 if (now.device(keys.deviceId) == null) {
-                    if (requiresPostQuantum(now) && !keys.bundle.pq) throw PostQuantumRequiredException(canAllow = false)
+                    if (olderNeedsAdmin(now) && !keys.bundle.pq) throw PostQuantumRequiredException(canAllow = false)
                     now = post(now, entry(now, EntryType.ADD_DEVICE, Body.AddDevice(keys.cert, keys.bundle).encode()))
                 }
                 if (othersLost) {
@@ -698,10 +723,13 @@ private class RecoverySteps(
         throw ClientException("the circle's log kept moving while recovering")
     }
 
-    /** Refuses a phone without an X-Wing key where the circle requires them (§16.7), which only an admin's phone or tablet can change. */
+    /**
+     * Refuses a phone without an X-Wing key where the circle requires them, or where every device
+     * has one ([olderNeedsAdmin], §16.7): only an admin's phone or tablet can let one in.
+     */
     suspend fun checkOlder() {
         val st = log() ?: return
-        if (st.device(recoveryId)?.accountId == keys.accountId && requiresPostQuantum(st)) throw PostQuantumRequiredException(canAllow = false)
+        if (st.device(recoveryId)?.accountId == keys.accountId && olderNeedsAdmin(st)) throw PostQuantumRequiredException(canAllow = false)
     }
 
     /** The circle's whole log, verified; null when the server won't show it to the recovery device. */
