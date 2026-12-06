@@ -46,6 +46,14 @@ const hex = K.toHex;
 
 export class DeviceError extends Error {}
 
+/**
+ * The phone added this browser, but the browser couldn't keep its keys: saving them failed, or
+ * they didn't read back. The family has a device nobody holds until the phone removes it.
+ */
+export class NotSavedError extends DeviceError {
+  constructor() { super('this browser couldn\'t save its keys'); }
+}
+
 /** The server deregistered this browser at login, after 31 days unused (API.md §5). */
 export class IdleError extends DeviceError {
   constructor() { super('it wasn\'t used for 31 days, so the server ended it'); }
@@ -280,7 +288,10 @@ export class Linking {
     };
   }
 
-  /** Waits for the phone's response and keeps what it gives: the new device, or null if the code expired first. */
+  /**
+   * Waits for the phone's response and keeps what it gives: the new device, or null if the code
+   * expired first. NotSavedError once the response checked out but the browser couldn't keep it.
+   */
   async finish(signal) {
     const bytes = await this.slot('response', signal);
     if (!bytes) return null;
@@ -301,11 +312,18 @@ export class Linking {
     }
     const now = this.api.clock.now();
     const rec = { ...this.rec, cert: r.cert.raw, linkedAt: now, usedAt: now, serverTime: now };
-    await this.store.clear();
-    await this.store.put('device', rec);
-    for (const c of circles) await this.store.put('circle:' + hex(c.id), newCircle(c.id, c.secrets));
-    // The page opens it, once it listens for what the device receives.
-    return WebDevice.load(this.api, this.store, this.xwing);
+    // From here the phone has added this browser to its families. If it can't keep what it was
+    // given, nothing of it stays here, and the page says so: the phone wasn't late.
+    try {
+      await this.store.clear();
+      await this.store.put('device', rec);
+      for (const c of circles) await this.store.put('circle:' + hex(c.id), newCircle(c.id, c.secrets));
+      // The page opens it, once it listens for what the device receives.
+      const d = await WebDevice.load(this.api, this.store, this.xwing);
+      if (d && (!this.pqKey || d.pqKeys.has(rec.deks[0].keyId))) return d;
+    } catch { /* below */ }
+    await this.store.clear().catch(() => {});
+    throw new NotSavedError();
   }
 }
 
@@ -347,6 +365,15 @@ async function decryptionKey(dek, pq) {
     keyId: hex(await K.keyIdOf(dek.pub, pq?.pub)), key: dek.key, pub: dek.pub,
     pq: pq ? { pub: pq.pub, nonce: pq.nonce, sealed: pq.sealed } : null, retiredAt: null,
   };
+}
+
+/**
+ * Whether the store holds something but no device record it can read: a record that reads back
+ * as nothing, as Chromium read back one that held an X-Wing CryptoKey, with what the device kept
+ * beside it. Without the device's keys none of it can be used.
+ */
+export async function holdsLostDevice(store) {
+  return (await store.keys()).length > 0 && !await store.get('device');
 }
 
 /**

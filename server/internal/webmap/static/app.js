@@ -4,7 +4,7 @@
 // Every name, note and place here comes from other people's phones, so it goes into the page as
 // text, never as markup.
 
-import { Api, Linking, WebDevice, DeviceError, ApiError, IdleError, BUNDLE_LIFE } from './device.mjs';
+import { Api, Linking, WebDevice, DeviceError, ApiError, IdleError, NotSavedError, BUNDLE_LIFE, holdsLostDevice } from './device.mjs';
 import { IdbStore } from './store.mjs';
 import * as F from './family.mjs';
 import { toHex as hex, b64uEncode } from './kinfold.mjs';
@@ -175,6 +175,11 @@ async function run() {
   api = new Api('/api');
   device = await WebDevice.load(api, store);
   if (!device) {
+    // A device record that can't be read back can't be used again; Start again deletes what is left.
+    if (await holdsLostDevice(store)) {
+      showGone('This browser lost its keys', 'It can\'t read back the keys it saved, so it can\'t open what your family sends. On your phone, remove this browser in Your family. Then start again here, which deletes what this browser still holds.');
+      return;
+    }
     showIntro();
     return;
   }
@@ -362,6 +367,9 @@ async function link(name, signal) {
     await start();
   } catch (e) {
     if (signal.aborted) return;
+    if (e instanceof NotSavedError) {
+      return failed('Your phone added this browser, but this browser couldn\'t save its keys. On your phone, remove it in Your family. Then cancel here and start again.');
+    }
     failed(e instanceof DeviceError ? `Linking didn't work: ${e.message}.` : 'Linking didn\'t work: the server stopped answering. Cancel, then try again.');
   }
 }

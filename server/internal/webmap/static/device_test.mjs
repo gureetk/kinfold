@@ -5,13 +5,14 @@
 // Then how it keeps post-quantum encryption (§4.4): it gains X-Wing at once, never drops it,
 // keeps the X-Wing seed sealed, publishes a key only once the record that keeps it has read back
 // and opened a round trip, and opens a suite 0x0002 wrap with the key it kept, also in a store
-// that, as IndexedDB in Chromium did, loses a record holding an X-Wing CryptoKey; and that a save
-// that fails publishes nothing.
+// that, as IndexedDB in Chromium did, loses a record holding an X-Wing CryptoKey. Then that a
+// save that fails publishes nothing, and that linking that can't save says so and keeps nothing.
 // Run: node device_test.mjs (internal/webmap runs it when node is found). Opening a real X-Wing
 // wrap needs Node 26.10 or later; an older Node skips that part, unless KINFOLD_REQUIRE_XWING=1.
 
 import {
-  Api, TrustedClock, WebDevice, Linking, IDLE_LIMIT, RENEW_EVERY, BUNDLE_LIFE, FEATURES, LINK_LIFE, postQuantumState,
+  Api, TrustedClock, WebDevice, Linking, NotSavedError, IDLE_LIMIT, RENEW_EVERY, BUNDLE_LIFE, FEATURES, LINK_LIFE,
+  postQuantumState, holdsLostDevice,
 } from './device.mjs';
 import { MemoryStore } from './store.mjs';
 import * as K from './kinfold.mjs';
@@ -308,6 +309,19 @@ const bundleOf = d => K.parseKeyBundle(d.rec.bundle);
     && saved.usedAt === d.rec.usedAt && saved.usedAt > NOW);
 }
 
+// A browser whose device record can't be read back, with what it kept beside it, holds a lost
+// device; the page offers to start again, which clears the store.
+{
+  const store = new MemoryStore();
+  check('an empty store: no lost device', !await holdsLostDevice(store));
+  await store.put('device', null);
+  await store.put('circle:01', { id: new Uint8Array(16).fill(1), secrets: new Map([[0, K.randomBytes(32)]]) });
+  await store.put('family', { names: { a: 'Ann' } });
+  const api = new Api('/api', { fetch: async () => { throw new Error('no network here'); } });
+  check('a record that reads back as nothing: a lost device', await WebDevice.load(api, store) === null && await holdsLostDevice(store));
+  check('a device it can read: not lost', !await holdsLostDevice((await linked(false)).store));
+}
+
 // ---- linking ----
 
 /**
@@ -371,6 +385,17 @@ const finishing = l => l.finish().catch(e => e);
   await l.request('Kitchen laptop');
   check('linking, a store that can\'t keep the key: no X-Wing key', !K.hasPq(K.parseKeyBundle(l.rec.bundle)) && !l.rec.sealingKey);
   check('linking, a store that can\'t keep the key: linked, classical', await finishing(l) instanceof WebDevice);
+}
+
+// Once the phone's response checks out, a browser that can't keep what it was given says so, and
+// keeps nothing of it, neither its keys nor the family's secrets: the phone wasn't late.
+for (const [what, store] of [['a save that fails', Object.assign(new FailingStore(), { fail: true })],
+  ['a record that reads back as nothing', new class extends MemoryStore { async put(k, v) { await super.put(k, k === 'device' ? null : v); } }()]]) {
+  const l = await linking(store, xwing('ready'));
+  await l.request('Kitchen laptop');
+  const e = await finishing(l);
+  check(`linking, ${what}: not saved`, e instanceof NotSavedError);
+  check(`linking, ${what}: nothing kept`, (await store.keys()).length === 0);
 }
 
 check('state: lost first', postQuantumState(true, 'ready', true) === 'lost' && postQuantumState(false, 'unsupported', true) === 'lost');
