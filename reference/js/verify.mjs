@@ -674,6 +674,11 @@ await attempt('a forged envelope with a long recipient list', async () => {
   const forge = list => concat(real.slice(0, 88), K.vec32(list), K.vec32(new Uint8Array(272)), new Uint8Array(64));
   const forged = forge(new Uint8Array(n * K.RECIPIENT_LEN).fill(1));
   checkEq('a forged long list: its count comes from its length', K.parseEnvelope(forged).recipientCount, n);
+  // Parsing makes one copy of the record, and every part is a view of it.
+  const parts = K.parseEnvelope(forged);
+  checkEq('a parsed envelope is one copy, apart from the bytes parsed',
+    [parts.header, parts.throughRecipients, parts.ciphertext, parts.envelope, parts.signed, parts.rest].every(x => x.buffer === parts.envelope.buffer)
+      && parts.envelope.buffer !== forged.buffer && parts.envelope.buffer.byteLength === forged.length, true);
   const ctx = await receiverCtx(ev.log_seq, rcp.device_id, rcp.keys);
   checkEq('a forged long list is refused for its signature', outcome(await K.receiveEnvelope(ctx, forged)), 'bad_signature');
   checkEq('a list cut off mid-recipient is malformed', outcome(await K.receiveEnvelope(ctx, forge(new Uint8Array(n * K.RECIPIENT_LEN - 1)))), 'malformed');

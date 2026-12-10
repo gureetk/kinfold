@@ -88,6 +88,13 @@ export class Reader {
   u32() { const b = this.take(4); return ((b[0] << 24) >>> 0) + (b[1] << 16) + (b[2] << 8) + b[3]; }
   u64() { const b = this.take(8); let v = 0n; for (const x of b) v = (v << 8n) | BigInt(x); return v; }
   bytes(n) { return this.take(n); }
+  /** Like take, but a view of the buffer rather than a copy. */
+  view(n) {
+    if (n > this.buf.length - this.off) throw new ParseError('input ends before a field is complete');
+    const v = this.buf.subarray(this.off, this.off + n);
+    this.off += n;
+    return v;
+  }
   vec16() { return this.take(this.u16()); }
   vec32() { return this.take(this.u32()); }
   flag() {
@@ -1473,14 +1480,19 @@ export const serializeRecipients = list => concat(...list.map(x => concat(x.devi
 /**
  * Parse the envelope at the start of a copy or an upload (§7.1). `rest` is what follows it: the
  * receiver's body in a copy, every body in an upload.
+ *
+ * Parsing copies `raw` once, and the parts it returns are views of that copy, so that a record as
+ * long as an inbox page costs one copy of itself before its signature is checked. Treat them as
+ * read-only.
  */
 export function parseEnvelope(raw) {
-  const r = new Reader(raw);
+  const own = raw.slice();
+  const r = new Reader(own);
   const v = {};
   v.version = r.u8(); v.suite = r.u16(); v.kind = r.u8(); v.circle_id = r.bytes(16);
   v.sender_device_id = r.bytes(16); v.seq = r.u64(); v.sent_at = r.u64(); v.ttl_s = r.u32(); v.log_head = r.bytes(32);
-  v.header = raw.slice(0, ENV_HEADER_LEN);
-  const recipientBytes = r.vec32();
+  v.header = own.subarray(0, ENV_HEADER_LEN);
+  const recipientBytes = r.view(r.u32());
   if (recipientBytes.length % RECIPIENT_LEN !== 0) throw new ParseError('recipient list length is not a multiple of 58');
   // The list stays as bytes until `recipients` is read, which a receiver does only after the
   // signature has verified and the count is known to be at most 255 (§7.6 steps 6 and 10): a list
@@ -1488,12 +1500,12 @@ export function parseEnvelope(raw) {
   v.recipientCount = recipientBytes.length / RECIPIENT_LEN;
   let list;
   Object.defineProperty(v, 'recipients', { enumerable: true, get: () => list ?? (list = parseRecipients(recipientBytes)) });
-  v.throughRecipients = raw.slice(0, ENV_HEADER_LEN + 4 + recipientBytes.length);
-  v.ciphertext = r.vec32();
+  v.throughRecipients = own.subarray(0, r.off);
+  v.ciphertext = r.view(r.u32());
   v.sig = r.bytes(64);
-  v.envelope = raw.slice(0, r.off);
-  v.signed = raw.slice(0, r.off - 64);
-  v.rest = raw.slice(r.off);
+  v.envelope = own.subarray(0, r.off);
+  v.signed = own.subarray(0, r.off - 64);
+  v.rest = own.subarray(r.off);
   return v;
 }
 
