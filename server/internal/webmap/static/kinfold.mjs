@@ -1891,15 +1891,42 @@ async function envelopeSteps1to10(ctx, raw) {
  * 'bad_wraps' or 'downgraded'. sender and receiver are device records in the receiver's current log;
  * headSeq is the seq of the envelope's log_head in that log, the log as the sender saw it. suite is
  * one the receiver supports.
+ *
+ * receiverSince and senderSince, optional, are the receiver's own records for the two devices: when,
+ * by its own wall clock (ms), the entry at that device's pq_seq first stood in its verified log, or
+ * null where it holds none for that pq_seq. wallNow, optional, is that wall clock now (ms), and ttlS
+ * the envelope's ttl_s. Without a wall clock, as in the vectors, only the log's times are judged.
  */
-export function suiteRefusal(suite, sender, receiver, sentAt, headSeq) {
+export function suiteRefusal(suite, sender, receiver, sentAt, headSeq, receiverSince = null, senderSince = null, wallNow = null, ttlS = 0) {
   if (!hasPq(sender) || !hasPq(receiver)) return suite === SUITE_XWING ? 'bad_wraps' : null;
-  const late = [sender, receiver].filter(d => d.pq_seq > headSeq);   // no X-Wing key yet at that head
+  const late = [[sender, senderSince], [receiver, receiverSince]].filter(([d]) => d.pq_seq > headSeq);   // no X-Wing key yet at that head
   // Both keys were in the log the sender signed: X-Wing, with no grace.
   if (!late.length) return suite === SUITE_XWING ? null : 'downgraded';
   if (suite === SUITE_XWING) return 'bad_wraps';
-  // A day after each key that entered the log later; sent_at before it is within the day.
-  return late.some(d => sentAt - d.pq_at >= PQ_GRACE_MS) ? 'downgraded' : null;
+  const ms = x => (x === null || x === undefined ? null : typeof x === 'bigint' ? x : BigInt(Math.trunc(x)));
+  const now = ms(wallNow), life = PQ_GRACE_MS + BigInt(ttlS) * 1000n;
+  for (const [d, since] of late) {
+    let record = ms(since);
+    if (record !== null && now !== null && record > now) record = now;   // the clock was set back since: count from it
+    // A day after the key entered the log, or after this device saw it there if that is earlier;
+    // sent_at before it is within the day.
+    const start = record !== null && record < d.pq_at ? record : d.pq_at;
+    if (sentAt - start >= PQ_GRACE_MS) return 'downgraded';
+    // And by this device's own clock, whatever sent_at says: an honest server stores no such body
+    // once its log holds the entry, and keeps an upload no longer than ttl_s.
+    if (record !== null && now !== null && now - record > life) return 'downgraded';
+  }
+  return null;
+}
+
+/**
+ * The receiver's own record for a device (§7.6), from records: a Map of device ID hex -> { seq, at },
+ * where at is the time by its own wall clock (ms) at which the entry at seq first stood in its verified
+ * log. A record for another pq_seq is not this device's.
+ */
+export function pqRecord(records, device) {
+  const kept = device && hasPq(device) ? records?.get(toHex(device.device_id)) : null;
+  return kept && BigInt(kept.seq) === device.pq_seq ? kept.at : null;
 }
 
 /**
@@ -1910,8 +1937,9 @@ async function openWrapBody(v, ctx, sender) {
   const x = v.recipients.find(r => bytesEqual(r.device_id, ctx.deviceId));
   if (!x) return { error: 'not_a_recipient' };
   if (!BODY_LEN.has(x.suite)) return { error: 'bad_wrap' };   // not 0x0001 or 0x0002 (§7.6 step 11)
-  const why = suiteRefusal(x.suite, sender.device, findDevice(ctx.state, ctx.deviceId)?.device, v.sent_at,
-    ctx.state.hashes.get(toHex(v.log_head)));
+  const me = findDevice(ctx.state, ctx.deviceId)?.device;
+  const why = suiteRefusal(x.suite, sender.device, me, v.sent_at, ctx.state.hashes.get(toHex(v.log_head)),
+    pqRecord(ctx.pqRecords, me) ?? ctx.pqSince, pqRecord(ctx.pqRecords, sender.device), ctx.wallNow, v.ttl_s);
   if (why) return { error: why };
   const body = v.rest;
   if (body.length !== BODY_LEN.get(x.suite) || !bytesEqual(await wrapBodyHash(body), x.body_hash)) return { error: 'bad_wrap_body' };
@@ -1925,7 +1953,9 @@ async function openWrapBody(v, ctx, sender) {
 /**
  * §7.6 Receive the copy of an envelope delivered to this device: the envelope and its own wrap body.
  * ctx = { state (verified log state, with its private fields), now (ms, the
- * receiver's clock), deviceId, keys: Map keyIdHex -> {key, pub}, replay: Map from newReplayRecord() }.
+ * receiver's clock), deviceId, keys: Map keyIdHex -> {key, pub}, replay: Map from newReplayRecord(),
+ * and for step 11's day, all optional: pqRecords (the receiver's own records, see pqRecord), pqSince (its
+ * record for its own device alone, where it keeps no others) and wallNow (its own wall clock, ms) }.
  * Returns { ok: true, payload, payloadBytes, padded, envelope }, { ok: false, error }, or
  * { ok: false, held: true } for a payload that must wait for this client's private state.
  * Steps 5 and 7's "fetch new log entries first" is the caller's job.
