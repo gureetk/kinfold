@@ -176,6 +176,7 @@ jobs:
           API: ${{ matrix.api }}
         run: |
           log="$RUNNER_TEMP/gradle.log"
+          gradle_failed=0
           for attempt in 1 2 3 4; do
             if gradle --no-daemon --console=plain connectedAndroidDeviceTest > "$log" 2>&1; then
               cat "$log"
@@ -183,7 +184,8 @@ jobs:
             fi
             cat "$log"
             # Tests that ran and failed are named below, from their results.
-            if grep -q -E "There were failing tests|tests on .* failed" "$log"; then break; fi
+            # Gradle's failure stands even where the results show none, as when the run stopped part-way.
+            if grep -q -E "There were failing tests|tests on .* failed" "$log"; then gradle_failed=1; break; fi
             if grep -q -E "Dependency verification failed|Compilation error|Kotlin compiler" "$log"; then exit 1; fi
             [ "$attempt" = 4 ] && exit 1
             sleep $((attempt * 30))
@@ -210,6 +212,10 @@ jobs:
               failed += 1
           raise SystemExit(1 if failed or not tests else 0)
           PY
+          if [ "$gradle_failed" != 0 ]; then
+            echo "Gradle's device tests failed, though no result above names a test that failed: the run may have stopped part-way."
+            exit 1
+          fi
 
   # The same tests on iOS, against CryptoKit in the simulator, and the build for iPhones.
   ios:
