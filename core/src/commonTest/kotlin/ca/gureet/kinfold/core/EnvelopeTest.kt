@@ -25,6 +25,7 @@ import ca.gureet.kinfold.core.wire.toHex
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -447,6 +448,28 @@ class EnvelopeTest {
         // One byte short of a whole recipient is a structure fault, found at once.
         val ragged = real.copyOf(EnvelopeHeader.SIZE) + encode { vec32(list.copyOf(list.size - 1)) } + encode { vec32(ByteArray(272)) } + ByteArray(64)
         assertEquals(Reason.MALFORMED, (Envelopes.open(p, ragged, state, me, emptyMap(), MemoryReplayRecord(), now) as Receipt.Refused).reason)
+    }
+
+    /**
+     * [Envelope.headerOf], which a device reads to learn an envelope's circle before opening it,
+     * checks the same structure as [Envelope.parse] and gives the same header.
+     */
+    @Test
+    fun headerOfChecksWhatParseChecks() {
+        val real = e.list("valid").first().hex("envelope")
+        assertContentEquals(Envelope.parse(real).header.encode(), Envelope.headerOf(real).encode())
+        val n = Envelope.parse(real).recipientCount * 58
+        val list = real.copyOfRange(EnvelopeHeader.SIZE + 4, EnvelopeHeader.SIZE + 4 + n)
+        val malformed = listOf(
+            real.copyOf(EnvelopeHeader.SIZE - 1),
+            real.copyOf(real.size - 1),
+            real.copyOf(EnvelopeHeader.SIZE) + encode { vec32(list.copyOf(n - 1)) } + real.copyOfRange(EnvelopeHeader.SIZE + 4 + n, real.size),
+            real.copyOf(EnvelopeHeader.SIZE) + encode { u32(0xFFFF_FFFFL) },
+        )
+        for (raw in malformed) {
+            assertEquals(Reason.MALFORMED, assertFailsWith<ProtocolException> { Envelope.parse(raw) }.reason)
+            assertEquals(Reason.MALFORMED, assertFailsWith<ProtocolException> { Envelope.headerOf(raw) }.reason)
+        }
     }
 
     /** The secrets in the `welcome` and `refresh` vectors, checked against the log (§8.5). */

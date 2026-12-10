@@ -59,10 +59,19 @@ class Reader(private val data: ByteArray) {
         malformed()
     }
 
-    fun vec32(): ByteArray {
+    fun vec32(): ByteArray = bytes(vec32Length())
+
+    /** The length of the `vec32` that starts here, read past and checked against what remains; its bytes are next. */
+    fun vec32Length(): Int {
         val n = u32()
         if (n > remaining) malformed()
-        return bytes(n.toInt())
+        return n.toInt()
+    }
+
+    /** Moves past [n] bytes without copying them. */
+    fun skip(n: Int) {
+        need(n)
+        pos += n
     }
 
     fun flag(): Boolean = when (u8()) {

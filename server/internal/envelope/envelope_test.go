@@ -131,12 +131,16 @@ func FuzzCheck(f *testing.F) {
 				}
 				continue
 			}
-			if out != envelope.Store || len(e.Recipients) == 0 || len(e.Recipients) > envelope.MaxRecipients ||
-				len(raw) > envelope.MaxUpload {
+			whole := e.End // the envelope and exactly its recipients' bodies, each of its suite's length
+			for i := range e.Count() {
+				whole += len(e.Body(i))
+			}
+			if out != envelope.Store || e.Count() == 0 || e.Count() > envelope.MaxRecipients ||
+				len(raw) != whole || len(raw) > envelope.MaxUpload {
 				t.Fatal("an impossible upload was accepted")
 			}
-			for i, x := range e.Recipients { // every copy the server would hand out is whole
-				if c := envelope.CopyFor(raw, x.ID); !bytes.Equal(c, append(raw[:e.End:e.End], e.Body(i)...)) {
+			for i := range e.Count() { // every copy the server would hand out is whole
+				if c := envelope.CopyFor(raw, e.Recipient(i).ID); !bytes.Equal(c, append(raw[:e.End:e.End], e.Body(i)...)) {
 					t.Fatal("a copy that isn't the envelope and its recipient's body")
 				}
 			}
@@ -146,4 +150,38 @@ func FuzzCheck(f *testing.F) {
 			}
 		}
 	})
+}
+
+// A list of recipients as long as the upload allows costs nothing before the signature: Parse
+// and ToPresence build no list, and Check refuses it as bad_signature.
+func TestLongListBeforeSignature(t *testing.T) {
+	lg := tv.MainLog(t)
+	env := tv.Obj(tv.Load(t)["envelopes"])
+	c := tv.Obj(tv.Arr(env["valid"])[0])
+	real := tv.Hex(c["envelope"])
+	e, err := envelope.Parse(real)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listEnd := envelope.HeaderLen + 4 + e.Count()*envelope.RecipientLen
+	n := (envelope.MaxUpload - len(real)) / envelope.RecipientLen
+	list := append(append([]byte{}, real[envelope.HeaderLen+4:listEnd]...), bytes.Repeat([]byte{1}, n*envelope.RecipientLen)...)
+	forged := append(append([]byte{}, real[:envelope.HeaderLen]...), byte(len(list)>>24), byte(len(list)>>16), byte(len(list)>>8), byte(len(list)))
+	forged = append(append(forged, list...), real[listEnd:]...)
+	if len(forged) > envelope.MaxUpload {
+		t.Fatalf("the forged upload is %d bytes", len(forged))
+	}
+	state := lg.States[tv.Int(c["log_seq"])]
+	if allocs := testing.AllocsPerRun(20, func() {
+		f, err := envelope.Parse(forged)
+		if err != nil || f.Count() != e.Count()+n {
+			t.Fatal("the forged envelope doesn't parse")
+		}
+		envelope.ToPresence(state, f)
+	}); allocs > 1 {
+		t.Errorf("parsing a %d-recipient list made %v allocations", e.Count()+n, allocs)
+	}
+	if got := check(lg, tv.Int(c["log_seq"]), seen{}, forged, tv.Num(env["receiver_now"])); got != "bad_signature" {
+		t.Errorf("got %s, want bad_signature", got)
+	}
 }
