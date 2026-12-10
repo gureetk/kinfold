@@ -55,21 +55,33 @@ type Recipient struct {
 	BodyHash []byte // H("wrap-body", body)
 }
 
-// Envelope is an upload whose envelope parsed (§7.1).
+// Envelope is an upload whose envelope parsed (§7.1). Its list of recipients stays as the bytes
+// of the upload: Recipient reads one entry where it lies, so that nothing is built from a list
+// before its signature has verified and its count is known to be at most 255 (§7.6 steps 6 and
+// 10).
 type Envelope struct {
-	Raw        []byte // the whole upload
-	End        int    // the length of the signed envelope at its start; the bodies follow
-	Version    uint8
-	Suite      uint16
-	Kind       uint8
-	CircleID   []byte
-	Sender     []byte
-	Seq        uint64
-	SentAt     uint64
-	TTL        uint32
-	LogHead    []byte
-	Recipients []Recipient
-	Sig        []byte
+	Raw      []byte // the whole upload
+	End      int    // the length of the signed envelope at its start; the bodies follow
+	Version  uint8
+	Suite    uint16
+	Kind     uint8
+	CircleID []byte
+	Sender   []byte
+	Seq      uint64
+	SentAt   uint64
+	TTL      uint32
+	LogHead  []byte
+	Sig      []byte
+	list     []byte // the recipients, 58 bytes each, as signed
+}
+
+// Count is how many recipients the envelope names, from the length of the list.
+func (e *Envelope) Count() int { return len(e.list) / RecipientLen }
+
+// Recipient returns the i-th recipient, its fields aliasing the upload.
+func (e *Envelope) Recipient(i int) Recipient {
+	x := e.list[i*RecipientLen : (i+1)*RecipientLen]
+	return Recipient{ID: x[:16], KeyID: x[16:24], Suite: uint16(x[24])<<8 | uint16(x[25]), BodyHash: x[26:]}
 }
 
 // Parse is step 1 of §7.6 on the envelope at the start of an upload: the framing and a list of
@@ -84,12 +96,7 @@ func Parse(raw []byte) (*Envelope, error) {
 	if r.Failed() || len(list)%RecipientLen != 0 {
 		return nil, refuse("malformed")
 	}
-	e.End = r.Pos()
-	for i := 0; i < len(list); i += RecipientLen {
-		x := list[i : i+RecipientLen]
-		e.Recipients = append(e.Recipients, Recipient{ID: x[:16], KeyID: x[16:24],
-			Suite: uint16(x[24])<<8 | uint16(x[25]), BodyHash: x[26:]})
-	}
+	e.End, e.list = r.Pos(), list
 	return e, nil
 }
 
@@ -105,11 +112,11 @@ func (e *Envelope) Body(i int) []byte {
 // doesn't name, or bytes that aren't an upload that passed Check.
 func CopyFor(upload, device []byte) []byte {
 	e, err := Parse(upload)
-	if err != nil || len(upload) != e.End+len(e.Recipients)*BodyLen {
+	if err != nil || len(upload) != e.End+e.Count()*BodyLen {
 		return nil
 	}
-	for i, x := range e.Recipients {
-		if bytes.Equal(x.ID, device) {
+	for i := range e.Count() {
+		if bytes.Equal(e.Recipient(i).ID, device) {
 			return wire.Concat(upload[:e.End], e.Body(i))
 		}
 	}
@@ -180,12 +187,14 @@ func Check(s *memberlog.State, heads Heads, seen Seen, raw []byte, now uint64) (
 		}
 		return nil, 0, refuse("replay")
 	}
-	if len(e.Recipients) < 1 || len(e.Recipients) > MaxRecipients { // step 10
+	n := e.Count()
+	if n < 1 || n > MaxRecipients { // step 10
 		return nil, 0, refuse("bad_wraps")
 	}
-	named := make(map[string]bool, len(e.Recipients))
-	for i, x := range e.Recipients {
-		if i > 0 && bytes.Compare(e.Recipients[i-1].ID, x.ID) >= 0 {
+	named := make(map[string]bool, n)
+	for i := range n {
+		x := e.Recipient(i)
+		if i > 0 && bytes.Compare(e.Recipient(i-1).ID, x.ID) >= 0 {
 			return nil, 0, refuse("bad_wraps")
 		}
 		named[string(x.ID)] = true
@@ -194,16 +203,16 @@ func Check(s *memberlog.State, heads Heads, seen Seen, raw []byte, now uint64) (
 	// What only a server checks (§7.5). First the bodies: a suite it knows for each recipient, so
 	// that it can cut the copies; exactly one body for each; and each matching the hash the sender
 	// signed, so that every copy it hands out opens as it was signed.
-	for _, x := range e.Recipients {
-		if x.Suite != identity.Suite {
+	for i := range n {
+		if e.Recipient(i).Suite != identity.Suite {
 			return nil, 0, refuse("bad_wraps")
 		}
 	}
-	if len(raw) != e.End+len(e.Recipients)*BodyLen {
+	if len(raw) != e.End+n*BodyLen {
 		return nil, 0, refuse("malformed")
 	}
-	for i, x := range e.Recipients {
-		if !bytes.Equal(kcrypto.H("wrap-body", e.Body(i)), x.BodyHash) {
+	for i := range n {
+		if !bytes.Equal(kcrypto.H("wrap-body", e.Body(i)), e.Recipient(i).BodyHash) {
 			return nil, 0, refuse("bad_wrap_body")
 		}
 	}
@@ -244,10 +253,12 @@ func Check(s *memberlog.State, heads Heads, seen Seen, raw []byte, now uint64) (
 }
 
 // ToPresence reports whether any of the envelope's recipients is a presence device of the circle:
-// a Home Assistant install, which receives only `presence` (§7.5).
+// a Home Assistant install, which receives only `presence` (§7.5). It reads the list where it lies
+// and builds nothing, since the upload handler asks before the signature is checked, to choose
+// the upload's rate limit; the list is then bounded only by the upload's size.
 func ToPresence(s *memberlog.State, e *Envelope) bool {
-	for _, x := range e.Recipients {
-		if rd := s.Device(x.ID); rd != nil && identity.Presence(rd.Kind) {
+	for i := range e.Count() {
+		if rd := s.Device(e.Recipient(i).ID); rd != nil && identity.Presence(rd.Kind) {
 			return true
 		}
 	}
@@ -256,9 +267,9 @@ func ToPresence(s *memberlog.State, e *Envelope) bool {
 
 // RecipientIDs lists the device IDs of the envelope's recipients, in order.
 func (e *Envelope) RecipientIDs() [][]byte {
-	out := make([][]byte, len(e.Recipients))
-	for i, x := range e.Recipients {
-		out[i] = x.ID
+	out := make([][]byte, e.Count())
+	for i := range out {
+		out[i] = e.Recipient(i).ID
 	}
 	return out
 }
