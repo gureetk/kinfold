@@ -293,7 +293,12 @@ private suspend fun Client.answer(ask: LinkAsk, seed: ByteArray, cert: DeviceCer
         fields["confirm"] = Json.Str(Base64Url.encode(Linking.linkConfirm(p, offer.link.secret)))
         fields["circles"] = Json.Arr(answers)
         val payload = Json.Obj(fields)
-        val response = Linking.response(p, offer.link.secret, keys.signing, keys.cert, req.bundle, newId, payload.encode())
+        // The suite is settled once, here: X-Wing can fail between the check above and now, as
+        // when a key renewal finds it can't read its new key back, and a phone with an X-Wing key
+        // then answers no device that has one (§4.4, §10.3). What was registered is taken back.
+        val suite = Linking.responseSuite(p, req.bundle)
+        if (keys.bundle.pq && req.bundle.pq && suite != Protocol.SUITE_XWING) throw PostQuantumLostException(PostQuantumLostException.LINKING)
+        val response = Linking.response(p, offer.link.secret, keys.signing, keys.cert, req.bundle, newId, payload.encode(), suite)
         authed { api.putLinkSlot(offer.linkId, "response", response) }
     } catch (e: Exception) {
         if (e !is CancellationException) takeBack(newId, added)
@@ -495,17 +500,19 @@ private suspend fun Client.addedThisDevice(circleId: Bytes): Long? {
 
 /**
  * After a link response in suite 0x0001 to a request with an X-Wing key (§10.3): if [sender], the
- * device that answered, had an X-Wing key in a verified log when it added this device (its
- * `pq_seq` at or before that `ADD_DEVICE`), it had lost post-quantum support, and the identity key
+ * device that answered, had an X-Wing key in the verified log when it added this device (at the
+ * head its `ADD_DEVICE` was written on), it had lost post-quantum support, and the identity key
  * and epoch secrets came under X25519 alone. They have crossed by now, so refusing the response
  * would protect nothing: the person is told, once ([ClientListener.linkedWithoutPostQuantum]).
+ * The log is read as it stood then, so a sender removed since, or a response held back until it
+ * was, is still found.
  */
 private suspend fun Client.checkLinkedSuite(sender: Bytes) {
     for (id in circles()) {
-        val d = state(id)?.device(sender) ?: continue
         val added = addedThisDevice(id) ?: continue
-        val since = d.pqSeq ?: continue
-        if (d.pq && since <= added) {
+        val (then, _) = MemberLog.replay(p, entries(id).take(added.toInt()), null)
+        val d = then.device(sender) ?: continue
+        if (d.pq) {
             listener.linkedWithoutPostQuantum(d)
             return
         }
@@ -619,6 +626,8 @@ suspend fun Client.Companion.recover(
     listener: ClientListener = ClientListener.NONE,
     adopted: suspend (Client) -> Unit = {},
 ): Recovered {
+    // Keys without a server are what a recovery that stopped before it finished left (below).
+    if (storage.read(Names.SERVER) == null) storage.delete(Names.DEVICE)
     check(storage.read(Names.DEVICE) == null) { "this storage already holds a device" }
     if (!kind.isPhoneOrTablet) throw ClientException("only a phone or tablet recovers an account")
     storage.identityVault.requireLock()
@@ -655,15 +664,27 @@ suspend fun Client.Companion.recover(
         if (e.status == 401 || e.status == 403 || e.status == 404) throw ClientException("the server doesn't know this kit: a newer one replaced it, or it was removed")
         throw e
     }
-    val keys = try {
-        DeviceKeys.createFor(p, kind, ikSeed, kit.chain, storage.identityVault, clock.now())
+    // Dated by the signed time, not by trusted time, which the session's answer could have pushed ahead (§8.4).
+    val keyTime = clock.highest()
+    suspend fun newKeys() = try {
+        DeviceKeys.createFor(p, kind, ikSeed, kit.chain, storage.identityVault, keyTime)
     } catch (_: ProtocolException) {
         throw ClientException("the kit's identity key isn't its account's")
     }
+    var keys = newKeys()
+    // The keys are stored, and an X-Wing key read back (§4.4), before the bundle goes anywhere: a
+    // key this phone can't read back is replaced by keys without one, as at setup, so it is never
+    // registered or added, and the lost phones are never removed for it.
+    storage.write(Names.DEVICE, keys.encode())
     val done = ArrayList<Bytes>()
     val missed = ArrayList<Bytes>()
     val lost = ArrayList<Pair<Bytes, Bytes>>()
     try {
+        if (keys.bundle.pq && !Client.keepsPqKey(p, storage, keys)) {
+            p.xwingFailed()
+            keys = newKeys()
+            storage.write(Names.DEVICE, keys.encode())
+        }
         // A phone without an X-Wing key looks first, so that a family that won't take one stops it before anything changes.
         if (!keys.bundle.pq) for (head in api.circles()) RecoverySteps(p, api, clock, head.circleId, recovery, recoveryId, keys).checkOlder()
         try {
@@ -680,15 +701,18 @@ suspend fun Client.Companion.recover(
                 if (othersLost) others.forEach { lost.add(head.circleId to it) }
             }
         }
+    } catch (e: Throwable) {
+        // Nothing to keep: the next try makes new keys.
+        storage.delete(Names.DEVICE)
+        throw e
     } finally {
         attempt { api.endSession() }
         api.token = null
     }
-    val client = adopt(p, transport, storage, clock, kit.serverUrl, kit.serverKey, keys)
+    val client = adopt(p, transport, storage, clock, kit.serverUrl, kit.serverKey, keys, stored = true)
     client.listener = listener
     // The person's choice, kept before anything else, so that a restart still takes out exactly these.
     client.keepLost(lost)
-    client.checkKeptPqKey()
     adopted(client)
     client.start()
     for (id in done) {
@@ -864,7 +888,7 @@ private class RecoverySteps(
     }
 
     private fun header(st: CircleState, type: EntryType): EntryHeader = EntryHeader(
-        Protocol.VERSION, Protocol.SUITE, type.code, circleId, (st.seq + 1).toULong(), st.head, clock.now(), recoveryId, st.epoch,
+        Protocol.VERSION, Protocol.SUITE, type.code, circleId, (st.seq + 1).toULong(), st.head, clock.highest(), recoveryId, st.epoch,
     )
 
     private suspend fun entry(st: CircleState, type: EntryType, body: ByteArray): ByteArray = LogEntry.build(p, recovery, header(st, type), body)
