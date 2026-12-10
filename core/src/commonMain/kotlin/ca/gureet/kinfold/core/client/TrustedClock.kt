@@ -99,6 +99,9 @@ class TrustedClock(
     /** Whether the server has been heard since this clock was made. */
     val hasHeard: Boolean get() = heard.load() != null
 
+    /** Whether a signed time has been taken since this clock was made, so that [highest] runs on this process's monotonic clock. */
+    val hasSigned: Boolean get() = signed.load() != null
+
     /**
      * What to save for the next process: trusted time now, built on the server's time, or the time
      * saved before while the server hasn't been heard. Not the server time it is built on, which can
