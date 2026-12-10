@@ -43,7 +43,7 @@ class DowngradeAlertTest {
     private val p = Primitives(platformCrypto())
 
     private class Host(private val c: Client, override val storage: Storage) : FamilyHost {
-        /** How far the family's clock is ahead of the client's, to pass a day. */
+        /** How far the family's clock is ahead of the client's, as trusted time that a server pushed on. */
         var ahead = 0UL
         val lines = ArrayList<String>()
 
@@ -118,7 +118,9 @@ class DowngradeAlertTest {
 
     @Test
     fun aDowngradedEnvelopeIsToldNamingItsSender() = runBlocking<Unit> {
-        val t = two(p)
+        // The phone's own wall clock, which this test moves as time passing would.
+        var wallAhead = 0L
+        val t = two(p, wall = { System.currentTimeMillis() + wallAhead })
         val host = Host(t.a, MemoryStorage())
         val family = Family(host)
         val hooks = Hooks()
@@ -160,15 +162,32 @@ class DowngradeAlertTest {
         assertEquals(listOf(Reason.DOWNGRADED, Reason.DOWNGRADED), t.saw.refused)
         assertEquals(1, hooks.shown.size)
 
-        // A day later by the family's clock: told again.
-        host.ahead = Family.DOWNGRADED_EVERY_MS.toULong()
+        // The alert is in the list at once, with nothing else to refresh it.
+        assertEquals(listOf(told.title), family.ui.value.alerts.map { it.title })
+
+        // Trusted time pushed 40 days on, which a server can do with any answer: the day is counted
+        // by the phone's own clock, so delivering the envelope again tells the person nothing new.
+        host.ahead = 40UL * 86_400_000UL
         t.a.receive(fromB(t, 4UL, Payloads.heartbeat(t.a.clock.now(), emptyList())))
+        assertEquals(1, hooks.shown.size)
+
+        // A day later by the phone's own clock: told again. The first alert is still listed, though
+        // by trusted time it is more than the 30 days old that the list keeps.
+        wallAhead = Family.DOWNGRADED_EVERY_MS
+        t.a.receive(fromB(t, 5UL, Payloads.heartbeat(t.a.clock.now(), emptyList())))
         assertEquals(2, hooks.shown.size)
         assertEquals(told.title, hooks.shown[1].title)
+        assertEquals(told.tag, hooks.shown[1].tag, "the same device's notification")
+        assertEquals(2, family.ui.value.alerts.size, "a server that pushes time on doesn't empty the list")
+
+        // The clock set back behind the time that was kept: told again, not kept waiting until the clock passes it.
+        wallAhead = 0L
+        t.a.receive(fromB(t, 6UL, Payloads.heartbeat(t.a.clock.now(), emptyList())))
+        assertEquals(3, hooks.shown.size)
 
         // The log says which device, never a name or what it sent.
         val lines = host.lines.filter { "\"e\":\"downgraded\"" in it }
-        assertEquals(listOf(true, false, true), lines.map { "\"told\":true" in it }, lines.joinToString("\n"))
+        assertEquals(listOf(true, false, false, true, true), lines.map { "\"told\":true" in it }, lines.joinToString("\n"))
         assertTrue(host.lines.none { "Bea" in it || "hb" in it }, host.lines.joinToString("\n"))
     }
 }

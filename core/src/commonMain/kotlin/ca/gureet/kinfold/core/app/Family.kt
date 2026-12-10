@@ -1721,12 +1721,13 @@ class Family(internal val host: FamilyHost) {
     internal suspend fun nameOrSomeone(account: Bytes): String = lock.withLock { rec.names[b64(account)] } ?: "Someone in your family"
 
     /** Adds an alert to the list, and hands one worth a notification to the app. */
-    internal suspend fun addAlert(kind: AlertKind, account: Bytes?, title: String, text: String): Alert {
+    internal suspend fun addAlert(kind: AlertKind, account: Bytes?, title: String, text: String, device: Bytes? = null): Alert {
+        val wall = wallNow()
         val a = lock.withLock {
             rec.alertSeq += 1
-            val a = Alert(rec.alertSeq, kind, account, host.now().toLong(), title, text)
+            val a = Alert(rec.alertSeq, kind, account, host.now().toLong(), title, text, device)
             rec.alerts.add(a)
-            trimAlerts()
+            trimAlerts(wall)
             save()
             a
         }
@@ -1767,12 +1768,23 @@ class Family(internal val host: FamilyHost) {
         }
     }
 
-    /** Keeps the newest [Alert.KEEP] alerts of the last 30 days. */
-    private fun trimAlerts() {
-        val now = host.now().toLong()
+    /**
+     * Keeps the newest [Alert.KEEP] alerts of the last 30 days. An alert goes only once it is that
+     * old by this phone's own clock, [wall], as well as by trusted time: a server that pushes
+     * trusted time a month on (§8.4) doesn't empty the list.
+     */
+    private fun trimAlerts(wall: Long) {
+        val now = minOf(host.now().toLong(), wall)
         rec.alerts.removeAll { now - it.at > Alert.KEEP_MS }
         while (rec.alerts.size > Alert.KEEP) rec.alerts.removeAt(0)
     }
+
+    /**
+     * This phone's own wall clock, which no server sets: the host's clock before there is a client.
+     * What is counted by the day for the person's sake is counted by it, where trusted time (§8.4)
+     * would leave the count to the server.
+     */
+    private suspend fun wallNow(): Long = client()?.clock?.wallNow()?.toLong() ?: host.now().toLong()
 
     /** The person has seen the alerts list. */
     suspend fun alertsSeen() {
@@ -1967,12 +1979,17 @@ class Family(internal val host: FamilyHost) {
      * `downgraded`), and this phone refused it. A server that keeps the family's changes from
      * that device is how that comes about, so the person is told, naming the device: at most
      * once a day for each device in each circle. It is logged by device ID only.
+     *
+     * The day is counted by this phone's own clock. The server delivers the envelope, and can
+     * deliver it again, so by trusted time, which it moves, it could tell the person as often as
+     * it liked, or date one telling so far ahead that there was never another. A time kept from
+     * ahead of the clock is forgotten for the same reason.
      */
     suspend fun downgraded(circleId: Bytes, sender: Device) {
         val key = b64(circleId) + "/" + b64(sender.id)
-        val nowMs = host.now().toLong()
+        val nowMs = wallNow()
         val due = lock.withLock {
-            rec.downgradedAt.values.removeAll { nowMs - it >= DOWNGRADED_EVERY_MS }
+            rec.downgradedAt.values.removeAll { it > nowMs || nowMs - it >= DOWNGRADED_EVERY_MS }
             (key !in rec.downgradedAt).also {
                 if (it) {
                     rec.downgradedAt[key] = nowMs
@@ -1997,7 +2014,9 @@ class Family(internal val host: FamilyHost) {
             "A message from it wasn't protected against future quantum computers, though it should have been, so this phone didn't open it. " +
                 "Your server may be keeping your family's changes from that device. " +
                 "$check, and if it keeps happening, tell whoever runs your server.",
+            sender.id,
         )
+        refresh()
     }
 
     /**
