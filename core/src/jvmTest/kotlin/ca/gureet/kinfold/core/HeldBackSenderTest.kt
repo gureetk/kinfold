@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
+package ca.gureet.kinfold.core
+
+import ca.gureet.kinfold.core.client.DeviceKeys
+import ca.gureet.kinfold.core.client.Names
+import ca.gureet.kinfold.core.client.Payloads
+import ca.gureet.kinfold.core.crypto.Primitives
+import ca.gureet.kinfold.core.envelope.Envelope
+import ca.gureet.kinfold.core.envelope.EnvelopeHeader
+import ca.gureet.kinfold.core.envelope.Envelopes
+import ca.gureet.kinfold.core.identity.KeyBundle
+import ca.gureet.kinfold.core.log.Body
+import ca.gureet.kinfold.core.log.Device
+import ca.gureet.kinfold.core.log.EntryHeader
+import ca.gureet.kinfold.core.log.EntryType
+import ca.gureet.kinfold.core.log.LogEntry
+import ca.gureet.kinfold.core.wire.Bytes
+import ca.gureet.kinfold.core.wire.Reader
+import ca.gureet.kinfold.core.wire.encode
+import kotlinx.coroutines.runBlocking
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * A server that holds a sender back, and signs it an old time (PROTOCOL.md §7.6, §8.4). B's phone
+ * has published its X-Wing key, which everyone else's log holds, but the server keeps telling B
+ * that it failed, so B goes on sealing suite 0x0001 on the head it knows. The server also signs B
+ * the same old time at every login, so that B's `sent_at` never leaves the day after its key
+ * entered the log. The receiver ends that day by its own wall clock, which the server doesn't set.
+ */
+class HeldBackSenderTest {
+    private val p = Primitives(platformCrypto())
+
+    /** How far the test has moved A's wall clock, as time passing would, or A's person setting it. */
+    private var ahead = 0L
+    private val wall = { System.currentTimeMillis() + ahead }
+
+    private val day = Envelopes.PQ_GRACE_MS.toLong()
+    private val ttlS = 3_600L
+    private val minute = 60_000L
+
+    /** An X-Wing public key from the vectors: nothing here is sealed to it. */
+    private fun xwingPub(person: String): ByteArray =
+        Vectors.group("identities").getAsJsonObject(person).getAsJsonObject("devices").getAsJsonObject("phone")
+            .getAsJsonArray("deks")[0].asJsonObject.hex("pq_pub")
+
+    /** [keys]'s `UPDATE_KEY` on A's log: its bundle as it is, with the X-Wing key [pq] beside it. */
+    private suspend fun withXWing(t: Two, keys: DeviceKeys, pq: ByteArray): ByteArray {
+        val st = t.a.state(t.circle)!!
+        val b = keys.bundle
+        val bundle = KeyBundle.sign(p, keys.signing, keys.accountId, b.dekPub.toByteArray(), b.notBefore, b.notAfter, b.protoMax, b.features, pq)
+        val header = EntryHeader(
+            Protocol.VERSION, Protocol.SUITE, EntryType.UPDATE_KEY.code, t.circle, (st.seq + 1).toULong(), st.head, t.a.clock.now(), keys.deviceId, st.epoch,
+        )
+        return LogEntry.build(p, keys.signing, header, Body.UpdateKey(bundle).encode())
+    }
+
+    /**
+     * What B is left knowing: [head], the log with A's X-Wing key and without B's own, whose entry
+     * the server tells it failed; and [a], A's phone with the key it had before, which is the one
+     * this test's A can open. Its X-Wing key here is borrowed from the vectors, and no body is
+     * sealed to it.
+     */
+    private class Known(val head: Bytes, val a: Device)
+
+    /**
+     * B's heartbeat to A, sealed with suite 0x0001 on the head B [known], and stamped [sentAt],
+     * the time the server signed for B.
+     */
+    private suspend fun fromB(t: Two, known: Known, seq: ULong, sentAt: ULong): ByteArray {
+        val env = Envelope.seal(
+            p, t.b.signing,
+            EnvelopeHeader(EnvelopeHeader.CIRCLE, t.circle, t.b.deviceId, seq, sentAt, ttlS, known.head),
+            listOf(known.a),
+            Payloads.heartbeat(sentAt, emptyList()).encode(),
+            senderPq = false,
+        )
+        assertEquals(Protocol.SUITE, Envelope.parse(env).recipients.single().suite)
+        return encode {
+            u64(sentAt)
+            bytes(Envelope.copyFor(env, t.a.keys.deviceId)!!)
+        }
+    }
+
+    /** A's stored records for the circle: device ID to (`pq_seq`, the time A's own clock gave it). */
+    private fun stored(t: Two): Map<Bytes, Pair<Long, Long>> {
+        val raw = assertNotNull(t.storage.read(Names.pqSince(t.circle)), "A keeps its records")
+        assertEquals(1, raw[0].toInt(), "the stored form's version")
+        assertEquals(0, (raw.size - 1) % 32)
+        val r = Reader(raw.copyOfRange(1, raw.size))
+        return (0 until (raw.size - 1) / 32).associate { Bytes.of(r.bytes(16)) to (r.u64().toLong() to r.u64().toLong()) }
+    }
+
+    /** Both phones publish X-Wing keys, A's first, so that only B's entry is past the head B knows. */
+    private suspend fun bothPublish(t: Two): Known {
+        val before = t.a.state(t.circle)!!.device(t.a.keys.deviceId)!!
+        t.server.entries.add(withXWing(t, t.a.keys, xwingPub("theo")))
+        t.a.sync(t.circle)
+        val head = t.a.state(t.circle)!!.head
+        t.server.entries.add(withXWing(t, t.b, xwingPub("nora")))
+        t.a.sync(t.circle)
+        val st = t.a.state(t.circle)!!
+        assertTrue(st.device(t.a.keys.deviceId)!!.pq && st.device(t.b.deviceId)!!.pq)
+        assertEquals(2L to 3L, st.device(t.a.keys.deviceId)!!.pqSeq to st.device(t.b.deviceId)!!.pqSeq)
+        assertEquals(2L, st.seqOf(head))
+        return Known(head, before)
+    }
+
+    @Test
+    fun anOldSignedTimeDoesNotStretchTheDay() = runBlocking<Unit> {
+        val t = two(p, wall = wall)
+        t.a.login()
+        // Anything kept there in another form is no record, and the records are noted afresh.
+        t.storage.write(Names.pqSince(t.circle), ByteArray(16) { 7 })
+        val known = bothPublish(t)
+        val at = assertNotNull(t.a.state(t.circle)!!.device(t.b.deviceId)!!.pqAt)
+        // The time the server goes on signing for B: a minute after its key entered the log.
+        val old = at + minute.toULong()
+
+        // A noted, by its own clock, when each phone's first X-Wing entry reached its log.
+        val records = stored(t)
+        assertEquals(setOf(t.a.keys.deviceId, t.b.deviceId), records.keys)
+        assertEquals(2L to 3L, records.getValue(t.a.keys.deviceId).first to records.getValue(t.b.deviceId).first)
+        val noted = records.getValue(t.b.deviceId).second
+        assertTrue(noted in (wall() - minute)..wall(), "by A's wall clock")
+
+        // Within the day, B's X25519 body on the head it knows is the grace an honest sender gets.
+        t.a.receive(fromB(t, known, 1UL, old))
+        assertEquals(1, t.saw.delivered.size)
+        assertTrue(t.saw.refused.isEmpty(), t.saw.refused.toString())
+
+        // A day and almost the envelope's lifetime later by A's own clock, with the same old sent_at:
+        // an honest server could still be delivering what it stored before its log held B's key.
+        ahead = day + ttlS * 1000 - minute
+        t.a.receive(fromB(t, known, 2UL, old))
+        assertEquals(2, t.saw.delivered.size, t.saw.refused.toString())
+
+        // Past that, nothing an honest server stored is still on its way: refused, naming B, though
+        // sent_at is a minute after pq_at and trusted time never moved.
+        ahead = day + ttlS * 1000 + minute
+        t.a.receive(fromB(t, known, 3UL, old))
+        assertEquals(2, t.saw.delivered.size)
+        assertEquals(listOf(Reason.DOWNGRADED), t.saw.refused)
+        assertEquals(t.b.deviceId, t.saw.refusedFrom.single()?.id)
+
+        // The record is kept as it was noted: a later look at the log doesn't start the day again.
+        t.a.sync(t.circle)
+        assertEquals(noted, stored(t).getValue(t.b.deviceId).second)
+        t.a.receive(fromB(t, known, 4UL, old))
+        assertEquals(listOf(Reason.DOWNGRADED, Reason.DOWNGRADED), t.saw.refused)
+    }
+
+    /** A wall clock set back leaves a record in the future: the record comes down to the clock, and the day counts from there. */
+    @Test
+    fun aRecordAheadOfTheClockIsLoweredToIt() = runBlocking<Unit> {
+        val t = two(p, wall = wall)
+        t.a.login()
+        val known = bothPublish(t)
+        val old = assertNotNull(t.a.state(t.circle)!!.device(t.b.deviceId)!!.pqAt) + minute.toULong()
+        val noted = stored(t).getValue(t.b.deviceId).second
+        val hour = 60 * minute
+
+        ahead = -hour
+        t.a.receive(fromB(t, known, 1UL, old))
+        assertEquals(1, t.saw.delivered.size, t.saw.refused.toString())
+        val lowered = stored(t).getValue(t.b.deviceId).second
+        assertTrue(lowered in (noted - hour - minute)..(noted - hour + minute), "lowered to the clock: $noted, $lowered")
+
+        // The day ends a day and the lifetime after the lowered record, an hour before the first one would have ended it.
+        ahead = -hour + day + ttlS * 1000 + minute
+        t.a.receive(fromB(t, known, 2UL, old))
+        assertEquals(listOf(Reason.DOWNGRADED), t.saw.refused)
+        assertEquals(lowered, stored(t).getValue(t.b.deviceId).second, "and stays where it was lowered to")
+    }
+
+    /**
+     * A record that another process of this device noted for an entry past this process's log is
+     * left as it is: a process with an older log never replaces a newer record, and judges by the
+     * log alone meanwhile.
+     */
+    @Test
+    fun aRecordPastThisLogStands() = runBlocking<Unit> {
+        val t = two(p, wall = wall)
+        t.a.login()
+        // As from a process that has read further: B's X-Wing key at an entry this one hasn't seen.
+        val later = encode {
+            u8(1)
+            bytes(t.b.deviceId)
+            u64(99UL)
+            u64(12_345UL)
+        }
+        t.storage.write(Names.pqSince(t.circle), later)
+        val known = bothPublish(t)
+        val records = stored(t)
+        assertEquals(99L to 12_345L, records.getValue(t.b.deviceId), "the later record stands")
+        assertEquals(2L, records.getValue(t.a.keys.deviceId).first, "and A's own is noted beside it")
+
+        // It isn't for the entry this log holds, so B's day is judged by the log's times alone.
+        ahead = 40 * day
+        val old = assertNotNull(t.a.state(t.circle)!!.device(t.b.deviceId)!!.pqAt) + minute.toULong()
+        t.a.receive(fromB(t, known, 1UL, old))
+        assertEquals(1, t.saw.delivered.size, t.saw.refused.toString())
+        assertNull(t.saw.refused.firstOrNull())
+        assertEquals(99L to 12_345L, stored(t).getValue(t.b.deviceId))
+    }
+}
