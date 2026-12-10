@@ -8,7 +8,7 @@
 # Each base image is pinned by its digest: a tag can be moved, a digest can't. To update one,
 # look up the new tag's digest (`docker buildx imagetools inspect IMAGE:TAG`) and change both.
 
-FROM golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28 AS build
+FROM golang:1.27.5-trixie@sha256:523e75d7317f946a01ec5c2be132f9b54a7440a23c82cc1c05410652921e8001 AS build
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-trimpath
 WORKDIR /src
 COPY go.mod go.sum ./
