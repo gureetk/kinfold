@@ -12,7 +12,7 @@
 
 import {
   Api, TrustedClock, WebDevice, Linking, NotSavedError, IDLE_LIMIT, RENEW_EVERY, BUNDLE_LIFE, FEATURES, LINK_LIFE,
-  postQuantumState, holdsLostDevice,
+  postQuantumState, holdsLostDevice, KEEP_RETIRED,
 } from './device.mjs';
 import { MemoryStore } from './store.mjs';
 import * as K from './kinfold.mjs';
@@ -368,8 +368,7 @@ async function inFamily(d, how) {
   threw = false;
   try { await d.renewKey(); } catch { threw = true; }
   check('six hours later it still fails, and still says so', threw && d.postQuantum === 'starting' && d.postQuantumStalled);
-  await d.saveDevice();
-  check('the time it began waiting is kept with the record', (await d.store.get('device')).pqWaitingSince !== undefined);
+  check('the time it began waiting is kept with the record, though the round failed', (await d.store.get('device')).pqWaitingSince !== undefined);
   refuse = false;
   check('the server takes it: renewKey publishes', await d.renewKey() === false && c.state.members.get('a').devices.size === 1);
   check('and now it is on', d.postQuantum === 'on' && !d.postQuantumStalled && d.rec.pqWaitingSince === undefined);
@@ -408,6 +407,62 @@ async function inFamily(d, how) {
   await inFamily(plain.d, { xwing: false });
   await plain.d.renewKey();
   check('no X-Wing: unsupported, never stalled', plain.d.postQuantum === 'unsupported' && !plain.d.postQuantumStalled);
+}
+// One family that refuses the key doesn't keep it from the others, and a waiting time ahead of the
+// browser's own clock, as after the clock was set back, starts again from now.
+{
+  const { d } = await linked(false);
+  d.xwing = xwing('ready');
+  const wall = { now: 1_800_000_000_000 };
+  d.wallNow = () => wall.now;
+  const first = await inFamily(d, { key: 'old', xwing: false }), second = await inFamily(d, { key: 'old', xwing: false });
+  const tried = [];
+  d.append = async family => {
+    tried.push(family);
+    if (family === first) throw new Error('unavailable');
+    family.state = await logOf(d);
+  };
+  let threw = false;
+  try { await d.renewKey(); } catch { threw = true; }
+  check('one family refuses: the round fails, and the other family still gets the key',
+    threw && tried.length === 2 && K.hasPq(second.state.members.get('a').devices.get(K.toHex(d.deviceId))));
+  check('and the page says starting', d.postQuantum === 'starting');
+  d.rec.pqWaitingSince = wall.now + 10 * DAY;
+  d.refreshPostQuantum();
+  check('a waiting time ahead of the clock starts again from now', d.rec.pqWaitingSince === wall.now);
+}
+
+// A browser that made an X-Wing key no log took, and then lost X-Wing, publishes nothing (§4.4):
+// senders would seal to a key it can't use. The classical key the log still holds is kept for as
+// long as the log holds it, and for KEEP_RETIRED after (§4.5).
+{
+  const { d, clock } = await linked(false);
+  const c = await inFamily(d);
+  const old = d.rec.deks[0].keyId;
+  d.xwing = xwing('ready');
+  const published = [];
+  let refuse = true;
+  d.append = async (_, type) => {
+    if (refuse) throw new Error('unavailable');
+    published.push(type);
+  };
+  let threw = false;
+  try { await d.renewKey(); } catch { threw = true; }
+  check('made an X-Wing key the server refused', threw && K.hasPq(bundleOf(d)) && published.length === 0);
+  refuse = false;
+  d.xwing = xwing('failed');
+  await d.renewKey();
+  check('lost X-Wing: the X-Wing key no log took is not published', d.postQuantum === 'lost' && published.length === 0);
+  d.pqKeys.clear();
+  d.xwing = xwing('ready');
+  clock.observe(NOW + KEEP_RETIRED + RENEW_EVERY);
+  await d.renewKey().catch(() => {});
+  check('long after it retired, the key the log holds is kept', d.rec.deks.some(k => k.keyId === old));
+  c.state = await logOf(d);
+  await d.renewKey().catch(() => {});
+  clock.observe(NOW + 2 * KEEP_RETIRED + 2 * RENEW_EVERY);
+  await d.renewKey().catch(() => {});
+  check('once no log holds it, it goes after KEEP_RETIRED', !d.rec.deks.some(k => k.keyId === old));
 }
 check('state: has the key, logs don\'t: starting', postQuantumState(true, 'ready', false, false) === 'starting');
 check('state: lost wins over the logs', postQuantumState(true, 'ready', true, false) === 'lost');

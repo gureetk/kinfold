@@ -1004,20 +1004,38 @@ export class WebDevice {
         }
       }
       this.pqVerdict = { status, lost };
-      const keyId = this.rec.deks.find(k => k.retiredAt === null).keyId;
-      try {
-        for (const c of this.circles.values()) {
-          if (c.removed) continue;
-          const mine = K.findDevice(c.state, this.deviceId);
-          if (!mine || mine.device.key_id && hex(mine.device.key_id) === keyId) continue;
+      const { keyId, pq } = this.rec.deks.find(k => k.retiredAt === null);
+      // §4.4: a browser that lost X-Wing, or can't open its current X-Wing key, publishes nothing,
+      // not even a bundle it made earlier that no log took: senders would seal to a key it can't use.
+      const publish = !lost && (!pq || this.pqKeys.has(keyId));
+      let failed = null;
+      for (const c of publish ? this.circles.values() : []) {
+        if (c.removed) continue;
+        const mine = K.findDevice(c.state, this.deviceId);
+        if (!mine || mine.device.key_id && hex(mine.device.key_id) === keyId) continue;
+        // One family that refuses the key doesn't keep it from the others.
+        try {
           await this.append(c, K.ENTRY.UPDATE_KEY, K.serializeEntryBody(K.ENTRY.UPDATE_KEY, { bundle: this.rec.bundle }));
+        } catch (e) {
+          failed ??= e;
         }
-      } finally {
-        // Whether or not the server took the entries, the page says what the families' logs hold now.
-        this.refreshPostQuantum();
       }
-      this.rec.deks = this.rec.deks.filter(k => k.retiredAt === null || now - k.retiredAt < KEEP_RETIRED);
+      // Whether or not the server took the entries, the page says what the families' logs hold now,
+      // and the time the key began waiting is saved even when an entry failed (postQuantumStalled).
+      this.refreshPostQuantum();
+      // §4.5: a retired key is kept while any family's log still holds it, as senders seal to the
+      // key in the log, and for KEEP_RETIRED after the last time it did.
+      const held = new Set();
+      for (const c of this.circles.values()) {
+        const mine = !c.removed && K.findDevice(c.state, this.deviceId)?.device;
+        if (mine?.key_id) held.add(hex(mine.key_id));
+      }
+      this.rec.deks = this.rec.deks
+        .map(k => k.retiredAt === null ? k : { ...k, retiredAt: held.has(k.keyId) ? now : Math.min(k.retiredAt, now) })
+        .filter(k => k.retiredAt === null || now - k.retiredAt < KEEP_RETIRED);
       for (const id of this.pqKeys.keys()) if (!this.rec.deks.some(k => k.keyId === id)) this.pqKeys.delete(id);
+      await this.saveDevice();
+      if (failed) throw failed;
       await this.saveDevice();
       return renewed;
     });
@@ -1066,7 +1084,8 @@ export class WebDevice {
 
   setPostQuantum(state) {
     // The browser's own clock, when its key began waiting to reach its families (postQuantumStalled).
-    if (state === 'starting') this.rec.pqWaitingSince ??= this.wallNow();
+    // A time ahead of the clock, as after the clock was set back, starts again from now.
+    if (state === 'starting') this.rec.pqWaitingSince = Math.min(this.rec.pqWaitingSince ?? Infinity, this.wallNow());
     else delete this.rec.pqWaitingSince;
     if (state === this.postQuantum) return;
     this.postQuantum = state;
