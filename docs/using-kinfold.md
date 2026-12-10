@@ -165,7 +165,7 @@ Settings › **Your data**:
 
 ## Post-quantum encryption
 
-Kinfold seals what your family shares so that even a future quantum computer couldn't open a recording of it, wherever both devices can. It's on by itself: a phone or tablet uses it once its system offers it (iOS 26 or later, Android 17, or Android 12 to 16 with a recent Google Play system update) and passes Kinfold's check of it, and so does the web map in Chrome or Edge 155 and later. Settings shows whether your phone uses it, and so does **This browser** on the web map. Your family's screen shows whether the family requires it.
+Kinfold seals what your family shares so that even a future quantum computer couldn't open a recording of it, as long as the device that sends it and every device it's sent to can use it too. It's on by itself: a phone or tablet uses it once its system offers it (iOS 26 or later, Android 17, or Android 12 to 16 with a recent Google Play system update) and passes Kinfold's check of it, and so does the web map in Chrome or Edge 155 and later. Settings shows whether your phone uses it, and so does **This browser** on the web map. Your family's screen shows whether the family requires it.
 
 Once every device in a family can use it, an admin's phone makes the family require it. After that, a device that can't use it is added only if an admin agrees, after a warning: the family then stops requiring it, everyone is told, and what is sent to that device from then on uses only today's encryption.
 

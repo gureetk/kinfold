@@ -4,7 +4,7 @@
 // Every name, note and place here comes from other people's phones, so it goes into the page as
 // text, never as markup.
 
-import { Api, Linking, WebDevice, DeviceError, ApiError, IdleError, NotSavedError, holdsLostDevice } from './device.mjs';
+import { Api, Linking, WebDevice, DeviceError, ApiError, IdleError, NotSavedError, holdsLostDevice, dropStrayProbe } from './device.mjs';
 import { IdbStore } from './store.mjs';
 import * as F from './family.mjs';
 import { toHex as hex, b64uEncode, KIND } from './kinfold.mjs';
@@ -172,6 +172,8 @@ async function run() {
     $('loading-text').textContent = 'This browser won\'t let the page keep anything, as in a private window. The web map needs to keep its keys.';
     return;
   }
+  // A probe record left by a page that closed while linking is no device: the store reads as empty.
+  await dropStrayProbe(store);
   api = new Api('/api');
   device = await WebDevice.load(api, store);
   if (!device) {
@@ -199,7 +201,7 @@ function showIntro(error) {
 // Post-quantum encryption in words (PROTOCOL.md §4.4), as the apps put it.
 const OLDER_BROWSER = 'If your family requires it, only an admin\'s phone can add this browser, after a warning. Chrome and Edge 155 and later have it.';
 const INTRO_PQ = {
-  ready: 'This browser can use post-quantum encryption: what\'s sent to it is sealed so that even a future quantum computer couldn\'t open a recording of it, as long as every device it\'s sent to can use it.',
+  ready: 'This browser can use post-quantum encryption: what\'s sent to it is sealed so that even a future quantum computer couldn\'t open a recording of it, as long as the device that sends it and every device it\'s sent to can use it too.',
   unsupported: `This browser can't use post-quantum encryption, so it uses today's encryption. ${OLDER_BROWSER}`,
   failed: `This browser offers post-quantum encryption but failed Kinfold's check, so it uses today's encryption. ${OLDER_BROWSER}`,
 };
@@ -208,7 +210,7 @@ const PQ_STATUS = { on: 'On', starting: 'Turning on', unsupported: 'Not in this 
 /** What this browser's post-quantum state means for it. */
 function pqExplain(state) {
   switch (state) {
-    case 'on': return 'What this browser sends and receives is sealed so that even a future quantum computer couldn\'t open a recording of it, as long as every device it\'s sent to can use it.';
+    case 'on': return 'What this browser sends and receives is sealed so that even a future quantum computer couldn\'t open a recording of it, as long as the device that sends it and every device it\'s sent to can use it too.';
     case 'starting': return 'This browser\'s post-quantum key hasn\'t reached your family yet. Until it does, what it sends and receives is protected as before.'
       + (device.postQuantumStalled ? ' It has been a day or more, so your server may be refusing the key. Tell whoever runs your server.' : '');
     case 'unsupported': return 'This browser doesn\'t offer it yet: Chrome and Edge 155 and later do. Until then this browser uses today\'s encryption, as before.';
@@ -227,24 +229,46 @@ function pqFamily(st) {
   const who = waitsFor.map(a => (a === me() ? 'you' : nameOf(a))).join(', ');
   const row = { all: 'Yes', some: 'In some families', none: 'Not yet' }[required];
   if (required === 'all') return [row, 'Required: every device in your family uses it, and one that can\'t is added only if an admin allows it.'];
-  if (required === 'some') return [row, 'Required in some of your families, not in all of them.'];
+  if (required === 'some') {
+    return [row, 'Required in some of your families, not in all of them.'
+      + (waitsFor.length ? ` Not yet in the others, since some devices can't use it: ${who}. Until they can, what's sent to those families is protected only as well as today's encryption.` : '')];
+  }
   if (!waitsFor.length) return [row, 'Not required yet. Every device in your family can use it, so an admin\'s phone will require it soon.'];
   return [row, `Not required yet, since some devices can't use it: ${who}. Until they can, what's sent to your whole family is protected only as well as today's encryption.`];
 }
 
-/** The banner for a browser that lost post-quantum encryption, or whose key isn't reaching the family: it needs its person. */
+/** What the banner says of an event (family.mjs pqNotices), in a line. */
+function noticeLine(e) {
+  if (e.k === 'downgraded') {
+    return `${eventText(e)}, though it should have used it, so this browser didn't open it. Your server may be keeping your family's changes from that device.`;
+  }
+  const word = DEVICE_WORDS[e.kind] ?? 'device';
+  return `${eventText(e)}, because that ${word} can no longer use it. Remove the ${word} from your family and add it again.`;
+}
+
+/**
+ * The banner for what needs this browser's person: a browser that lost post-quantum encryption, or
+ * whose key isn't reaching the family, and each refusal or link without it from the last day,
+ * which the events tab would show only to someone who opened it.
+ */
 function renderPqBanner() {
   const b = $('pq-banner');
   const lost = device.postQuantum === 'lost';
-  b.hidden = !lost && !device.postQuantumStalled;
+  const notices = F.pqNotices(family, api.clock.now());
+  b.hidden = !lost && !device.postQuantumStalled && !notices.length;
   if (b.hidden) return;
-  b.replaceChildren(
-    el('span', {}, lost
-      ? 'This browser can no longer use post-quantum encryption, and it can\'t renew its key. Remove it from your family, then link it again.'
-      : 'This browser\'s post-quantum key hasn\'t reached your family in a day. Your server may be refusing it.'),
-    // The way out is the page's own button; this only opens its question, which the person still answers.
-    el('button', { type: 'button', class: 'secondary', onclick: () => { $('tab-settings').click(); if (lost) $('remove').click(); } },
-      lost ? 'Remove this browser' : 'Read more'));
+  const line = (text, label, onclick) => el('div', {}, el('span', {}, text), el('button', { type: 'button', class: 'secondary', onclick }, label));
+  const lines = [];
+  // The way out is the page's own button; this only opens its question, which the person still answers.
+  if (lost) {
+    lines.push(line('This browser can no longer use post-quantum encryption, and it can\'t renew its key. Remove it from your family, then link it again.',
+      'Remove this browser', () => { $('tab-settings').click(); $('remove').click(); }));
+  } else if (device.postQuantumStalled) {
+    lines.push(line('This browser\'s post-quantum key hasn\'t reached your family in a day. Your server may be refusing it.',
+      'Read more', () => $('tab-settings').click()));
+  }
+  for (const e of notices) lines.push(line(noticeLine(e), 'Read more', () => $('tab-events').click()));
+  b.replaceChildren(...lines);
 }
 
 async function start() {
@@ -265,6 +289,13 @@ async function start() {
     if (r.error !== 'downgraded' || !r.sender || !r.circleId) return;
     if (F.downgraded(family, r, api.clock.now())) {
       // Kept at once: a reload must not show it again.
+      if (!gone) store.put('family', family).catch(() => {});
+      renderSoon();
+    }
+  };
+  device.listeners.onLinkedClassical = r => {
+    // The phone that linked this browser had lost X-Wing (§10.3): the person is told, and the banner keeps it for a day.
+    if (F.linkedClassical(family, r, api.clock.now())) {
       if (!gone) store.put('family', family).catch(() => {});
       renderSoon();
     }
@@ -594,8 +625,13 @@ function deviceOf(e) {
   return `${e.account === me() ? 'Your' : `${nameOf(e.account)}'s`} ${DEVICE_WORDS[e.kind] ?? 'device'}${named ? ` “${named}”` : ''}`;
 }
 
-/** What more a `downgraded` event says (PROTOCOL.md §7.6), in the apps' words. */
+/** What more a `downgraded` event (PROTOCOL.md §7.6) or a `linked_classical` one (§10.3) says, in the apps' words. */
 function eventDetail(e) {
+  if (e.k === 'linked_classical') {
+    const word = DEVICE_WORDS[e.kind] ?? 'device';
+    return `That ${word} can no longer use post-quantum encryption, so your family's secrets came to this browser with today's encryption only, `
+      + `which a future quantum computer could open from a recording. That ${word}'s key stays in use and can't be renewed: remove it from your family and add it again.`;
+  }
   if (e.k !== 'downgraded') return null;
   const check = e.account === me()
     ? `Check that your ${DEVICE_WORDS[e.kind] ?? 'device'} sees the same people and devices in the family as this browser`
@@ -606,6 +642,7 @@ function eventDetail(e) {
 
 function eventText(e) {
   if (e.k === 'downgraded') return `${deviceOf(e)} sent without post-quantum encryption`;
+  if (e.k === 'linked_classical') return `${deviceOf(e)} added this browser without post-quantum encryption`;
   const n = nameOf(e.account);
   const place = F.placeName(family, e.family, e.place) ?? 'a place';
   const passenger = e.as === 'passenger' ? ' (marked as a passenger)' : '';

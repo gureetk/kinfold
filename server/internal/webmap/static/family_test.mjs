@@ -229,6 +229,36 @@ const ctx = (me, st = state(), now = NOW) => ({ state: st, me: toHex(me), now })
   check('someone who left: their notice goes', g.events.length === 0);
 }
 
+// A phone that linked this browser with suite 0x0001 though both had X-Wing keys (§10.3) is named once
+// for each family; the banner keeps it and the `downgraded` refusals for a day.
+{
+  const sender = { accountId: ADULT, deviceId: id(11), kind: 1 };
+  const linked = (over = {}) => ({ circleId: circle, sender, ...over });
+  const f = F.emptyFamily();
+  check('linked: shown the first time', F.linkedClassical(f, linked(), NOW) === true && f.events.length === 1);
+  const e = f.events[0];
+  check('linked: it names the person, the device and its kind', e.k === 'linked_classical' && e.account === toHex(ADULT) && e.device === toHex(id(11))
+    && e.kind === 1 && e.family === toHex(circle) && e.ts === NOW);
+  check('linked: and nothing else', Object.keys(e).sort().join() === 'account,device,family,id,k,kind,ts');
+  check('linked: not again, a reload after the phone was told included',
+    F.linkedClassical(f, linked(), NOW + 5 * DAY) === false && F.linkedClassical(structuredClone(f), linked(), NOW + 5 * DAY) === false && f.events.length === 1);
+  check('linked: the same phone in another family is another notice', F.linkedClassical(f, linked({ circleId: id(8) }), NOW) === true && f.events.length === 2);
+  check('linked: another phone is another notice', F.linkedClassical(f, linked({ sender: { ...sender, deviceId: id(12) } }), NOW) === true && f.events.length === 3);
+
+  const g = F.emptyFamily();
+  F.deliver(g, d(OTHER, 41, { t: 'hb', ts: NOW, mode: 'sharing', flags: 0, bat: 50, chg: false, honest: true }), ctx(GUARDIAN));
+  check('banner: nothing yet', F.pqNotices(g, NOW).length === 0);
+  F.downgraded(g, { circleId: circle, sender: { accountId: OTHER, deviceId: id(41), kind: 1 } }, NOW);
+  F.linkedClassical(g, linked(), NOW + 1000);
+  const kinds = at => F.pqNotices(g, at).map(x => x.k).join();
+  check('banner: both, newest first', kinds(NOW + 2000) === 'linked_classical,downgraded');
+  check('banner: still there a day less a second on', kinds(NOW + DAY - 1) === 'linked_classical,downgraded');
+  check('banner: gone a day on, though the events tab still has them', kinds(NOW + DAY + 1000) === '' && g.events.length === 2);
+  check('banner: an event dated far ahead of the clock isn\'t held up', kinds(NOW - 30 * DAY) === '');
+  g.events.unshift({ id: 99, ts: NOW, family: toHex(circle), account: toHex(ADULT), k: 'arrive', place: 'x' });
+  check('banner: other events aren\'t notices', kinds(NOW + 2000) === 'linked_classical,downgraded');
+}
+
 // Whether the families require post-quantum encryption (option bit 3), and who has a device that can't use it yet.
 {
   const withKeys = (st, options, ...unready) => {

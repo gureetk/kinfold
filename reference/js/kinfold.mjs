@@ -2392,7 +2392,9 @@ export function parseLinkResponse(bytes) {
  * The new device's checks on a LinkResponse (§10.3). `me` = { dsk_pub, device_kind, dek: {key, pub, pq?} },
  * dek.pq = {key} when its request's bundle had an X-Wing key;
  * `expected` = { account_id, ik_pub } from the code (direction 1) or the offer (direction 2).
- * Returns { ok, failures: [...], payload, cert }.
+ * Returns { ok, failures: [...], payload, cert, suite, sender }: the suite the response came in and the
+ * device ID of the existing device that sent it, which the new device checks in the log if the
+ * request's bundle had an X-Wing key and the suite is 0x0001 (§10.3).
  */
 export async function openLinkResponse(bytes, secret, me, expected) {
   const failures = [];
@@ -2425,7 +2427,7 @@ export async function openLinkResponse(bytes, secret, me, expected) {
     if (!(x instanceof ParseError)) throw x;
     failures.push('payload field: ' + x.message);
   }
-  return { ok: failures.length === 0, failures, payload, cert, plaintext: pt };
+  return { ok: failures.length === 0, failures, payload, cert, plaintext: pt, suite: v.suite, sender: await deviceIdOf(v.sender_cert.dsk_pub) };
 }
 
 function parsePayloadObject(bytes) {
