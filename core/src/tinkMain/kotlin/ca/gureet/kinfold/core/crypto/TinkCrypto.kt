@@ -125,13 +125,13 @@ class TinkCrypto : Crypto {
      * Found by trying once: a platform whose X-Wing can't make a key, seal to it and open the
      * seal again has none. A platform can have part of it: Conscrypt and the platform's HPKE are
      * separate system modules, so a phone can make X-Wing keys and have nothing to seal with.
+     * Anything the probe throws, an error such as a missing class as much as an exception, means
+     * none, for as long as the app runs: a device without X-Wing is classical, never a crash.
      */
     override val xwing: XWing? by lazy {
         try {
             TinkXWing.takeIf { it.works() }
-        } catch (_: Exception) {
-            null
-        } catch (_: LinkageError) {
+        } catch (_: Throwable) {
             null
         }
     }
@@ -157,10 +157,12 @@ class TinkCrypto : Crypto {
      * the first installed provider that offers the suite, and through that same provider on a
      * desktop JVM. A provider installed ahead of the system's that offers the suite, as Play
      * services' `ProviderInstaller` does, would get the HPKE while the system's still made the
-     * keys, and a platform's HPKE takes only its own key classes: every seal and open would then
-     * fail, for a key already published too. Tink can't be told which provider to use, so [works]
-     * checks that both are the same one and the device is classical if they aren't. The app
-     * installs no provider, and a provider that appears later isn't noticed.
+     * keys. A platform's HPKE either refuses another provider's key classes, and every seal and
+     * open would then fail, for a key already published too, or translates them (Conscrypt 2.9.0
+     * does), and an X-Wing that never passed the self-test would seal and open. Tink can't be
+     * told which provider to use, so [works] checks that both are the same one and the device is
+     * classical if they aren't. The app installs no provider, and a provider that appears later
+     * isn't noticed.
      */
     private object TinkXWing : XWing {
         /** The service type and name under which a provider offers suite 0x0002's HPKE (the suite name Tink passes to the platform). */
