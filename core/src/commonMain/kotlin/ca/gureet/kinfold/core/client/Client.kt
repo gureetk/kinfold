@@ -1110,7 +1110,7 @@ class Client private constructor(
         val receivedAt = readAll(record.copyOf(8)) { u64() }
         val raw = record.copyOfRange(8, record.size)
         val circleId = try {
-            Envelope.parse(raw).header.circleId
+            Envelope.headerOf(raw).circleId
         } catch (e: ProtocolException) {
             return listener.refused(null, e.reason)
         }
@@ -1126,7 +1126,7 @@ class Client private constructor(
                 // Still unknown after fetching all the server offers, from a sender whose
                 // signature verified (§7.6 steps 5 and 6 come before 7): a fork (§7.7).
                 if (receipt.reason == Reason.UNKNOWN_LOG_HEAD) {
-                    val h = Envelope.parse(raw).header
+                    val h = Envelope.headerOf(raw)
                     markForked(circleId, h.sender, h.logHead)
                 }
                 listener.refused(circleId, receipt.reason)

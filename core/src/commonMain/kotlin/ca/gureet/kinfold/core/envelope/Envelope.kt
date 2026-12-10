@@ -98,24 +98,29 @@ class Recipient(val id: Bytes, val keyId: Bytes, val suite: Int, val bodyHash: B
  * (the envelope and every recipient's body). What follows the envelope is [rest]. Parsing checks
  * structure only; [Envelopes.open] runs the rest of §7.6.
  *
- * The list of recipients stays as bytes until [recipients] is read, which a receiver does only
- * once the signature has verified and the count is known to be at most 255 (§7.6 steps 6 and 10):
- * until then a list a record could make as long as the record itself costs nothing but its bytes.
+ * Parsing keeps one copy of the bytes and where each part lies in it. The list of recipients is
+ * built only when [recipients] is read, which a receiver does only once the signature has verified
+ * and the count is known to be at most 255 (§7.6 steps 6 and 10): until then a list a record could
+ * make as long as the record itself costs nothing but that copy.
  */
 class Envelope private constructor(
     private val raw: ByteArray,
     val header: EnvelopeHeader,
-    private val recipientBytes: ByteArray,
-    val ciphertext: ByteArray,
-    val sig: ByteArray,
+    private val listStart: Int,
     private val recipientsEnd: Int,
     private val end: Int,
 ) {
     /** How many recipients the envelope names, counted from the length of the list, without parsing it. */
-    val recipientCount: Int get() = recipientBytes.size / Recipient.SIZE
+    val recipientCount: Int get() = (recipientsEnd - listStart) / Recipient.SIZE
 
     /** The recipients, in the envelope's order. Built on first use: a receiver reads this only after step 10 of §7.6. */
-    val recipients: List<Recipient> by lazy { Recipient.parseList(recipientBytes) }
+    val recipients: List<Recipient> by lazy { Recipient.parseList(raw.copyOfRange(listStart, recipientsEnd)) }
+
+    /** The encrypted payload. */
+    val ciphertext: ByteArray get() = raw.copyOfRange(recipientsEnd + 4, end - 64)
+
+    /** The sender's signature. */
+    val sig: ByteArray = raw.copyOfRange(end - 64, end)
 
     /** The bytes parsed: the envelope and whatever follows it. */
     val bytes: ByteArray get() = raw.copyOf()
@@ -140,14 +145,30 @@ class Envelope private constructor(
 
         /** Step 1 of §7.6: the envelope's structure, or `malformed`. */
         fun parse(raw: ByteArray): Envelope {
+            val l = layout(raw)
+            return Envelope(raw.copyOf(), l.header, l.listStart, l.recipientsEnd, l.end)
+        }
+
+        /**
+         * The header of the envelope at the start of [raw], after the same check of its structure
+         * as [parse] (step 1 of §7.6), or `malformed`. It copies nothing but the header, for a
+         * device that must know the circle before it can run the other steps.
+         */
+        fun headerOf(raw: ByteArray): EnvelopeHeader = layout(raw).header
+
+        private class Layout(val header: EnvelopeHeader, val listStart: Int, val recipientsEnd: Int, val end: Int)
+
+        private fun layout(raw: ByteArray): Layout {
             val r = Reader(raw)
             val header = EnvelopeHeader.read(r)
-            val recipientBytes = r.vec32()
-            if (recipientBytes.size % Recipient.SIZE != 0) malformed()
+            val listSize = r.vec32Length()
+            val listStart = r.position
+            r.skip(listSize)
+            if (listSize % Recipient.SIZE != 0) malformed()
             val recipientsEnd = r.position
-            val ciphertext = r.vec32()
-            val sig = r.bytes(64)
-            return Envelope(raw.copyOf(), header, recipientBytes, ciphertext, sig, recipientsEnd, r.position)
+            r.skip(r.vec32Length()) // the ciphertext
+            r.skip(64) // the signature
+            return Layout(header, listStart, recipientsEnd, r.position)
         }
 
         /**
