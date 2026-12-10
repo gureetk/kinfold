@@ -22,8 +22,8 @@ object XWingSelfTest {
      * can see it. Only a cancelled coroutine is let through.
      */
     suspend fun passes(crypto: Crypto, candidate: XWingKeyPair): Boolean {
-        val x = crypto.xwing ?: return false
         return try {
+            val x = crypto.xwing ?: return false
             knownAnswer(x) && roundTrip(crypto, x, candidate)
         } catch (e: CancellationException) {
             throw e

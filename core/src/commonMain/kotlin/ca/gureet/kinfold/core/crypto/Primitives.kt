@@ -69,9 +69,10 @@ class Primitives(val crypto: Crypto) {
      */
     suspend fun xwingReady(): Boolean {
         xwingVerdict?.let { return it }
-        val x = crypto.xwing
-        val ok = x != null && try {
-            XWingSelfTest.passes(crypto, x.generate())
+        // Reading crypto.xwing runs the platform's own probe the first time, so it is inside too.
+        val ok = try {
+            val x = crypto.xwing
+            x != null && XWingSelfTest.passes(crypto, x.generate())
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
