@@ -315,6 +315,9 @@ export class Linking {
     }
     const now = this.api.clock.now();
     const rec = { ...this.rec, cert: r.cert.raw, linkedAt: now, usedAt: now, serverTime: now };
+    // §10.3: suite 0x0001 though this request's bundle had an X-Wing key. Only the log tells whether
+    // the phone should have used X-Wing, so the record keeps who answered until the first sync.
+    if (r.suite === K.SUITE && K.hasPq(K.parseKeyBundle(this.rec.bundle))) rec.linkedBy = hex(r.sender);
     // From here the phone has added this browser to its families. If it can't keep what it was
     // given, nothing of it stays here, and the page says so: the phone wasn't late.
     try {
@@ -376,7 +379,15 @@ async function decryptionKey(dek, pq) {
  * beside it. Without the device's keys none of it can be used.
  */
 export async function holdsLostDevice(store) {
-  return (await store.keys()).length > 0 && !await store.get('device');
+  return (await store.keys()).some(k => k !== PROBE) && !await store.get('device');
+}
+
+/**
+ * Deletes the record keptXWing leaves behind if the page closed while it was writing, which is
+ * no device and no sign of one. The page calls it when it starts, before it looks at the store.
+ */
+export async function dropStrayProbe(store) {
+  await store.delete(PROBE).catch(() => {});
 }
 
 /**
@@ -425,7 +436,9 @@ function leave(c) {
  * A linked browser. Listeners: onDelivery({ circleId, payload, sender, kind, seq, sentAt,
  * receivedAt }) for every payload that passed every check of §7.6; onObject({ circleId, objectId,
  * payload, author }) for every stored object accepted (§8.7); onChange() whenever a family's log,
- * this device or its stream changed; onAlert(push) for a silence alert (§14.2); onRefused(what).
+ * this device or its stream changed; onAlert(push) for a silence alert (§14.2); onRefused(what);
+ * onLinkedClassical({ circleId, sender }) once, when the first sync shows that the phone that linked
+ * this browser had an X-Wing key and answered with suite 0x0001 (§10.3).
  */
 export class WebDevice {
   constructor(api, store, rec) {
@@ -436,7 +449,7 @@ export class WebDevice {
     this.queue = new Queue();
     this.replay = new Map();
     this.cursor = null;
-    this.listeners = { onDelivery() {}, onObject() {}, onChange() {}, onAlert() {}, onRefused() {} };
+    this.listeners = { onDelivery() {}, onObject() {}, onChange() {}, onAlert() {}, onRefused() {}, onLinkedClassical() {} };
     this.stream = null;
     this.streamState = 'closed';
     this.xwing = PQ;
@@ -493,9 +506,32 @@ export class WebDevice {
     if (this.idle) return false;
     await this.login();
     await this.catchUp();
+    this.checkLinkedSuite();
     this.rec.usedAt = this.api.clock.now();
     await this.saveDevice();
     return true;
+  }
+
+  /**
+   * §10.3, after the first sync of a browser that was linked with suite 0x0001 though its request's
+   * bundle had an X-Wing key: if the phone that answered had an X-Wing key in a verified log when
+   * it added this browser, it had lost support, and the family's secrets came under X25519 alone.
+   * They have crossed by now, so the browser keeps them and tells its person, once. This browser's
+   * own pq_seq is its ADD_DEVICE's seq, as its request's bundle had the key. The caller saves the
+   * record, which no longer names the phone.
+   */
+  checkLinkedSuite() {
+    const phone = this.rec.linkedBy;
+    if (!phone) return;
+    delete this.rec.linkedBy;
+    for (const c of this.circles.values()) {
+      if (c.removed) continue;
+      const sender = K.findDevice(c.state, K.fromHex(phone));
+      const mine = K.findDevice(c.state, this.deviceId)?.device;
+      if (!sender || !K.hasPq(sender.device) || !K.hasPq(mine) || BigInt(sender.device.pq_seq) > BigInt(mine.pq_seq)) continue;
+      this.listeners.onLinkedClassical({ circleId: c.id, sender: senderOf(sender) });
+      return;
+    }
   }
 
   /** §13.1: the server must still be the one the phone vouched for, at the same address. */
@@ -1004,20 +1040,38 @@ export class WebDevice {
         }
       }
       this.pqVerdict = { status, lost };
-      const keyId = this.rec.deks.find(k => k.retiredAt === null).keyId;
-      try {
-        for (const c of this.circles.values()) {
-          if (c.removed) continue;
-          const mine = K.findDevice(c.state, this.deviceId);
-          if (!mine || mine.device.key_id && hex(mine.device.key_id) === keyId) continue;
+      const { keyId, pq } = this.rec.deks.find(k => k.retiredAt === null);
+      // §4.4: a browser that lost X-Wing, or can't open its current X-Wing key, publishes nothing,
+      // not even a bundle it made earlier that no log took: senders would seal to a key it can't use.
+      const publish = !lost && (!pq || this.pqKeys.has(keyId));
+      let failed = null;
+      for (const c of publish ? this.circles.values() : []) {
+        if (c.removed) continue;
+        const mine = K.findDevice(c.state, this.deviceId);
+        if (!mine || mine.device.key_id && hex(mine.device.key_id) === keyId) continue;
+        // One family that refuses the key doesn't keep it from the others.
+        try {
           await this.append(c, K.ENTRY.UPDATE_KEY, K.serializeEntryBody(K.ENTRY.UPDATE_KEY, { bundle: this.rec.bundle }));
+        } catch (e) {
+          failed ??= e;
         }
-      } finally {
-        // Whether or not the server took the entries, the page says what the families' logs hold now.
-        this.refreshPostQuantum();
       }
-      this.rec.deks = this.rec.deks.filter(k => k.retiredAt === null || now - k.retiredAt < KEEP_RETIRED);
+      // Whether or not the server took the entries, the page says what the families' logs hold now,
+      // and the time the key began waiting is saved even when an entry failed (postQuantumStalled).
+      this.refreshPostQuantum();
+      // §4.5: a retired key is kept while any family's log still holds it, as senders seal to the
+      // key in the log, and for KEEP_RETIRED after the last time it did.
+      const held = new Set();
+      for (const c of this.circles.values()) {
+        const mine = !c.removed && K.findDevice(c.state, this.deviceId)?.device;
+        if (mine?.key_id) held.add(hex(mine.key_id));
+      }
+      this.rec.deks = this.rec.deks
+        .map(k => k.retiredAt === null ? k : { ...k, retiredAt: held.has(k.keyId) ? now : Math.min(k.retiredAt, now) })
+        .filter(k => k.retiredAt === null || now - k.retiredAt < KEEP_RETIRED);
       for (const id of this.pqKeys.keys()) if (!this.rec.deks.some(k => k.keyId === id)) this.pqKeys.delete(id);
+      await this.saveDevice();
+      if (failed) throw failed;
       await this.saveDevice();
       return renewed;
     });
@@ -1066,7 +1120,8 @@ export class WebDevice {
 
   setPostQuantum(state) {
     // The browser's own clock, when its key began waiting to reach its families (postQuantumStalled).
-    if (state === 'starting') this.rec.pqWaitingSince ??= this.wallNow();
+    // A time ahead of the clock, as after the clock was set back, starts again from now.
+    if (state === 'starting') this.rec.pqWaitingSince = Math.min(this.rec.pqWaitingSince ?? Infinity, this.wallNow());
     else delete this.rec.pqWaitingSince;
     if (state === this.postQuantum) return;
     this.postQuantum = state;

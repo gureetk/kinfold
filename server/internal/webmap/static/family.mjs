@@ -110,6 +110,32 @@ export function downgraded(f, r, now) {
 }
 
 /**
+ * This browser was linked by a phone that had an X-Wing key and answered with suite 0x0001 though
+ * this browser's request had one too (§10.3): the phone had lost post-quantum support, and what it
+ * sent, the family's secrets, came under X25519 alone. Adds an event naming the phone, once for each
+ * phone in each family; false if there is one. r = { circleId, sender: { accountId, deviceId, kind } }
+ * from the device, and now is trusted time.
+ */
+export function linkedClassical(f, r, now) {
+  const account = hex(r.sender.accountId), device = hex(r.sender.deviceId), family = hex(r.circleId);
+  if (f.events.some(e => e.k === 'linked_classical' && e.family === family && e.device === device)) return false;
+  event(f, { ts: now, family, account, k: 'linked_classical', device, kind: r.sender.kind });
+  return true;
+}
+
+/** The events the page's banner keeps in view for a day, because a person who isn't looking at the events tab would miss them. */
+const NOTICE_KINDS = new Set(['downgraded', 'linked_classical']);
+
+/**
+ * The events of those kinds from the last day by trusted time now, newest first: the banner's
+ * notices. One dated more than a day ahead, which only a clock that was moved can have made, is
+ * left out, as dropStaleDowngrades leaves it.
+ */
+export function pqNotices(f, now) {
+  return f.events.filter(e => NOTICE_KINDS.has(e.k) && Math.abs(now - e.ts) < DAY);
+}
+
+/**
  * One delivery that passed every check of §7.6. ctx = { state: the family's verified state,
  * me: this browser's account in hex, now: trusted time }.
  */
@@ -441,7 +467,11 @@ export function postQuantumFamily(states) {
 export function postQuantumFamilyWords({ required, waitsFor }, nameOf) {
   const row = { all: 'Yes', some: 'In some families', none: 'Not yet' }[required];
   if (required === 'all') return [row, 'Required: every device in your family uses it, and one that can\'t is added only if an admin allows it.'];
-  if (required === 'some') return [row, 'Required in some of your families, not in all of them.'];
+  if (required === 'some') {
+    return [row, 'Required in some of your families, not in all of them.'
+      + (waitsFor.length ? ` Not yet in the others, since some devices can't use it: ${waitsFor.map(nameOf).join(', ')}. `
+        + 'While they stay, what those families share is only as strong as today\'s encryption, and anyone in them can add another device that can\'t use it.' : '')];
+  }
   if (!waitsFor.length) {
     return [row, 'Not required yet. Every device in your family can use it, so an admin\'s phone will require it soon. If an admin let older devices in, it waits until a day after that.'];
   }

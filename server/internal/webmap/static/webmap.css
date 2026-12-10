@@ -58,6 +58,7 @@ main { flex: 1; display: flex; min-height: 0; }
 .sos-banner button { background: #fff; color: var(--sos); margin-left: 0.75rem; padding: 0.25rem 0.75rem; }
 .pq-banner { background: #FFF3E0; color: #6B3A00; padding: 0.6rem 1rem; }
 .pq-banner button { margin-left: 0.75rem; padding: 0.25rem 0.75rem; }
+.pq-banner div + div { margin-top: 0.4rem; }
 .days { display: flex; flex-wrap: wrap; gap: 0.25rem; }
 .days button { padding: 0.3rem 0.6rem; font-size: 0.85rem; background: transparent; color: var(--accent); border-color: var(--accent); }
 .days button[aria-pressed="true"] { background: var(--accent); color: #fff; }

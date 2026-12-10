@@ -12,7 +12,7 @@
 
 import {
   Api, TrustedClock, WebDevice, Linking, NotSavedError, IDLE_LIMIT, RENEW_EVERY, BUNDLE_LIFE, FEATURES, LINK_LIFE,
-  postQuantumState, holdsLostDevice,
+  postQuantumState, holdsLostDevice, dropStrayProbe, KEEP_RETIRED,
 } from './device.mjs';
 import { MemoryStore } from './store.mjs';
 import * as K from './kinfold.mjs';
@@ -322,6 +322,23 @@ const bundleOf = d => K.parseKeyBundle(d.rec.bundle);
   check('a device it can read: not lost', !await holdsLostDevice((await linked(false)).store));
 }
 
+// A probe record left by a page that closed while it linked is no device and no sign of one: the
+// store reads as empty, and the page deletes the record when it starts.
+{
+  const store = new MemoryStore();
+  await store.put('probe', { deviceId: K.randomBytes(16) });
+  check('a stray probe alone: not a lost device', !await holdsLostDevice(store));
+  await store.put('family', { names: { a: 'Ann' } });
+  check('a probe and something else, no device: lost', await holdsLostDevice(store));
+  await dropStrayProbe(store);
+  check('the page deletes the probe and nothing else', (await store.keys()).join() === 'family');
+  const stuck = new class extends MemoryStore { async delete() { throw new Error('blocked'); } }();
+  await stuck.put('probe', {});
+  let threw = false;
+  try { await dropStrayProbe(stuck); } catch { threw = true; }
+  check('a delete that fails doesn\'t stop the page', !threw && !await holdsLostDevice(stuck));
+}
+
 // ---- what the page says: 'on' only once the logs have the key, and the browser's own clock ----
 
 /** A hand-made log state for a family that holds d's device as it was published: with `key`, its current one or an older one, and its X-Wing half or not. */
@@ -368,8 +385,7 @@ async function inFamily(d, how) {
   threw = false;
   try { await d.renewKey(); } catch { threw = true; }
   check('six hours later it still fails, and still says so', threw && d.postQuantum === 'starting' && d.postQuantumStalled);
-  await d.saveDevice();
-  check('the time it began waiting is kept with the record', (await d.store.get('device')).pqWaitingSince !== undefined);
+  check('the time it began waiting is kept with the record, though the round failed', (await d.store.get('device')).pqWaitingSince !== undefined);
   refuse = false;
   check('the server takes it: renewKey publishes', await d.renewKey() === false && c.state.members.get('a').devices.size === 1);
   check('and now it is on', d.postQuantum === 'on' && !d.postQuantumStalled && d.rec.pqWaitingSince === undefined);
@@ -408,6 +424,62 @@ async function inFamily(d, how) {
   await inFamily(plain.d, { xwing: false });
   await plain.d.renewKey();
   check('no X-Wing: unsupported, never stalled', plain.d.postQuantum === 'unsupported' && !plain.d.postQuantumStalled);
+}
+// One family that refuses the key doesn't keep it from the others, and a waiting time ahead of the
+// browser's own clock, as after the clock was set back, starts again from now.
+{
+  const { d } = await linked(false);
+  d.xwing = xwing('ready');
+  const wall = { now: 1_800_000_000_000 };
+  d.wallNow = () => wall.now;
+  const first = await inFamily(d, { key: 'old', xwing: false }), second = await inFamily(d, { key: 'old', xwing: false });
+  const tried = [];
+  d.append = async family => {
+    tried.push(family);
+    if (family === first) throw new Error('unavailable');
+    family.state = await logOf(d);
+  };
+  let threw = false;
+  try { await d.renewKey(); } catch { threw = true; }
+  check('one family refuses: the round fails, and the other family still gets the key',
+    threw && tried.length === 2 && K.hasPq(second.state.members.get('a').devices.get(K.toHex(d.deviceId))));
+  check('and the page says starting', d.postQuantum === 'starting');
+  d.rec.pqWaitingSince = wall.now + 10 * DAY;
+  d.refreshPostQuantum();
+  check('a waiting time ahead of the clock starts again from now', d.rec.pqWaitingSince === wall.now);
+}
+
+// A browser that made an X-Wing key no log took, and then lost X-Wing, publishes nothing (§4.4):
+// senders would seal to a key it can't use. The classical key the log still holds is kept for as
+// long as the log holds it, and for KEEP_RETIRED after (§4.5).
+{
+  const { d, clock } = await linked(false);
+  const c = await inFamily(d);
+  const old = d.rec.deks[0].keyId;
+  d.xwing = xwing('ready');
+  const published = [];
+  let refuse = true;
+  d.append = async (_, type) => {
+    if (refuse) throw new Error('unavailable');
+    published.push(type);
+  };
+  let threw = false;
+  try { await d.renewKey(); } catch { threw = true; }
+  check('made an X-Wing key the server refused', threw && K.hasPq(bundleOf(d)) && published.length === 0);
+  refuse = false;
+  d.xwing = xwing('failed');
+  await d.renewKey();
+  check('lost X-Wing: the X-Wing key no log took is not published', d.postQuantum === 'lost' && published.length === 0);
+  d.pqKeys.clear();
+  d.xwing = xwing('ready');
+  clock.observe(NOW + KEEP_RETIRED + RENEW_EVERY);
+  await d.renewKey().catch(() => {});
+  check('long after it retired, the key the log holds is kept', d.rec.deks.some(k => k.keyId === old));
+  c.state = await logOf(d);
+  await d.renewKey().catch(() => {});
+  clock.observe(NOW + 2 * KEEP_RETIRED + 2 * RENEW_EVERY);
+  await d.renewKey().catch(() => {});
+  check('once no log holds it, it goes after KEEP_RETIRED', !d.rec.deks.some(k => k.keyId === old));
 }
 check('state: has the key, logs don\'t: starting', postQuantumState(true, 'ready', false, false) === 'starting');
 check('state: lost wins over the logs', postQuantumState(true, 'ready', true, false) === 'lost');
@@ -504,9 +576,9 @@ check('state: lost wins over the logs', postQuantumState(true, 'ready', true, fa
 /**
  * A browser linking in direction 2 (§10.2, §10.3) with a stand-in for the server's link slots and
  * for the phone, which answers the request with the browser's certificate and one family's
- * secret: suite 0x0002 when the request has an X-Wing key and this Node has X-Wing.
+ * secret: suite 0x0002 when the request has an X-Wing key and this Node has X-Wing, or suiteOf.
  */
-async function linking(store, xw) {
+async function linking(store, xw, suiteOf = null) {
   const ik = await K.generateSigningKey();
   const accountId = await K.accountIdOf(ik.pub);
   const phoneDsk = await K.generateSigningKey();
@@ -519,6 +591,7 @@ async function linking(store, xw) {
   const l = new Linking(api, store, { serverUrl: 'https://kinfold.example', serverKey: K.randomBytes(32), secret, linkId, expiresAt: NOW + LINK_LIFE, code: '' });
   l.account = { account_id: accountId, ik_pub: ik.pub };
   l.xwing = xw;
+  l.phoneId = await K.deviceIdOf(phoneDsk.pub);
   const respond = async () => {
     const b = K.parseKeyBundle(l.rec.bundle);
     const cert = await K.buildDeviceCert(ik, { account_id: accountId, device_kind: K.KIND.WEB, issued_at: BigInt(NOW), dsk_pub: l.dsk.pub });
@@ -526,7 +599,7 @@ async function linking(store, xw) {
       confirm: K.b64uEncode(await K.linkConfirm(secret)), cert: K.b64uEncode(cert),
       circles: [{ id: K.b64uEncode(K.randomBytes(16)), epochs: [K.b64uEncode(K.randomBytes(32))] }],
     }));
-    const suite = REAL && K.hasPq(b) ? K.SUITE_XWING : K.SUITE;
+    const suite = suiteOf ?? (REAL && K.hasPq(b) ? K.SUITE_XWING : K.SUITE);
     return K.sealLinkResponse({
       lid: linkId, senderCert: phoneCert, senderSigner: phoneDsk, newDeviceId: l.rec.deviceId, newDekPub: b.dek_pub, newPqPub: b.pq_pub, suite, payload,
     });
@@ -573,6 +646,103 @@ for (const [what, store] of [['a save that fails', Object.assign(new FailingStor
   const e = await finishing(l);
   check(`linking, ${what}: not saved`, e instanceof NotSavedError);
   check(`linking, ${what}: nothing kept`, (await store.keys()).length === 0);
+}
+
+// §10.3: a response in suite 0x0001 to a request with an X-Wing key means the phone lost X-Wing, if its
+// log says it had a key. The record keeps who answered until the first sync, which looks in the log.
+{
+  const l = await linking(new MemoryStore(), xwing('ready'), K.SUITE);
+  await l.request('Kitchen laptop');
+  const d = await finishing(l);
+  check('linked in suite 0x0001 with an X-Wing request: the record names the phone', d instanceof WebDevice && d.rec.linkedBy === K.toHex(l.phoneId));
+  const c = await linking(new MemoryStore(), xwing('unsupported'), K.SUITE);
+  await c.request('Kitchen laptop');
+  const k = await finishing(c);
+  check('a request without an X-Wing key: nothing to tell', k instanceof WebDevice && k.rec.linkedBy === undefined);
+  if (REAL) {
+    const x = await linking(new MemoryStore(), PQ);
+    await x.request('Kitchen laptop');
+    const w = await finishing(x);
+    check('linked in suite 0x0002: nothing to tell', w instanceof WebDevice && w.rec.linkedBy === undefined);
+  }
+}
+
+// After the first sync a browser told only by its record looks in the verified logs for the phone: it had
+// an X-Wing key when it added this browser (its pq_seq at or before this browser's own, which is its ADD_DEVICE's
+// seq) or it didn't. It tells once, and the record forgets the phone either way.
+{
+  const phoneIn = (c, pqSeq) => {
+    const id = K.randomBytes(16);
+    c.state.members.set('p', { account_id: K.randomBytes(16), devices: new Map([[K.toHex(id), {
+      device_id: id, kind: K.KIND.PHONE, pq_pub: pqSeq === null ? new Uint8Array(0) : new Uint8Array(1216),
+      pq_seq: pqSeq, pq_at: pqSeq === null ? null : BigInt(NOW),
+    }]]) });
+    return id;
+  };
+  const told = [];
+  const browser = async (...phones) => {
+    const { d } = await linked(true);
+    const cs = [];
+    for (const pqSeq of phones) {
+      const c = await inFamily(d, { pqSeq: 5n });
+      cs.push([c, phoneIn(c, pqSeq)]);
+    }
+    d.rec.linkedBy = K.toHex(cs[0]?.[1] ?? K.randomBytes(16));
+    told.length = 0;
+    d.listeners.onLinkedClassical = r => told.push(r);
+    return { d, cs };
+  };
+  for (const [what, seq, tells] of [['before this browser', 3n, true], ['at this browser\'s own seq', 5n, true],
+    ['after this browser was added', 6n, false], ['never', null, false]]) {
+    const { d, cs } = await browser(seq);
+    d.checkLinkedSuite();
+    check(`a phone whose X-Wing key came ${what}: ${tells ? 'told' : 'not told'}`, told.length === (tells ? 1 : 0));
+    if (tells) check('it names the family, the phone and its kind', K.bytesEqual(told[0].circleId, cs[0][0].id) && K.bytesEqual(told[0].sender.deviceId, cs[0][1])
+      && told[0].sender.kind === K.KIND.PHONE && told[0].sender.accountId.length === 16);
+    check(`${what}: the record forgets the phone`, d.rec.linkedBy === undefined);
+    d.rec.linkedBy = K.toHex(cs[0][1]);
+    d.checkLinkedSuite();
+    check(`${what}: asked again, the record decides`, told.length === (tells ? 2 : 0));
+  }
+  {
+    const { d } = await browser(3n);
+    d.rec.linkedBy = K.toHex(K.randomBytes(16));
+    d.checkLinkedSuite();
+    check('a phone no log holds: not told, and forgotten', told.length === 0 && d.rec.linkedBy === undefined);
+  }
+  {
+    const { d } = await browser(3n, 3n);
+    d.checkLinkedSuite();
+    check('two families that hold it: told once', told.length === 1);
+  }
+  {
+    const { d } = await browser(3n);
+    delete d.rec.linkedBy;
+    d.checkLinkedSuite();
+    check('a browser the phone linked in suite 0x0002: nothing asked', told.length === 0);
+  }
+  {
+    const { d, cs } = await browser(3n);
+    cs[0][0].removed = true;
+    d.checkLinkedSuite();
+    check('a family this browser left isn\'t asked', told.length === 0);
+  }
+  // open() asks once its sync is done and saves the record without the phone; a sync that fails asks nothing,
+  // so the next open() does.
+  {
+    const { d } = await browser(3n);
+    d.checkServer = async () => {};
+    d.login = async () => {};
+    d.catchUp = async () => { throw new Error('offline'); };
+    let threw = false;
+    try { await d.open(); } catch { threw = true; }
+    check('a sync that fails: not asked yet', threw && told.length === 0 && d.rec.linkedBy !== undefined);
+    d.catchUp = async () => {};
+    check('the next open() tells', await d.open() === true && told.length === 1);
+    check('and its record keeps nothing of it', (await d.store.get('device')).linkedBy === undefined);
+    await d.open();
+    check('and not a second time', told.length === 1);
+  }
 }
 
 check('state: lost first', postQuantumState(true, 'ready', true) === 'lost' && postQuantumState(false, 'unsupported', true) === 'lost');
