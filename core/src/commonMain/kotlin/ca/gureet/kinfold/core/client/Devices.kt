@@ -616,7 +616,7 @@ suspend fun Client.Companion.recover(
     }
     // Dated by the signed time, not by trusted time, which the session's answer could have pushed ahead (§8.4).
     val keyTime = clock.highest()
-    fun newKeys() = try {
+    suspend fun newKeys() = try {
         DeviceKeys.createFor(p, kind, ikSeed, kit.chain, storage.identityVault, keyTime)
     } catch (_: ProtocolException) {
         throw ClientException("the kit's identity key isn't its account's")
