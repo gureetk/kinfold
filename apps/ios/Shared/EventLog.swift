@@ -77,9 +77,12 @@ final class EventLog {
         queue.sync { recentLines }
     }
 
-    /** Every day's file, oldest first, for the share sheet. */
+    /**
+     * Every day's file, oldest first, for the share sheet. Settings asks for them each time it
+     * draws, on the main thread, so this waits for nothing: a line written is in its file for any
+     * reader at once, and only a power cut needs the disk to have it ([flush]).
+     */
     func files() -> [URL] {
-        queue.sync { try? handle?.synchronize() }
         let urls = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
         return urls.filter { $0.pathExtension == "jsonl" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
