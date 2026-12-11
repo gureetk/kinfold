@@ -236,7 +236,7 @@ suspend fun Client.admit(pending: PendingInvite, ask: JoinAsk, asAdmin: Boolean 
     val entry = try {
         appendEntry(invite.circleId) { state, secrets ->
             if (older && (requiresPostQuantum(state) || !allowOlder && olderNeedsAdmin(invite.circleId, state))) {
-                throw PostQuantumRequiredException(state.members[keys.accountId]?.admin == true)
+                throw PostQuantumRequiredException(state.members[keys.accountId]?.admin == true, requiresPostQuantum(state))
             }
             build(state, secrets)
         }

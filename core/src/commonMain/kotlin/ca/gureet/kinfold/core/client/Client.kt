@@ -233,6 +233,15 @@ interface ClientListener {
      */
     suspend fun lostNotRemoved() {}
 
+    /**
+     * This phone stopped [circleId] requiring post-quantum encryption to let in a device that can't
+     * use it, the device wasn't added after all, and this phone can't make the family require it
+     * again: it can no longer use X-Wing itself, so it couldn't write the epoch that follows
+     * ([requireAgain], PROTOCOL.md §16.7). The day for older devices that its entry opened runs
+     * on, and another admin can end it; the app tells the person.
+     */
+    suspend fun notRequiredAgain(circleId: Bytes) {}
+
     /** A push was dropped without telling anyone (PROTOCOL.md §14.2); the reason is only for logs. */
     suspend fun pushDropped(reason: PushReceipt.Drop) {}
 
@@ -302,6 +311,15 @@ class Client private constructor(
     /** Set before [start]. */
     @Volatile
     var listener: ClientListener = ClientListener.NONE
+
+    /**
+     * Set while [Client.Companion.recover] is still at work on this phone (§10.4): it takes the
+     * lost devices out itself before the phone sends the family anything, so an app's own round
+     * waits for it to return.
+     */
+    @Volatile
+    var recovering: Boolean = false
+        internal set
 
     /** The server's discovery document, as of [start]. */
     @Volatile
@@ -408,11 +426,14 @@ class Client private constructor(
      * Checks the server against the key the device trusts (§13.1), finishes a registration an
      * earlier run left unfinished, logs in, and catches up the log of every circle the device is in.
      */
-    suspend fun start() {
+    suspend fun start() = start(catchUp = true)
+
+    /** [start], without the circles' logs and objects unless [catchUp]: a recovery fetches the logs itself, in its own order. */
+    internal suspend fun start(catchUp: Boolean) {
         checkServer()
         lock.withLock { storage.read(Names.PENDING_TOKEN) }?.let { register(Bytes.of(it)) }
         login()
-        catchUp()
+        if (catchUp) catchUp()
     }
 
     /**
@@ -965,15 +986,32 @@ class Client private constructor(
         }
     }
 
-    /** Starts keeping [id] as a circle this device is a member of, with any epoch secrets it already holds. */
-    internal suspend fun addCircle(id: Bytes, secrets: Map<Long, ByteArray> = emptyMap()) {
+    /**
+     * Starts keeping [id] as a circle this device is a member of, with any epoch secrets it already
+     * holds. [log] is the circle's log from `GENESIS`, as this device has just read and verified
+     * it, for a device that was added on it (§10.4): the circle starts from that log, with its last
+     * entry as the highest this device has verified (§6.7), so that the device never holds the
+     * circle without the entry that added it, and a server can't serve it less of the log first.
+     */
+    internal suspend fun addCircle(id: Bytes, secrets: Map<Long, ByteArray> = emptyMap(), log: List<ByteArray> = emptyList()) {
         lock.withLock {
             if (id in views) throw ClientException("this device is already in the circle")
             val v = CircleView(id)
+            v.secrets.putAll(secrets)
+            if (log.isNotEmpty()) {
+                val (state, outcomes) = MemberLog.replay(p, log, v.secrets)
+                if (outcomes.size != log.size || outcomes.any { it is Outcome.Fatal } || state.circleId != id) throw ClientException("a circle's log doesn't verify")
+                v.state = state
+                v.entries.addAll(log)
+            }
             views[id] = v
-            if (secrets.isNotEmpty()) {
-                v.secrets.putAll(secrets)
-                storage.write(Names.secrets(id), encodeSecrets(v.secrets))
+            if (secrets.isNotEmpty()) storage.write(Names.secrets(id), encodeSecrets(v.secrets))
+            if (log.isNotEmpty()) {
+                storage.write(Names.log(id), frames(*log.toTypedArray()))
+                val top = Top(v.state.seq, v.state.head)
+                v.top = top
+                writeTop(id, top)
+                notePq(v)
             }
             storage.write(Names.CIRCLES, frames(*views.keys.map { it.toByteArray() }.toTypedArray()))
         }
@@ -984,9 +1022,7 @@ class Client private constructor(
         lock.withLock {
             if (views.remove(id) == null) return false
             objectViews.remove(id)
-            for (name in listOf(Names.log(id), Names.logTop(id), Names.forked(id), Names.branched(id), Names.letThrough(id), Names.secrets(id), Names.replay(id), Names.objects(id), Names.objectState(id), Names.pqSince(id), Names.olderDay(id))) {
-                storage.delete(name)
-            }
+            for (name in Names.ofCircle(id)) storage.delete(name)
             storage.write(Names.CIRCLES, frames(*views.keys.map { it.toByteArray() }.toTypedArray()))
         }
         return true
@@ -1030,7 +1066,11 @@ class Client private constructor(
     /**
      * Appends an entry that [build] makes from the circle's current state and epoch secrets, then
      * fetches it back and verifies it like any other. When another entry got there first, catches
-     * up and builds it again. The entry's bytes.
+     * up and builds it again. The entry's bytes. [ClientException] when the server answered that it
+     * took the entry and the log it then serves doesn't hold it: an append counts only once it is
+     * in the verified log, so that whoever asked for it hears that it failed, and tries again or
+     * tells its person. Without [syncAfter], as when the device leaves with the entry and forgets
+     * the circle, there is no log to look in.
      */
     internal suspend fun appendEntry(
         circleId: Bytes,
@@ -1047,7 +1087,14 @@ class Client private constructor(
             }
             try {
                 authed { api.append(circleId, raw) }
-                if (syncAfter) sync(circleId)
+                if (syncAfter) {
+                    sync(circleId)
+                    // A server that answers yes and keeps nothing serves a log without the entry.
+                    val hash = LogEntry.hash(p, raw)
+                    if (lock.withLock { views[circleId]?.state?.hasEntry(hash) } == false) {
+                        throw ClientException("the server took an entry that its log of the circle doesn't hold")
+                    }
+                }
                 return raw
             } catch (e: ApiException) {
                 if (e.status != 409 || e.error != "conflict") throw e
@@ -1070,9 +1117,30 @@ class Client private constructor(
         lock.withLock {
             val v = views[circleId] ?: notMember()
             checkCanSend(circleId)
-            val cleared = v.state.copy().apply { options = options and Options.PQ_ONLY.inv() }
-            checkOwn(cleared, v.secrets, build(cleared, v.secrets))
+            checkWithoutPqOnly(v.state, v.secrets, build)
         }
+    }
+
+    /**
+     * [checkWithoutPqOnly] on [state], for a caller that holds [lock]: the entry that clears bit 3
+     * runs it from inside its own append ([allowOlderDevices]), on the state that entry builds on,
+     * so that when another entry gets there first the check is made again on the log as it then is.
+     */
+    internal suspend fun checkWithoutPqOnly(state: CircleState, secrets: Map<Long, ByteArray>, build: suspend (CircleState, Map<Long, ByteArray>) -> ByteArray) {
+        val cleared = state.copy().apply { options = options and Options.PQ_ONLY.inv() }
+        checkOwn(cleared, secrets, build(cleared, secrets))
+    }
+
+    /**
+     * Whether this device can write [circleId]'s wraps with X-Wing now (§4.6): it still passes the
+     * self-test with the key it holds, and that circle's verified log shows it with an X-Wing key.
+     * That is what the epoch after bit 3 is set takes (§6.4), in that circle alone: where its key
+     * stands in another circle's log, which [postQuantum] also counts, plays no part.
+     */
+    internal suspend fun sealsPostQuantum(circleId: Bytes): Boolean {
+        val k = keys
+        if (!k.bundle.pq || k.encryptionPq == null || !p.xwingReady()) return false
+        return lock.withLock { views[circleId]?.state?.device(k.deviceId)?.pq == true }
     }
 
     /**
@@ -2062,6 +2130,53 @@ class Client private constructor(
             return Client(p, transport, storage, clock, url, key, keys)
         }
 
+        /**
+         * [adopt], for a phone recovered with a kit (§10.4), whose keys are in [storage] already.
+         * [logs] is each circle the kit added it to, with that circle's verified log as the
+         * recovery read it, the phone's own `ADD_DEVICE` at its end; [lost] is the devices its
+         * person said were lost ([keepLost]). Both are kept before the storage names a server,
+         * which is what makes it a device that a later start loads: so a phone that stops here, or
+         * whose first fetch of a log fails or comes back short, still holds every circle with
+         * itself and the lost devices in it, and the list of what to take out.
+         */
+        internal suspend fun adoptRecovered(
+            p: Primitives,
+            transport: Transport,
+            storage: Storage,
+            clock: TrustedClock,
+            url: String,
+            key: Bytes,
+            keys: DeviceKeys,
+            logs: Map<Bytes, List<ByteArray>>,
+            lost: List<Pair<Bytes, Bytes>>,
+        ): Client {
+            check(storage.read(Names.SERVER) == null) { "this storage already holds a device" }
+            val client = Client(p, transport, storage, clock, url, key, keys)
+            for ((id, log) in logs) client.addCircle(id, log = log)
+            client.keepLost(lost)
+            storage.write(Names.SERVER, encode {
+                vec16(url.encodeToByteArray())
+                bytes(key)
+            })
+            return client
+        }
+
+        /**
+         * Forgets what a recovery that stopped before [storage] named a server left there
+         * ([adoptRecovered]): its keys, the circles it kept and the devices to take out. None of it
+         * was a device yet, and the next try makes new keys.
+         */
+        internal fun forgetUnadopted(storage: Storage) {
+            check(storage.read(Names.SERVER) == null) { "this storage holds a device" }
+            val ids = storage.read(Names.CIRCLES)?.let { framesLenient(it) } ?: emptyList()
+            for (id in ids.filter { it.size == 16 }.map { Bytes.of(it) }) {
+                for (name in Names.ofCircle(id)) storage.delete(name)
+            }
+            storage.delete(Names.CIRCLES)
+            storage.delete(Names.LOST)
+            storage.delete(Names.DEVICE)
+        }
+
         private suspend fun create(p: Primitives, transport: Transport, storage: Storage, url: String, key: Bytes, token: Bytes, kind: DeviceKind, ikSeed: ByteArray): Client {
             check(storage.read(Names.DEVICE) == null) { "this storage already holds a device" }
             storage.identityVault.requireLock()
@@ -2133,6 +2248,10 @@ internal object Names {
     const val IDENTITY_OWED = "identity-owed"
 
     fun log(circleId: Bytes): String = "log-" + circleId.hex
+
+    /** Everything kept for one circle, which goes when the device forgets it. */
+    fun ofCircle(id: Bytes): List<String> =
+        listOf(log(id), logTop(id), forked(id), branched(id), letThrough(id), secrets(id), replay(id), objects(id), objectState(id), pqSince(id), olderDay(id))
 
     /** The seq and hash of the highest entry of a circle's log this device has verified (§6.7). */
     fun logTop(circleId: Bytes): String = "logtop-" + circleId.hex

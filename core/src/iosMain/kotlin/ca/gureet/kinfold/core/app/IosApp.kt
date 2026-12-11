@@ -555,7 +555,7 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
             } catch (e: Exception) {
                 log("recovery", "state" to "failed", "error" to describe(e))
                 // A kit can't add a phone without post-quantum encryption where the family requires it (§16.7).
-                done(if (e is PostQuantumRequiredException) PostQuantumWords.RECOVERY else explain(e), null, false)
+                done(if (e is PostQuantumRequiredException) PostQuantumWords.recovery(e.required) else explain(e), null, false)
             }
         }
     }
@@ -579,9 +579,7 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
                 IdentityLockedException.Why.NOT_NOW -> "The check shows only while Kinfold is in front. Open it and try again."
             }
         }
-        if (e is PostQuantumRequiredException) {
-            return if (e.canAllow) "Your family now requires post-quantum encryption, and this device can't use it. Try again to read what letting it in means." else PostQuantumWords.NOT_ADMIN
-        }
+        if (e is PostQuantumRequiredException) return PostQuantumWords.refused(e.canAllow, e.required)
         return when {
             // This phone lost X-Wing and the new device has it: the words say what to do instead.
             e is PostQuantumLostException -> m

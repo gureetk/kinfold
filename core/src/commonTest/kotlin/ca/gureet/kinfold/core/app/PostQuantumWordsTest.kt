@@ -18,7 +18,9 @@ class PostQuantumWordsTest {
     private fun person(id: Int, me: Boolean, admin: Boolean) =
         Person(Bytes.of(ByteArray(16) { id.toByte() }), "P$id", me, admin, devices = 1, seen = null, heardAt = null, watchedByMe = false)
 
-    private fun family(requires: Boolean, vararg people: Person) = FamilyState(people = people.toList(), requiresPostQuantum = requires)
+    /** A family that requires it, or with [every] one where it isn't required yet but every device uses it. */
+    private fun family(requires: Boolean, vararg people: Person, every: Boolean = false) =
+        FamilyState(people = people.toList(), requiresPostQuantum = requires, olderNeedsAdmin = requires || every)
 
     @Test
     fun aPhoneThatLostItSaysWhatHappens() {
@@ -40,7 +42,8 @@ class PostQuantumWordsTest {
     @Test
     fun protectionIsPromisedOnlyWhereEveryDeviceCanUseIt() {
         val on = PostQuantumWords.explain(PostQuantum.ON)
-        assertTrue("as long as every device it's sent to can use post-quantum encryption too" in on, on)
+        // What this phone receives from a device without an X-Wing key is sealed with X25519 alone, so the sender counts too.
+        assertTrue("as long as the device that sends it and every device it's sent to can use post-quantum encryption too" in on, on)
         assertFalse("wherever" in on, on)
 
         // One device that can't makes every circle envelope as weak as X25519 (§4.6).
@@ -66,21 +69,108 @@ class PostQuantumWordsTest {
         assertTrue(PostQuantumWords.stoppedRequiring("Alex").startsWith("Alex stopped requiring post-quantum encryption"))
     }
 
+    /**
+     * Where every device uses it and bit 3 isn't set yet, the apps warn and refuse all the same
+     * (§16.7), but the family doesn't require it, and nothing stops being required.
+     */
+    @Test
+    fun whereEveryDeviceUsesItTheWordsDontSayItIsRequired() {
+        val warning = PostQuantumWords.older("Sam's phone", requires = false)
+        assertTrue(warning.startsWith("Every device in your family uses post-quantum encryption, and Sam's phone can't use it. If you let it in, everyone is told."), warning)
+        assertTrue("because it goes to that device too" in warning, warning)
+        val texts = listOf(
+            warning,
+            PostQuantumWords.notAdmin(requires = false),
+            PostQuantumWords.recovery(requires = false),
+            PostQuantumWords.kitRule(requires = false),
+            PostQuantumWords.lockout(requires = false),
+            PostQuantumWords.refused(canAllow = true, requires = false),
+            PostQuantumWords.refused(canAllow = false, requires = false),
+            PostQuantumWords.family(requires = false, waitsFor = emptyList()),
+        )
+        for (text in texts) {
+            assertFalse("requires post-quantum" in text, text)
+            assertFalse("stops requiring" in text, text)
+            assertTrue("Every device in your family" in text, text)
+        }
+        // Under bit 3 they say it is required, as before.
+        for (text in listOf(PostQuantumWords.notAdmin(true), PostQuantumWords.recovery(true), PostQuantumWords.kitRule(true), PostQuantumWords.lockout(true))) {
+            assertTrue(text.startsWith("Your family requires post-quantum encryption"), text)
+        }
+        // The family's line says what the rule already is, and that bit 3 is on its way.
+        val line = PostQuantumWords.family(requires = false, waitsFor = emptyList())
+        assertTrue("one that can't is added only if an admin allows it" in line, line)
+        assertTrue("An admin's phone will require it soon." in line, line)
+    }
+
+    /** A refusal that comes after the screen last looked says to start again, or why not, in either state. */
+    @Test
+    fun aLateRefusalSaysWhatToDo() {
+        assertEquals(
+            "Your family now requires post-quantum encryption, and this device can't use it. Try again to read what letting it in means.",
+            PostQuantumWords.refused(canAllow = true, requires = true),
+        )
+        assertEquals(
+            "Every device in your family now uses post-quantum encryption, and this device can't use it. Try again to read what letting it in means.",
+            PostQuantumWords.refused(canAllow = true, requires = false),
+        )
+        assertEquals(PostQuantumWords.notAdmin(true), PostQuantumWords.refused(canAllow = false, requires = true))
+        assertEquals(PostQuantumWords.notAdmin(false), PostQuantumWords.refused(canAllow = false, requires = false))
+    }
+
+    /**
+     * Home Assistant gets no circle envelope and no epoch secret (§4.7): only what is sent to it
+     * is weak. What it costs the family is that bit 3 can't be set while it stays.
+     */
+    @Test
+    fun homeAssistantIsntSaidToWeakenEverything() {
+        for (requires in listOf(true, false)) {
+            val text = PostQuantumWords.older("this Home Assistant install", requires, presence = true)
+            assertTrue("What's sent to it, whether each person who says yes is at one place, is only as strong as today's encryption" in text, text)
+            assertTrue("Nothing else your family shares goes to it." in text, text)
+            assertTrue("while it stays, your family can't require post-quantum encryption" in text, text)
+            assertTrue("can be added without asking an admin" in text, text)
+            assertFalse("What your family shares from then on" in text, text)
+            assertFalse("settings and places from before" in text, text)
+            assertEquals(requires, "your family stops requiring it" in text, text)
+        }
+        val line = PostQuantumWords.family(requires = false, waitsFor = listOf("Sam"), presenceOnly = true)
+        assertTrue(line.startsWith("Not required, since Home Assistant can't use it: Sam."), line)
+        assertTrue("What's sent to it is only as strong as today's encryption." in line, line)
+        assertFalse("what your family shares is only as strong" in line, line)
+        // A phone that can't use it weakens everything, whatever else is in the family.
+        assertTrue("what your family shares is only as strong as today's encryption" in PostQuantumWords.family(false, listOf("Sam")))
+    }
+
     @Test
     fun aDeviceAddedWithoutAnXWingKeyIsSaidToBeOne() {
         val text = PostQuantumWords.noXWing("Their device")
         assertEquals("Their device can't use post-quantum encryption, so while it stays, what your family shares is only as strong as today's encryption.", text)
         // A presence device gets no circle envelope, so only what is sent to it is weak.
         val presence = PostQuantumWords.noXWing("It", presence = true)
-        assertEquals("It can't use post-quantum encryption, so what's sent to it is only as strong as today's encryption.", presence)
+        assertEquals(
+            "It can't use post-quantum encryption, so what's sent to it is only as strong as today's encryption. " +
+                "While it stays, your family can't require post-quantum encryption.",
+            presence,
+        )
     }
 
     @Test
     fun theWordsForSomeoneWhoIsNotAnAdminNameNoKindOfDevice() {
-        val text = PostQuantumWords.NOT_ADMIN
-        // It is shown for a phone, a tablet, a browser and Home Assistant alike.
-        for (kind in listOf("iOS", "Android", "phone", "tablet", "browser", "Home Assistant")) assertFalse(kind in text, text)
-        assertTrue("Ask an admin to let older devices in, from Your family" in text, text)
+        for (text in listOf(PostQuantumWords.notAdmin(requires = true), PostQuantumWords.notAdmin(requires = false))) {
+            // It is shown for a phone, a tablet, a browser and Home Assistant alike.
+            for (kind in listOf("iOS", "Android", "phone", "tablet", "browser", "Home Assistant")) assertFalse(kind in text, text)
+        }
+        // Where the family requires it, an admin can let older devices in for everyone (§16.7).
+        val asks = PostQuantumWords.notAdmin(requires = true)
+        assertTrue("Ask an admin to let older devices in, from Your family" in asks, asks)
+        // Where it doesn't yet, an admin has nothing to stop and no button, so nobody is sent to one.
+        val waits = PostQuantumWords.notAdmin(requires = false)
+        assertFalse("Ask an admin" in waits, waits)
+        assertTrue("after that an admin can let older devices in, from Your family" in waits, waits)
+        val kit = PostQuantumWords.recovery(requires = false)
+        assertFalse("ask an admin" in kit, kit)
+        assertTrue("after that an admin can let older devices in, from Your family" in kit, kit)
     }
 
     /**
@@ -95,8 +185,8 @@ class PostQuantumWordsTest {
             "the admin's warning" to PostQuantumWords.LET_IN_TEXT,
             "the admin's warning for one device" to PostQuantumWords.older("Sam's phone"),
             "everyone's alert" to PostQuantumWords.stoppedRequiring("Alex"),
-            "a recovery kit's refusal" to PostQuantumWords.RECOVERY,
-            "a member's refusal" to PostQuantumWords.NOT_ADMIN,
+            "a recovery kit's refusal" to PostQuantumWords.recovery(requires = true),
+            "a member's refusal" to PostQuantumWords.notAdmin(requires = true),
         )
         for ((what, text) in named) {
             val lower = text.lowercase()
@@ -114,7 +204,15 @@ class PostQuantumWordsTest {
         assertFalse("day" in PostQuantumWords.LET_IN, PostQuantumWords.LET_IN)
         assertFalse("day" in PostQuantumWords.LET_IN_TITLE, PostQuantumWords.LET_IN_TITLE)
         // A non-admin's words name no kind of device (see above) and say what asking an admin lets in.
-        assertTrue("lets anyone in your family add a device like this one" in PostQuantumWords.NOT_ADMIN)
+        assertTrue("lets anyone in your family add a device like this one" in PostQuantumWords.notAdmin(requires = true))
+        // Where every device uses it and bit 3 isn't set yet, letting one device in stops nothing and opens no day (§16.7).
+        val unset = PostQuantumWords.older("Sam's phone", requires = false)
+        assertFalse("for a day" in unset.lowercase(), unset)
+        assertTrue("For as long as it stays, anyone in your family can add another device that can't use it without asking an admin" in unset, unset)
+        // A phone that can't require it again after a failed add says that the day it opened runs on, and who can end it.
+        val left = PostQuantumWords.REQUIRE_AGAIN_FAILED
+        assertTrue("for a day, unless another admin requires it again sooner, and for as long as such a device stays" in left, left)
+        assertTrue(PostQuantumWords.REQUIRE_NOW in left, left)
     }
 
     /** While a day is open the family line gives an end that an admin can bring forward and a device can put off, and with names, none at all (§16.7). */
@@ -144,10 +242,10 @@ class PostQuantumWordsTest {
 
         val locked = family(true, me, other)
         assertTrue(PostQuantumWords.onlyAdmin(locked))
-        assertEquals(PostQuantumWords.LOCKOUT, PostQuantumWords.lockout(locked))
-        assertEquals(PostQuantumWords.LOCKOUT, PostQuantumWords.kitNote(locked))
+        assertEquals(PostQuantumWords.lockout(requires = true), PostQuantumWords.lockout(locked))
+        assertEquals(PostQuantumWords.lockout(requires = true), PostQuantumWords.kitNote(locked))
         // What to do: keep a phone that can, or make another person an admin.
-        assertTrue("Keep a phone that can use post-quantum encryption, or make another person an admin." in PostQuantumWords.LOCKOUT)
+        assertTrue("Keep a phone that can use post-quantum encryption, or make another person an admin." in PostQuantumWords.lockout(requires = true))
 
         // A family of one has only one admin too.
         assertNotNull(PostQuantumWords.lockout(family(true, me)))
@@ -158,6 +256,30 @@ class PostQuantumWordsTest {
         assertNull(PostQuantumWords.lockout(family(true, me, person(3, me = false, admin = true))))
         assertNull(PostQuantumWords.lockout(family(true, person(1, me = true, admin = false), person(2, me = false, admin = true))))
         // Someone else's kit still can add only a phone that can use it.
-        assertEquals(PostQuantumWords.KIT_RULE, PostQuantumWords.kitNote(family(true, me, person(3, me = false, admin = true))))
+        assertEquals(PostQuantumWords.kitRule(requires = true), PostQuantumWords.kitNote(family(true, me, person(3, me = false, admin = true))))
+    }
+
+    /**
+     * A recovery kit is refused an older phone as soon as every device uses post-quantum
+     * encryption, before bit 3 is set (§16.7), so the kit's rule and the only admin's warning
+     * show then too, and don't say the family requires it.
+     */
+    @Test
+    fun theKitNotesShowAsSoonAsEveryDeviceUsesIt() {
+        val me = person(1, me = true, admin = true)
+        val other = person(2, me = false, admin = false)
+
+        val every = family(false, me, other, every = true)
+        assertEquals(PostQuantumWords.lockout(requires = false), PostQuantumWords.lockout(every))
+        assertEquals(PostQuantumWords.lockout(requires = false), PostQuantumWords.kitNote(every))
+        assertTrue(PostQuantumWords.lockout(requires = false).startsWith("Every device in your family uses post-quantum encryption and you're its only admin"))
+
+        val two = family(false, me, person(3, me = false, admin = true), every = true)
+        assertNull(PostQuantumWords.lockout(two))
+        assertEquals("Every device in your family uses post-quantum encryption, so this kit can add only a phone that can use it.", PostQuantumWords.kitRule(two))
+        assertEquals(PostQuantumWords.kitRule(two), PostQuantumWords.kitNote(two))
+
+        // Where some device can't use it, a kit can add any phone.
+        assertNull(PostQuantumWords.kitRule(family(false, me, other)))
     }
 }

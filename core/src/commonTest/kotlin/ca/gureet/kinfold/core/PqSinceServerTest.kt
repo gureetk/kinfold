@@ -122,13 +122,13 @@ class PqSinceServerTest {
 
         // R's record says two days before pq_at; R judges by it.
         val earlier = pqAt - 2UL * 86_400_000UL
-        val kept = records(rStorage, circle)
+        val moved = records(rStorage, circle) + (r.keys.deviceId to (seq to earlier))
         rStorage.write(Names.pqSince(circle), encode {
             u8(1)
-            for ((id, record) in kept.entries.sortedBy { it.key }) {
+            for ((id, record) in moved.entries.sortedBy { it.key }) {
                 bytes(id)
                 u64(record.first.toULong())
-                u64(if (id == r.keys.deviceId) earlier else record.second)
+                u64(record.second)
             }
         })
         assertEquals(Reason.DOWNGRADED, Envelopes.suiteRefusal(Protocol.SUITE, sender, me, sent.header.sentAt, headSeq, earlier))
@@ -142,15 +142,21 @@ class PqSinceServerTest {
         assertTrue(inbox.got.none { it.string("note") == "before" })
         // The record stands: a later look at the log doesn't move it.
         receiving.sync(circle)
-        assertEquals(earlier, records(rStorage, circle).getValue(r.keys.deviceId).second)
+        assertEquals(earlier, records(rStorage, circle)[r.keys.deviceId]?.second)
     }
 
-    /** The records a device keeps for [circle] (§7.6): by device ID, its `pq_seq` and the time the device's own clock gave it. */
+    /**
+     * The records a phone keeps for [circle], as it stores them: one for each device with an
+     * X-Wing key, by device ID, with the `seq` of the entry that gave the device its key and the
+     * phone's own wall-clock time when that entry first stood in its verified log.
+     */
     private fun records(storage: Storage, circle: Bytes): Map<Bytes, Pair<Long, ULong>> {
         val raw = storage.read(Names.pqSince(circle)) ?: return emptyMap()
         return readAll(raw) {
-            assertEquals(1, u8(), "the stored form's version")
-            (0 until (raw.size - 1) / 32).associate { Bytes.of(bytes(16)) to (u64().toLong() to u64()) }
+            assertEquals(1, u8(), "the version of the records")
+            val out = HashMap<Bytes, Pair<Long, ULong>>()
+            repeat((raw.size - 1) / 32) { out[Bytes.of(bytes(16))] = u64().toLong() to u64() }
+            out
         }
     }
 

@@ -144,7 +144,7 @@ jobs:
           mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$sdk/avdmanager" create avd --force -n kinfold -k "system-images;$image;default;x86_64"
           # avdmanager sizes an app's heap by the default screen, 16 MB for this small one, and the
-          # vector tests read the 3 MB vectors file whole: give apps the heap of a current phone.
+          # vector tests read the 3 MB vectors file whole: ask for the heap of a current phone.
           ini="$ANDROID_AVD_HOME/kinfold.avd/config.ini"
           sed -i '/^vm\.heapSize=/d' "$ini"
           echo "vm.heapSize=512" >> "$ini"
@@ -153,22 +153,43 @@ jobs:
           "$adb" start-server
           "$ANDROID_HOME/emulator/emulator" -avd kinfold -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel on $extra > "$RUNNER_TEMP/emulator.log" 2>&1 &
           emulator=$!
-          for i in $(seq 1 "$tries"); do
-            [ $((i % 12)) = 0 ] && "$adb" devices
-            if ! kill -0 "$emulator" 2> /dev/null; then
-              echo "The emulator stopped:"
-              tail -n 400 "$RUNNER_TEMP/emulator.log"
-              exit 1
-            fi
-            if [ "$(timeout 10 "$adb" shell getprop sys.boot_completed 2> /dev/null | tr -d '\r')" = 1 ]; then
-              echo "Booted after about $((i * 5)) seconds"
-              exit 0
-            fi
-            sleep 5
-          done
-          echo "The emulator didn't boot in $((tries / 12)) minutes:"
-          tail -n 400 "$RUNNER_TEMP/emulator.log"
-          exit 1
+          prop() { timeout 10 "$adb" shell getprop "$1" 2> /dev/null | tr -d '\r'; }
+          # Waits for the system to say it has booted; with an argument, also for its package
+          # manager to answer, which a system started a second time needs before a test is installed.
+          wait_for_boot() {
+            for i in $(seq 1 "$tries"); do
+              [ $((i % 12)) = 0 ] && "$adb" devices
+              if ! kill -0 "$emulator" 2> /dev/null; then
+                echo "The emulator stopped:"
+                tail -n 400 "$RUNNER_TEMP/emulator.log"
+                exit 1
+              fi
+              if [ "$(prop sys.boot_completed)" = 1 ]; then
+                if [ -z "${1:-}" ] || timeout 10 "$adb" shell pm path android 2> /dev/null | grep -q '^package:'; then
+                  echo "Booted after about $((i * 5)) seconds"
+                  return 0
+                fi
+              fi
+              sleep 5
+            done
+            echo "The emulator didn't boot in $((tries / 12)) minutes:"
+            tail -n 400 "$RUNNER_TEMP/emulator.log"
+            exit 1
+          }
+          wait_for_boot
+          echo "Apps' heap as booted: dalvik.vm.heapsize='$(prop dalvik.vm.heapsize)' dalvik.vm.heapgrowthlimit='$(prop dalvik.vm.heapgrowthlimit)'"
+          # On Android 10's image the tests still got 16 MB, whatever the AVD asked for, and reading
+          # the vectors passed or failed by a few hundred kilobytes. An app's heap is fixed when the
+          # system starts, so there the properties are set outright and the system is started again.
+          if [ "$API" -le 29 ]; then
+            "$adb" root
+            sleep 3
+            "$adb" wait-for-device
+            "$adb" shell 'setprop dalvik.vm.heapsize 512m && setprop dalvik.vm.heapgrowthlimit 512m && setprop sys.boot_completed 0 && stop && start'
+            sleep 10
+            wait_for_boot packages
+            echo "Apps' heap now: dalvik.vm.heapsize='$(prop dalvik.vm.heapsize)' dalvik.vm.heapgrowthlimit='$(prop dalvik.vm.heapgrowthlimit)'"
+          fi
 
       - name: The vectors on Android ${{ matrix.api }}
         working-directory: core

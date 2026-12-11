@@ -158,7 +158,7 @@ fun FamilyScreen(
             }
         }
 
-        // §10.4, §16.7: where the family requires post-quantum encryption, a recovery kit can't add a phone that can't use it.
+        // §10.4, §16.7: where the family requires post-quantum encryption, or every device in it uses it, a recovery kit can't add a phone that can't.
         PostQuantumWords.lockout(family)?.let { warning ->
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer), modifier = Modifier.fillMaxWidth()) {
                 Text(warning, Modifier.padding(14.dp), color = MaterialTheme.colorScheme.onErrorContainer)
@@ -268,10 +268,7 @@ fun FamilyScreen(
                 color = if (pq == PostQuantum.LOST) MaterialTheme.colorScheme.error else Color.Unspecified,
             )
         }
-        Text(
-            PostQuantumWords.family(family.requiresPostQuantum, family.postQuantumWaitsFor, family.olderDevicesUntil?.let { until(it) }),
-            style = MaterialTheme.typography.bodySmall,
-        )
+        Text(PostQuantumWords.family(family, family.olderDevicesUntil?.let { until(it) }), style = MaterialTheme.typography.bodySmall)
         // §16.7: so that someone who isn't an admin can add a device that can't use it.
         if (admin && family.requiresPostQuantum) {
             OutlinedButton(
@@ -303,7 +300,8 @@ fun FamilyScreen(
                 "A printed kit gets you back into your account on a new phone if you lose all of yours. Anyone who has it can add a phone to your account, and the family would be told."
             },
         )
-        if (family.requiresPostQuantum) Text(PostQuantumWords.KIT_RULE, style = MaterialTheme.typography.bodySmall)
+        // §10.4, §16.7: a kit can add only a phone that can use post-quantum encryption where the family requires it, or every device in it uses it.
+        PostQuantumWords.kitRule(family)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         OutlinedButton(enabled = !busy, onClick = { makeKit() }, modifier = Modifier.fillMaxWidth()) {
             Text(if (hasKit) "Make a new recovery kit" else "Make a recovery kit")
         }

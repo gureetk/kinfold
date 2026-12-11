@@ -383,6 +383,14 @@ suspend fun Client.olderDevicesUntil(circleId: Bytes): ULong? = lock.withLock {
 }
 
 /**
+ * Whether every device that keeps [st] from requiring post-quantum encryption is a presence
+ * device, which gets no circle envelope and no epoch secret (§4.7), so that only what is sent to
+ * it is as weak as X25519. False when no device keeps it from that.
+ */
+fun onlyPresenceWithoutPostQuantum(st: CircleState): Boolean =
+    st.activeDevices().filter { it.bundle != null && !it.pq }.let { older -> older.isNotEmpty() && older.all { it.kind.isPresence } }
+
+/**
  * Whether adding a member or device without an X-Wing key to [st] takes an admin's agreement, as
  * the apps decide it (§16.7), with [entries] the log [st] comes from, by this device's [clocks]:
  * while the family requires post-quantum encryption (bit 3), and also while it doesn't yet but
@@ -421,11 +429,12 @@ suspend fun Client.olderNeedsAdmin(circleId: Bytes): Boolean = lock.withLock {
  * setting it calls for (§6.4), so that the next secret has never travelled under X25519 alone.
  * False when there is nothing to do: this person isn't an admin, the family requires it already,
  * some device can't yet, or it is less than a day since an admin let older devices in
- * ([olderDevicesUntil]). False too while this phone's own post-quantum encryption isn't
- * [PostQuantum.ON]: one that has lost it would set bit 3 and then fail to write the new epoch,
- * whose wraps must all be suite 0x0002, and the rekey left pending would refuse new members and
- * teens' rules until another admin's phone wrote it. A rekey that fails stays pending, for an
- * admin's next try.
+ * ([olderDevicesUntil]). False too while this phone can't write that circle's wraps with X-Wing
+ * ([Client.sealsPostQuantum]): one that has lost X-Wing would set bit 3 and then fail to write the
+ * new epoch, whose wraps must all be suite 0x0002, and the rekey left pending would refuse new
+ * members and teens' rules until another admin's phone wrote it. The circle's own log decides
+ * that, not [Client.postQuantum]: a phone whose key hasn't reached another family yet can still
+ * write this one's epoch. A rekey that fails stays pending, for an admin's next try.
  */
 suspend fun Client.requirePostQuantum(circleId: Bytes): Boolean = setPostQuantumOnly(circleId, { dayClocks(circleId) }) { false }
 
@@ -438,15 +447,15 @@ internal suspend fun Client.requirePostQuantum(circleId: Bytes, highest: () -> U
  * (§16.7). An admin may set bit 3 at any time; only their phone's setting it by itself waits for
  * the day's end. So a day opened by mistake, or one in which someone added an older device that an
  * admin then removed, needn't run its course. The same conditions apart from the day: this person
- * is an admin, every device with a bundle has an X-Wing key, and this phone's own post-quantum
- * encryption is [PostQuantum.ON]. Whether it wrote the entry.
+ * is an admin, every device with a bundle has an X-Wing key, and this phone can write the
+ * circle's wraps with X-Wing ([Client.sealsPostQuantum]). Whether it wrote the entry.
  */
 suspend fun Client.requirePostQuantumNow(circleId: Bytes): Boolean = setPostQuantumOnly(circleId, { dayClocks(circleId) }) { true }
 
 /**
  * Sets bit 3 of [circleId] and rekeys, unless this person isn't an admin, it is set, some device
- * can't use X-Wing, this phone's own post-quantum encryption isn't on, or a day for older devices
- * is under way and [endsDay] says this one isn't to be ended, given the entry that opened it.
+ * can't use X-Wing, this phone can't write the circle's wraps with X-Wing, or a day for older
+ * devices is under way and [endsDay] says this one isn't to be ended, given the entry that opened it.
  * Judged inside the append, on the state and entries it builds on, and again after a conflict.
  *
  * [clocks] is asked inside the append too, each time it builds. A time read before the append
@@ -455,7 +464,7 @@ suspend fun Client.requirePostQuantumNow(circleId: Bytes): Boolean = setPostQuan
  * dated ahead, and this phone would end an honest day by setting bit 3.
  */
 private suspend fun Client.setPostQuantumOnly(circleId: Bytes, clocks: () -> DayClocks, endsDay: (PostQuantumCleared) -> Boolean): Boolean {
-    if (postQuantum() != PostQuantum.ON) return false
+    if (!sealsPostQuantum(circleId)) return false
     try {
         appendEntry(circleId) { st, _ ->
             if (!isAdmin(st) || requiresPostQuantum(st) || withoutPostQuantum(st).isNotEmpty()) throw AlreadyDone()
@@ -475,14 +484,19 @@ private suspend fun Client.setPostQuantumOnly(circleId: Bytes, clocks: () -> Day
  * that means, to add a device without an X-Wing key, or to let anyone in the family add one for
  * the next day ([olderDevicesUntil]). Everyone is told (§6.8). This is the only call that clears
  * bit 3, and it changes no other bit: the word is worked out inside the append, from the state it
- * builds on. Whether it wrote the entry: false if the family didn't require it. An add goes
- * through [letOlderIn], which checks the add first.
+ * builds on. Whether it wrote the entry: false if the family didn't require it. With [add], the
+ * entry that will add the device, the append first checks on the state it builds on that the add
+ * would pass the log's rules with bit 3 clear ([Client.checkWithoutPqOnly]), and throws what that
+ * check would: when another entry gets there first, a member leaving for one, the check is made
+ * again on the log as it then is, so bit 3 isn't cleared on the strength of a copy that has since
+ * moved. An add goes through [letOlderIn].
  */
-suspend fun Client.allowOlderDevices(circleId: Bytes): Boolean {
+suspend fun Client.allowOlderDevices(circleId: Bytes, add: (suspend (CircleState, Map<Long, ByteArray>) -> ByteArray)? = null): Boolean {
     try {
-        appendEntry(circleId) { st, _ ->
+        appendEntry(circleId) { st, secrets ->
             if (!requiresPostQuantum(st)) throw AlreadyDone()
-            if (st.members[keys.accountId]?.admin != true) throw PostQuantumRequiredException(canAllow = false)
+            if (st.members[keys.accountId]?.admin != true) throw PostQuantumRequiredException(canAllow = false, required = true)
+            if (add != null) checkWithoutPqOnly(st, secrets, add)
             LogEntry.build(p, keys.signing, nextHeader(st, EntryType.SET_OPTIONS), Body.SetOptions(st.options and Options.PQ_ONLY.inv()).encode())
         }
     } catch (_: AlreadyDone) {
@@ -493,17 +507,20 @@ suspend fun Client.allowOlderDevices(circleId: Bytes): Boolean {
 
 /**
  * Readies [circles] for a device without an X-Wing key, as an admin does once told what that
- * means (§16.7). First the entry that adds it, which [build] makes, is checked in every circle on
- * its state with bit 3 clear ([Client.checkWithoutPqOnly]): an add the log would refuse anyway
- * fails here, before anything changes. Only then does each circle that requires post-quantum
- * encryption stop requiring it ([allowOlderDevices]). The circles where this device cleared bit 3,
- * for [requireAgain] should the add still fail.
+ * means (§16.7). First each circle's log is fetched, so that what follows is judged on the log as
+ * the server has it now, and the entry that adds the device, which [build] makes, is checked in
+ * every circle on its state with bit 3 clear ([Client.checkWithoutPqOnly]): an add the log would
+ * refuse anyway fails here, before anything changes in any circle. Only then does each circle
+ * that requires post-quantum encryption stop requiring it ([allowOlderDevices]), which checks the
+ * add once more on the very state its entry builds on. The circles where this device cleared bit
+ * 3, for [requireAgain] should the add still fail.
  */
 internal suspend fun Client.letOlderIn(circles: List<Bytes>, build: suspend (CircleState, Map<Long, ByteArray>) -> ByteArray): List<Bytes> {
+    for (id in circles) sync(id)
     for (id in circles) checkWithoutPqOnly(id, build)
     val cleared = ArrayList<Bytes>()
     try {
-        for (id in circles) if (allowOlderDevices(id)) cleared.add(id)
+        for (id in circles) if (allowOlderDevices(id, build)) cleared.add(id)
     } catch (e: Exception) {
         if (e !is CancellationException) requireAgain(cleared)
         throw e
@@ -519,12 +536,18 @@ internal suspend fun Client.letOlderIn(circles: List<Bytes>, build: suspend (Cir
  * from setting it again for a day, for nothing; so the day this phone's own entry opened is ended
  * as "Require it again now" ends one ([requirePostQuantumNow]). A day another admin opened since
  * is theirs, and left to run. Each finds nothing to do if the device got in after all. One that
- * fails is left to that next look.
+ * fails is left to that next look. A phone that can't write the epoch which follows, having lost
+ * X-Wing itself, can't set bit 3 again, and the day it opened runs on: where the family then
+ * stands without bit 3 though every device has an X-Wing key, the listener hears
+ * ([ClientListener.notRequiredAgain]), so that the person knows and another admin can end the day.
  */
 internal suspend fun Client.requireAgain(circles: List<Bytes>) {
     for (id in circles) {
-        attempt { setPostQuantumOnly(id, { dayClocks(id) }) { it.by == keys.deviceId } }
-            .exceptionOrNull()?.let { listener.failed("requiring post-quantum encryption again", it) }
+        val again = attempt { setPostQuantumOnly(id, { dayClocks(id) }) { it.by == keys.deviceId } }
+        again.exceptionOrNull()?.let { listener.failed("requiring post-quantum encryption again", it) }
+        if (again.getOrNull() != false || sealsPostQuantum(id)) continue
+        val open = state(id)?.let { it.members[keys.accountId]?.admin == true && !requiresPostQuantum(it) && withoutPostQuantum(it).isEmpty() } == true
+        if (open) attempt { listener.notRequiredAgain(id) }.exceptionOrNull()?.let { listener.failed("telling the person the family doesn't require post-quantum encryption again", it) }
     }
 }
 
