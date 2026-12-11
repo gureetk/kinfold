@@ -296,8 +296,8 @@ class PostQuantumFamilyServerTest {
         b.sync(circle)
         hearingB.logChanged()
         val opened = hearingB.ui.value.alerts.single { it.kind == AlertKind.SETTINGS }
-        assertTrue("for at least a day, and for as long as such a device stays" in opened.text.lowercase(), opened.text)
-        assertFalse("for a day" in opened.text.lowercase(), opened.text)
+        assertTrue("for a day, unless an admin requires it again sooner, and for as long as such a device stays" in opened.text.lowercase(), opened.text)
+        assertFalse("at least a day" in opened.text.lowercase(), opened.text)
 
         // A lets C in, whose phone has no X-Wing key. B is told that it can't use it.
         val c = asking(classical, transport, a, circle, "C")

@@ -481,10 +481,11 @@ export function postQuantumFamilyWords({ required, waitsFor }, nameOf) {
 
 /**
  * For a browser that can't use post-quantum encryption: how it gets into a family that requires it.
- * An admin's yes lets older devices in for at least a day, and for as long as such a device stays (§16.7).
+ * An admin's yes lets older devices in for a day, less if an admin requires post-quantum encryption
+ * again sooner, and for as long as such a device stays (§16.7).
  */
 export const OLDER_BROWSER = 'If your family requires it, an admin\'s phone can add this browser after a warning. Anyone else\'s can once an admin lets older devices in, '
-  + 'which lasts for at least a day, and for as long as such a device stays. Chrome and Edge 155 and later have it.';
+  + 'which lasts for a day, unless an admin requires it again sooner, and for as long as such a device stays. Chrome and Edge 155 and later have it.';
 
 /**
  * Everyone in the families, for the list: account, name, devices, and where they were last seen.

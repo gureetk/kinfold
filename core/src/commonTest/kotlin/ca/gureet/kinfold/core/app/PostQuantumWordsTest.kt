@@ -84,27 +84,32 @@ class PostQuantumWordsTest {
     }
 
     /**
-     * Letting older devices in lasts a day at least, and for as long as a device that can't use it
-     * stays, since bit 3 can't be set meanwhile and anyone can add more (§16.7). Each text that names
-     * the day says so, and none calls it a day.
+     * Letting older devices in lasts a day, less if an admin requires post-quantum encryption again
+     * sooner, as their phone does at once when an add fails, and for as long as a device that can't
+     * use it stays, since bit 3 can't be set meanwhile and anyone can add more (§16.7). Each text
+     * that names the day says all three, and none calls it a day, or at least a day.
      */
     @Test
-    fun theDayIsSaidToBeAtLeastADayAndAsLongAsSuchADeviceStays() {
+    fun theDayIsSaidToEndSoonerOrLastAsLongAsSuchADeviceStays() {
         val named = mapOf(
             "the admin's warning" to PostQuantumWords.LET_IN_TEXT,
+            "the admin's warning for one device" to PostQuantumWords.older("Sam's phone"),
             "everyone's alert" to PostQuantumWords.stoppedRequiring("Alex"),
             "a recovery kit's refusal" to PostQuantumWords.RECOVERY,
             "a member's refusal" to PostQuantumWords.NOT_ADMIN,
         )
         for ((what, text) in named) {
             val lower = text.lowercase()
-            assertTrue("for at least a day, and for as long as such a device stays" in lower, "$what: $text")
-            assertFalse("for a day" in lower, "$what: $text")
+            assertTrue("for a day, unless an admin requires it again sooner, and for as long as such a device stays" in lower, "$what: $text")
+            assertFalse("for a day" in lower.replace("for a day, unless an admin requires it again sooner, and for as long as", ""), "$what: $text")
+            assertFalse("at least a day" in lower, "$what: $text")
             assertFalse("the next day" in lower, "$what: $text")
         }
         // What the admin reads says that more can be added meanwhile, and that the family can't require it until they are out.
         assertTrue("your family can't require post-quantum encryption again until it is out" in PostQuantumWords.LET_IN_TEXT)
         assertTrue("more can be added" in PostQuantumWords.LET_IN_TEXT)
+        // The admin who lets one device in reads that it lets everyone add more.
+        assertTrue("anyone in your family can add another device that can't use it without asking an admin" in PostQuantumWords.older("Sam's phone"))
         // The button names no length of time.
         assertFalse("day" in PostQuantumWords.LET_IN, PostQuantumWords.LET_IN)
         assertFalse("day" in PostQuantumWords.LET_IN_TITLE, PostQuantumWords.LET_IN_TITLE)
@@ -112,11 +117,12 @@ class PostQuantumWordsTest {
         assertTrue("lets anyone in your family add a device like this one" in PostQuantumWords.NOT_ADMIN)
     }
 
-    /** While a day is open the family line gives an end only as the earliest, and with names, none at all (§16.7). */
+    /** While a day is open the family line gives an end that an admin can bring forward and a device can put off, and with names, none at all (§16.7). */
     @Test
     fun theFamilyLineWhileADayIsOpenPromisesNoEnd() {
         val open = PostQuantumWords.family(requires = false, waitsFor = emptyList(), openUntil = "tomorrow, 3:40 PM")
-        assertTrue("Not required until at least tomorrow, 3:40 PM" in open, open)
+        assertTrue("Not required until tomorrow, 3:40 PM, unless an admin requires it again sooner" in open, open)
+        assertFalse("at least" in open, open)
         assertTrue("for as long as such a device stays" in open, open)
         // If one is added, the line with names takes over (below), so the end isn't promised here either.
         assertTrue("If none is added, an admin's phone requires it again after that" in open, open)

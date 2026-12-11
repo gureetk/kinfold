@@ -293,9 +293,10 @@ const ctx = (me, st = state(), now = NOW) => ({ state: st, me: toHex(me), now })
   check('required in some: says so', F.postQuantumFamilyWords({ required: 'some', waitsFor: [] }, name)[1].startsWith('Required in some'));
   const some = F.postQuantumFamilyWords({ required: 'some', waitsFor: ['sam'] }, name)[1];
   check('required in some: who keeps the others from it, and what that costs them', some.includes('Not yet in the others') && some.includes('Sam') && some.includes('only as strong as today\'s encryption'));
-  // How an older browser gets in: not "for a day", which is a minimum.
-  check('an older browser: at least a day, and as long as such a device stays', F.OLDER_BROWSER.includes('for at least a day, and for as long as such a device stays'));
-  check('an older browser: not for a day', !F.OLDER_BROWSER.includes('for a day'));
+  // How an older browser gets in: for a day, which an admin can end sooner and such a device makes longer.
+  const DAY_WORDS = 'for a day, unless an admin requires it again sooner, and for as long as such a device stays';
+  check('an older browser: a day, less if an admin ends it, and as long as such a device stays', F.OLDER_BROWSER.includes(DAY_WORDS));
+  check('an older browser: not just a day, nor at least a day', !F.OLDER_BROWSER.replace(DAY_WORDS, '').includes('for a day') && !F.OLDER_BROWSER.includes('at least a day'));
 }
 
 if (failed) process.exit(1);

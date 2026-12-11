@@ -13,11 +13,13 @@ import ca.gureet.kinfold.core.client.PostQuantum
  * too, since it receives every earlier epoch secret. Positions and messages sent before were never
  * sealed to it.
  *
- * Letting older devices in is not a day with an end. The day (§16.7) only keeps an admin's phone
- * from requiring post-quantum encryption again sooner; once a device that can't use it is in, bit
- * 3 can't be set while it stays, and anyone can keep adding more, with no warning. So the words
- * say "for at least a day, and for as long as such a device stays", and name an end time only as
- * the earliest one.
+ * Letting older devices in is not a day with a fixed end. The day (§16.7) only keeps an admin's
+ * phone from requiring post-quantum encryption again by itself. It can be shorter: an admin may
+ * require it again at any time, and their phone does at once when the add it stopped requiring
+ * it for fails. And it can be longer: once a device that can't use it is in, bit 3 can't be set
+ * while it stays, and anyone can keep adding more, with no warning. So the words say "for a day,
+ * unless an admin requires it again sooner, and for as long as such a device stays", and name an
+ * end time only with both.
  */
 object PostQuantumWords {
     const val TITLE = "Post-quantum encryption"
@@ -59,8 +61,9 @@ object PostQuantumWords {
     fun family(requires: Boolean, waitsFor: List<String>, openUntil: String?): String = when {
         requires -> "Required: every device in your family uses it, and one that can't is added only if an admin allows it."
         openUntil != null && waitsFor.isEmpty() ->
-            "Not required until at least $openUntil: an admin let in devices that can't use it, so until then, and for as long as such a device stays, " +
-                "anyone in your family can add one. If none is added, an admin's phone requires it again after that."
+            "Not required until $openUntil, unless an admin requires it again sooner: an admin let in devices that can't use it, " +
+                "so until then, and for as long as such a device stays, anyone in your family can add one. " +
+                "If none is added, an admin's phone requires it again after that."
         openUntil != null ->
             "Not required, since some devices can't use it: ${waitsFor.joinToString(", ")}. " +
                 "An admin let such devices in, so anyone in your family can add one, and it stays that way until every device can use it. " +
@@ -72,7 +75,7 @@ object PostQuantumWords {
 
     /**
      * The admin's button that lets anyone in the family add a device that can't use it (§16.7). It
-     * names no length of time: what it starts is a day at least, not a day.
+     * names no length of time: what it starts can end before a day is over, or last longer.
      */
     const val LET_IN = "Let older devices in"
 
@@ -82,7 +85,7 @@ object PostQuantumWords {
 
     /** The admin's warning before [LET_IN]. */
     const val LET_IN_TEXT =
-        "For at least a day, and for as long as such a device stays, anyone in your family can add a phone, tablet or browser " +
+        "For a day, unless an admin requires it again sooner, and for as long as such a device stays, anyone in your family can add a phone, tablet or browser " +
             "that can't use post-quantum encryption, and everyone is told now. Once one is in, your family can't require post-quantum " +
             "encryption again until it is out, and more can be added without asking an admin, though everyone is told. " +
             "While such a device is in your family, what your family shares is only as strong as today's encryption, " +
@@ -95,16 +98,23 @@ object PostQuantumWords {
 
     const val OLDER_ALLOW = "Let it in anyway"
 
-    /** The admin's warning before letting in [what], such as "Sam's phone", where the family requires post-quantum encryption (§16.7). */
+    /**
+     * The admin's warning before letting in [what], such as "Sam's phone", where the family requires
+     * post-quantum encryption (§16.7). Letting one device in opens the same day for everyone as
+     * [LET_IN] does, and the admin who lets it in is never shown [stoppedRequiring], so it says so here.
+     */
     fun older(what: String): String =
         "Your family requires post-quantum encryption, and $what can't use it. If you let it in, your family stops requiring it, and everyone is told. " +
+            "For a day, unless an admin requires it again sooner, and for as long as such a device stays, " +
+            "anyone in your family can add another device that can't use it without asking an admin, though everyone is told. " +
             "What your family shares from then on is only as strong as today's encryption, which a future quantum computer could open from a recording, " +
             "because it goes to that device too. Your family's settings and places from before can be read with its key as well. " +
             "Positions and messages sent before stay protected."
 
     /** What everyone is told when [by], such as "Sam" or "You", stops the family requiring post-quantum encryption to let in a device that can't use it (§6.8). */
     fun stoppedRequiring(by: String): String =
-        "$by stopped requiring post-quantum encryption, to let in a device that can't use it. For at least a day, and for as long as such a device stays, " +
+        "$by stopped requiring post-quantum encryption, to let in a device that can't use it. " +
+            "For a day, unless an admin requires it again sooner, and for as long as such a device stays, " +
             "anyone in your family can add one. While one is in your family, what your family shares is only as strong as today's encryption, " +
             "which a future quantum computer could open from a recording. " +
             "Your family's settings and places from before can be read with that device's key. Positions and messages sent before stay protected."
@@ -126,17 +136,18 @@ object PostQuantumWords {
         "Your family requires post-quantum encryption, and this phone can't use it, so your recovery kit can't add it. " +
             "Recover on a phone that can (iOS 26 or later, or a recent Android), or ask an admin to let older devices in, " +
             "from Your family, and try again. Letting them in lets anyone in your family add a device like this one, " +
-            "for at least a day, and for as long as such a device stays."
+            "for a day, unless an admin requires it again sooner, and for as long as such a device stays."
 
     /**
      * Why a device can't be added where the person isn't an admin. It is shown for any kind of
      * device, so it names none. An admin adds only their own devices and new members, never another
-     * member's device, but can let anyone in the family add one, for at least a day (§16.7).
+     * member's device, but can let anyone in the family add one, for the day of §16.7.
      */
     const val NOT_ADMIN =
         "Your family requires post-quantum encryption, and this device can't use it, so it can't be added now. " +
             "Ask an admin to let older devices in, from Your family, and try again, or use a device that can use post-quantum encryption instead. " +
-            "Letting them in lets anyone in your family add a device like this one, for at least a day, and for as long as such a device stays."
+            "Letting them in lets anyone in your family add a device like this one, " +
+            "for a day, unless an admin requires it again sooner, and for as long as such a device stays."
 
     /**
      * What a recovery kit can't do where the family requires post-quantum encryption: it can add

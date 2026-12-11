@@ -169,7 +169,7 @@ Kinfold seals what your family shares so that even a future quantum computer cou
 
 Once every device in a family can use it, an admin's phone makes the family require it. After that, a device that can't use it is added only if an admin agrees, after a warning: the family then stops requiring it and everyone is told. From then on, what your family shares is only as strong as today's encryption, since it goes to that device too, and your family's settings and places from before can be read with its key. Positions and messages sent before stay protected.
 
-If you aren't an admin and need to add such a device, such as an older tablet or the web map in Safari, ask an admin to tap Your family › **Let older devices in**. They see the same warning first, and everyone is told. For at least a day, and for as long as such a device stays in your family, anyone in the family can add one, and admins' phones don't make the family require post-quantum encryption again. If nobody added one, it is required again after the day. An admin can end the day sooner with **Require it again now**, once every device can use it.
+If you aren't an admin and need to add such a device, such as an older tablet or the web map in Safari, ask an admin to tap Your family › **Let older devices in**. They see the same warning first, and everyone is told. For a day, and for as long as such a device stays in your family, anyone in the family can add one, and admins' phones don't make the family require post-quantum encryption again. If nobody added one, it is required again after the day. An admin can end the day sooner with **Require it again now**, once every device can use it.
 
 ## With a screen reader
 
