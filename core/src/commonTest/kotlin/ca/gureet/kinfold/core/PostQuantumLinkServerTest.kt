@@ -65,7 +65,8 @@ class PostQuantumLinkServerTest {
      * A's phone has an X-Wing key in the family's log, and then its system fails the self-test.
      * A tablet with an X-Wing key asks to be added: A's phone refuses, before it asks for the
      * identity key or registers anything, since the identity key and every epoch secret would go
-     * with X25519 alone. A tablet without X-Wing is added as ever.
+     * with X25519 alone. A tablet without X-Wing is added as ever, once A agrees that the family
+     * stops requiring post-quantum encryption (§16.7).
      */
     private suspend fun CoroutineScope.refuses(transport: Transport, admin: (List<String>) -> String) {
         val code = assertNotNull(Regex("KFS0[A-Za-z0-9_-]*").find(admin(listOf("setup")))?.value, "a setup code")
@@ -92,7 +93,8 @@ class PostQuantumLinkServerTest {
         val ask2 = assertNotNull(a.awaitLinkAsk(second))
         val link = classical.await()
         val finishing = async { link.finish(told) }
-        a.confirmLink(ask2)
+        // The family requires post-quantum encryption from its founding: A, its admin, agrees to stop requiring it.
+        a.confirmLink(ask2, allowOlder = true)
         val tablet = assertNotNull(finishing.await())
         assertFalse(tablet.keys.bundle.pq)
         assertNotNull(tablet.state(circle)!!.device(tablet.keys.deviceId))

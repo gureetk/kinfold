@@ -86,7 +86,8 @@ object TestDriver {
                                 try {
                                     val asks = Kinfold.family.pollAsks()
                                     if (asks.isNotEmpty()) {
-                                        Kinfold.family.allow(asks.first())
+                                        // A phone without post-quantum encryption, where the family requires it: agreed to, as its admin would.
+                                        Kinfold.family.allow(asks.first(), allowOlder = asks.first().older != null)
                                         return@launch
                                     }
                                 } catch (e: CancellationException) {

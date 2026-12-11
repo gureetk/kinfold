@@ -3,27 +3,38 @@ package ca.gureet.kinfold.core
 
 import ca.gureet.kinfold.core.client.ApiException
 import ca.gureet.kinfold.core.client.Client
+import ca.gureet.kinfold.core.client.ClientException
 import ca.gureet.kinfold.core.client.ClientListener
 import ca.gureet.kinfold.core.client.Delivery
+import ca.gureet.kinfold.core.client.DeviceLink
 import ca.gureet.kinfold.core.client.HttpRequest
 import ca.gureet.kinfold.core.client.HttpResponse
 import ca.gureet.kinfold.core.client.MemoryStorage
 import ca.gureet.kinfold.core.client.Payloads
 import ca.gureet.kinfold.core.client.PostQuantum
 import ca.gureet.kinfold.core.client.PostQuantumLostException
+import ca.gureet.kinfold.core.client.PostQuantumRequiredException
 import ca.gureet.kinfold.core.client.Storage
 import ca.gureet.kinfold.core.client.Transport
 import ca.gureet.kinfold.core.client.admit
 import ca.gureet.kinfold.core.client.attempt
+import ca.gureet.kinfold.core.client.awaitLinkAsk
+import ca.gureet.kinfold.core.client.confirmLink
 import ca.gureet.kinfold.core.client.createCircle
 import ca.gureet.kinfold.core.client.invite
 import ca.gureet.kinfold.core.client.join
 import ca.gureet.kinfold.core.client.joinAsks
-import ca.gureet.kinfold.core.client.rekey
+import ca.gureet.kinfold.core.client.makeRecoveryKit
+import ca.gureet.kinfold.core.client.offerLink
+import ca.gureet.kinfold.core.client.recover
+import ca.gureet.kinfold.core.client.requirePostQuantum
+import ca.gureet.kinfold.core.client.requiresPostQuantum
 import ca.gureet.kinfold.core.client.setOptions
 import ca.gureet.kinfold.core.client.wallMillis
+import ca.gureet.kinfold.core.client.withoutPostQuantum
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.envelope.Envelope
+import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.core.log.EntryType
 import ca.gureet.kinfold.core.log.LogEntry
 import ca.gureet.kinfold.core.log.Options
@@ -37,22 +48,26 @@ import kotlinx.coroutines.withTimeout
 import kotlin.concurrent.Volatile
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFails
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
- * Post-quantum encryption with a real server (PROTOCOL.md §4.4 to §4.6, §6.4); only on the JVM.
- * Its platform has no X-Wing, so the phones that have one use [TestXWingCrypto], a stand-in with
- * X-Wing's sizes, and the server checks what they publish and send as it would a phone's.
+ * Post-quantum encryption with a real server (PROTOCOL.md §4.4 to §4.6, §6.4, §16.7); only on the
+ * JVM. Its platform has no X-Wing, so the phones that have one use [TestXWingCrypto], a stand-in
+ * with X-Wing's sizes, and the server checks what they publish and send as it would a phone's.
  *
- * A and B have X-Wing and C doesn't: A's envelopes are wrapped to B with suite 0x0002 and to C
- * with 0x0001, and the family can't be locked to post-quantum while C is classical. C's system
- * gains X-Wing, as with an update: on its next start C makes a bundle with an X-Wing key at once,
- * and A's envelopes to C turn to X-Wing too. A locks the family and starts a new epoch. Then B's
- * system loses X-Wing: B says so, and makes no new bundle without an X-Wing key.
+ * A has X-Wing and founds the family, which requires post-quantum encryption at once, with a new
+ * epoch. B has X-Wing and joins. C doesn't: A's phone refuses to let C in until A agrees, which
+ * stops requiring it. A's envelopes are wrapped to B with suite 0x0002 and to C with 0x0001, and
+ * the family can't require post-quantum encryption while C is classical. C's system gains X-Wing,
+ * as with an update: on its next start C makes a bundle with an X-Wing key at once, A's envelopes
+ * to C turn to X-Wing too, and A's phone makes the family require it again, with a new epoch. B,
+ * who isn't an admin, can't add a tablet without X-Wing, and A's recovery kit can't add a phone
+ * without it, though it can add one with it. Then B's system loses X-Wing: B says so, and makes
+ * no new bundle without an X-Wing key.
  *
  * A device with an X-Wing key that the server won't take into the family's log isn't "on": every
  * sender still wraps to it with suite 0x0001. It says it is starting, tells its person once when
@@ -127,7 +142,8 @@ class PostQuantumServerTest {
         val a = Client.setUp(Primitives(TestXWingCrypto(platformCrypto())), aTransport, MemoryStorage(), code)
         val circle = a.createCircle("Home")
         val cStorage = MemoryStorage()
-        val c = joined(Primitives(ClassicalCrypto(platformCrypto())), transport, a, circle, "C", cStorage)
+        // The family requires post-quantum encryption from its founding, so A lets C in as an admin would.
+        val c = joined(Primitives(ClassicalCrypto(platformCrypto())), transport, a, circle, "C", cStorage, expectOlder = true)
         assertEquals(PostQuantum.UNSUPPORTED, c.postQuantum())
 
         // C's system gains X-Wing, but the server turns away the UPDATE_KEY that would publish it.
@@ -216,14 +232,22 @@ class PostQuantumServerTest {
         val a = Client.setUp(pq, aTransport, MemoryStorage(), code)
         assertTrue(a.keys.bundle.pq, "a device that passes the self-test publishes an X-Wing key from the start")
         assertEquals(PostQuantum.ON, a.postQuantum())
+
+        // Founded on a phone with an X-Wing key, the family requires them at once, with a new epoch (§16.7).
         val circle = a.createCircle("Home")
+        assertTrue(requiresPostQuantum(a.state(circle)!!))
+        assertEquals(1L, a.state(circle)!!.epoch)
+        assertFalse(a.state(circle)!!.rekeyPending)
         val bStorage = MemoryStorage()
         val b = joined(pq, transport, a, circle, "B", bStorage)
+
+        // C's phone can't use it: A's phone says so, and lets C in only once A agrees, which stops requiring it.
         val cStorage = MemoryStorage()
-        val c = joined(classical, transport, a, circle, "C", cStorage)
+        val c = joined(classical, transport, a, circle, "C", cStorage, expectOlder = true)
         assertFalse(c.keys.bundle.pq)
         assertEquals(PostQuantum.UNSUPPORTED, c.postQuantum())
         assertFalse(c.renewKeys().rotated, "a classical device has nothing to gain")
+        assertFalse(requiresPostQuantum(a.state(circle)!!))
 
         // Each wrap has the suite its recipient's bundle allows (§4.6), and everyone reads it.
         val bInbox = Inbox().also { b.listener = it }
@@ -234,9 +258,11 @@ class PostQuantumServerTest {
         assertTrue(waitFor(b, bInbox) { it.string("note") == "mixed" })
         assertTrue(waitFor(c, cInbox) { it.string("note") == "mixed" })
 
-        // A family can't be locked to post-quantum while one of its devices is classical (§6.4).
-        assertFails { a.setOptions(circle, Options.PQ_ONLY) }
-        assertEquals(0L, a.state(circle)!!.options)
+        // A family can't require post-quantum encryption while one of its devices is classical (§6.4).
+        assertEquals(setOf(c.keys.accountId), withoutPostQuantum(a.state(circle)!!))
+        assertFalse(a.requirePostQuantum(circle))
+        assertFailsWith<ClientException> { a.setOptions(circle, set = Options.PQ_ONLY) }
+        assertFalse(requiresPostQuantum(a.state(circle)!!))
 
         // C's system gains X-Wing. On its next start C makes a bundle with an X-Wing key at once
         // (§4.5), and once only; A's next envelope is wrapped to it with X-Wing.
@@ -256,17 +282,44 @@ class PostQuantumServerTest {
         assertEquals(setOf(Protocol.SUITE_XWING), suites(aTransport.posted.last()).values.toSet())
         assertTrue(waitFor(c2, cInbox) { it.string("note") == "gained" })
 
-        // Now A locks the family. The next secret mustn't travel under X25519 alone, so a new
-        // epoch is due; A starts it, and everyone reads what comes under it.
-        a.setOptions(circle, Options.PQ_ONLY)
-        assertTrue(a.state(circle)!!.rekeyPending)
+        // Every device has an X-Wing key, so A's phone makes the family require them again, and
+        // starts the new epoch that calls for; everyone reads what comes under it.
+        assertTrue(withoutPostQuantum(a.state(circle)!!).isEmpty())
         val epoch = a.state(circle)!!.epoch
-        assertTrue(a.rekey(circle))
+        assertTrue(a.requirePostQuantum(circle))
+        assertTrue(requiresPostQuantum(a.state(circle)!!))
         assertEquals(epoch + 1, a.state(circle)!!.epoch)
+        assertFalse(a.state(circle)!!.rekeyPending)
+        assertFalse(a.requirePostQuantum(circle), "nothing more to do")
         a.send(circle, a.checkIn("locked"))
         assertTrue(waitFor(b, bInbox) { it.string("note") == "locked" })
         assertTrue(waitFor(c2, cInbox) { it.string("note") == "locked" })
         assertTrue(epoch + 1 in c2.secrets(circle))
+
+        // B isn't an admin, so can't add a tablet without X-Wing: refused before the passcode.
+        val offer = b.offerLink()
+        val starting = async { DeviceLink.start(classical, transport, MemoryStorage(), offer.qr, "B's old tablet", DeviceKind.TABLET) }
+        val ask = assertNotNull(b.awaitLinkAsk(offer))
+        starting.await()
+        assertFalse(ask.postQuantum)
+        assertFalse(assertFailsWith<PostQuantumRequiredException> { b.confirmLink(ask, allowOlder = true) }.canAllow)
+        assertTrue(requiresPostQuantum(b.state(circle)!!))
+
+        // A new phone without X-Wing can't recover A's account into the family: a recovery kit
+        // can't stop it requiring post-quantum encryption (§6.3), so nothing changes.
+        val kit = a.makeRecoveryKit()
+        val refused = assertFailsWith<PostQuantumRequiredException> {
+            Client.recover(classical, transport, MemoryStorage(), kit.code, othersLost = false)
+        }
+        assertFalse(refused.canAllow)
+        a.sync(circle)
+        assertTrue(requiresPostQuantum(a.state(circle)!!))
+        assertEquals(3, a.state(circle)!!.members.values.sumOf { m -> m.devices.values.count { it.kind.receives } }, "nothing was added")
+        // One with X-Wing can.
+        val recovered = Client.recover(Primitives(TestXWingCrypto(platformCrypto())), transport, MemoryStorage(), kit.code, othersLost = false)
+        assertEquals(listOf(circle), recovered.circles)
+        a.sync(circle)
+        assertTrue(a.state(circle)!!.device(recovered.client.keys.deviceId)!!.pq)
 
         // B's system loses X-Wing. B keeps its keys and its bundle, says it has lost post-quantum
         // encryption, and makes no bundle without an X-Wing key: it has to be removed and added
@@ -292,7 +345,16 @@ class PostQuantumServerTest {
         return true
     }
 
-    private suspend fun CoroutineScope.joined(p: Primitives, transport: Transport, a: Client, circle: Bytes, name: String, storage: Storage): Client {
+    /** [name] joins [circle], let in by [a]; with [expectOlder], only once [a] agrees to a phone without X-Wing. */
+    private suspend fun CoroutineScope.joined(
+        p: Primitives,
+        transport: Transport,
+        a: Client,
+        circle: Bytes,
+        name: String,
+        storage: Storage,
+        expectOlder: Boolean = false,
+    ): Client {
         val pending = a.invite(circle, "Home", "A")
         val invite = Invite.fromCode(pending.code)
         val d = Client.forInvite(p, transport, storage, invite)
@@ -302,7 +364,14 @@ class PostQuantumServerTest {
             delay(200)
             asks = a.joinAsks(pending)
         }
-        a.admit(pending, asks.single())
+        val ask = asks.single()
+        assertEquals(!expectOlder, ask.postQuantum)
+        if (expectOlder) {
+            val head = a.state(circle)!!.head
+            assertTrue(assertFailsWith<PostQuantumRequiredException> { a.admit(pending, ask) }.canAllow)
+            assertEquals(head, a.state(circle)!!.head, "nothing was written")
+        }
+        a.admit(pending, ask, allowOlder = expectOlder)
         assertEquals(circle, joining.await().circleId)
         return d
     }

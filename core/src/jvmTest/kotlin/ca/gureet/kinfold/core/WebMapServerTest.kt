@@ -88,7 +88,7 @@ class WebMapServerTest {
         val a = Client.setUp(p, server.transport, MemoryStorage(), setup)
         val home = a.createCircle("Home")
         val other = a.createCircle("Other")
-        a.setOptions(home, Options.WEB)
+        a.setOptions(home, set = Options.WEB)
 
         // Linking (§10.2): the browser's code, then the same six digits on both screens.
         val offer = a.scanWebLink(browser.expect("code").string("code")!!)

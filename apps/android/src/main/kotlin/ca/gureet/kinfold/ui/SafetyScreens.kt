@@ -59,7 +59,9 @@ import ca.gureet.kinfold.core.app.Battery
 import ca.gureet.kinfold.core.app.Family
 import ca.gureet.kinfold.core.app.FamilyState
 import ca.gureet.kinfold.core.app.Person
+import ca.gureet.kinfold.core.app.PostQuantumWords
 import ca.gureet.kinfold.core.app.Precision
+import ca.gureet.kinfold.core.client.PostQuantum
 import ca.gureet.kinfold.family.Safety
 import ca.gureet.kinfold.share.Probes
 import ca.gureet.kinfold.share.SharingService
@@ -354,7 +356,11 @@ fun SosBanners(family: FamilyState, nowMs: Long, onMine: () -> Unit) {
 fun ForkBanner(family: FamilyState) {
     val who = family.forkedBy
     if (who == null) {
-        if (family.cutBack) CutBackBanner() else if (family.branched) BranchedBanner()
+        when {
+            family.cutBack -> CutBackBanner()
+            family.branched -> BranchedBanner()
+            family.postQuantum == PostQuantum.LOST -> PostQuantumLostBanner()
+        }
         return
     }
     val scope = rememberCoroutineScope()
@@ -386,6 +392,20 @@ fun ForkBanner(family: FamilyState) {
             },
             dismissButton = { TextButton(onClick = { asking = false }) { Text("Cancel") } },
         )
+    }
+}
+
+/** This phone had post-quantum keys and can no longer use them (PROTOCOL.md §4.4), so it can't renew its keys. */
+@Composable
+private fun PostQuantumLostBanner() {
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer, contentColor = MaterialTheme.colorScheme.onTertiaryContainer),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("This phone can no longer use post-quantum encryption", style = MaterialTheme.typography.titleMedium)
+            Text(PostQuantumWords.explain(PostQuantum.LOST))
+        }
     }
 }
 

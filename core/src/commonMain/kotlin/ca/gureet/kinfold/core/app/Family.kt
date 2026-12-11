@@ -11,6 +11,14 @@ import ca.gureet.kinfold.core.client.LinkAsk
 import ca.gureet.kinfold.core.client.LinkOffer
 import ca.gureet.kinfold.core.client.Payloads
 import ca.gureet.kinfold.core.client.PendingInvite
+import ca.gureet.kinfold.core.client.PostQuantum
+import ca.gureet.kinfold.core.client.PostQuantumRequiredException
+import ca.gureet.kinfold.core.client.olderNeedsAdmin
+import ca.gureet.kinfold.core.client.onlyPresenceWithoutPostQuantum
+import ca.gureet.kinfold.core.client.removeLost
+import ca.gureet.kinfold.core.client.requirePostQuantum
+import ca.gureet.kinfold.core.client.requiresPostQuantum
+import ca.gureet.kinfold.core.client.withoutPostQuantum
 import ca.gureet.kinfold.core.client.ShareInfo
 import ca.gureet.kinfold.core.client.Shares
 import ca.gureet.kinfold.core.client.SilenceAlert
@@ -154,8 +162,19 @@ data class Pin(val seen: Seen, val device: PersonDevice?)
 /** Someone's SOS: when it started, and the latest position it carried, always exact. */
 data class Sos(val startedAt: Long, val ts: Long, val latE7: Long, val lonE7: Long, val accM: Long, val note: String?, val crash: Boolean = false)
 
-/** Someone asking to join, with the safety code both screens show (PROTOCOL.md §11). */
-data class Ask(val pending: PendingInvite, val ask: JoinAsk, val safetyCode: String)
+/**
+ * Someone asking to join, with the safety code both screens show (PROTOCOL.md §11), and what to
+ * read first if their phone can't use the post-quantum encryption the family requires.
+ */
+data class Ask(val pending: PendingInvite, val ask: JoinAsk, val safetyCode: String, val older: OlderDevice? = null)
+
+/**
+ * A device that can't use post-quantum encryption, asking to join a family that requires it
+ * (PROTOCOL.md §16.7). [canAllow] when this phone's person is an admin: [text] then says what
+ * letting it in means, and the app adds it only if they agree. Otherwise [text] says why it can't
+ * be added.
+ */
+data class OlderDevice(val canAllow: Boolean, val text: String)
 
 /** A live-view request this phone received, kept where its person can see who asked and when (§8.2). */
 data class LiveAsk(val from: Bytes, val at: Long, val honored: Boolean)
@@ -231,6 +250,20 @@ data class FamilyState(
     val homeAssistantWaitsFor: List<String> = emptyList(),
     /** Whether the family's server takes Home Assistant installs at all, which its operator chooses (API.md). */
     val serverTakesHomeAssistant: Boolean = false,
+    /** Where this phone stands with post-quantum encryption (PROTOCOL.md §4.4); null before it is set up. Words for it are in [PostQuantumWords]. */
+    val postQuantum: PostQuantum? = null,
+    /** Whether the family requires post-quantum encryption (§16.7), which an admin's phone sets once every device can use it. */
+    val requiresPostQuantum: Boolean = false,
+    /** While it doesn't: those with a device that can't use it yet, by name. */
+    val postQuantumWaitsFor: List<String> = emptyList(),
+    /** Whether each of those devices is a Home Assistant install, which is sent only whether people are at one place (§4.7). */
+    val postQuantumWaitsForPresence: Boolean = false,
+    /**
+     * Whether a device that can't use post-quantum encryption is added only if an admin allows
+     * it, and never by a recovery kit ([olderNeedsAdmin], §16.7): the family requires it, or
+     * every device in it uses it.
+     */
+    val olderNeedsAdmin: Boolean = false,
     /**
      * Whether the family's server mints registration tokens with invites (`member_tokens`, API.md
      * §9). An invite made without one on such a server is past the day's tokens for this account.
@@ -391,6 +424,7 @@ class Family(internal val host: FamilyHost) {
     /** The client has started: show the circle as it is, and send what the others need from this phone. */
     @Suppress("UNUSED_PARAMETER")
     suspend fun started(c: Client) {
+        log("post_quantum", "state" to c.postQuantum().name.lowercase())
         changes.check()
         refresh()
         maintain("start")
@@ -432,6 +466,9 @@ class Family(internal val host: FamilyHost) {
     suspend fun maintain(why: String) {
         val c = client() ?: return
         if (joining) return
+        // A recovery still at work takes the lost devices out itself, before this phone sends the
+        // family anything (§10.4): the round that follows it does the rest.
+        if (c.recovering) return
         attempt("renewing the device's key") {
             val r = c.renewKeys()
             if (r.rotated || r.published > 0 || r.dropped > 0) {
@@ -453,7 +490,16 @@ class Family(internal val host: FamilyHost) {
             outOfFamily(c)
             return
         }
+        // Devices its person said were lost when recovering this phone, which it couldn't take out then (§10.4).
+        attempt("removing lost devices") { c.removeLost() }
         if (st.rekeyPending && st.members[c.keys.accountId]?.admin == true) rekeySoon(c, id)
+        // Every device can use post-quantum encryption: an admin's phone that uses it too makes the
+        // family require it (§16.7). One that has lost it couldn't write the new epoch that follows.
+        if (st.members[c.keys.accountId]?.admin == true && !requiresPostQuantum(st) && withoutPostQuantum(st).isEmpty() && c.sealsPostQuantum(id)) {
+            requireSoon(c, id)
+        } else {
+            requireTried(c, failed = false)
+        }
         attempt("asking for epoch secrets") {
             val asked = c.askForMissingSecrets(id)
             if (asked.isNotEmpty()) log("refresh", "state" to "asked", "epochs" to asked.size)
@@ -588,20 +634,29 @@ class Family(internal val host: FamilyHost) {
                 log("failed", "what" to "fetching join requests", "error" to describe(e))
                 continue
             }
-            for (a in found) asks.add(Ask(pending, a, SafetyCode.code(c.p, c.keys.identityPub, a.ikPub.toByteArray())))
+            for (a in found) {
+                val who = a.name.replace('\n', ' ').trim()
+                val device = deviceWord(a.contents.cert.kind ?: DeviceKind.PHONE)
+                val older = olderDevice(c, a.postQuantum, if (who.isEmpty()) "their $device" else "$who's $device", presence = false)
+                asks.add(Ask(pending, a, SafetyCode.code(c.p, c.keys.identityPub, a.ikPub.toByteArray()), older))
+            }
         }
         state.value = state.value.copy(asks = asks)
         if (asks.isNotEmpty()) log("join_request", "waiting" to asks.size)
         return asks
     }
 
-    /** The person compared the safety codes and tapped Allow. */
-    suspend fun allow(ask: Ask) {
+    /**
+     * The person compared the safety codes and tapped Allow. [PostQuantumRequiredException] when
+     * the family requires post-quantum encryption and the phone asking can't use it: the app shows
+     * [PostQuantumWords.older] and, only if the admin agrees, calls this again with [allowOlder].
+     */
+    suspend fun allow(ask: Ask, allowOlder: Boolean = false) {
         val c = client() ?: return
         // The log grows while admitting; the profile waits until the new member has its welcome.
         admitting = true
         val admitted = try {
-            c.admit(ask.pending, ask.ask)
+            olderLock.withLock { c.admit(ask.pending, ask.ask, allowOlder = allowOlder) }
         } catch (e: TermsLapsedException) {
             // The person waiting is told no, rather than left waiting until the invite ends, and the admin what to do.
             attempt("declining a lapsed invite") { c.decline(ask.pending) }
@@ -622,7 +677,7 @@ class Family(internal val host: FamilyHost) {
             rec.profileAt = 0
             save()
         }
-        log("admitted", "account" to b64(admitted.accountId), "device" to b64(admitted.deviceId))
+        log("admitted", "account" to b64(admitted.accountId), "device" to b64(admitted.deviceId), "post_quantum" to ask.ask.postQuantum)
         state.value = state.value.copy(asks = state.value.asks - ask, invite = null)
         refresh()
         maintain("member added")
@@ -799,8 +854,8 @@ class Family(internal val host: FamilyHost) {
     suspend fun allowHomeAssistant(allow: Boolean) {
         val c = client() ?: return
         val id = c.circles().firstOrNull() ?: return
-        val st = c.state(id) ?: return
-        c.setOptions(id, if (allow) st.options or Options.HOME_ASSISTANT else st.options and Options.HOME_ASSISTANT.inv())
+        // Only this switch's bit changes, whatever the log holds by the time it is written.
+        if (allow) c.setOptions(id, set = Options.HOME_ASSISTANT) else c.setOptions(id, clear = Options.HOME_ASSISTANT)
         log("add_device", "state" to if (allow) "home_assistant_allowed" else "home_assistant_stopped")
         refresh()
     }
@@ -813,10 +868,27 @@ class Family(internal val host: FamilyHost) {
     suspend fun allowWebDevices(allow: Boolean) {
         val c = client() ?: return
         val id = c.circles().firstOrNull() ?: return
-        val st = c.state(id) ?: return
-        c.setOptions(id, if (allow) st.options or Options.WEB else st.options and Options.WEB.inv())
+        // Only this switch's bit changes, whatever the log holds by the time it is written.
+        if (allow) c.setOptions(id, set = Options.WEB) else c.setOptions(id, clear = Options.WEB)
         log("add_device", "state" to if (allow) "web_allowed" else "web_stopped")
         refresh()
+    }
+
+    /**
+     * What to read before adding [ask]'s device, if it can't use the post-quantum encryption the
+     * family requires, or that every device in it uses ([olderNeedsAdmin], §16.7); null if nothing
+     * needs saying.
+     */
+    suspend fun olderDevice(ask: LinkAsk): OlderDevice? =
+        client()?.let { olderDevice(it, ask.postQuantum, "this ${deviceWord(ask.kind)}", ask.kind.isPresence) }
+
+    private suspend fun olderDevice(c: Client, postQuantum: Boolean, what: String, presence: Boolean): OlderDevice? {
+        if (postQuantum) return null
+        val st = c.circles().firstOrNull()?.let { c.state(it) } ?: return null
+        if (!olderNeedsAdmin(st)) return null
+        val admin = st.members[c.keys.accountId]?.admin == true
+        val requires = requiresPostQuantum(st)
+        return OlderDevice(admin, if (admin) PostQuantumWords.older(what, requires, presence) else PostQuantumWords.notAdmin(requires))
     }
 
     /** The new device's request once it has scanned the code, or null if none came in time. */
@@ -828,12 +900,15 @@ class Family(internal val host: FamilyHost) {
     /**
      * Adds the asking device to the account, once the person has seen that both screens show the
      * same six digits and passed the phone's passcode or biometric check: the identity key goes to
-     * a phone or tablet, and signs a web browser's certificate.
+     * a phone or tablet, and signs a web browser's certificate. [PostQuantumRequiredException],
+     * before the check, when the family requires post-quantum encryption and the device can't use
+     * it: for an admin, the app shows [PostQuantumWords.older] and, only if they agree, calls this
+     * again with [allowOlder]; for anyone else, [PostQuantumWords.notAdmin].
      */
-    suspend fun confirmLink(ask: LinkAsk) {
+    suspend fun confirmLink(ask: LinkAsk, allowOlder: Boolean = false) {
         val c = client() ?: throw ClientException("this phone isn't set up")
-        c.confirmLink(ask)
-        log("add_device", "state" to "confirmed", "kind" to ask.kind.code)
+        olderLock.withLock { c.confirmLink(ask, allowOlder) }
+        log("add_device", "state" to "confirmed", "kind" to ask.kind.code, "post_quantum" to ask.postQuantum)
         refresh()
         maintain("device added")
     }
@@ -920,6 +995,82 @@ class Family(internal val host: FamilyHost) {
         }
     }
 
+    @Volatile
+    internal var requiring: Job? = null
+
+    /** Held while this phone lets in a device without post-quantum encryption, so that it doesn't require it again in between. */
+    private val olderLock = Mutex()
+
+    /**
+     * Every device in the family can use post-quantum encryption, the family doesn't require it
+     * yet, and this phone is an admin's: after a random wait of up to [rekeyWithinMs], so that two
+     * admins' phones seldom both try, it makes the family require it and starts a new epoch
+     * (§16.7). Everyone is told.
+     */
+    private fun requireSoon(c: Client, id: Bytes) {
+        if (requiring?.isActive == true) return
+        val wait = Random.nextLong(rekeyWithinMs + 1)
+        requiring = background.launch {
+            delay(wait)
+            val failed = try {
+                if (olderLock.withLock { c.requirePostQuantum(id) }) {
+                    log("circle", "state" to "post_quantum_required", "circle" to b64(id))
+                    refresh()
+                }
+                false
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("failed", "what" to "requiring post-quantum encryption", "error" to describe(e))
+                // The rekey that follows can fail on its own; the family requires it then, and the rekey is [rekeySoon]'s.
+                c.state(id)?.let { requiresPostQuantum(it) } != true
+            }
+            requireTried(c, failed)
+        }
+    }
+
+    /**
+     * Keeps track of how long this admin's phone has failed to make the family require post-quantum
+     * encryption (§16.7), as the client does for its own key ([Client.renewKeys]), since otherwise
+     * the family screen would say "soon" for as long as the server refuses. The first try that
+     * [failed] starts a day by the phone's own clock, and the first that fails once the day is up
+     * tells the person, once for each stretch of failing. A try that succeeds or finds nothing to
+     * do, or a round on which this phone has no reason to try, ends the stretch. Nobody sets the
+     * phone's own clock, and a person who moves it only changes when they are told.
+     */
+    private suspend fun requireTried(c: Client, failed: Boolean) {
+        val now = c.clock.wallNow().toLong()
+        val tell = lock.withLock {
+            val since = rec.requireFailingSince
+            when {
+                !failed -> {
+                    if (since != null) {
+                        rec.requireFailingSince = null
+                        rec.requireFailingTold = false
+                        save()
+                    }
+                    false
+                }
+                // The first try that failed, or the phone's clock set back past the start: start again from here.
+                since == null || since > now -> {
+                    if (since == null) rec.requireFailingTold = false
+                    rec.requireFailingSince = now
+                    save()
+                    false
+                }
+                rec.requireFailingTold || now - since < REQUIRE_TELL_AFTER_MS -> false
+                else -> {
+                    rec.requireFailingTold = true
+                    save()
+                    true
+                }
+            }
+        }
+        if (!tell) return
+        log("circle", "state" to "post_quantum_not_required")
+        addAlert(AlertKind.PQ_REQUIRE, null, PostQuantumWords.REQUIRE_FAILED_TITLE, PostQuantumWords.REQUIRE_FAILED)
+    }
+
     /**
      * Whether this phone has found itself out of the family: removed, or its person removed, by
      * someone else or from another of their devices. The log the server still serves it ends with
@@ -956,6 +1107,7 @@ class Family(internal val host: FamilyHost) {
      */
     private suspend fun forgetFamily(c: Client) {
         rekeying?.cancel()
+        requiring?.cancel()
         val me = c.keys.accountId.hex
         lock.withLock {
             val old = rec
@@ -2039,6 +2191,27 @@ class Family(internal val host: FamilyHost) {
     }
 
     /**
+     * This phone, recovered with a kit, couldn't take out the phones and tablets its person said
+     * were lost (§10.4). The client keeps trying on each round and tells once for the recovery; the
+     * person can remove them another way meanwhile.
+     */
+    suspend fun lostNotRemoved() {
+        log("recovery", "state" to "lost_not_removed")
+        addAlert(AlertKind.DEVICE, client()?.keys?.accountId, PostQuantumWords.LOST_TITLE, PostQuantumWords.LOST)
+    }
+
+    /**
+     * This phone stopped the family requiring post-quantum encryption for a device that then
+     * wasn't added, and can't make the family require it again, since it can no longer use it
+     * itself (§16.7, [ClientListener.notRequiredAgain]). Its person is told, so that another
+     * admin's phone can.
+     */
+    suspend fun notRequiredAgain() {
+        log("circle", "state" to "post_quantum_not_required_again")
+        addAlert(AlertKind.PQ_REQUIRE, null, PostQuantumWords.REQUIRE_FAILED_TITLE, PostQuantumWords.REQUIRE_AGAIN_FAILED)
+    }
+
+    /**
      * This phone's post-quantum key has stayed out of the family's log for a day, though it kept
      * trying to publish it (§4.5). The client tells once for each stretch of failing, so the person
      * hears of it once; the log holds the fact and nothing else.
@@ -2254,6 +2427,11 @@ class Family(internal val host: FamilyHost) {
                 withoutPresence(st).map { nameOf(it) }.sorted()
             },
             serverTakesHomeAssistant = "presence_devices" in c.features,
+            postQuantum = c.postQuantum(),
+            requiresPostQuantum = st != null && requiresPostQuantum(st),
+            postQuantumWaitsFor = if (st == null || requiresPostQuantum(st)) emptyList() else withoutPostQuantum(st).map { nameOf(it) }.sorted(),
+            postQuantumWaitsForPresence = st != null && !requiresPostQuantum(st) && onlyPresenceWithoutPostQuantum(st),
+            olderNeedsAdmin = st != null && olderNeedsAdmin(st),
             serverMintsTokens = "member_tokens" in c.features,
             presence = if (st != null) homeAssistant.view(c, st, placeList, places.lastFixAt() > 0, nameOf) else HomeAssistantView(),
             places = placeList,
@@ -2352,6 +2530,9 @@ class Family(internal val host: FamilyHost) {
     companion object {
         const val FILE = "app-family"
         const val REKEY_WITHIN_MS = 60_000L
+
+        /** How long this admin's phone tries to make the family require post-quantum encryption before telling the person ([requireTried]). */
+        const val REQUIRE_TELL_AFTER_MS = 86_400_000L
         const val PROFILE_EVERY_MS = 6 * 86_400_000L
 
         /** The longest wait before a profile the server refused for rate is tried again. */
@@ -2546,6 +2727,13 @@ internal class Records {
     /** When each device that sent without post-quantum encryption was last told of (§7.6), by circle and device ID. */
     val downgradedAt = HashMap<String, Long>()
 
+    /**
+     * Since when this admin's phone has failed to make the family require post-quantum encryption,
+     * by its own clock, and whether the person has been told; null while it isn't failing (§16.7).
+     */
+    var requireFailingSince: Long? = null
+    var requireFailingTold = false
+
     fun encode(): ByteArray {
         val o = LinkedHashMap<String, Json>()
         myName?.let { o["name"] = Json.Str(it) }
@@ -2594,6 +2782,7 @@ internal class Records {
         o["differs_at"] = Json.Obj(differsAt.mapValues { Json.Num(it.value) })
         if (forkTold.isNotEmpty()) o["fork_told"] = Json.Arr(forkTold.sorted().map { Json.Str(it) })
         if (downgradedAt.isNotEmpty()) o["downgraded_at"] = Json.Obj(downgradedAt.mapValues { Json.Num(it.value) })
+        requireFailingSince?.let { o["require_failing"] = Json.Arr(listOf(Json.Num(it), Json.Bool(requireFailingTold))) }
         mySos?.let { m ->
             o["my_sos"] = Json.Arr(
                 listOf(
@@ -2675,6 +2864,10 @@ internal class Records {
             (o.fields["differs_at"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.differsAt[k] = it } }
             (o.fields["fork_told"] as? Json.Arr)?.items?.forEach { (it as? Json.Str)?.value?.let(r.forkTold::add) }
             (o.fields["downgraded_at"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.downgradedAt[k] = it } }
+            arr(o.fields["require_failing"])?.let { a ->
+                r.requireFailingSince = num(a.getOrNull(0))
+                r.requireFailingTold = r.requireFailingSince != null && (a.getOrNull(1) as? Json.Bool)?.value == true
+            }
             arr(o.fields["my_sos"])?.let { a ->
                 val n = a.map { (it as? Json.Num)?.value }
                 val delivered = (a.getOrNull(1) as? Json.Bool)?.value ?: false

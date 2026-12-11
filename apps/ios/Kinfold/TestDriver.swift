@@ -180,7 +180,7 @@
                 Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { timer in
                     if let ask = model.family?.asks.first {
                         timer.invalidate()
-                        model.app.allow(ask: ask) { error in
+                        model.app.allow(ask: ask, allowOlder: ask.older != nil) { error in
                             if let error { failed(model, error) }
                         }
                     } else {

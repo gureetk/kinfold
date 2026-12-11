@@ -54,6 +54,7 @@ import ca.gureet.kinfold.core.app.Ask
 import ca.gureet.kinfold.core.app.FamilyState
 import ca.gureet.kinfold.core.app.Person
 import ca.gureet.kinfold.core.app.PersonDevice
+import ca.gureet.kinfold.core.app.PostQuantumWords
 import ca.gureet.kinfold.core.app.Precision
 import ca.gureet.kinfold.core.app.ReachWarning
 import ca.gureet.kinfold.core.app.TeenTerms
@@ -344,17 +345,26 @@ private fun AsksDialog(asks: List<Ask>) {
         onDismissRequest = {},
         title = { Text("${ask.ask.name.ifBlank { "Someone" }} is asking to join") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // The warning for an older device comes last and runs long, so with large text on a small screen the dialog scrolls.
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Check that their phone shows this same safety code before you let them in:")
                 SafetyCodeText(ask.safetyCode)
                 Text("They'll see where everyone in the family is, and everyone will see them.", style = MaterialTheme.typography.bodySmall)
+                // §16.7: a phone without post-quantum encryption, where the family requires it, is
+                // let in only by an admin who has read what that means.
+                ask.older?.let { older ->
+                    Text(PostQuantumWords.OLDER_TITLE, style = MaterialTheme.typography.titleSmall)
+                    Text(older.text, style = MaterialTheme.typography.bodySmall)
+                }
             }
         },
         confirmButton = {
-            Button(enabled = !busy, onClick = {
-                busy = true
-                scope.launch { tryHard("letting them in") { Kinfold.family.allow(ask) } }
-            }) { Text("Let them in") }
+            if (ask.older?.canAllow != false) {
+                Button(enabled = !busy, onClick = {
+                    busy = true
+                    scope.launch { tryHard("letting them in") { Kinfold.family.allow(ask, allowOlder = ask.older != null) } }
+                }) { Text(if (ask.older == null) "Let them in" else PostQuantumWords.OLDER_ALLOW) }
+            }
         },
         dismissButton = {
             TextButton(enabled = !busy, onClick = {

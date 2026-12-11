@@ -26,6 +26,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import ca.gureet.kinfold.Kinfold
@@ -33,8 +34,10 @@ import ca.gureet.kinfold.core.app.FamilyState
 import ca.gureet.kinfold.core.app.MyDevice
 import ca.gureet.kinfold.core.app.MyInstall
 import ca.gureet.kinfold.core.app.Person
+import ca.gureet.kinfold.core.app.PostQuantumWords
 import ca.gureet.kinfold.core.client.ClientException
 import ca.gureet.kinfold.core.client.IdentityLockedException
+import ca.gureet.kinfold.core.client.PostQuantum
 import ca.gureet.kinfold.core.identity.DeviceKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -155,6 +158,13 @@ fun FamilyScreen(
             }
         }
 
+        // §10.4, §16.7: where the family requires post-quantum encryption, or every device in it uses it, a recovery kit can't add a phone that can't.
+        PostQuantumWords.lockout(family)?.let { warning ->
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer), modifier = Modifier.fillMaxWidth()) {
+                Text(warning, Modifier.padding(14.dp), color = MaterialTheme.colorScheme.onErrorContainer)
+            }
+        }
+
         Text("People", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
         for (p in family.people) {
             PersonRow(p, canManage = admin && !p.isMe, busy = busy, onAdmin = { on ->
@@ -247,6 +257,19 @@ fun FamilyScreen(
             act(if (on) "allowing Home Assistant" else "stopping Home Assistant") { Kinfold.family.allowHomeAssistant(on) }
         }
 
+        // §4.4 and §16.7: where this phone and the family stand. Nothing to choose: it is on wherever it can be.
+        HorizontalDivider()
+        Text(PostQuantumWords.TITLE, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+        family.postQuantum?.let { pq ->
+            Text("This phone: ${PostQuantumWords.status(pq)}")
+            Text(
+                PostQuantumWords.explain(pq),
+                style = MaterialTheme.typography.bodySmall,
+                color = if (pq == PostQuantum.LOST) MaterialTheme.colorScheme.error else Color.Unspecified,
+            )
+        }
+        Text(PostQuantumWords.family(family), style = MaterialTheme.typography.bodySmall)
+
         HorizontalDivider()
         Text("Recovery kit", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
         val hasKit = family.myDevices.any { it.kind == DeviceKind.RECOVERY }
@@ -257,6 +280,8 @@ fun FamilyScreen(
                 "A printed kit gets you back into your account on a new phone if you lose all of yours. Anyone who has it can add a phone to your account, and the family would be told."
             },
         )
+        // §10.4, §16.7: a kit can add only a phone that can use post-quantum encryption where the family requires it, or every device in it uses it.
+        PostQuantumWords.kitRule(family)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         OutlinedButton(enabled = !busy, onClick = { makeKit() }, modifier = Modifier.fillMaxWidth()) {
             Text(if (hasKit) "Make a new recovery kit" else "Make a recovery kit")
         }

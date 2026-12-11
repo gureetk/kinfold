@@ -7,6 +7,7 @@ import ca.gureet.kinfold.core.client.Joined
 import ca.gureet.kinfold.core.client.LinkAsk
 import ca.gureet.kinfold.core.client.PendingInvite
 import ca.gureet.kinfold.core.client.PostQuantumLostException
+import ca.gureet.kinfold.core.client.PostQuantumRequiredException
 import ca.gureet.kinfold.core.client.Region
 import ca.gureet.kinfold.core.client.Regions
 import ca.gureet.kinfold.core.client.StreamChange
@@ -105,9 +106,10 @@ class LinkShown(val qr: String, val endsAtMs: Long)
 
 /**
  * A phone or tablet asking to be added to this person's account: its kind (a [DeviceKind] name),
- * the name it gave itself, the six digits both screens show, and by when the person must confirm.
+ * the name it gave itself, the six digits both screens show, and by when the person must confirm;
+ * and what to read first if it can't use the post-quantum encryption the family requires.
  */
-class DeviceAsk(val kind: String, val name: String, val digits: String, val confirmByMs: Long)
+class DeviceAsk(val kind: String, val name: String, val digits: String, val confirmByMs: Long, val older: OlderDevice? = null)
 
 /**
  * The core as the iOS app holds it, in calls that Swift makes without Kotlin's coroutines: each
@@ -552,7 +554,8 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
                 throw e
             } catch (e: Exception) {
                 log("recovery", "state" to "failed", "error" to describe(e))
-                done(explain(e), null, false)
+                // A kit can't add a phone without post-quantum encryption where the family requires it (§16.7).
+                done(if (e is PostQuantumRequiredException) PostQuantumWords.recovery(e.required) else explain(e), null, false)
             }
         }
     }
@@ -576,6 +579,7 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
                 IdentityLockedException.Why.NOT_NOW -> "The check shows only while Kinfold is in front. Open it and try again."
             }
         }
+        if (e is PostQuantumRequiredException) return PostQuantumWords.refused(e.canAllow, e.required)
         return when {
             // This phone lost X-Wing and the new device has it: the words say what to do instead.
             e is PostQuantumLostException -> m
@@ -625,7 +629,8 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
     }
 
     /** The person compared the safety codes and tapped Allow; [done] gets null, or what went wrong. */
-    fun allow(ask: Ask, done: (String?) -> Unit) = act("letting someone in", done) { family.allow(ask) }
+    /** Lets [ask] in; [allowOlder] once an admin has read [Ask.older] and agreed. */
+    fun allow(ask: Ask, allowOlder: Boolean, done: (String?) -> Unit) = act("letting someone in", done) { family.allow(ask, allowOlder) }
 
     fun decline(ask: Ask, done: (String?) -> Unit) = act("declining", done) { family.decline(ask) }
 
@@ -664,7 +669,7 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
                     return@launch
                 }
                 asking = ask
-                asked(DeviceAsk(ask.kind.name, ask.name.replace('\n', ' ').trim().take(60), ask.code, ask.expiresAt.toLong()))
+                asked(DeviceAsk(ask.kind.name, ask.name.replace('\n', ' ').trim().take(60), ask.code, ask.expiresAt.toLong(), family.olderDevice(ask)))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -699,7 +704,7 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
                     return@launch
                 }
                 asking = ask
-                asked(DeviceAsk(ask.kind.name, ask.name.replace('\n', ' ').trim().take(60), ask.code, ask.expiresAt.toLong()))
+                asked(DeviceAsk(ask.kind.name, ask.name.replace('\n', ' ').trim().take(60), ask.code, ask.expiresAt.toLong(), family.olderDevice(ask)))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -736,14 +741,15 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
     /**
      * Adds the device that asked, once the person has seen the same six digits on both screens and
      * passed the phone's passcode, Face ID or Touch ID, since the identity key goes to it. [done]
-     * gets null, or what went wrong.
+     * gets null, or what went wrong. [allowOlder] once an admin has read [DeviceAsk.older] and
+     * agreed to let in a device that can't use post-quantum encryption.
      */
-    fun confirmLink(done: (String?) -> Unit) {
+    fun confirmLink(allowOlder: Boolean, done: (String?) -> Unit) {
         val ask = asking ?: return done("Nothing is asking to be added any more. Show a new code.")
         asking = null
         scope.launch {
             try {
-                family.confirmLink(ask)
+                family.confirmLink(ask, allowOlder)
                 done(null)
             } catch (e: CancellationException) {
                 throw e

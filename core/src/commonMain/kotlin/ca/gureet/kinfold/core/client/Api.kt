@@ -79,6 +79,20 @@ class PostQuantumLostException(message: String = RENEWING) : ClientException(mes
 }
 
 /**
+ * The device being added has no X-Wing key, and the family requires post-quantum encryption
+ * (PROTOCOL.md §16.7, option bit 3), or every device in it uses it, which the apps treat alike
+ * ([olderNeedsAdmin]). [required] says which: true under bit 3. [canAllow] when this device's
+ * person is an admin, who may let it in: the app says what that means and, only if they agree,
+ * tries again allowing older devices, which under bit 3 stops requiring it for the whole family,
+ * with an alert to everyone. Nobody else can.
+ */
+class PostQuantumRequiredException(val canAllow: Boolean, val required: Boolean) : ClientException(
+    "that device can't use post-quantum encryption, which " +
+        (if (required) "this family requires" else "every device in this family uses") +
+        (if (!canAllow) ", and only an admin can let it in" else if (required) ": adding it stops requiring it" else ": an admin has to agree to add it"),
+)
+
+/**
  * The device has stopped sending to a circle: the server seems to show it a different history of
  * the circle from a member's (PROTOCOL.md §7.7). See [ClientListener.forked].
  */

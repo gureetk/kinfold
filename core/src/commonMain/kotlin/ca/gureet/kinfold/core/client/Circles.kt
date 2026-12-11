@@ -6,6 +6,7 @@ import ca.gureet.kinfold.core.ProtocolException
 import ca.gureet.kinfold.core.Reason
 import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.core.log.Body
+import ca.gureet.kinfold.core.log.CircleState
 import ca.gureet.kinfold.core.log.Details
 import ca.gureet.kinfold.core.log.EntryHeader
 import ca.gureet.kinfold.core.log.EntryType
@@ -25,6 +26,7 @@ import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.withLock
+import kotlin.coroutines.cancellation.CancellationException
 
 /** An invite this device made and keeps until someone joins with it or it ends (PROTOCOL.md §9.1). */
 class PendingInvite(val invite: Invite, val inviteId: Bytes) {
@@ -53,7 +55,9 @@ fun adultTerms(): MemberTerms = MemberTerms(Role.ADULT.code, 0UL, emptyList(), R
 
 /**
  * Creates a circle with this device as its founder and only admin (PROTOCOL.md §5.3): a `GENESIS`
- * entry under a fresh epoch secret, with [name] in its encrypted details. The circle's ID.
+ * entry under a fresh epoch secret, with [name] in its encrypted details. On a device with an
+ * X-Wing key, the circle then requires post-quantum encryption at once, with a new epoch (§16.7).
+ * The circle's ID.
  */
 suspend fun Client.createCircle(name: String): Bytes {
     val nameBytes = name.encodeToByteArray()
@@ -75,6 +79,17 @@ suspend fun Client.createCircle(name: String): Bytes {
     } catch (e: Exception) {
         dropCircle(circleId)
         throw e
+    }
+    // A circle founded on a phone with an X-Wing key requires them straight away (§16.7); if that
+    // doesn't get through now, the admin's phone tries again as it keeps the family up.
+    if (keys.bundle.pq) {
+        try {
+            requirePostQuantum(circleId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            listener.failed("requiring post-quantum encryption", e)
+        }
     }
     spreadRecovery()
     return circleId
@@ -158,7 +173,10 @@ class JoinAsk internal constructor(
     /** The invitee's identity key, for [ca.gureet.kinfold.core.identity.SafetyCode]. */
     val ikPub: Bytes,
     internal val contents: JoinRequestContents,
-)
+) {
+    /** Whether the phone asking can use post-quantum encryption: its bundle has an X-Wing key (§4.4). */
+    val postQuantum: Boolean get() = contents.bundle.pq
+}
 
 /**
  * The requests waiting on [pending] that check out (§9.2), opened but not acted on, so that an app
@@ -188,11 +206,18 @@ suspend fun Client.joinAsks(pending: PendingInvite): List<JoinAsk> {
  * Admits [ask] (§9.2), once the person has seen its name and safety code and tapped Allow: appends
  * `ADD_MEMBER` with exactly the invite's salt and terms, sends `welcome` to the new device and
  * posts the result. The invite is used up.
+ *
+ * [PostQuantumRequiredException] when the phone asking can't use post-quantum encryption
+ * ([JoinAsk.postQuantum]) and the family requires it, or every device in it can ([olderNeedsAdmin],
+ * §16.7). With [allowOlder], once the admin has been told what it means and agreed, the family
+ * stops requiring it first, if it does; but only once the `ADD_MEMBER` is known to pass the log's
+ * rules without it, and if the add still fails, the family requires it again at once.
  */
-suspend fun Client.admit(pending: PendingInvite, ask: JoinAsk, asAdmin: Boolean = false): Admitted {
+suspend fun Client.admit(pending: PendingInvite, ask: JoinAsk, asAdmin: Boolean = false, allowOlder: Boolean = false): Admitted {
     val invite = pending.invite
     val req = ask.contents
-    val entry = appendEntry(invite.circleId) { state, secrets ->
+    // The entry, with every check but whether the family takes a phone without an X-Wing key.
+    val build: suspend (CircleState, Map<Long, ByteArray>) -> ByteArray = { state, secrets ->
         val secret = secrets[state.epoch] ?: throw ClientException("this device lacks the circle's current epoch secret")
         if (!presenceGateAllows(state, req.cert.kind ?: DeviceKind.PHONE, req.bundle)) {
             throw ClientException("their phone needs a newer version of the app to join this family, since it lets Home Assistant in")
@@ -204,6 +229,19 @@ suspend fun Client.admit(pending: PendingInvite, ask: JoinAsk, asAdmin: Boolean 
         val details = Details.seal(p, secret, header.encode(), Details.encodeMember(invite.termsSalt.toByteArray(), invite.terms))
         val body = Body.AddMember(req.cert, req.chain, req.bundle, pending.inviteId, req.termsCommit, req.consent, asAdmin, details)
         LogEntry.build(p, keys.signing, header, body.encode())
+    }
+    val older = !req.bundle.pq
+    val cleared = if (allowOlder && older) letOlderIn(listOf(invite.circleId), build) else emptyList()
+    val entry = try {
+        appendEntry(invite.circleId) { state, secrets ->
+            if (older && (requiresPostQuantum(state) || !allowOlder && olderNeedsAdmin(state))) {
+                throw PostQuantumRequiredException(state.members[keys.accountId]?.admin == true, requiresPostQuantum(state))
+            }
+            build(state, secrets)
+        }
+    } catch (e: Exception) {
+        if (e !is CancellationException) requireAgain(cleared)
+        throw e
     }
     val head = LogEntry.hash(p, entry)
     send(invite.circleId, Payloads.welcome(secrets(invite.circleId), head), to = listOf(ask.deviceId), wake = Wake.NOTIFY)

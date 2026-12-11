@@ -2,8 +2,10 @@
 package ca.gureet.kinfold.ui
 
 import ca.gureet.kinfold.Kinfold
+import ca.gureet.kinfold.core.app.PostQuantumWords
 import ca.gureet.kinfold.core.client.IdentityLockedException
 import ca.gureet.kinfold.core.client.Joined
+import ca.gureet.kinfold.core.client.PostQuantumRequiredException
 import ca.gureet.kinfold.core.client.join
 import ca.gureet.kinfold.core.identity.SafetyCode
 import ca.gureet.kinfold.core.rendezvous.Invite
@@ -193,6 +195,8 @@ object Flows {
     private fun explain(e: Exception): String {
         val m = e.message ?: ""
         if (e is IdentityLockedException) return Guard.explain(e) ?: "The check was cancelled, so nothing was done."
+        // Only a recovery meets it here: a kit can't add a phone without post-quantum encryption where the family requires it, or every device in it uses it (§16.7).
+        if (e is PostQuantumRequiredException) return PostQuantumWords.recovery(e.required)
         return when {
             m.contains("declined") -> "The inviter didn't let this phone in."
             m.contains("no answer") -> "Nobody let this phone in in time. Ask for a new invite."
