@@ -95,7 +95,7 @@ class PqSinceServerTest {
         a.send(circle, Payloads.checkIn(a.clock.now(), 435_000_000, -805_000_000, 10, "before"))
         val sent = aTransport.posted.last()
         assertEquals(Protocol.SUITE, sent.recipients.single { it.id == r.keys.deviceId }.suite)
-        assertNull(rStorage.read(Names.pqSince(circle)), "no record before R has an X-Wing key")
+        assertNull(records(rStorage, circle)[r.keys.deviceId], "no record for R before it has an X-Wing key")
 
         // R gains X-Wing; its record appears as its UPDATE_KEY enters its verified log.
         val gaining = assertNotNull(Client.load(Primitives(TestXWingCrypto(platformCrypto())), transport, rStorage))
@@ -109,7 +109,7 @@ class PqSinceServerTest {
         assertTrue(me.pq)
         val pqSeq = assertNotNull(me.pqSeq)
         val pqAt = assertNotNull(me.pqAt)
-        val (seq, at) = readAll(assertNotNull(rStorage.read(Names.pqSince(circle)), "the record appears")) { u64().toLong() to u64() }
+        val (seq, at) = assertNotNull(records(rStorage, circle)[r.keys.deviceId], "the record appears")
         assertEquals(pqSeq, seq, "it is for the entry that gave R its X-Wing key")
         assertTrue(at in wallBefore..wallAfter, "by R's own clock, when that entry reached its log")
 
@@ -122,9 +122,14 @@ class PqSinceServerTest {
 
         // R's record says two days before pq_at; R judges by it.
         val earlier = pqAt - 2UL * 86_400_000UL
+        val moved = records(rStorage, circle) + (r.keys.deviceId to (seq to earlier))
         rStorage.write(Names.pqSince(circle), encode {
-            u64(seq.toULong())
-            u64(earlier)
+            u8(1)
+            for ((id, record) in moved.entries.sortedBy { it.key }) {
+                bytes(id)
+                u64(record.first.toULong())
+                u64(record.second)
+            }
         })
         assertEquals(Reason.DOWNGRADED, Envelopes.suiteRefusal(Protocol.SUITE, sender, me, sent.header.sentAt, headSeq, earlier))
         val receiving = assertNotNull(Client.load(Primitives(TestXWingCrypto(platformCrypto())), transport, rStorage))
@@ -137,7 +142,22 @@ class PqSinceServerTest {
         assertTrue(inbox.got.none { it.string("note") == "before" })
         // The record stands: a later look at the log doesn't move it.
         receiving.sync(circle)
-        assertEquals(earlier, readAll(assertNotNull(rStorage.read(Names.pqSince(circle)))) { u64(); u64() })
+        assertEquals(earlier, records(rStorage, circle)[r.keys.deviceId]?.second)
+    }
+
+    /**
+     * The records a phone keeps for [circle], as it stores them: one for each device with an
+     * X-Wing key, by device ID, with the `seq` of the entry that gave the device its key and the
+     * phone's own wall-clock time when that entry first stood in its verified log.
+     */
+    private fun records(storage: Storage, circle: Bytes): Map<Bytes, Pair<Long, ULong>> {
+        val raw = storage.read(Names.pqSince(circle)) ?: return emptyMap()
+        return readAll(raw) {
+            assertEquals(1, u8(), "the version of the records")
+            val out = HashMap<Bytes, Pair<Long, ULong>>()
+            repeat((raw.size - 1) / 32) { out[Bytes.of(bytes(16))] = u64().toLong() to u64() }
+            out
+        }
     }
 
     private suspend fun CoroutineScope.joined(p: Primitives, transport: Transport, a: Client, circle: Bytes, storage: Storage): Client {
