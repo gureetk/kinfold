@@ -90,6 +90,10 @@ class FamilyEvents(private val family: Family, private val host: FamilyHost, pri
         family.lostNotRemoved()
     }
 
+    override suspend fun notRequiredAgain(circleId: Bytes) {
+        family.notRequiredAgain()
+    }
+
     override suspend fun uploaded(circleId: Bytes) {
         // Not on the uploading coroutine, which may hold the family's records (§8.2 *When it goes*).
         val sharing = hooks.sharing()

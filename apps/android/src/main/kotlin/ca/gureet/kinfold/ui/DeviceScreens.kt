@@ -52,6 +52,7 @@ import ca.gureet.kinfold.core.client.IdentityLockedException
 import ca.gureet.kinfold.core.client.LinkAsk
 import ca.gureet.kinfold.core.client.LinkOffer
 import ca.gureet.kinfold.core.client.PostQuantumLostException
+import ca.gureet.kinfold.core.client.PostQuantumRequiredException
 import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.qr.Qr
 import kotlinx.coroutines.CancellationException
@@ -343,6 +344,9 @@ fun AddDeviceScreen(onBack: () -> Unit) {
                 } catch (e: PostQuantumLostException) {
                     // This phone lost X-Wing and the new device has it: the words say what to do instead.
                     error = e.message
+                } catch (e: PostQuantumRequiredException) {
+                    // The family changed since the warning was shown, or wasn't shown: the words say to start again, or why it can't be added.
+                    error = PostQuantumWords.refused(e.canAllow, e.required)
                 } catch (e: ClientException) {
                     error = "Couldn't add it: ${e.message}."
                 } catch (e: Exception) {
@@ -465,6 +469,9 @@ fun AddWebScreen(code: String, kind: DeviceKind, onBack: () -> Unit) {
                 } catch (e: PostQuantumLostException) {
                     // This phone lost X-Wing and the new device has it: the words say what to do instead.
                     error = e.message
+                } catch (e: PostQuantumRequiredException) {
+                    // The family changed since the warning was shown, or wasn't shown: the words say to start again, or why it can't be added.
+                    error = PostQuantumWords.refused(e.canAllow, e.required)
                 } catch (e: ClientException) {
                     error = "Couldn't add it: ${e.message}."
                 } catch (e: Exception) {

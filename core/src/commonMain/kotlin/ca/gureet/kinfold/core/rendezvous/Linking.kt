@@ -180,7 +180,8 @@ object Linking {
      * passes the self-test of §4.4, since what it carries (the identity key, every epoch secret) is
      * the most a recording could hold; suite 0x0001 otherwise. A device whose own bundle has an
      * X-Wing key and which fails the self-test must not answer such a request at all (§10.3): the
-     * client refuses before it gets here ([ca.gureet.kinfold.core.client.confirmLink]).
+     * client refuses before it gets here ([ca.gureet.kinfold.core.client.confirmLink]), with
+     * [chosenSuite] from [responseSuite], so that the suite it checked is the one sealed with.
      */
     suspend fun response(
         p: Primitives,
@@ -190,9 +191,11 @@ object Linking {
         newBundle: KeyBundle,
         newDeviceId: Bytes,
         payload: ByteArray,
+        chosenSuite: Int? = null,
     ): ByteArray {
         val lid = linkId(p, secret)
-        val suite = if (newBundle.pq && p.xwingReady()) Protocol.SUITE_XWING else Protocol.SUITE
+        val suite = chosenSuite ?: responseSuite(p, newBundle)
+        require(suite == Protocol.SUITE || newBundle.pq) { "suite 0x0002 to a bundle without an X-Wing key" }
         val sealed = p.seal(suite, newBundle.dekPub.toByteArray(), newBundle.pqPub.toByteArray(), responseInfo(p, lid, newDeviceId, suite), payload)
         val body = encode {
             u8(Protocol.VERSION)
@@ -204,6 +207,10 @@ object Linking {
         }
         return concat(body, p.sign(sender, Label.LINK_RESPONSE, body))
     }
+
+    /** The suite of a response to [newBundle] (§10.3): 0x0002 when it has an X-Wing key and this platform passes the self-test, else 0x0001. */
+    suspend fun responseSuite(p: Primitives, newBundle: KeyBundle): Int =
+        if (newBundle.pq && p.xwingReady()) Protocol.SUITE_XWING else Protocol.SUITE
 
     /**
      * Opens and checks a response as the new device (§10.3). [account] and [ikPub] are what the

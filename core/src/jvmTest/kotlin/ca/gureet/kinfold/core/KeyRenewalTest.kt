@@ -8,6 +8,7 @@ import ca.gureet.kinfold.core.client.PostQuantum
 import ca.gureet.kinfold.core.client.Storage
 import ca.gureet.kinfold.core.crypto.Primitives
 import kotlinx.coroutines.runBlocking
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -30,38 +31,36 @@ class KeyRenewalTest {
     private val years = 20L * 365L * 86_400_000L
 
     /**
-     * A's system gains X-Wing while an unsigned server time 20 years ahead holds its trusted time:
-     * A makes no key then. Once a signed time brings trusted time back, A gains its X-Wing key with
-     * a bundle that starts now, an hour back for clocks, and the key it retires is marked now.
+     * A's system gains X-Wing while an unsigned server time 20 years ahead holds its trusted time.
+     * A gains its X-Wing key all the same, with a bundle that starts at the signed time, an hour
+     * back for clocks; the key it retires is marked then, and its `UPDATE_KEY`, whose `created_at`
+     * becomes its `pq_at`, is dated by the signed time too. A time just over ten minutes ahead,
+     * as any answer could give, holds nothing back either.
      */
     @Test
-    fun noKeyIsMadeWhileTrustedTimeRunsAhead() = runBlocking {
-        val t = two(p)
-        val a = assertNotNull(Client.load(pq, t.server, t.storage))
-        a.listener = t.saw
-        a.login()
-        val before = a.keys
-        assertEquals(PostQuantum.STARTING, a.postQuantum())
+    fun keysAreDatedByTheSignedTimeWhileTrustedTimeRunsAhead() = runBlocking {
+        for (skew in listOf(years, 700_000L)) {
+            val t = two(p)
+            val a = assertNotNull(Client.load(pq, t.server, t.storage))
+            a.listener = t.saw
+            a.login()
+            assertEquals(PostQuantum.STARTING, a.postQuantum())
 
-        t.server.unsignedSkew = years
-        a.sync(t.circle)
-        assertTrue(a.clock.now() > a.clock.highest() + 365UL * day, "an unsigned time pushed trusted time ahead")
-        val held = a.renewKeys()
-        assertFalse(held.rotated, "no key is made while trusted time runs ahead of the signed one")
-        assertEquals(0, held.published)
-        assertEquals(before.keyId, a.keys.keyId)
-        assertFalse(a.keys.bundle.pq)
-
-        t.server.unsignedSkew = 0L
-        a.login()
-        val gained = a.renewKeys()
-        assertTrue(gained.rotated)
-        assertEquals(1, gained.published)
-        assertTrue(a.keys.bundle.pq)
-        val signed = a.clock.highest()
-        assertTrue(a.keys.bundle.notBefore <= signed && signed - a.keys.bundle.notBefore <= 3_660_000UL, "the bundle starts now, an hour back")
-        assertTrue(a.keys.retired.single().lastCurrentAt <= a.clock.highest())
-        assertEquals(a.keys.keyId, a.state(t.circle)!!.device(a.keys.deviceId)!!.keyId)
+            t.server.unsignedSkew = skew
+            a.sync(t.circle)
+            assertTrue(a.clock.now() > a.clock.highest() + 600_000UL, "an unsigned time pushed trusted time ahead")
+            val gained = a.renewKeys()
+            assertTrue(gained.rotated, "skew $skew")
+            assertEquals(1, gained.published)
+            assertTrue(a.keys.bundle.pq)
+            val signed = a.clock.highest()
+            assertTrue(a.keys.bundle.notBefore <= signed && signed - a.keys.bundle.notBefore <= 3_660_000UL, "the bundle starts at the signed time, an hour back")
+            assertTrue(a.keys.retired.single().lastCurrentAt <= signed)
+            val inLog = assertNotNull(a.state(t.circle)!!.device(a.keys.deviceId))
+            assertEquals(a.keys.keyId, inLog.keyId)
+            assertTrue(assertNotNull(inLog.pqAt) <= a.clock.highest(), "the UPDATE_KEY is dated by the signed time")
+            assertEquals(PostQuantum.ON, a.postQuantum())
+        }
     }
 
     /**
@@ -93,10 +92,14 @@ class KeyRenewalTest {
         assertEquals(a.keys.retired.map { it.lastCurrentAt }, kept.retired.map { it.lastCurrentAt })
     }
 
-    /** [inner], whose next [failWrites] writes of the device's keys fail, and whose reads of them fail while [failReads]. */
+    /**
+     * [inner], whose next [failWrites] writes of the device's keys fail, and whose reads of them
+     * fail while [failReads], or are cancelled while [cancelReads].
+     */
     private class Flaky(private val inner: Storage) : Storage by inner {
         var failWrites = 0
         var failReads = false
+        var cancelReads = false
 
         override fun write(name: String, data: ByteArray) {
             if (name == Names.DEVICE && failWrites > 0) {
@@ -107,6 +110,7 @@ class KeyRenewalTest {
         }
 
         override fun read(name: String): ByteArray? {
+            if (name == Names.DEVICE && cancelReads) throw CancellationException("cancelled while reading $name")
             if (name == Names.DEVICE && failReads) throw IllegalStateException("can't open $name")
             return inner.read(name)
         }
@@ -185,5 +189,64 @@ class KeyRenewalTest {
         assertEquals(PostQuantum.LOST, a.postQuantum())
         assertFalse(a.renewKeys(force = true).rotated)
         assertTrue(t.saw.failed.any { it.startsWith("making the device's next key bundle") }, t.saw.failed.toString())
+    }
+
+    /**
+     * A round cancelled while it reads its new X-Wing key back puts the record back as it was, so
+     * that no later start publishes a key nobody read back. The next round gains it.
+     */
+    @Test
+    fun aRoundCancelledWhileCheckingItsKeyLeavesTheOldRecord() = runBlocking {
+        val t = two(p)
+        val storage = Flaky(t.storage)
+        val a = assertNotNull(Client.load(pq, t.server, storage))
+        a.listener = t.saw
+        a.login()
+        val before = a.keys
+        storage.cancelReads = true
+        assertFailsWith<CancellationException> { a.renewKeys() }
+        storage.cancelReads = false
+        assertEquals(before.keyId, a.keys.keyId)
+        assertEquals(before.keyId, DeviceKeys.decode(p, assertNotNull(t.storage.read(Names.DEVICE))).keyId, "the record is the one from before")
+        val again = a.renewKeys()
+        assertTrue(again.rotated)
+        assertEquals(1, again.published)
+        assertTrue(a.keys.bundle.pq)
+    }
+
+    /**
+     * A record that a crash left between storing a new X-Wing key and reading it back: the next
+     * start reads it back before publishing it, and here it doesn't come back, so it is never
+     * published and the phone says it has lost support.
+     */
+    @Test
+    fun aKeyACrashLeftUncheckedIsCheckedBeforeItIsPublished() = runBlocking {
+        val t = two(p)
+        t.storage.write(Names.DEVICE, t.a.keys.rotated(pq, t.a.clock.now()).encode())
+        val storage = Flaky(t.storage)
+        val a = assertNotNull(Client.load(pq, t.server, storage))
+        a.listener = t.saw
+        a.login()
+        assertTrue(a.keys.bundle.pq)
+        val entries = t.server.entries.size
+        storage.failReads = true
+        val r = a.renewKeys()
+        assertEquals(0, r.published)
+        assertEquals(entries, t.server.entries.size, "nothing reached the log")
+        assertEquals(PostQuantum.LOST, a.postQuantum())
+        assertTrue(t.saw.failed.any { it.startsWith("publishing the device's new key") }, t.saw.failed.toString())
+        assertEquals(0, a.renewKeys().published, "nor on a later round")
+    }
+
+    /** The same record, read back fine: it is published. */
+    @Test
+    fun aKeyACrashLeftUncheckedIsPublishedOnceItReadsBack() = runBlocking {
+        val t = two(p)
+        t.storage.write(Names.DEVICE, t.a.keys.rotated(pq, t.a.clock.now()).encode())
+        val a = assertNotNull(Client.load(pq, t.server, t.storage))
+        a.listener = t.saw
+        a.login()
+        assertEquals(1, a.renewKeys().published)
+        assertEquals(PostQuantum.ON, a.postQuantum())
     }
 }
