@@ -239,7 +239,7 @@ suspend fun Client.confirmLink(ask: LinkAsk, allowOlder: Boolean = false) {
     if (!ask.postQuantum) {
         // For each family that takes such a device only with an admin's yes, whether this person is one.
         val guarded = linkTargets(ask).mapNotNull { id ->
-            lock.withLock { liveState(id)?.takeIf { olderNeedsAdmin(it, liveEntries(id)) }?.let { it.members[keys.accountId]?.admin == true } }
+            lock.withLock { liveState(id)?.takeIf { olderNeedsAdmin(id, it) }?.let { it.members[keys.accountId]?.admin == true } }
         }
         val admin = guarded.all { it }
         if (guarded.isNotEmpty() && !(allowOlder && admin)) throw PostQuantumRequiredException(admin)
@@ -330,7 +330,7 @@ private suspend fun Client.appendDevice(circleId: Bytes, cert: DeviceCert, bundl
         appendEntry(circleId) { st, _ ->
             if (st.device(id) != null) throw AlreadyDone()
             val admin = st.members[keys.accountId]?.admin == true
-            if (!bundle.pq && (requiresPostQuantum(st) || olderNeedsAdmin(st, liveEntries(circleId)) && !(allowOlder && admin))) throw PostQuantumRequiredException(admin)
+            if (!bundle.pq && (requiresPostQuantum(st) || olderNeedsAdmin(circleId, st) && !(allowOlder && admin))) throw PostQuantumRequiredException(admin)
             addDeviceEntry(st, cert, bundle)
         }
     } catch (_: AlreadyDone) {
@@ -873,11 +873,8 @@ private class RecoverySteps(
         if (st.device(recoveryId)?.accountId == keys.accountId && olderNeedsAdmin(st, entries)) throw PostQuantumRequiredException(canAllow = false)
     }
 
-    /**
-     * [olderNeedsAdmin] for [st] and [entries], its log, at this phone's trusted time, which the
-     * server's signed login time started (§8.4).
-     */
-    private fun olderNeedsAdmin(st: CircleState, entries: List<ByteArray>): Boolean = olderNeedsAdmin(st, entries, clock.now(), clock.hasHeard)
+    /** [olderNeedsAdmin] for [st] and [entries], its log, by the clocks of a phone being recovered ([recoveryDayClocks]). */
+    private fun olderNeedsAdmin(st: CircleState, entries: List<ByteArray>): Boolean = olderNeedsAdmin(st, entries, recoveryDayClocks(clock, entries))
 
     /** The circle's whole log, verified, and its entries; null when the server won't show it to the recovery device. */
     private suspend fun log(): Pair<CircleState, List<ByteArray>>? {

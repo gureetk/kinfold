@@ -10,6 +10,8 @@ import ca.gureet.kinfold.core.client.ApiException
 import ca.gureet.kinfold.core.client.Client
 import ca.gureet.kinfold.core.client.ClientException
 import ca.gureet.kinfold.core.client.ClientListener
+import ca.gureet.kinfold.core.client.DayClocks
+import ca.gureet.kinfold.core.client.DaySeen
 import ca.gureet.kinfold.core.client.DeviceLink
 import ca.gureet.kinfold.core.client.HttpRequest
 import ca.gureet.kinfold.core.client.HttpResponse
@@ -24,6 +26,7 @@ import ca.gureet.kinfold.core.client.PostQuantum
 import ca.gureet.kinfold.core.client.PostQuantumRequiredException
 import ca.gureet.kinfold.core.client.Storage
 import ca.gureet.kinfold.core.client.Transport
+import ca.gureet.kinfold.core.client.TrustedClock
 import ca.gureet.kinfold.core.client.admit
 import ca.gureet.kinfold.core.client.allowOlderDevices
 import ca.gureet.kinfold.core.client.attempt
@@ -39,7 +42,9 @@ import ca.gureet.kinfold.core.client.makeRecoveryKit
 import ca.gureet.kinfold.core.client.offerLink
 import ca.gureet.kinfold.core.client.olderDevicesUntil
 import ca.gureet.kinfold.core.client.olderNeedsAdmin
+import ca.gureet.kinfold.core.client.postQuantumCleared
 import ca.gureet.kinfold.core.client.recover
+import ca.gureet.kinfold.core.client.recoveryDayClocks
 import ca.gureet.kinfold.core.client.removeDevice
 import ca.gureet.kinfold.core.client.removeLost
 import ca.gureet.kinfold.core.client.requirePostQuantum
@@ -79,8 +84,9 @@ import kotlin.test.assertTrue
  * itself, so the new epoch is wrapped with X-Wing to every device, though bit 3 is clear. While
  * every device has X-Wing and bit 3 is still clear, an older device needs an admin's agreement, as
  * under bit 3, except within the day after an admin cleared it: then anyone in the family, and a
- * recovery kit, adds one with nobody's agreement. An entry that clears it dated more than 10
- * minutes ahead opens no day. An admin can end the day early. An admin's phone that can't set bit
+ * recovery kit, adds one with nobody's agreement. The day ends by the highest time the server
+ * signed and by the phone's own clock, and not by trusted time, which a server moves. An entry
+ * that clears bit 3 dated more than 10 minutes ahead opens no day. An admin can end the day early. An admin's phone that can't set bit
  * 3 for a day says so, once. While an admin's yes holds the day open, everyone is told how long
  * it lasts, and a member or device that can't use post-quantum encryption is told as one.
  */
@@ -374,7 +380,8 @@ class PostQuantumFamilyServerTest {
         val a = Client.setUp(pq, transport, MemoryStorage(), code)
         val circle = a.createCircle("Home")
         val bTransport = Shifted(transport)
-        val b = joined(pq, bTransport, a, circle, "B")
+        val bStorage = MemoryStorage()
+        val b = joined(pq, bTransport, a, circle, "B", storage = bStorage)
         val kit = a.makeRecoveryKit()
         assertTrue(requiresPostQuantum(a.state(circle)!!))
 
@@ -398,28 +405,54 @@ class PostQuantumFamilyServerTest {
         assertFalse(requiresPostQuantum(st))
 
         // Within the day an older device takes nobody's agreement; from its end, with bit 3 not
-        // yet set, it takes an admin's again, by the rule every gate asks.
+        // yet set, it takes an admin's again, by the rule every gate asks. The day ends a day
+        // after the entry's `created_at` by the highest time.
         val entries = b.entries(circle)
-        val until = assertNotNull(b.olderDevicesUntil(circle))
-        assertFalse(olderNeedsAdmin(st, entries, until - 1UL, heard = true))
-        assertTrue(olderNeedsAdmin(st, entries, until, heard = true))
+        val cleared = assertNotNull(postQuantumCleared(entries))
+        val day = OLDER_DEVICES_FOR_MS.toULong()
+        val end = cleared.at + day
+        val wall = wallMillis().toULong()
+        assertTrue(assertNotNull(b.olderDevicesUntil(circle)) <= end)
+        assertFalse(olderNeedsAdmin(st, entries, DayClocks(end - 1UL, signed = true, wall = wall)))
+        assertTrue(olderNeedsAdmin(st, entries, DayClocks(end, signed = true, wall = wall)))
+        // And a day after the device's own record of first seeing that entry, by its own clock,
+        // whatever the highest time says; a record for another entry counts for nothing.
+        val seq = cleared.seq
+        val early = DayClocks(cleared.at, signed = true, wall = wall, seen = DaySeen(seq, wall - day + 1UL))
+        assertEquals(wall + 1UL, olderDevicesUntil(st, entries, early))
+        assertTrue(olderNeedsAdmin(st, entries, DayClocks(cleared.at, signed = true, wall = wall, seen = DaySeen(seq, wall - day))))
+        assertFalse(olderNeedsAdmin(st, entries, DayClocks(cleared.at, signed = true, wall = wall, seen = DaySeen(seq - 1, wall - day))))
+        // A record later than the clock: the clock was set back since, and the day counts from the clock.
+        assertEquals(minOf(end, wall + day), olderDevicesUntil(st, entries, DayClocks(cleared.at, signed = true, wall = wall, seen = DaySeen(seq, wall + 5UL))))
 
-        // A day on by B's trusted time, B's app refuses the tablet: B isn't an admin.
+        // A phone being recovered has only just read the log, so it has no record: the entry's
+        // own date stands in for one. A server that signs it the entry's time, a day on by the
+        // phone's own clock, shows it no open day.
+        val late = TrustedClock(wall = { (cleared.at + day).toLong() }).also { it.observeSigned(cleared.at) }
+        assertTrue(olderNeedsAdmin(st, entries, recoveryDayClocks(late, entries)))
+        val inTime = TrustedClock(wall = { (cleared.at + day).toLong() - 1L }).also { it.observeSigned(cleared.at) }
+        assertFalse(olderNeedsAdmin(st, entries, recoveryDayClocks(inTime, entries)))
+
+        // A server that pushes B's trusted time a day on, with times it didn't sign, ends
+        // nothing: the day doesn't go by trusted time.
         bTransport.shift = OLDER_DEVICES_FOR_MS
         b.sync(circle)
-        assertTrue(b.clock.now() >= until)
-        assertFalse(assertNotNull(bFamily.olderDevice(ask), "refused after the day").canAllow)
+        assertTrue(b.clock.now() >= end)
+        assertNotNull(b.olderDevicesUntil(circle), "an unsigned time doesn't end the day")
+        assertNull(bFamily.olderDevice(ask), "still nothing to agree to")
+        bTransport.shift = 0L
 
-        // So does a recovery kit, on a phone without X-Wing whose trusted time is a day on, with
-        // nothing written; within the day, the same kit adds such a phone.
+        // A day on by B's own clock, B's app refuses the tablet: B isn't an admin. The phone
+        // has started again since, and judges by the record it kept.
+        val later = assertNotNull(Client.load(pq, transport, bStorage) { wallMillis() + OLDER_DEVICES_FOR_MS })
+        later.start()
+        later.sync(circle)
+        assertNull(later.olderDevicesUntil(circle), "over, by the phone's own clock")
+        val laterFamily = Family(Host(MemoryStorage()).also { it.client = later })
+        assertFalse(assertNotNull(laterFamily.olderDevice(ask), "refused after the day").canAllow)
+
+        // Within the day, a recovery kit adds a phone without X-Wing.
         a.sync(circle)
-        val head = a.state(circle)!!.head
-        val late = assertFailsWith<PostQuantumRequiredException> {
-            Client.recover(classical, Shifted(transport, OLDER_DEVICES_FOR_MS), MemoryStorage(), kit.code, othersLost = false)
-        }
-        assertFalse(late.canAllow)
-        a.sync(circle)
-        assertEquals(head, a.state(circle)!!.head, "nothing was written")
         val recovered = Client.recover(classical, transport, MemoryStorage(), kit.code, othersLost = false)
         assertEquals(listOf(circle), recovered.circles)
         a.sync(circle)
@@ -437,26 +470,27 @@ class PostQuantumFamilyServerTest {
         val at = entries.map { LogEntry.parse(it) }.last { it.header.typeCode == EntryType.SET_OPTIONS.code }.header.createdAt
         val day = OLDER_DEVICES_FOR_MS.toULong()
         val ahead = OLDER_DEVICES_AHEAD_MS.toULong()
+        val wall = wallMillis().toULong()
 
-        // The entry that cleared bit 3, as seen by a device whose trusted time is behind its
+        // The entry that cleared bit 3, as seen by a device whose highest time is behind its
         // `created_at`, as when a server pushed the admin's trusted time forward first (§8.4). Up
         // to 10 minutes ahead, which an honest server allows (§6.7), the day ends a day after it;
-        // further ahead, for a device that has heard its server, there is none, and an older
+        // further ahead, for a device that has taken a signed time, there is none, and an older
         // device takes an admin's agreement again.
-        assertEquals(at + day, olderDevicesUntil(st, entries, at - ahead, heard = true))
-        assertFalse(olderNeedsAdmin(st, entries, at - ahead, heard = true))
-        assertNull(olderDevicesUntil(st, entries, at - ahead - 1UL, heard = true))
-        assertTrue(olderNeedsAdmin(st, entries, at - ahead - 1UL, heard = true))
-        // Before a device has heard its server since it started, its trusted time can lag a day
-        // opened in good faith, so it doesn't judge.
-        assertEquals(at + day, olderDevicesUntil(st, entries, at - ahead - 1UL, heard = false))
+        assertEquals(at + day, olderDevicesUntil(st, entries, DayClocks(at - ahead, signed = true, wall = wall)))
+        assertFalse(olderNeedsAdmin(st, entries, DayClocks(at - ahead, signed = true, wall = wall)))
+        assertNull(olderDevicesUntil(st, entries, DayClocks(at - ahead - 1UL, signed = true, wall = wall)))
+        assertTrue(olderNeedsAdmin(st, entries, DayClocks(at - ahead - 1UL, signed = true, wall = wall)))
+        // Before a device has taken a signed time since it started, its highest time is an
+        // earlier process's, which can lag a day opened in good faith, so it doesn't judge.
+        assertEquals(at + day, olderDevicesUntil(st, entries, DayClocks(at - ahead - 1UL, signed = false, wall = wall)))
 
         // The admin's phone waits out a day that opened, and requires post-quantum encryption
         // again at once where none did.
-        assertTrue(a.clock.hasHeard)
-        assertFalse(a.requirePostQuantum(circle, at - ahead))
+        assertTrue(a.clock.hasSigned)
+        assertFalse(a.requirePostQuantum(circle) { at - ahead })
         val epoch = a.state(circle)!!.epoch
-        assertTrue(a.requirePostQuantum(circle, at - ahead - 1UL))
+        assertTrue(a.requirePostQuantum(circle) { at - ahead - 1UL })
         assertTrue(requiresPostQuantum(a.state(circle)!!))
         assertEquals(epoch + 1, a.state(circle)!!.epoch)
     }
@@ -550,10 +584,18 @@ class PostQuantumFamilyServerTest {
     }
 
     /** [name], with X-Wing where [p] has it, let into [circle] by [a]. */
-    private suspend fun CoroutineScope.joined(p: Primitives, transport: Transport, a: Client, circle: Bytes, name: String, asAdmin: Boolean = false): Client {
+    private suspend fun CoroutineScope.joined(
+        p: Primitives,
+        transport: Transport,
+        a: Client,
+        circle: Bytes,
+        name: String,
+        asAdmin: Boolean = false,
+        storage: Storage = MemoryStorage(),
+    ): Client {
         val pending = a.invite(circle, "Home", "A")
         val invite = Invite.fromCode(pending.code)
-        val d = Client.forInvite(p, transport, MemoryStorage(), invite)
+        val d = Client.forInvite(p, transport, storage, invite)
         val joining = async { d.join(invite, name, timeoutMs = 60_000) }
         var asks = a.joinAsks(pending)
         while (asks.isEmpty()) {
@@ -587,8 +629,8 @@ class PostQuantumFamilyServerTest {
 
     /**
      * Moves the unsigned server time of every answer [shift] ms on, as a server that pushes a
-     * device's trusted time forward does (§8.4), to pass a day without waiting. A login's signed
-     * time it can't move, and every later answer moves trusted time on again.
+     * device's trusted time forward does (§8.4). A login's signed time it can't move, nor the
+     * highest time with it, and every later answer moves trusted time on again.
      */
     private class Shifted(private val inner: Transport, @kotlin.concurrent.Volatile var shift: Long = 0L) : Transport by inner {
         override suspend fun exchange(request: HttpRequest): HttpResponse {

@@ -29,6 +29,7 @@ import ca.gureet.kinfold.core.client.joinAsks
 import ca.gureet.kinfold.core.client.makeRecoveryKit
 import ca.gureet.kinfold.core.client.offerLink
 import ca.gureet.kinfold.core.client.olderDevicesUntil
+import ca.gureet.kinfold.core.client.postQuantumCleared
 import ca.gureet.kinfold.core.client.recover
 import ca.gureet.kinfold.core.client.requirePostQuantum
 import ca.gureet.kinfold.core.client.requiresPostQuantum
@@ -294,10 +295,13 @@ class PostQuantumServerTest {
         assertTrue(withoutPostQuantum(a.state(circle)!!).isEmpty())
         val until = assertNotNull(a.olderDevicesUntil(circle))
         assertTrue(until > a.clock.now() && until - a.clock.now() <= OLDER_DEVICES_FOR_MS.toULong())
+        // The day ends a day after the entry that cleared bit 3, by the highest time the server signed.
+        val end = assertNotNull(postQuantumCleared(a.entries(circle))).at + OLDER_DEVICES_FOR_MS.toULong()
+        assertTrue(until <= end)
         assertFalse(a.requirePostQuantum(circle), "not within a day of an admin letting an older device in")
-        assertFalse(a.requirePostQuantum(circle, until - 1UL), "nor at its last moment")
+        assertFalse(a.requirePostQuantum(circle) { end - 1UL }, "nor at its last moment")
         val epoch = a.state(circle)!!.epoch
-        assertTrue(a.requirePostQuantum(circle, until))
+        assertTrue(a.requirePostQuantum(circle) { end })
         assertTrue(requiresPostQuantum(a.state(circle)!!))
         assertNull(a.olderDevicesUntil(circle))
         assertEquals(epoch + 1, a.state(circle)!!.epoch)
@@ -347,7 +351,7 @@ class PostQuantumServerTest {
         assertFalse(tablet.keys.bundle.pq)
         a.sync(circle)
         assertEquals(setOf(b.keys.accountId), withoutPostQuantum(a.state(circle)!!))
-        assertFalse(a.requirePostQuantum(circle, a.clock.now() + OLDER_DEVICES_FOR_MS.toULong()), "nor after it, while the tablet can't")
+        assertFalse(a.requirePostQuantum(circle) { a.clock.highest() + OLDER_DEVICES_FOR_MS.toULong() }, "nor after it, while the tablet can't")
 
         // B's system loses X-Wing. B keeps its keys and its bundle, says it has lost post-quantum
         // encryption, and makes no bundle without an X-Wing key: it has to be removed and added

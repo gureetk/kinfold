@@ -280,13 +280,13 @@ fun withoutPostQuantum(st: CircleState): Set<Bytes> = st.activeDevices().filter 
 const val OLDER_DEVICES_FOR_MS: Long = 24 * 60 * 60 * 1000L
 
 /**
- * How far ahead of trusted time the entry that opens that day may be dated and still open it
- * (§16.7): the 10 minutes an honest server allows a `created_at` (§6.7).
+ * How far ahead of a device's highest time the entry that opens that day may be dated and still
+ * open it (§16.7): the 10 minutes an honest server allows a `created_at` (§6.7).
  */
 const val OLDER_DEVICES_AHEAD_MS: Long = 600_000L
 
-/** The `SET_OPTIONS` that last cleared option bit 3 (§16.7): when its author dated it, and which device wrote it. */
-internal class PostQuantumCleared(val at: ULong, val by: Bytes)
+/** The `SET_OPTIONS` that last cleared option bit 3 (§16.7): its place in the log, when its author dated it, and which device wrote it. */
+internal class PostQuantumCleared(val seq: Long, val at: ULong, val by: Bytes)
 
 /**
  * The `SET_OPTIONS` in [entries] that last cleared option bit 3 (§16.7), or null if none did or
@@ -302,42 +302,89 @@ internal fun postQuantumCleared(entries: List<ByteArray>): PostQuantumCleared? {
         val e = LogEntry.parse(raw)
         val options = (Body.parse(EntryType.SET_OPTIONS, e.body) as Body.SetOptions).options
         if (options and Options.PQ_ONLY != 0L) return cleared
-        cleared = PostQuantumCleared(e.header.createdAt, e.header.author)
+        cleared = PostQuantumCleared(e.header.seq.toLong(), e.header.createdAt, e.header.author)
     }
     return null
 }
 
 /**
- * When the day ends that admins' phones leave [st] open to devices without an X-Wing key (§16.7):
- * a day after the `created_at` of the `SET_OPTIONS` in [entries] that last cleared option bit 3.
- * Null if [st] requires them, no admin ever cleared it, or the day was over at [now], trusted time.
- *
- * Clients don't judge `created_at` against a clock, so the entry's author, or a server that moved
- * the admin's trusted time forward before the admin cleared bit 3, could date it years ahead and
- * keep admins' phones from requiring post-quantum encryption for as long. No honest server takes
- * one more than [OLDER_DEVICES_AHEAD_MS] ahead of its own clock (§6.7), so once this device has
- * [heard] its server since it started, an entry further ahead of [now] opens no day, and admins'
- * phones require it again at once. Not before: until then trusted time is the later of the wall
- * clock and the time saved (§8.4), which can lag a day an admin opened in good faith. Times are
- * compared by subtraction (Appendix C), and the end stops at the top of the range.
+ * A device's own record of the entry that opened a day for older devices (§16.7): the
+ * `SET_OPTIONS` at [seq] of the circle's log first stood in this device's verified log at [at],
+ * by the device's own wall clock.
  */
-fun olderDevicesUntil(st: CircleState, entries: List<ByteArray>, now: ULong, heard: Boolean): ULong? {
-    if (requiresPostQuantum(st)) return null
-    val at = postQuantumCleared(entries)?.at ?: return null
-    if (heard && at > now && at - now > OLDER_DEVICES_AHEAD_MS.toULong()) return null
-    val day = OLDER_DEVICES_FOR_MS.toULong()
-    if (at <= now && now - at >= day) return null
-    return if (at > ULong.MAX_VALUE - day) ULong.MAX_VALUE else at + day
+class DaySeen(val seq: Long, val at: ULong)
+
+/**
+ * The clocks a device judges a day for older devices by (§16.7). Trusted time isn't among them:
+ * a server moves it forward with any answer and back by signing a time (§8.4), and a day judged
+ * by it would be the server's to stretch or to cut short.
+ *
+ * [highest] is the highest time the device holds on the server's signature (§8.4), 0 if none:
+ * never lowered, and raised by no unsigned time. [signed] says whether the device has taken a
+ * signed time since it started; until then [highest] is what an earlier process saved, and
+ * stands still. [wall] is the device's own wall clock, which no server sets, and [seen] its own
+ * record of when the entry that opened the day first stood in its verified log, if it holds one.
+ */
+class DayClocks(val highest: ULong, val signed: Boolean, val wall: ULong, val seen: DaySeen? = null) {
+    /** These clocks with the highest time at [highest], as once that much time has passed. */
+    internal fun at(highest: ULong): DayClocks = DayClocks(highest, signed, wall, seen)
 }
 
-/** [olderDevicesUntil] for [circleId] at this device's trusted time (§8.4). */
+/**
+ * The clocks a phone being recovered judges a day for older devices by (§10.4, §16.7), given
+ * [clock], which the server's signed login time started, and [entries], the log it has just read.
+ * It has no record of its own: it first saw the entry that opened the day a moment ago. So the
+ * entry's `created_at` stands in for one, and the day is over once the phone's wall clock is a day
+ * past it. Its highest time alone is the time the server just signed it, and a server that signed
+ * the entry's own time would show a kit a day long over as open.
+ */
+internal fun recoveryDayClocks(clock: TrustedClock, entries: List<ByteArray>): DayClocks =
+    DayClocks(clock.highest(), clock.hasSigned, clock.wallNow(), postQuantumCleared(entries)?.let { DaySeen(it.seq, it.at) })
+
+/**
+ * When the day ends that admins' phones leave [st] open to devices without an X-Wing key (§16.7),
+ * given [entries], the log [st] comes from, and this device's [clocks]. Null if [st] requires
+ * them, no admin ever cleared bit 3, or the day is over. The day is the one after the `created_at`
+ * of the `SET_OPTIONS` that last cleared option bit 3, and it ends at the earlier of two times:
+ *
+ * - a day after that `created_at`, by the highest time. Clients don't judge `created_at` against a
+ *   clock, so the entry's author, or a server that moved the admin's trusted time forward before
+ *   the admin cleared bit 3, could date it years ahead and keep admins' phones from requiring
+ *   post-quantum encryption for as long. No honest server takes one more than
+ *   [OLDER_DEVICES_AHEAD_MS] ahead of its own clock (§6.7), so an entry further ahead of the highest
+ *   time than that opens no day, and admins' phones require it again at once. That is judged only
+ *   once the device has taken a signed time since it started: until then the highest time is an
+ *   earlier process's, and can lag a day an admin opened in good faith.
+ * - a day after the device's own record of first seeing that entry, by its wall clock. The highest
+ *   time runs only while a process does, from the time that process was signed, so a server that
+ *   signs every new process a time just after the entry would keep the first test from ever
+ *   ending the day. The record and the wall clock aren't the server's to move. A record later
+ *   than the wall clock means the clock was set back since, and the day counts from the clock.
+ *
+ * Times are compared by subtraction (Appendix C), and the end stops at the top of the range.
+ */
+fun olderDevicesUntil(st: CircleState, entries: List<ByteArray>, clocks: DayClocks): ULong? {
+    if (requiresPostQuantum(st)) return null
+    val cleared = postQuantumCleared(entries) ?: return null
+    val at = cleared.at
+    val day = OLDER_DEVICES_FOR_MS.toULong()
+    if (clocks.signed && at > clocks.highest && at - clocks.highest > OLDER_DEVICES_AHEAD_MS.toULong()) return null
+    if (at <= clocks.highest && clocks.highest - at >= day) return null
+    val byLog = if (at > ULong.MAX_VALUE - day) ULong.MAX_VALUE else at + day
+    val seen = clocks.seen?.takeIf { it.seq == cleared.seq } ?: return byLog
+    val from = minOf(seen.at, clocks.wall)
+    if (clocks.wall - from >= day) return null
+    return minOf(byLog, from + day)
+}
+
+/** [olderDevicesUntil] for [circleId] by this device's own clocks ([Client.dayClocks]). */
 suspend fun Client.olderDevicesUntil(circleId: Bytes): ULong? = lock.withLock {
-    olderDevicesUntil(liveState(circleId) ?: return null, liveEntries(circleId), clock.now(), clock.hasHeard)
+    olderDevicesUntil(liveState(circleId) ?: return null, liveEntries(circleId), dayClocks(circleId))
 }
 
 /**
  * Whether adding a member or device without an X-Wing key to [st] takes an admin's agreement, as
- * the apps decide it (§16.7), with [entries] the log [st] comes from, at trusted time [now]:
+ * the apps decide it (§16.7), with [entries] the log [st] comes from, by this device's [clocks]:
  * while the family requires post-quantum encryption (bit 3), and also while it doesn't yet but
  * every device with a bundle has an X-Wing key. Bit 3 then follows from an admin's phone after a
  * wait, by an append the server can refuse, so the apps don't wait for it: they warn an admin, who
@@ -349,22 +396,23 @@ suspend fun Client.olderDevicesUntil(circleId: Bytes): ULong? = lock.withLock {
  * without an X-Wing key, which takes nobody's agreement until the day ends. The log's rules
  * (§6.4) look at bit 3 alone; this is the apps' rule, and every gate asks it here.
  */
-fun olderNeedsAdmin(st: CircleState, entries: List<ByteArray>, now: ULong, heard: Boolean): Boolean {
+fun olderNeedsAdmin(st: CircleState, entries: List<ByteArray>, clocks: DayClocks): Boolean {
     if (requiresPostQuantum(st)) return true
-    if (olderDevicesUntil(st, entries, now, heard) != null) return false
+    if (olderDevicesUntil(st, entries, clocks) != null) return false
     return withoutPostQuantum(st).isEmpty()
 }
 
 /**
- * [olderNeedsAdmin] for [st] and [entries], its log, at this device's trusted time: for a caller
- * holding [Client.lock], as inside an append, which judges by the state it builds on.
+ * [olderNeedsAdmin] for [st], a state of [circleId]'s log as this device holds it, by this
+ * device's own clocks: for a caller holding [Client.lock], as inside an append, which judges by
+ * the state it builds on and by the clocks as they are then.
  */
-internal fun Client.olderNeedsAdmin(st: CircleState, entries: List<ByteArray>): Boolean = olderNeedsAdmin(st, entries, clock.now(), clock.hasHeard)
+internal fun Client.olderNeedsAdmin(circleId: Bytes, st: CircleState): Boolean = olderNeedsAdmin(st, liveEntries(circleId), dayClocks(circleId))
 
 /** [olderNeedsAdmin] for [circleId] as this device holds it now; false if the device isn't in it. */
 suspend fun Client.olderNeedsAdmin(circleId: Bytes): Boolean = lock.withLock {
     val st = liveState(circleId) ?: return false
-    olderNeedsAdmin(st, liveEntries(circleId))
+    olderNeedsAdmin(circleId, st)
 }
 
 /**
@@ -372,16 +420,18 @@ suspend fun Client.olderNeedsAdmin(circleId: Bytes): Boolean = lock.withLock {
  * by itself once every device with a bundle has an X-Wing key, and then starts the new epoch that
  * setting it calls for (§6.4), so that the next secret has never travelled under X25519 alone.
  * False when there is nothing to do: this person isn't an admin, the family requires it already,
- * some device can't yet, or it is less than a day at [now] since an admin let older devices in
+ * some device can't yet, or it is less than a day since an admin let older devices in
  * ([olderDevicesUntil]). False too while this phone's own post-quantum encryption isn't
  * [PostQuantum.ON]: one that has lost it would set bit 3 and then fail to write the new epoch,
  * whose wraps must all be suite 0x0002, and the rekey left pending would refuse new members and
  * teens' rules until another admin's phone wrote it. A rekey that fails stays pending, for an
  * admin's next try.
  */
-suspend fun Client.requirePostQuantum(circleId: Bytes): Boolean = requirePostQuantum(circleId, clock.now())
+suspend fun Client.requirePostQuantum(circleId: Bytes): Boolean = setPostQuantumOnly(circleId, { dayClocks(circleId) }) { false }
 
-internal suspend fun Client.requirePostQuantum(circleId: Bytes, now: ULong): Boolean = setPostQuantumOnly(circleId, now) { false }
+/** [requirePostQuantum] as it would go with the highest time at what [highest] gives, for a test of a day that has passed. */
+internal suspend fun Client.requirePostQuantum(circleId: Bytes, highest: () -> ULong): Boolean =
+    setPostQuantumOnly(circleId, { dayClocks(circleId).at(highest()) }) { false }
 
 /**
  * "Require it again now": what [requirePostQuantum] does, but within the day too, which it ends
@@ -391,21 +441,26 @@ internal suspend fun Client.requirePostQuantum(circleId: Bytes, now: ULong): Boo
  * is an admin, every device with a bundle has an X-Wing key, and this phone's own post-quantum
  * encryption is [PostQuantum.ON]. Whether it wrote the entry.
  */
-suspend fun Client.requirePostQuantumNow(circleId: Bytes): Boolean = setPostQuantumOnly(circleId, clock.now()) { true }
+suspend fun Client.requirePostQuantumNow(circleId: Bytes): Boolean = setPostQuantumOnly(circleId, { dayClocks(circleId) }) { true }
 
 /**
  * Sets bit 3 of [circleId] and rekeys, unless this person isn't an admin, it is set, some device
  * can't use X-Wing, this phone's own post-quantum encryption isn't on, or a day for older devices
- * is under way at [now] and [endsDay] says this one isn't to be ended, given the entry that opened
- * it. Judged inside the append, on the state and entries it builds on, and again after a conflict.
+ * is under way and [endsDay] says this one isn't to be ended, given the entry that opened it.
+ * Judged inside the append, on the state and entries it builds on, and again after a conflict.
+ *
+ * [clocks] is asked inside the append too, each time it builds. A time read before the append
+ * would be judged against a log that has moved since: where another admin opened a day
+ * meanwhile, an entry dated after a time this phone read before it had heard its server looks
+ * dated ahead, and this phone would end an honest day by setting bit 3.
  */
-private suspend fun Client.setPostQuantumOnly(circleId: Bytes, now: ULong, endsDay: (PostQuantumCleared) -> Boolean): Boolean {
+private suspend fun Client.setPostQuantumOnly(circleId: Bytes, clocks: () -> DayClocks, endsDay: (PostQuantumCleared) -> Boolean): Boolean {
     if (postQuantum() != PostQuantum.ON) return false
     try {
         appendEntry(circleId) { st, _ ->
             if (!isAdmin(st) || requiresPostQuantum(st) || withoutPostQuantum(st).isNotEmpty()) throw AlreadyDone()
             val entries = liveEntries(circleId)
-            if (olderDevicesUntil(st, entries, now, clock.hasHeard) != null && postQuantumCleared(entries)?.let(endsDay) != true) throw AlreadyDone()
+            if (olderDevicesUntil(st, entries, clocks()) != null && postQuantumCleared(entries)?.let(endsDay) != true) throw AlreadyDone()
             LogEntry.build(p, keys.signing, nextHeader(st, EntryType.SET_OPTIONS), Body.SetOptions(st.options or Options.PQ_ONLY).encode())
         }
     } catch (_: AlreadyDone) {
@@ -468,7 +523,7 @@ internal suspend fun Client.letOlderIn(circles: List<Bytes>, build: suspend (Cir
  */
 internal suspend fun Client.requireAgain(circles: List<Bytes>) {
     for (id in circles) {
-        attempt { setPostQuantumOnly(id, clock.now()) { it.by == keys.deviceId } }
+        attempt { setPostQuantumOnly(id, { dayClocks(id) }) { it.by == keys.deviceId } }
             .exceptionOrNull()?.let { listener.failed("requiring post-quantum encryption again", it) }
     }
 }

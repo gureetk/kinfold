@@ -235,7 +235,7 @@ suspend fun Client.admit(pending: PendingInvite, ask: JoinAsk, asAdmin: Boolean 
     val cleared = if (allowOlder && older) letOlderIn(listOf(invite.circleId), build) else emptyList()
     val entry = try {
         appendEntry(invite.circleId) { state, secrets ->
-            if (older && (requiresPostQuantum(state) || !allowOlder && olderNeedsAdmin(state, liveEntries(invite.circleId)))) {
+            if (older && (requiresPostQuantum(state) || !allowOlder && olderNeedsAdmin(invite.circleId, state))) {
                 throw PostQuantumRequiredException(state.members[keys.accountId]?.admin == true)
             }
             build(state, secrets)
