@@ -127,6 +127,16 @@ object PostQuantumWords {
         "For a day this phone has tried to make your family require post-quantum encryption, and couldn't. Your server may be refusing it. " +
             "If it keeps happening, tell whoever runs your server."
 
+    /**
+     * An admin's phone that has lost post-quantum encryption let a device in, the device wasn't
+     * added, and the phone can't make the family require post-quantum encryption again (§16.7).
+     * Shown under [REQUIRE_FAILED_TITLE].
+     */
+    const val REQUIRE_AGAIN_FAILED =
+        "The device you agreed to let in wasn't added, and this phone can't make your family require post-quantum encryption again, " +
+            "because it can no longer use it itself. Another admin's phone that uses it will, the next time it's online. " +
+            "Until then, a device that can't use it still gets in only if an admin allows it."
+
     const val LOST_TITLE = "Your lost devices are still in your family"
 
     /** A phone recovered with a kit couldn't take out the devices its person said were lost (§10.4). */

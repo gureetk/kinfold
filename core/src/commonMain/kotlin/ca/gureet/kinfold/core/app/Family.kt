@@ -457,6 +457,9 @@ class Family(internal val host: FamilyHost) {
     suspend fun maintain(why: String) {
         val c = client() ?: return
         if (joining) return
+        // A recovery still at work takes the lost devices out itself, before this phone sends the
+        // family anything (§10.4): the round that follows it does the rest.
+        if (c.recovering) return
         attempt("renewing the device's key") {
             val r = c.renewKeys()
             if (r.rotated || r.published > 0 || r.dropped > 0) {
@@ -483,7 +486,7 @@ class Family(internal val host: FamilyHost) {
         if (st.rekeyPending && st.members[c.keys.accountId]?.admin == true) rekeySoon(c, id)
         // Every device can use post-quantum encryption: an admin's phone that uses it too makes the
         // family require it (§16.7). One that has lost it couldn't write the new epoch that follows.
-        if (st.members[c.keys.accountId]?.admin == true && !requiresPostQuantum(st) && withoutPostQuantum(st).isEmpty() && c.postQuantum() == PostQuantum.ON) {
+        if (st.members[c.keys.accountId]?.admin == true && !requiresPostQuantum(st) && withoutPostQuantum(st).isEmpty() && c.sealsPostQuantum(id)) {
             requireSoon(c, id)
         } else {
             requireTried(c, failed = false)
@@ -2184,6 +2187,17 @@ class Family(internal val host: FamilyHost) {
     suspend fun lostNotRemoved() {
         log("recovery", "state" to "lost_not_removed")
         addAlert(AlertKind.DEVICE, client()?.keys?.accountId, PostQuantumWords.LOST_TITLE, PostQuantumWords.LOST)
+    }
+
+    /**
+     * This phone stopped the family requiring post-quantum encryption for a device that then
+     * wasn't added, and can't make the family require it again, since it can no longer use it
+     * itself (§16.7, [ClientListener.notRequiredAgain]). Its person is told, so that another
+     * admin's phone can.
+     */
+    suspend fun notRequiredAgain() {
+        log("circle", "state" to "post_quantum_not_required_again")
+        addAlert(AlertKind.PQ_REQUIRE, null, PostQuantumWords.REQUIRE_FAILED_TITLE, PostQuantumWords.REQUIRE_AGAIN_FAILED)
     }
 
     /**
