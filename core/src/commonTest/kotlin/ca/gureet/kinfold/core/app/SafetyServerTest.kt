@@ -47,7 +47,11 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.TimeSource
+
+/** How long one wait in a test may take: far longer than any should. */
+private val WAIT_LIMIT = 2.minutes
 
 /**
  * Check-ins, SOS, precision, share links, teens and who is in the family, between phones' cores
@@ -60,6 +64,16 @@ import kotlin.time.TimeSource
  */
 class SafetyServerTest {
     private class Phone(name: String, private val device: String = "Test phone") : Platform, FamilyHooks {
+        init {
+            made = (made + this).takeLast(4)
+        }
+
+        companion object {
+            /** The phones made last, whose logs a wait that never ends shows. */
+            @kotlin.concurrent.Volatile
+            var made: List<Phone> = emptyList()
+        }
+
         override fun hasDevice(): Boolean = false
 
         override fun deviceName(): String = device
@@ -1056,8 +1070,21 @@ class SafetyServerTest {
         assertTrue(alex.lines.any { "\"e\":\"search\"" in it && "\"outcome\":\"found\"" in it })
     }
 
+    /**
+     * Waits for [condition]. One that hasn't come in two minutes fails, with the place the test
+     * waited as its cause (a stack taken before the first delay, when the caller is still on it)
+     * and the end of each phone's log, so that a run that hangs says where and why.
+     */
     private suspend fun until(condition: () -> Boolean) {
-        while (!condition()) delay(100)
+        val calledFrom = Throwable("the wait was called from here")
+        val start = TimeSource.Monotonic.markNow()
+        while (!condition()) {
+            if (start.elapsedNow() > WAIT_LIMIT) {
+                val logs = Phone.made.joinToString("\n") { p -> "${p.myName}:\n  " + p.lines.takeLast(15).joinToString("\n  ") }
+                throw AssertionError("waited $WAIT_LIMIT for a condition that never came. The phones' last log lines:\n$logs", calledFrom)
+            }
+            delay(100)
+        }
     }
 
     /**
