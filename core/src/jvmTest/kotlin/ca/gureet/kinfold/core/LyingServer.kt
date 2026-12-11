@@ -55,6 +55,9 @@ import kotlinx.coroutines.runBlocking
 /** What the client told its listener. */
 internal class Seen : ClientListener {
     val refused = ArrayList<Reason>()
+
+    /** The sender each refusal named, or null where it named none. */
+    val refusedFrom = ArrayList<Device?>()
     val delivered = ArrayList<Delivery>()
     val differs = ArrayList<Device>()
     val failed = ArrayList<String>()
@@ -64,8 +67,9 @@ internal class Seen : ClientListener {
         delivered.add(delivery)
     }
 
-    override suspend fun refused(circleId: Bytes?, reason: Reason) {
+    override suspend fun refused(circleId: Bytes?, reason: Reason, sender: Device?) {
         refused.add(reason)
+        refusedFrom.add(sender)
     }
 
     override suspend fun stateDiffers(circleId: Bytes, sender: Device) {
@@ -181,13 +185,16 @@ internal class Two(
     val b: DeviceKeys,
 )
 
-/** With [teenForMs], B is invited as a teen whose settings end that soon, and admitted after they have. */
-internal suspend fun two(p: Primitives, teenForMs: Long? = null): Two {
+/**
+ * With [teenForMs], B is invited as a teen whose settings end that soon, and admitted after they
+ * have. With [wall], A's wall clock is the test's to set, as its person could.
+ */
+internal suspend fun two(p: Primitives, teenForMs: Long? = null, wall: (() -> Long)? = null): Two {
     val key = p.crypto.ed25519(p.random(32))
     val serverKey = Bytes.of(key.publicKey)
     val server = LyingServer(p, key)
     val storage = MemoryStorage()
-    val clock = TrustedClock()
+    val clock = if (wall == null) TrustedClock() else TrustedClock(wall = wall)
     val a = Client.adopt(p, server, storage, clock, TEST_URL, serverKey, DeviceKeys.create(p, DeviceKind.PHONE, clock.now()))
     val saw = Seen()
     a.listener = saw

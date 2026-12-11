@@ -77,7 +77,7 @@ func (s *Server) wakeRecipients(q *request, tx store.Tx, wake string, env *envel
 		// A records push when the record, u32 length ‖ u64 received_at ‖ copy, fits in one: worked
 		// out from the sizes, so that a copy is cut only when it goes.
 		ptype, body := uint8(push.Wake), []byte(nil)
-		if 4+8+env.End+envelope.BodyLen <= push.MaxBody {
+		if 4+8+env.End+len(env.Body(i)) <= push.MaxBody {
 			c := wire.Concat(env.Raw[:env.End], env.Body(i))
 			ptype, body = push.Records, push.RecordsBody([][]byte{push.Record(q.now, c)})
 		}

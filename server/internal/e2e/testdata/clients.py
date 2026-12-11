@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Two clients built on the Python reference (reference/python) drive a running server
 through the HTTP API: they register, create a circle, invite and join, send an envelope
-each way, fetch it and open it. Every step checks what the server answered.
+each way, fetch it and open it, then lock the circle to post-quantum and rekey. Both have
+X-Wing keys, as every device that can use suite 0x0002 does (PROTOCOL.md 4.4), so what they
+seal to each other is suite 0x0002. Every step checks what the server answered.
 
 Usage: clients.py REFERENCE_DIR SERVER_URL SETUP_CODE
 Exit status 0 when everything worked.
@@ -58,7 +60,9 @@ class Client:
         self.device = idn.device_id(cr.ed25519_public(self.dsk_seed))
         self.dek_sk = os.urandom(32)
         self.dek_pub = cr.x25519_public(self.dek_sk)
-        self.keys = {idn.key_id(self.dek_pub): self.dek_sk}
+        self.pq_seed = os.urandom(32)
+        self.pq_pub = cr.xwing_public(self.pq_seed)
+        self.keys = {idn.key_id(self.dek_pub, self.pq_pub): self.dek_sk + self.pq_seed}
         self.token, self.time, self.seq, self.seen, self.cursor = None, None, 0, set(), None
 
     def call(self, method, path, body=None, ctype=None, expect=(200,)):
@@ -98,7 +102,8 @@ class Client:
     def register(self, reg_token):
         now = self.time
         self.cert = idn.make_cert(self.ik_seed, cr.ed25519_public(self.dsk_seed), idn.PHONE, now, self.account)
-        self.bundle = idn.make_bundle(self.dsk_seed, self.account, self.dek_pub, now - 3_600_000, now + 7 * DAY)
+        self.bundle = idn.make_bundle(self.dsk_seed, self.account, self.dek_pub, now - 3_600_000, now + 7 * DAY,
+                                      pq_pub=self.pq_pub)
         _, _, data = self.octets("POST", "/v1/accounts", frames(self.cert, b"", self.bundle, reg_token))
         out = json.loads(data)
         check(unb64u(out["account_id"]) == self.account and unb64u(out["device_id"]) == self.device,
@@ -125,12 +130,17 @@ class Client:
             named = payload.pop("_to")
             to = [d for d in state.receiving_devices() if d.device_id in named]
         hdr = ev.env_header(kind, state.circle_id, self.device, seq, self.time, 3600, state.head)
-        envelope, bodies = ev.build_envelope(self.dsk_seed, hdr, [(d.device_id, d.bundle.dek_pub) for d in to],
+        envelope, bodies = ev.build_envelope(self.dsk_seed, hdr, self.recipients(state, to),
                                              json.dumps(payload, separators=(",", ":")).encode(), os.urandom(32),
                                              lambda rid: os.urandom(32))
         raw = envelope + b"".join(bodies)        # the upload: the envelope and every recipient's body (7.1)
         _, _, data = self.octets("POST", f"/v1/circles/{b64u(state.circle_id)}/envelopes", raw)
         return raw, json.loads(data)["received_at"]
+
+    def recipients(self, state, to):
+        """(device_id, bundle, suite) for each device: the suite 4.6 requires, by the log."""
+        me = state.device(self.device).pq
+        return [(d.device_id, d.bundle, idn.wrap_suite(me, d.pq)) for d in to]
 
     def fetch(self, state):
         """Fetch the inbox and open every record, this device's copy of an envelope (7.6)."""
@@ -256,6 +266,7 @@ def main():
     b.send(b_state, ev.CIRCLE, dict(b_loc))
     got = b.fetch(b_state)
     check(got == [a_loc], f"B opens A's position: {got}")
+    check([x[2] for x in ev.read_recipients(ev.parse_envelope(raw_ab))["recipients"]] == [cr.SUITE_XWING], "A sealed to B with X-Wing")
     got = a.fetch(a_state)
     check(got == [b_loc], f"A opens B's position: {got}")
     check(b.fetch(b_state) == [], "the cursor moved past what B has read")
@@ -264,18 +275,59 @@ def main():
     _, _, data = a.octets("POST", f"/v1/circles/{b64u(cid)}/envelopes", raw_ab)
     check(json.loads(data)["received_at"] == received, "the repost answers with the first received_at")
     hdr = ev.env_header(ev.CIRCLE, cid, a.device, a.seq, a.time, 3600, a_state.head)
-    to = [(d.device_id, d.bundle.dek_pub) for d in a_state.receiving_devices() if d.device_id != a.device]
+    to = a.recipients(a_state, [d for d in a_state.receiving_devices() if d.device_id != a.device])
     envelope, bodies = ev.build_envelope(a.dsk_seed, hdr, to, b'{"t":"hb","ts":1,"flags":["sharing"]}', os.urandom(32),
                                          lambda rid: os.urandom(32))
     other = envelope + b"".join(bodies)
     _, _, data = a.octets("POST", f"/v1/circles/{b64u(cid)}/envelopes", other, expect=(422,))
     check(json.loads(data)["error"] == "replay" and json.loads(data)["seq"] == 1, "422 replay with the circle's head")
 
+    step("A: locks the circle to post-quantum, so the server refuses a device without an X-Wing key")
+    def append(entry_type, body, expect=(201,)):
+        hdr = lg.header(entry_type, cid, a_state.seq + 1, a_state.head, a.time, a.device, a_state.epoch)
+        raw = lg.build_entry(a.dsk_seed, hdr, body)
+        _, _, data = a.octets("POST", f"/v1/circles/{b64u(cid)}/log", raw, expect)
+        return raw, json.loads(data)
+    lock, _ = append(lg.SET_OPTIONS, enc.u32(lg.OPT_PQ_ONLY))
+    a_state = replay(entries + [lock], a_secrets)
+    check(a_state.rekey_pending, "locking leaves a rekey pending")
+    old_dsk = os.urandom(32)
+    old_dek = cr.x25519_public(os.urandom(32))
+    old_cert = idn.make_cert(a.ik_seed, cr.ed25519_public(old_dsk), idn.TABLET, a.time, a.account)
+    old_bundle = idn.make_bundle(old_dsk, a.account, old_dek, a.time - 60_000, a.time + 7 * DAY)
+    _, out = append(lg.ADD_DEVICE, old_cert + old_bundle, expect=(422,))
+    check(out["error"] == "pq_required", f"a device without an X-Wing key: {out}")
+
+    step("A: rekeys; a wrap sealed with X25519 is refused, and B opens its X-Wing wrap")
+    secret1 = os.urandom(32)
+    def rekey(suite_of):
+        seq, prev = a_state.seq + 1, a_state.head
+        recips = [(d.device_id, d.bundle, suite_of(d)) for d in a_state.receiving_devices()]
+        wraps = idn.make_wraps(recips, lambda rid, kid, suite: lg.epoch_wrap_info(cid, seq, prev, 1, rid, kid, suite),
+                               secret1, lambda rid: os.urandom(32))
+        return lg.epoch_commit(1, secret1) + enc.vec32(wraps)
+    _, out = append(lg.REKEY, rekey(lambda d: cr.SUITE), expect=(422,))
+    check(out["error"] == "bad_wraps", f"an X25519 wrap in a locked circle: {out}")
+    rk, _ = append(lg.REKEY, rekey(lambda d: cr.SUITE_XWING))
+    a_secrets[1] = secret1
+    _, headers, data = b.call("GET", f"/v1/circles/{b64u(cid)}/log")
+    entries = unframes(data)
+    check(entries[-1] == rk, "B fetches the rekey")
+    before = replay(entries[:-1], dict(enumerate(epochs)))
+    e = lg.parse_entry(rk)
+    wraps = lg.parse_body(e.type, e.body_bytes)["wraps"]
+    check(all(w[2] == cr.SUITE_XWING for w in wraps), "every wrap of the rekey is X-Wing")
+    got, why = idn.open_wrap(wraps, b.device, b.keys,
+                             lambda rid, kid, suite: lg.epoch_wrap_info(cid, e.seq, e.prev_hash, 1, rid, kid, suite))
+    check(got == secret1 and why is None, f"B opens its wrap of epoch 1: {why}")
+    b_state = replay(entries, {**dict(enumerate(epochs)), 1: got})
+    check(b_state.epoch == 1 and not b_state.rekey_pending and before.options & lg.OPT_PQ_ONLY, "B's view of the lock")
+
     step("both: list their circles")
     for c in (a, b):
         lst = json.loads(c.call("GET", "/v1/circles")[2])
-        check([unb64u(x["circle_id"]) for x in lst] == [cid] and lst[0]["seq"] == 1, f"{c.name}'s circles")
-    print("ok: two reference clients registered, joined and exchanged envelopes through the server")
+        check([unb64u(x["circle_id"]) for x in lst] == [cid] and lst[0]["seq"] == 3, f"{c.name}'s circles")
+    print("ok: two reference clients registered, joined, exchanged X-Wing envelopes and rekeyed through the server")
 
 
 main()

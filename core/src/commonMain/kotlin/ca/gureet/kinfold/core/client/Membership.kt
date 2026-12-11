@@ -3,7 +3,7 @@ package ca.gureet.kinfold.core.client
 
 import ca.gureet.kinfold.core.Protocol
 import ca.gureet.kinfold.core.ProtocolException
-import ca.gureet.kinfold.core.crypto.HpkeKey
+import ca.gureet.kinfold.core.crypto.DeviceKey
 import ca.gureet.kinfold.core.crypto.Label
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.identity.DeviceKind
@@ -36,8 +36,11 @@ internal object EpochWraps {
         class Secret(val secret: ByteArray) : Opened()
     }
 
-    /** info = H("epoch-wrap", circle_id ‖ u64(seq) ‖ prev_hash ‖ u32(new epoch) ‖ recipient_device_id ‖ key_id), from the entry's header. */
-    suspend fun info(p: Primitives, header: EntryHeader, newEpoch: Long, recipient: Bytes, keyId: Bytes): ByteArray = p.h(
+    /**
+     * info = H("epoch-wrap", circle_id ‖ u64(seq) ‖ prev_hash ‖ u32(new epoch) ‖ recipient_device_id ‖ key_id ‖ u16(suite)),
+     * from the entry's header.
+     */
+    suspend fun info(p: Primitives, header: EntryHeader, newEpoch: Long, recipient: Bytes, keyId: Bytes, suite: Int): ByteArray = p.h(
         Label.EPOCH_WRAP,
         encode {
             bytes(header.circleId)
@@ -46,19 +49,28 @@ internal object EpochWraps {
             u32(newEpoch)
             bytes(recipient)
             bytes(keyId)
+            u16(suite)
         },
     )
 
-    /** [secret], for the epoch after [header]'s, sealed to each of [devices] under its current key, in device ID order. */
-    suspend fun seal(p: Primitives, header: EntryHeader, devices: List<Device>, secret: ByteArray): List<Wrap> =
-        devices.sortedBy { it.id }.map { d ->
+    /**
+     * [secret], for the epoch after [header]'s, sealed to each of [devices] under its current key, in
+     * device ID order, each with the suite §4.6 requires between the entry's author and that device,
+     * both judged by [state], the log the entry follows.
+     */
+    suspend fun seal(p: Primitives, state: CircleState, header: EntryHeader, devices: List<Device>, secret: ByteArray): List<Wrap> {
+        val author = state.device(header.author) ?: throw ClientException("the author isn't a device of the circle")
+        val senderPq = state.authorPq(author)
+        return devices.sortedBy { it.id }.map { d ->
             val bundle = d.bundle ?: throw ClientException("a receiving device has no key bundle")
             val keyId = d.keyId ?: bundle.keyId(p)
-            Wrap.seal(p, d.id, keyId, bundle.dekPub.toByteArray(), info(p, header, header.epoch + 1, d.id, keyId), secret)
+            val suite = Protocol.wrapSuite(senderPq, bundle.pq)
+            Wrap.seal(p, d.id, bundle, suite, info(p, header, header.epoch + 1, d.id, keyId, suite), secret)
         }
+    }
 
     /** This device's wrap in [raw], an entry that starts an epoch, opened with the key its `key_id` names among [keys]. */
-    suspend fun open(p: Primitives, raw: ByteArray, me: Bytes, keys: Map<Bytes, HpkeKey>): Opened {
+    suspend fun open(p: Primitives, raw: ByteArray, me: Bytes, keys: Map<Bytes, DeviceKey>): Opened {
         val entry = LogEntry.parse(raw)
         val type = EntryType.of(entry.header.typeCode) ?: return Opened.NotARecipient
         val wraps = try {
@@ -73,7 +85,7 @@ internal object EpochWraps {
         }
         val wrap = wraps.firstOrNull { it.recipient == me } ?: return Opened.NotARecipient
         val key = keys[wrap.keyId] ?: return Opened.Failed
-        val secret = wrap.open(key, info(p, entry.header, entry.header.epoch + 1, me, wrap.keyId)) ?: return Opened.Failed
+        val secret = wrap.open(key, info(p, entry.header, entry.header.epoch + 1, me, wrap.keyId, wrap.suite)) ?: return Opened.Failed
         return Opened.Secret(secret)
     }
 }
@@ -93,7 +105,7 @@ internal fun Client.nextHeader(state: CircleState, type: EntryType): EntryHeader
 /** A new epoch for the entry [header] starts on [state]: its commitment, and its secret wrapped to every receiving device that [stays]. */
 private suspend fun Client.newEpoch(state: CircleState, header: EntryHeader, stays: (Device) -> Boolean): Pair<Bytes, List<Wrap>> {
     val secret = p.random(32)
-    val wraps = EpochWraps.seal(p, header, state.receivingDevices().filter(stays), secret)
+    val wraps = EpochWraps.seal(p, state, header, state.receivingDevices().filter(stays), secret)
     return Details.epochCommit(p, state.epoch + 1, secret) to wraps
 }
 

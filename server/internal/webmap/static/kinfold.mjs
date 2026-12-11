@@ -2,13 +2,15 @@
 //
 // Only WebCrypto is used (globalThis.crypto.subtle and crypto.getRandomValues), so this
 // module runs unchanged in Node 22+ and in browsers that support Ed25519 and X25519 in
-// WebCrypto. No Node built-ins are imported.
+// WebCrypto. No Node built-ins are imported. Suite 0x0002 (X-Wing) needs WebCrypto's hybrid
+// KEM 'MLKEM768-X25519': Node 26.10+, Chrome and Edge 155+. Without it a device is classical.
 
 const subtle = globalThis.crypto.subtle;
 const te = new TextEncoder();
 
 export const VERSION = 0;
-export const SUITE = 0x0001;
+export const SUITE = 0x0001;          // every structure's suite, and the X25519 wraps'
+export const SUITE_XWING = 0x0002;    // X-Wing wraps and link responses (§3.1)
 export const LABEL_PREFIX = 'kinfold/v0/';
 
 // ---------------------------------------------------------------------------
@@ -424,14 +426,15 @@ export async function hpkeDecap(enc, recipient) {
   return extractAndExpand(dh, concat(enc, recipient.pub));
 }
 
-export async function hpkeKeySchedule(sharedSecret, info) {
-  const pskIdHash = await labeledExtract(HPKE_SUITE_ID, EMPTY, 'psk_id_hash', EMPTY);
-  const infoHash = await labeledExtract(HPKE_SUITE_ID, EMPTY, 'info_hash', info);
+/** RFC 9180's base-mode key schedule; suiteId names the KEM, KDF and AEAD (suite 0x0001's by default). */
+export async function hpkeKeySchedule(sharedSecret, info, suiteId = HPKE_SUITE_ID) {
+  const pskIdHash = await labeledExtract(suiteId, EMPTY, 'psk_id_hash', EMPTY);
+  const infoHash = await labeledExtract(suiteId, EMPTY, 'info_hash', info);
   const ctx = concat(u8(0), pskIdHash, infoHash);
-  const secret = await labeledExtract(HPKE_SUITE_ID, sharedSecret, 'secret', EMPTY);
+  const secret = await labeledExtract(suiteId, sharedSecret, 'secret', EMPTY);
   return {
-    key: await labeledExpand(HPKE_SUITE_ID, secret, 'key', ctx, 32),
-    baseNonce: await labeledExpand(HPKE_SUITE_ID, secret, 'base_nonce', ctx, 12),
+    key: await labeledExpand(suiteId, secret, 'key', ctx, 32),
+    baseNonce: await labeledExpand(suiteId, secret, 'base_nonce', ctx, 12),
   };
 }
 
@@ -468,6 +471,82 @@ export async function hpkeOpen(enc, recipient, info, ct) {
   }
 }
 
+// --- X-Wing: HPKE with KEM 0x647A, HKDF-SHA256 and AES-256-GCM (suite 0x0002, §3.1, §3.5) ----------
+// WebCrypto's hybrid KEM 'MLKEM768-X25519' is X-Wing: it takes a 32-byte seed, a 1,216-byte public
+// key and a 1,120-byte ciphertext. HPKE's key schedule runs on its shared secret as on DHKEM's.
+
+export const XWING = 'MLKEM768-X25519';
+export const XWING_PUB_LEN = 1216;
+export const XWING_ENC_LEN = 1120;
+export const XWING_SEED_LEN = 32;
+const XWING_SUITE_ID = concat(te.encode('HPKE'), u16(0x647a), u16(0x0001), u16(0x0002));
+const MLKEM_Q = 3329;
+
+/** Whether this platform's WebCrypto has X-Wing. A device also runs the self-test of §4.4 before it trusts the answer. */
+export function xwingAvailable() {
+  const S = globalThis.SubtleCrypto;
+  if (typeof S?.supports !== 'function') return false;
+  try {
+    return ['importKey', 'generateKey', 'encapsulateBits', 'decapsulateBits'].every(op => S.supports(op, XWING));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * An "invalid key" in the sense of §3.5: not 1,216 bytes, an ML-KEM value of 3,329 or more among
+ * the 768 twelve-bit values of the first 1,152 bytes, or an invalid X25519 key in the last 32.
+ */
+export function xwingKeyInvalid(pub) {
+  if (!(pub instanceof Uint8Array) || pub.length !== XWING_PUB_LEN) return true;
+  for (let i = 0; i < 1152; i += 3) {
+    if (pub[i] + 256 * (pub[i + 1] & 0x0f) >= MLKEM_Q || (pub[i + 1] >> 4) + 16 * pub[i + 2] >= MLKEM_Q) return true;
+  }
+  return x25519KeyInvalid(pub.slice(1184));
+}
+
+/** An X-Wing private key from its 32-byte seed, as { key } for xwingOpen. */
+export async function importXWingKey(seed) {
+  if (seed.length !== XWING_SEED_LEN) throw new RangeError('an X-Wing seed is 32 bytes');
+  return { key: await subtle.importKey('raw-seed', seed, { name: XWING }, false, ['decapsulateBits']) };
+}
+
+/** The X-Wing public key of a seed. */
+export async function xwingPublicFromSeed(seed) {
+  const key = await subtle.importKey('raw-seed', seed, { name: XWING }, false, ['decapsulateBits']);
+  return new Uint8Array(await subtle.exportKey('raw-public', await subtle.getPublicKey(key, ['encapsulateBits'])));
+}
+
+/** A new X-Wing key pair whose private half never leaves WebCrypto: { key, pub }. */
+export async function generateXWingKey() {
+  const kp = await subtle.generateKey({ name: XWING }, false, ['encapsulateBits', 'decapsulateBits']);
+  return { key: kp.privateKey, pub: new Uint8Array(await subtle.exportKey('raw-public', kp.publicKey)) };
+}
+
+/** Seal(0x0002, pub, info, pt) with empty aad: { enc (1,120 bytes), ct }. Throws on a key that fails §3.5 before WebCrypto sees it. */
+export async function xwingSeal(pub, info, pt) {
+  if (xwingKeyInvalid(pub)) throw new RangeError('invalid X-Wing key');
+  const pk = await subtle.importKey('raw-public', pub, { name: XWING }, true, ['encapsulateBits']);
+  const { sharedKey, ciphertext } = await subtle.encapsulateBits({ name: XWING }, pk);
+  const ctx = await hpkeKeySchedule(new Uint8Array(sharedKey), info, XWING_SUITE_ID);
+  return { enc: new Uint8Array(ciphertext), ct: await hpkeContextSeal(ctx, 0, EMPTY, pt) };
+}
+
+/**
+ * Open(0x0002, …) with empty aad: the plaintext, or null. `recipient` is { key } from
+ * importXWingKey or generateXWingKey. An enc whose X25519 half is an invalid key fails before
+ * WebCrypto sees it (§3.5).
+ */
+export async function xwingOpen(enc, recipient, info, ct) {
+  if (enc.length !== XWING_ENC_LEN || x25519KeyInvalid(enc.slice(XWING_ENC_LEN - 32))) return null;
+  try {
+    const ss = new Uint8Array(await subtle.decapsulateBits({ name: XWING }, recipient.key, enc));
+    return await hpkeContextOpen(await hpkeKeySchedule(ss, info, XWING_SUITE_ID), 0, EMPTY, ct);
+  } catch {
+    return null;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // §4 Accounts and devices
 // ---------------------------------------------------------------------------
@@ -483,10 +562,12 @@ export const isPhoneOrTablet = k => k === KIND.PHONE || k === KIND.TABLET;
 /** §4.2: of the account's first identity key; it never changes afterwards. */
 export const accountIdOf = async firstIkPub => (await H('account-id', firstIkPub)).slice(0, 16);
 export const deviceIdOf = async dskPub => (await H('device-id', dskPub)).slice(0, 16);
-export const keyIdOf = async dekPub => (await H('key-id', dekPub)).slice(0, 8);
+/** Names a bundle's keys together; pqPub is empty for a bundle without an X-Wing key (§4.2). */
+export const keyIdOf = async (dekPub, pqPub = EMPTY) => (await H('key-id', dekPub, pqPub)).slice(0, 8);
 
 export const CERT_LEN = 156;
-export const BUNDLE_LEN = 152;
+export const BUNDLE_LEN = 154;      // without an X-Wing key
+export const BUNDLE_PQ_LEN = 1370;  // with one
 export const LINK_LEN = 192;
 export const MAX_CHAIN_LINKS = 8;
 export const MAX_BUNDLE_SPAN = 3024000000n; // 35 days in ms
@@ -560,15 +641,26 @@ export async function chainProves(cert, links) {
 
 // §4.4 Key bundle
 
+/** Reads a KeyBundle at the reader's position. pq_pub is empty, or an X-Wing public key. */
+export function readKeyBundle(r) {
+  const start = r.off;
+  const b = {
+    version: r.u8(), suite: r.u16(), account_id: r.bytes(16), device_id: r.bytes(16), dek_pub: r.bytes(32),
+    not_before: r.u64(), not_after: r.u64(), proto_max: r.u8(), features: r.u32(), pq_pub: r.vec16(), sig: r.bytes(64),
+  };
+  b.raw = r.buf.slice(start, r.off);
+  return b;
+}
+
 export function parseKeyBundle(bytes) {
   const r = new Reader(bytes);
-  const b = {
-    raw: bytes.slice(), version: r.u8(), suite: r.u16(), account_id: r.bytes(16), device_id: r.bytes(16),
-    dek_pub: r.bytes(32), not_before: r.u64(), not_after: r.u64(), proto_max: r.u8(), features: r.u32(), sig: r.bytes(64),
-  };
+  const b = readKeyBundle(r);
   r.end();
   return b;
 }
+
+/** Whether a bundle, or a device record, has an X-Wing key. */
+export const hasPq = b => !!b?.pq_pub?.length;
 
 /** §4.4: is bundle `b` valid for the device with `dskPub` in account `accountId`? proto_max and features never matter. */
 export async function keyBundleValidFor(b, dskPub, accountId) {
@@ -576,60 +668,87 @@ export async function keyBundleValidFor(b, dskPub, accountId) {
   if (!bytesEqual(b.device_id, await deviceIdOf(dskPub))) return false;
   if (!bytesEqual(b.account_id, accountId)) return false;
   if (x25519KeyInvalid(b.dek_pub)) return false;
+  if (b.pq_pub.length && xwingKeyInvalid(b.pq_pub)) return false;
   if (!(b.not_before < b.not_after && b.not_after <= b.not_before + MAX_BUNDLE_SPAN)) return false;
-  return verify(dskPub, 'key-bundle', b.raw.slice(0, 88), b.sig);
+  return verify(dskPub, 'key-bundle', b.raw.slice(0, b.raw.length - 64), b.sig);
 }
 
 /** §4.4 "current at t": what a bundle must be when it enters the log. */
 export const keyBundleCurrent = (b, t) => b.not_before <= BigInt(t) + BUNDLE_EARLY_MS && BigInt(t) < b.not_after;
 
-export async function buildKeyBundle(dskSigner, { account_id, dek_pub, not_before, not_after, proto_max = 0, features = 0 }) {
+export async function buildKeyBundle(dskSigner, { account_id, dek_pub, not_before, not_after, proto_max = 0, features = 0, pq_pub = EMPTY }) {
   const body = concat(u8(0), u16(SUITE), account_id, await deviceIdOf(dskSigner.pub), dek_pub, u64(not_before), u64(not_after),
-    u8(proto_max), u32(features));
+    u8(proto_max), u32(features), vec16(pq_pub));
   return concat(body, await sign(dskSigner, 'key-bundle', body));
 }
 
-// §4.6 Wraps
-export const WRAP_LEN = 104;
+// §4.6 Wraps: device_id[16] ‖ key_id[8] ‖ u16 suite ‖ vec16 body, where body = enc ‖ ct
 
+/** A wrap body's length, enc ‖ ct, by its suite (§4.6). */
+export const BODY_LEN = new Map([[SUITE, 80], [SUITE_XWING, XWING_ENC_LEN + 48]]);
+/** A link response's enc length, by its suite (§10.3). */
+export const ENC_LEN = new Map([[SUITE, 32], [SUITE_XWING, XWING_ENC_LEN]]);
+
+/** The suite a wrap must have (§4.6): X-Wing when the sender's and the receiver's bundles both have an X-Wing key. */
+export const wrapSuite = (senderPq, receiverPq) => (senderPq && receiverPq ? SUITE_XWING : SUITE);
+
+/** A list of Wrap structs. Any suite and body length parse: coverage judges them (§6.4). */
 export function parseWraps(bytes) {
-  if (bytes.length % WRAP_LEN !== 0) throw new ParseError('wrap list length is not a multiple of 104');
+  const r = new Reader(bytes);
   const out = [];
-  for (let i = 0; i < bytes.length; i += WRAP_LEN) {
-    const r = new Reader(bytes.slice(i, i + WRAP_LEN));
-    out.push({ recipient_device_id: r.bytes(16), key_id: r.bytes(8), enc: r.bytes(32), ct: r.bytes(48) });
-  }
+  while (r.off < bytes.length) out.push({ recipient_device_id: r.bytes(16), key_id: r.bytes(8), suite: r.u16(), body: r.vec16() });
   return out;
 }
-export const serializeWraps = wraps => concat(...wraps.map(w => concat(w.recipient_device_id, w.key_id, w.enc, w.ct)));
+export const serializeWraps = wraps => concat(...wraps.map(w => concat(w.recipient_device_id, w.key_id, u16(w.suite), vec16(w.body))));
 
 export const wrapsAscending = wraps =>
   wraps.every((w, i) => i === 0 || compareBytes(wraps[i - 1].recipient_device_id, w.recipient_device_id) < 0);
 
 /**
- * Seal `secret` to each recipient ({device_id, key_id, dek_pub, ikmE?}), sorted by device ID.
- * `infoFor(recipient)` returns the HPKE info for that recipient.
+ * enc ‖ ct: `secret` sealed with `suite` to the keys of a bundle or device record, { dek_pub, pq_pub }.
+ * `ikmE` fixes suite 0x0001's ephemeral key (test vectors only); suite 0x0002 always takes fresh randomness.
+ */
+export async function sealBody(suite, keys, info, secret, ikmE) {
+  const { enc, ct } = suite === SUITE_XWING ? await xwingSeal(keys.pq_pub, info, secret) : await hpkeSeal(keys.dek_pub, info, secret, ikmE);
+  return concat(enc, ct);
+}
+
+/**
+ * Opens a body of `suite` with the private keys for its key ID: { key, pub } for the X25519 key and,
+ * for a bundle with an X-Wing key, pq: { key }. Null on failure, or a body of the wrong length.
+ */
+export async function openBody(suite, body, k, info) {
+  if (body.length !== BODY_LEN.get(suite)) return null;
+  if (suite === SUITE) return hpkeOpen(body.slice(0, 32), k, info, body.slice(32));
+  return k.pq ? xwingOpen(body.slice(0, XWING_ENC_LEN), k.pq, info, body.slice(XWING_ENC_LEN)) : null;
+}
+
+/**
+ * Seal `secret` to each recipient ({device_id, key_id, dek_pub, pq_pub?, suite?, ikmE?}), sorted by device
+ * ID; suite defaults to 0x0001. `infoFor({…recipient, suite})` returns the HPKE info for that recipient.
  */
 export async function sealWraps(recipients, secret, infoFor) {
   const sorted = [...recipients].sort((a, b) => compareBytes(a.device_id, b.device_id));
   const wraps = [];
   for (const r of sorted) {
-    const { enc, ct } = await hpkeSeal(r.dek_pub, await infoFor(r), secret, r.ikmE);
-    wraps.push({ recipient_device_id: r.device_id, key_id: r.key_id, enc, ct });
+    const suite = r.suite ?? SUITE;
+    const body = await sealBody(suite, r, await infoFor({ ...r, suite }), secret, r.ikmE);
+    wraps.push({ recipient_device_id: r.device_id, key_id: r.key_id, suite, body });
   }
   return wraps;
 }
 
 /**
  * Open the wrap addressed to `deviceId` (§4.6). `keys` maps key-ID hex to {key, pub} from
- * importDecryptionKey. Returns { secret } or { error }.
+ * importDecryptionKey, with pq: {key} from importXWingKey for a bundle with an X-Wing key.
+ * `infoFor(wrap)` gets the wrap, suite included. Returns { secret } or { error }.
  */
 export async function openWrap(wraps, deviceId, keys, infoFor) {
   const w = wraps.find(x => bytesEqual(x.recipient_device_id, deviceId));
   if (!w) return { error: 'not_a_recipient' };
   const k = keys.get(toHex(w.key_id));
   if (!k) return { error: 'unknown_key' };
-  const pt = await hpkeOpen(w.enc, k, await infoFor(w), w.ct);
+  const pt = await openBody(w.suite, w.body, k, await infoFor(w));
   if (!pt || pt.length !== 32) return { error: 'bad_wrap' };
   return { secret: pt };
 }
@@ -647,16 +766,16 @@ export const POLICY_SUBTYPE = Object.freeze({
 });
 export const HEADER_LEN = 88;
 // §16.6 limits and §16.7 options
-export const MAX_ENTRY = 65536;
+export const MAX_ENTRY = 327680;
 export const DETAILS_LEN = 540;   // nonce 12 + padded plaintext 512 + tag 16
 export const DETAILS_PLAIN = 512;
 export const MAX_MEMBERS = 32;
 export const MAX_DEVICES = 8;
 export const MAX_GUARDIANS = 8;
 export const MAX_PAUSES = 16;
-// Bit 1, which allowed the retired kind 4, is no longer defined (§16.7).
-export const OPTION = Object.freeze({ WEB: 1, HOME_ASSISTANT: 4 });
-const OPTIONS_DEFINED = OPTION.WEB | OPTION.HOME_ASSISTANT;
+// Bit 1, which allowed the retired kind 4, is no longer defined (§16.7). Bit 3 requires X-Wing keys.
+export const OPTION = Object.freeze({ WEB: 1, HOME_ASSISTANT: 4, PQ_ONLY: 8 });
+const OPTIONS_DEFINED = OPTION.WEB | OPTION.HOME_ASSISTANT | OPTION.PQ_ONLY;
 
 export function parseEntryFraming(raw) {
   const r = new Reader(raw);
@@ -686,7 +805,7 @@ export function serializeEntryHeader(h) {
 export function parseEntryBody(type, body) {
   const r = new Reader(body);
   const cert = () => parseDeviceCert(r.bytes(CERT_LEN));
-  const bundle = () => parseKeyBundle(r.bytes(BUNDLE_LEN));
+  const bundle = () => readKeyBundle(r);
   let b;
   switch (type) {
     case ENTRY.GENESIS:
@@ -764,8 +883,10 @@ export async function buildEntry(header, body, authorSigner) {
 export const entryHash = raw => H('log-hash', raw);
 export const epochCommit = (epoch, secret) => H('epoch-commit', u32(epoch), secret);
 export const logKey = secret => KDF(secret, 'log-key', 32);
-export const epochWrapInfo = (circleId, seq, prevHash, newEpoch, deviceId, keyId) =>
-  H('epoch-wrap', circleId, u64(seq), prevHash, u32(newEpoch), deviceId, keyId);
+export const epochWrapInfo = (circleId, seq, prevHash, newEpoch, deviceId, keyId, suite) => {
+  if (suite !== SUITE && suite !== SUITE_XWING) throw new RangeError('a wrap\'s info needs its suite');
+  return H('epoch-wrap', circleId, u64(seq), prevHash, u32(newEpoch), deviceId, keyId, u16(suite));
+};
 
 /** §5.4: nonce ‖ AEAD-Seal(log_key, nonce, PadTo(plaintext, 512), header): always 540 bytes. */
 export async function sealDetails(epochSecret, header, plaintext, nonce = randomBytes(12)) {
@@ -904,11 +1025,18 @@ function newMember(accountId, ikPub, admin) {
     role: 'adult', teen_until: 0n, guardians: [], rules: null, pauses: new Map(),
   };
 }
-/** bundle is null for a recovery device. added_by: the account that authored the adding entry (§8.2 `welcome`). */
-async function deviceRecord(cert, bundle, addedBy) {
+/**
+ * The device the entry e adds. bundle is null for a recovery device. added_by: the account that
+ * authored the adding entry (§8.2 `welcome`). pq_seq and pq_at: the seq and created_at of the entry
+ * that first gave the device an X-Wing key since it was added (§6.1), here e if its bundle has one.
+ */
+async function deviceRecord(e, cert, bundle, addedBy) {
+  const pq = hasPq(bundle);
   return {
     device_id: await deviceIdOf(cert.dsk_pub), dsk_pub: cert.dsk_pub, kind: cert.device_kind,
-    bundle, dek_pub: bundle ? bundle.dek_pub : null, key_id: bundle ? await keyIdOf(bundle.dek_pub) : null,
+    bundle, dek_pub: bundle ? bundle.dek_pub : null, pq_pub: bundle ? bundle.pq_pub : null,
+    key_id: bundle ? await keyIdOf(bundle.dek_pub, bundle.pq_pub) : null,
+    pq_seq: pq ? e.seq : null, pq_at: pq ? e.created_at : null,
     added_by: toHex(addedBy),
   };
 }
@@ -934,11 +1062,21 @@ const receivingSetOf = state => receivingDevices(state).map(d => toHex(d.device_
 
 const countAdmins = state => [...state.members.values()].filter(m => m.admin).length;
 
-/** §6.4 wrap coverage: ascending, exactly the required devices, each at its current key ID. */
-export function wrapsCover(wraps, required) {
+/**
+ * Whether an entry's author counts as having an X-Wing key (§4.6): its bundle has one, or it has no
+ * bundle (a recovery device) and the circle requires X-Wing keys.
+ */
+export const authorPq = (state, device) => hasPq(device) || (!device.bundle && !!(state.options & OPTION.PQ_ONLY));
+
+/**
+ * §6.4 wrap coverage: ascending, exactly the required devices, each at its current key ID, with the
+ * suite §4.6 requires between the author and that device and a body as long as that suite says.
+ */
+export function wrapsCover(wraps, required, senderPq) {
   if (!wrapsAscending(wraps) || wraps.length !== required.length) return false;
   const req = [...required].sort((a, b) => compareBytes(a.device_id, b.device_id));
-  return wraps.every((w, i) => bytesEqual(w.recipient_device_id, req[i].device_id) && bytesEqual(w.key_id, req[i].key_id));
+  return wraps.every((w, i) => bytesEqual(w.recipient_device_id, req[i].device_id) && bytesEqual(w.key_id, req[i].key_id)
+    && w.suite === wrapSuite(senderPq, hasPq(req[i])) && w.body.length === BODY_LEN.get(w.suite));
 }
 
 function endTeen(m) {
@@ -1144,6 +1282,9 @@ export async function processEntry(state, raw, opts = {}) {
     return true;
   };
   const keyTaken = ikPub => [...state.members.values()].some(m => bytesEqual(m.ik_pub, ikPub));
+  // §6.4: while bit 3 is set, a new member or device needs an X-Wing key.
+  const pqMissing = bundle => !!(state.options & OPTION.PQ_ONLY) && !hasPq(bundle);
+  const covered = required => wrapsCover(b.wraps, required, authorPq(state, author.device));
   // The first two checks of ADD_DEVICE and ADD_RECOVERY.
   const ownCert = async cert => {
     if (!await deviceCertWellFormed(cert)) return 'bad_cert';
@@ -1161,7 +1302,7 @@ export async function processEntry(state, raw, opts = {}) {
       s.epoch = 0;
       s.commits.set(0, b.epoch_commit);
       const m = newMember(fc.account_id, fc.ik_pub, true);
-      const d = await deviceRecord(fc, fb, fc.account_id);
+      const d = await deviceRecord(e, fc, fb, fc.account_id);
       m.devices.set(toHex(d.device_id), d);
       s.members.set(toHex(m.account_id), m);
       if (priv) {
@@ -1185,13 +1326,14 @@ export async function processEntry(state, raw, opts = {}) {
       if (!await deviceCertWellFormed(cert) || !await chainProves(cert, b.chain)) return fatal('bad_cert');
       if (!isPhoneOrTablet(cert.device_kind)) return fatal('kind_not_allowed');
       if (!await keyBundleValidFor(bundle, cert.dsk_pub, cert.account_id) || !keyBundleCurrent(bundle, e.created_at)) return fatal('bad_bundle');
+      if (pqMissing(bundle)) return fatal('pq_required');
       if (state.members.has(toHex(cert.account_id)) || keyTaken(cert.ik_pub)) return fatal('already_member');
       if (findDevice(state, await deviceIdOf(cert.dsk_pub))) return fatal('device_active');
       if (state.usedInvites.has(toHex(b.invite_id))) return fatal('invite_reused');
       const consentData = concat(state.circle_id, b.invite_id, cert.raw, bundle.raw, b.terms_commit);
       if (!await verify(cert.ik_pub, 'join-consent', consentData, b.consent_sig)) return fatal('bad_consent');
       const m = newMember(cert.account_id, cert.ik_pub, b.admin);
-      const d = await deviceRecord(cert, bundle, authorMember.account_id);
+      const d = await deviceRecord(e, cert, bundle, authorMember.account_id);
       m.devices.set(toHex(d.device_id), d);
       s.usedInvites.add(toHex(b.invite_id));
       if (priv) {
@@ -1221,8 +1363,7 @@ export async function processEntry(state, raw, opts = {}) {
       if (!(authorMember.admin || selfRemoval)) return fatal('not_admin');
       if (target.admin && countAdmins(state) === 1 && state.members.size !== 1) return fatal('last_admin');
       if (authorMember.admin && !selfRemoval) {
-        const required = receivingDevices(state).filter(d => !bytesEqual(d.account_id, b.account_id));
-        if (!wrapsCover(b.wraps, required)) return fatal('bad_wraps');
+        if (!covered(receivingDevices(state).filter(d => !bytesEqual(d.account_id, b.account_id)))) return fatal('bad_wraps');
         advanceEpoch(b.epoch_commit);
       } else if (!noEpochRemoval()) {
         return fatal('bad_wraps');
@@ -1241,8 +1382,9 @@ export async function processEntry(state, raw, opts = {}) {
       if (!allowed) return fatal('kind_not_allowed');
       if (authorMember.devices.size >= MAX_DEVICES) return fatal('too_many_devices');
       if (!await keyBundleValidFor(bundle, cert.dsk_pub, cert.account_id) || !keyBundleCurrent(bundle, e.created_at)) return fatal('bad_bundle');
+      if (pqMissing(bundle)) return fatal('pq_required');
       if (findDevice(state, await deviceIdOf(cert.dsk_pub))) return fatal('device_active');
-      const d = await deviceRecord(cert, bundle, authorMember.account_id);
+      const d = await deviceRecord(e, cert, bundle, authorMember.account_id);
       authorInClone().devices.set(toHex(d.device_id), d);
       break;
     }
@@ -1254,7 +1396,7 @@ export async function processEntry(state, raw, opts = {}) {
       const mine = [...authorMember.devices.values()];
       if (mine.some(d => d.kind === KIND.RECOVERY) || mine.length >= MAX_DEVICES) return fatal('too_many_devices');
       if (findDevice(state, await deviceIdOf(b.cert.dsk_pub))) return fatal('device_active');
-      const d = await deviceRecord(b.cert, null, authorMember.account_id);
+      const d = await deviceRecord(e, b.cert, null, authorMember.account_id);
       authorInClone().devices.set(toHex(d.device_id), d);
       break;
     }
@@ -1268,8 +1410,7 @@ export async function processEntry(state, raw, opts = {}) {
         // It never held an epoch secret, so nothing else changes.
         if (!noEpoch()) return fatal('bad_wraps');
       } else if (authorMember.admin && !bytesEqual(b.device_id, author.device.device_id)) {
-        const required = receivingDevices(state).filter(d => !bytesEqual(d.device_id, b.device_id));
-        if (!wrapsCover(b.wraps, required)) return fatal('bad_wraps');
+        if (!covered(receivingDevices(state).filter(d => !bytesEqual(d.device_id, b.device_id)))) return fatal('bad_wraps');
         advanceEpoch(b.epoch_commit);
       } else if (!noEpochRemoval()) {
         return fatal('bad_wraps');
@@ -1279,12 +1420,15 @@ export async function processEntry(state, raw, opts = {}) {
     }
 
     case ENTRY.UPDATE_KEY: {
+      const kid = await keyIdOf(b.bundle.dek_pub, b.bundle.pq_pub);
       const valid = await keyBundleValidFor(b.bundle, author.device.dsk_pub, authorMember.account_id)
         && keyBundleCurrent(b.bundle, e.created_at)
-        && !bytesEqual(await keyIdOf(b.bundle.dek_pub), author.device.key_id);
+        && !bytesEqual(kid, author.device.key_id)
+        && !(hasPq(author.device) && !hasPq(b.bundle));   // once a device has an X-Wing key, it keeps one (§4.4)
       if (!valid) return fatal('bad_bundle');
       const d = authorInClone().devices.get(toHex(author.device.device_id));
-      d.bundle = b.bundle; d.dek_pub = b.bundle.dek_pub; d.key_id = await keyIdOf(b.bundle.dek_pub);
+      if (hasPq(b.bundle) && !hasPq(d)) { d.pq_seq = e.seq; d.pq_at = e.created_at; }   // its first X-Wing key (§6.1)
+      d.bundle = b.bundle; d.dek_pub = b.bundle.dek_pub; d.pq_pub = b.bundle.pq_pub; d.key_id = kid;
       break;
     }
 
@@ -1301,7 +1445,7 @@ export async function processEntry(state, raw, opts = {}) {
 
     case ENTRY.REKEY: {
       if (!authorMember.admin) return fatal('not_admin');
-      if (!wrapsCover(b.wraps, receivingDevices(state))) return fatal('bad_wraps');
+      if (!covered(receivingDevices(state))) return fatal('bad_wraps');
       advanceEpoch(b.epoch_commit);
       break;
     }
@@ -1318,6 +1462,10 @@ export async function processEntry(state, raw, opts = {}) {
     case ENTRY.SET_OPTIONS: {
       if (!authorMember.admin) return fatal('not_admin');
       if ((b.options & ~OPTIONS_DEFINED) !== 0) return fatal('bad_options');
+      const pqOnly = !!(b.options & OPTION.PQ_ONLY);
+      if (pqOnly && activeDevices(state).some(d => d.bundle && !hasPq(d))) return fatal('bad_options');
+      // Setting bit 3 leaves a rekey pending: the next epoch's secret never travels under X25519 alone.
+      if (pqOnly && !(state.options & OPTION.PQ_ONLY)) s.rekey_pending = true;
       s.options = b.options;
       break;
     }
@@ -1378,7 +1526,7 @@ export function stateBytes(s) {
     }
     parts.push(u16(m.devices.size));
     for (const d of [...m.devices.values()].sort((a, b) => compareBytes(a.device_id, b.device_id))) {
-      parts.push(d.device_id, u8(d.kind), d.key_id ?? new Uint8Array(8));
+      parts.push(d.device_id, u8(d.kind), d.key_id ?? new Uint8Array(8), u8(hasPq(d) ? 1 : 0), u64(hasPq(d) ? d.pq_seq : 0n), u64(hasPq(d) ? d.pq_at : 0n));
     }
   }
   return concat(...parts);
@@ -1395,7 +1543,10 @@ export function stateToJSON(s, { publicOnly = false } = {}) {
     .map(m => {
       const devices = [...m.devices.values()]
         .sort((a, b) => compareBytes(a.device_id, b.device_id))
-        .map(d => ({ device_id: toHex(d.device_id), kind: d.kind, key_id: d.key_id ? toHex(d.key_id) : null }));
+        .map(d => ({
+          device_id: toHex(d.device_id), kind: d.kind, key_id: d.key_id ? toHex(d.key_id) : null,
+          pq_seq: hasPq(d) ? Number(d.pq_seq) : null, pq_at: hasPq(d) ? Number(d.pq_at) : null,
+        }));
       const pub = { account_id: toHex(m.account_id), ik_pub: toHex(m.ik_pub), admin: m.admin, devices };
       if (publicOnly) return pub;
       return {
@@ -1429,8 +1580,8 @@ export const ENV_HEADER_LEN = 88;
 export const BUCKETS = [256, 512, 1024, 2048, 4096, 8192, 16384, 65536];
 export const MAX_RECIPIENTS = 255;
 export const RECIPIENT_LEN = 58;
-/** A wrap body's length by the suite its recipient names (§4.6). */
-export const BODY_LEN = new Map([[SUITE, 80]]);
+/** How long after an X-Wing key its sender's head lacked an X25519 body may still be sealed (§7.6), else `downgraded`. */
+export const PQ_GRACE_MS = 86400000n;
 
 /** §7.4 PadTo(p, n) = p ‖ 0x80 ‖ zero bytes, to exactly n bytes. */
 export function padTo(p, n) {
@@ -1509,7 +1660,11 @@ export function parseEnvelope(raw) {
   return v;
 }
 
-export const envelopeWrapInfo = (header, deviceId, keyId, suite = SUITE) => H('wrap', header, deviceId, keyId, u16(suite));
+/** The HPKE `info` of one wrap of an envelope (§7.3). The suite has no default: a caller says which. */
+export function envelopeWrapInfo(header, deviceId, keyId, suite) {
+  if (suite !== SUITE && suite !== SUITE_XWING) throw new TypeError('envelopeWrapInfo needs a suite');
+  return H('wrap', header, deviceId, keyId, u16(suite));
+}
 export const wrapBodyHash = body => H('wrap-body', body);
 
 /**
@@ -1543,20 +1698,25 @@ async function payloadKeys(messageSecret) {
 }
 
 /**
- * §7.3/§7.5 Build an envelope. `recipients`: [{device_id, key_id, dek_pub, ikmE?}].
+ * §7.3/§7.5 Build an envelope. `recipients`: [{device_id, key_id, dek_pub, pq_pub?, suite?, ikmE?}], such
+ * as device records from receivingDevices. A recipient's suite is its `suite` when it has one, and
+ * otherwise the one §4.6 requires between it and the sender, whose current bundle in the verified log
+ * has an X-Wing key when `senderPq` is true. There is no default: a caller that gives neither throws,
+ * so that a forgotten argument can't seal suite 0x0001 between two X-Wing devices.
  * `messageSecret` and per-recipient `ikmE` are only for byte-exact test vectors.
  * Returns { envelope, bodies: [{device_id, body}] in the envelope's order, upload }: the server
  * gets the upload, and each recipient the envelope with its own body (§7.1).
  */
-export async function sealEnvelope({ header, recipients, payload, signer, messageSecret = randomBytes(32) }) {
+export async function sealEnvelope({ header, recipients, payload, signer, senderPq, messageSecret = randomBytes(32) }) {
   const hdr = serializeEnvelopeHeader(header);
   const sorted = [...recipients].sort((a, b) => compareBytes(a.device_id, b.device_id));
   const bodies = [], list = [];
   for (const r of sorted) {
-    const { enc, ct } = await hpkeSeal(r.dek_pub, await envelopeWrapInfo(hdr, r.device_id, r.key_id), messageSecret, r.ikmE);
-    const body = concat(enc, ct);
+    if (r.suite === undefined && typeof senderPq !== 'boolean') throw new TypeError('sealEnvelope needs senderPq or a suite for each recipient');
+    const suite = r.suite ?? wrapSuite(senderPq, hasPq(r));
+    const body = await sealBody(suite, r, await envelopeWrapInfo(hdr, r.device_id, r.key_id, suite), messageSecret, r.ikmE);
     bodies.push({ device_id: r.device_id, body });
-    list.push({ device_id: r.device_id, key_id: r.key_id, suite: SUITE, body_hash: await wrapBodyHash(body) });
+    list.push({ device_id: r.device_id, key_id: r.key_id, suite, body_hash: await wrapBodyHash(body) });
   }
   const recipientBytes = serializeRecipients(list);
   const aad = await H('env-aad', hdr, vec32(recipientBytes));
@@ -1739,18 +1899,65 @@ async function envelopeSteps1to10(ctx, raw) {
 }
 
 /**
- * §7.6 step 11 on a parsed copy: find this device's recipient, check its body against the signed
- * hash, and open it. Returns { secret } or { error }.
+ * The suite the log allows for one receiver's body, as that receiver judges it (§7.6 step 11): null,
+ * 'bad_wraps' or 'downgraded'. sender and receiver are device records in the receiver's current log;
+ * headSeq is the seq of the envelope's log_head in that log, the log as the sender saw it. suite is
+ * one the receiver supports.
+ *
+ * receiverSince and senderSince, optional, are the receiver's own records for the two devices: when,
+ * by its own wall clock (ms), the entry at that device's pq_seq first stood in its verified log, or
+ * null where it holds none for that pq_seq. wallNow, optional, is that wall clock now (ms), and ttlS
+ * the envelope's ttl_s. Without a wall clock, as in the vectors, only the log's times are judged.
  */
-async function openWrapBody(v, deviceId, keys) {
-  const x = v.recipients.find(r => bytesEqual(r.device_id, deviceId));
+export function suiteRefusal(suite, sender, receiver, sentAt, headSeq, receiverSince = null, senderSince = null, wallNow = null, ttlS = 0) {
+  if (!hasPq(sender) || !hasPq(receiver)) return suite === SUITE_XWING ? 'bad_wraps' : null;
+  const late = [[sender, senderSince], [receiver, receiverSince]].filter(([d]) => d.pq_seq > headSeq);   // no X-Wing key yet at that head
+  // Both keys were in the log the sender signed: X-Wing, with no grace.
+  if (!late.length) return suite === SUITE_XWING ? null : 'downgraded';
+  if (suite === SUITE_XWING) return 'bad_wraps';
+  const ms = x => (x === null || x === undefined ? null : typeof x === 'bigint' ? x : BigInt(Math.trunc(x)));
+  const now = ms(wallNow), life = PQ_GRACE_MS + BigInt(ttlS) * 1000n;
+  for (const [d, since] of late) {
+    let record = ms(since);
+    if (record !== null && now !== null && record > now) record = now;   // the clock was set back since: count from it
+    // A day after the key entered the log, or after this device saw it there if that is earlier;
+    // sent_at before it is within the day.
+    const start = record !== null && record < d.pq_at ? record : d.pq_at;
+    if (sentAt - start >= PQ_GRACE_MS) return 'downgraded';
+    // And by this device's own clock, whatever sent_at says: an honest server stores no such body
+    // once its log holds the entry, and keeps an upload no longer than ttl_s.
+    if (record !== null && now !== null && now - record > life) return 'downgraded';
+  }
+  return null;
+}
+
+/**
+ * The receiver's own record for a device (§7.6), from records: a Map of device ID hex -> { seq, at },
+ * where at is the time by its own wall clock (ms) at which the entry at seq first stood in its verified
+ * log. A record for another pq_seq is not this device's.
+ */
+export function pqRecord(records, device) {
+  const kept = device && hasPq(device) ? records?.get(toHex(device.device_id)) : null;
+  return kept && BigInt(kept.seq) === device.pq_seq ? kept.at : null;
+}
+
+/**
+ * §7.6 step 11 on a parsed copy: find this device's recipient, check its suite against the log, check
+ * its body against the signed hash, and open it. Returns { secret } or { error }.
+ */
+async function openWrapBody(v, ctx, sender) {
+  const x = v.recipients.find(r => bytesEqual(r.device_id, ctx.deviceId));
   if (!x) return { error: 'not_a_recipient' };
-  if (!BODY_LEN.has(x.suite)) return { error: 'bad_wrap' };   // the sender signed a suite this device doesn't support
+  if (!BODY_LEN.has(x.suite)) return { error: 'bad_wrap' };   // not 0x0001 or 0x0002 (§7.6 step 11)
+  const me = findDevice(ctx.state, ctx.deviceId)?.device;
+  const why = suiteRefusal(x.suite, sender.device, me, v.sent_at, ctx.state.hashes.get(toHex(v.log_head)),
+    pqRecord(ctx.pqRecords, me) ?? ctx.pqSince, pqRecord(ctx.pqRecords, sender.device), ctx.wallNow, v.ttl_s);
+  if (why) return { error: why };
   const body = v.rest;
   if (body.length !== BODY_LEN.get(x.suite) || !bytesEqual(await wrapBodyHash(body), x.body_hash)) return { error: 'bad_wrap_body' };
-  const k = keys.get(toHex(x.key_id));
+  const k = ctx.keys.get(toHex(x.key_id));
   if (!k) return { error: 'unknown_key' };
-  const pt = await hpkeOpen(body.slice(0, 32), k, await envelopeWrapInfo(v.header, x.device_id, x.key_id, x.suite), body.slice(32));
+  const pt = await openBody(x.suite, body, k, await envelopeWrapInfo(v.header, x.device_id, x.key_id, x.suite));
   if (!pt || pt.length !== 32) return { error: 'bad_wrap' };
   return { secret: pt };
 }
@@ -1758,7 +1965,9 @@ async function openWrapBody(v, deviceId, keys) {
 /**
  * §7.6 Receive the copy of an envelope delivered to this device: the envelope and its own wrap body.
  * ctx = { state (verified log state, with its private fields), now (ms, the
- * receiver's clock), deviceId, keys: Map keyIdHex -> {key, pub}, replay: Map from newReplayRecord() }.
+ * receiver's clock), deviceId, keys: Map keyIdHex -> {key, pub}, replay: Map from newReplayRecord(),
+ * and for step 11's day, all optional: pqRecords (the receiver's own records, see pqRecord), pqSince (its
+ * record for its own device alone, where it keeps no others) and wallNow (its own wall clock, ms) }.
  * Returns { ok: true, payload, payloadBytes, padded, envelope }, { ok: false, error }, or
  * { ok: false, held: true } for a payload that must wait for this client's private state.
  * Steps 5 and 7's "fetch new log entries first" is the caller's job.
@@ -1768,7 +1977,7 @@ export async function receiveEnvelope(ctx, raw) {
   const pre = await envelopeSteps1to10(ctx, raw);
   if (pre.error) return fail(pre.error);
   const { v, replayKey, sender } = pre;
-  const opened = await openWrapBody(v, ctx.deviceId, ctx.keys);                                // 11
+  const opened = await openWrapBody(v, ctx, sender);                                          // 11
   if (opened.error) return fail(opened.error);
   const { key, nonce } = await payloadKeys(opened.secret);
   const padded = await aeadOpen(key, nonce, v.ciphertext, await H('env-aad', v.throughRecipients));   // 12
@@ -1822,6 +2031,11 @@ export async function serverCheckEnvelope(ctx, raw) {
     receiving.delete(toHex(v.sender_device_id));
     // exactly the receiving devices other than the sender
     if (named.length !== receiving.size || !named.every(id => receiving.has(id))) return { ok: false, error: 'bad_wraps' };
+  }
+  // The suite §4.6 requires for each recipient, by the server's current bundles.
+  const senderPq = hasPq(pre.sender.device);
+  if (v.recipients.some(x => x.suite !== wrapSuite(senderPq, hasPq(findDevice(ctx.state, x.device_id).device)))) {
+    return { ok: false, error: 'bad_wraps' };
   }
   ctx.replay.set(replayKey, { sentAt: v.sent_at, digest });
   return { ok: true, stored: true, envelope: v };
@@ -2030,7 +2244,7 @@ export async function openJoinRequest(bytes, secret) {
   const pt = await aeadOpen(await joinKey(secret), nonce, ct, bytes.slice(0, 17));
   if (!pt) throw new ParseError('join request does not decrypt');
   const p = new Reader(pt);
-  const cert = p.bytes(CERT_LEN), chain = p.vec16(), bundle = p.bytes(BUNDLE_LEN);
+  const cert = p.bytes(CERT_LEN), chain = p.vec16(), bundle = readKeyBundle(p).raw;
   const terms_commit = p.bytes(32), consent_sig = p.bytes(64);
   const name = text16(p, 'name');
   p.end();
@@ -2133,7 +2347,7 @@ export function parseOffer(pt) {
 /** request body = dsk_pub ‖ u8 device_kind ‖ KeyBundle ‖ vec16 device_name */
 export function parseLinkRequestBody(body) {
   const r = new Reader(body);
-  const q = { dsk_pub: r.bytes(32), device_kind: r.u8(), bundle: r.bytes(BUNDLE_LEN) };
+  const q = { dsk_pub: r.bytes(32), device_kind: r.u8(), bundle: readKeyBundle(r).raw };
   q.device_name = text16(r, 'device name');
   r.end();
   return q;
@@ -2175,12 +2389,18 @@ export async function checkLinkRequest({ secret, direction, accountId, commitMes
   return { ok: true, request, rNew, body, code: await linkCode(lid, rOld, rNew, body) };
 }
 
-export const linkResponseInfo = (lid, newDeviceId) => H('link-info', lid, newDeviceId);
+export const linkResponseInfo = (lid, newDeviceId, suite) => H('link-info', lid, newDeviceId, u16(suite));
 
-/** Build a LinkResponse. `payload` is the JSON plaintext bytes; `ikmE` for test vectors only. */
-export async function sealLinkResponse({ lid, senderCert, senderSigner, newDeviceId, newDekPub, payload, ikmE }) {
-  const { enc, ct } = await hpkeSeal(newDekPub, await linkResponseInfo(lid, newDeviceId), payload, ikmE);
-  const unsigned = concat(u8(0), lid, senderCert, enc, vec32(ct));
+/**
+ * Build a LinkResponse. `payload` is the JSON plaintext bytes. It is sealed with suite 0x0002 to
+ * `newPqPub` when the request's bundle has an X-Wing key and this device can use X-Wing (§10.3);
+ * the caller decides, with no default. `ikmE` fixes suite 0x0001's ephemeral key, for test vectors only.
+ */
+export async function sealLinkResponse({ lid, senderCert, senderSigner, newDeviceId, newDekPub, newPqPub = EMPTY, suite, payload, ikmE }) {
+  if (suite !== SUITE && suite !== SUITE_XWING) throw new TypeError('sealLinkResponse needs a suite');
+  const info = await linkResponseInfo(lid, newDeviceId, suite);
+  const { enc, ct } = suite === SUITE_XWING ? await xwingSeal(newPqPub, info, payload) : await hpkeSeal(newDekPub, info, payload, ikmE);
+  const unsigned = concat(u8(0), lid, senderCert, u16(suite), enc, vec32(ct));
   return concat(unsigned, await sign(senderSigner, 'link-response', unsigned));
 }
 
@@ -2190,7 +2410,9 @@ export function parseLinkResponse(bytes) {
   if (v.version !== 0) throw new ParseError('unsupported link response version');
   v.link_id = r.bytes(16);
   v.sender_cert = parseDeviceCert(r.bytes(CERT_LEN));
-  v.enc = r.bytes(32);
+  v.suite = r.u16();
+  if (!ENC_LEN.has(v.suite)) throw new ParseError('a link response of an unknown suite');
+  v.enc = r.bytes(ENC_LEN.get(v.suite));
   v.ct = r.vec32();
   v.sig = r.bytes(64);
   r.end();
@@ -2199,7 +2421,8 @@ export function parseLinkResponse(bytes) {
 }
 
 /**
- * The new device's checks on a LinkResponse (§10.3). `me` = { dsk_pub, device_kind, dek: {key, pub} };
+ * The new device's checks on a LinkResponse (§10.3). `me` = { dsk_pub, device_kind, dek: {key, pub, pq?} },
+ * dek.pq = {key} when its request's bundle had an X-Wing key;
  * `expected` = { account_id, ik_pub } from the code (direction 1) or the offer (direction 2).
  * Returns { ok, failures: [...], payload, cert }.
  */
@@ -2212,7 +2435,9 @@ export async function openLinkResponse(bytes, secret, me, expected) {
   if (!bytesEqual(v.sender_cert.ik_pub, expected.ik_pub) || !bytesEqual(v.sender_cert.account_id, expected.account_id)) failures.push('sender_cert identity key');
   if (!await verify(v.sender_cert.dsk_pub, 'link-response', v.signed, v.sig)) failures.push('signature');
   const myId = await deviceIdOf(me.dsk_pub);
-  const pt = await hpkeOpen(v.enc, me.dek, await linkResponseInfo(lid, myId), v.ct);
+  const info = await linkResponseInfo(lid, myId, v.suite);
+  const pt = v.suite === SUITE_XWING ? (me.dek.pq ? await xwingOpen(v.enc, me.dek.pq, info, v.ct) : null)
+    : await hpkeOpen(v.enc, me.dek, info, v.ct);
   if (!pt) return { ok: false, failures: [...failures, 'does not decrypt'] };
   const payload = parsePayloadObject(pt);
   if (!payload) return { ok: false, failures: [...failures, 'payload JSON'] };
@@ -2470,9 +2695,12 @@ export async function buildPush(serverSigner, recipientDeviceId, type, sentAt, b
 
 export const pushInfo = (deviceId, keyId) => H('push', deviceId, keyId);
 
-/** key_id ‖ enc ‖ ciphertext of the push padded to 2,560 bytes: always 2,616 bytes. `ikmE` for test vectors only. */
-export async function sealPush(push, deviceId, dekPub, ikmE) {
-  const kid = await keyIdOf(dekPub);
+/**
+ * key_id ‖ enc ‖ ciphertext of the push padded to 2,560 bytes: always 2,616 bytes, always suite 0x0001 to
+ * the bundle's X25519 key, under a key ID that covers any X-Wing key beside it (§14.2). `ikmE` for test vectors only.
+ */
+export async function sealPush(push, deviceId, dekPub, ikmE, pqPub = EMPTY) {
+  const kid = await keyIdOf(dekPub, pqPub);
   const { enc, ct } = await hpkeSeal(dekPub, await pushInfo(deviceId, kid), padTo(push, PUSH_PLAIN), ikmE);
   return concat(kid, enc, ct);
 }

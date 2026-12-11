@@ -10,9 +10,9 @@ from dataclasses import dataclass, field
 
 from .crypto import SUITE, VERSION, H, aead_open, aead_seal, ed25519_key_invalid, kdf, sign, verify
 from .encoding import DecodeError, Reader, pad_to, u8, u16, u32, u64, unpad, vec16, vec32
-from .identity import (DAY_MS, HOME_ASSISTANT, LINK_LEN, PHONE, PRESENCE_KINDS, RECEIVING_KINDS, RECOVERY, TABLET, WEB, Bundle,
-                       bundle_current, bundle_ok, cert_wellformed, chain_proves, link_ok, parse_chain, parse_wraps,
-                       read_bundle, read_cert, split_link, strictly_ascending)
+from .identity import (BODY_LEN, DAY_MS, HOME_ASSISTANT, LINK_LEN, PHONE, PRESENCE_KINDS, RECEIVING_KINDS, RECOVERY,
+                       TABLET, WEB, Bundle, bundle_current, bundle_ok, cert_wellformed, chain_proves, link_ok,
+                       parse_chain, parse_wraps, read_bundle, read_cert, split_link, strictly_ascending, wrap_suite)
 
 (GENESIS, ADD_MEMBER, REMOVE_MEMBER, ADD_DEVICE, REMOVE_DEVICE, UPDATE_KEY, POLICY, REKEY, SET_ADMIN,
  ADD_RECOVERY, SET_OPTIONS, ROTATE_IDENTITY) = range(1, 13)
@@ -25,12 +25,12 @@ POLICY_NAMES = {SET_RULES: "SET_RULES", SET_GUARDIANS: "SET_GUARDIANS", GRANT_PA
                 REVOKE_PAUSE: "REVOKE_PAUSE", END_TEEN: "END_TEEN", SET_CIRCLE_NAME: "SET_CIRCLE_NAME"}
 ADULT, TEEN = 1, 2
 HEADER_LEN = 88
-MAX_ENTRY = 65_536                     # section 16.6
+MAX_ENTRY = 327_680                    # section 16.6
 DETAILS_PLAIN, DETAILS_LEN = 512, 540  # every details field: 12-byte nonce, 512 padded bytes, 16-byte tag
 MAX_MEMBERS, MAX_DEVICES, MAX_GUARDIANS, MAX_PAUSES = 32, 8, 8, 16
 # Circle options (section 16.7). Bit 1, which allowed the retired kind 4, is no longer defined.
-OPT_WEB, OPT_RETIRED_HOME_ASSISTANT, OPT_HOME_ASSISTANT = 1, 2, 4
-OPTIONS_DEFINED = OPT_WEB | OPT_HOME_ASSISTANT
+OPT_WEB, OPT_RETIRED_HOME_ASSISTANT, OPT_HOME_ASSISTANT, OPT_PQ_ONLY = 1, 2, 4, 8
+OPTIONS_DEFINED = OPT_WEB | OPT_HOME_ASSISTANT | OPT_PQ_ONLY
 ZERO16, ZERO32 = bytes(16), bytes(32)
 DEFAULT_RULES = dict(pause_mode=1, approx_mode=1, speed_alert_kmh=0, phone_use_alerts=0,
                      history_days=7, silence_alert_min=60, tz="", schedule=[])
@@ -92,8 +92,8 @@ def open_details(epoch_secret: bytes, hdr: bytes, blob: bytes):
     return None if padded is None else unpad(padded, (DETAILS_PLAIN,))
 
 
-def epoch_wrap_info(circle_id, seq, prev_hash, new_epoch, rid, kid) -> bytes:
-    return H("epoch-wrap", circle_id + u64(seq) + prev_hash + u32(new_epoch) + rid + kid)
+def epoch_wrap_info(circle_id, seq, prev_hash, new_epoch, rid, kid, suite) -> bytes:
+    return H("epoch-wrap", circle_id + u64(seq) + prev_hash + u32(new_epoch) + rid + kid + u16(suite))
 
 
 # --- private structures (inside encrypted details) -----------------------------------
@@ -280,6 +280,12 @@ class Device:
     kind: int
     bundle: Bundle                 # None for a recovery device
     added_by: bytes = None         # account that authored the entry adding this device (for `welcome`, 8.2)
+    pq_seq: int = None             # seq and created_at of the entry that first gave it an X-Wing key
+    pq_at: int = None              # since it was added (6.1); None while it has none
+
+    @property
+    def pq(self) -> bool:
+        return self.bundle is not None and self.bundle.pq
 
 
 @dataclass
@@ -447,14 +453,26 @@ def _secret(secrets, epoch):
     return secrets[epoch]
 
 
-def _check_wraps(body, devices):
-    """Wrap coverage (6.4): exactly one wrap per device in the set, in order, to its current key."""
+def _author_pq(s, author) -> bool:
+    """Whether an entry's author counts as having an X-Wing key (4.6): its bundle has one, or it
+    has no bundle (a recovery device) and the circle requires X-Wing keys."""
+    return author.pq or (author.bundle is None and bool(s.options & OPT_PQ_ONLY))
+
+
+def _check_wraps(s, e, body, devices):
+    """Wrap coverage (6.4): exactly one wrap per device in the set, in order, to its current key,
+    with the suite 4.6 requires and a body as long as that suite says."""
     wraps = body["wraps"]
     ids = [w[0] for w in wraps]
-    expected = {d.device_id: d.bundle.key_id for d in devices}
-    if (not strictly_ascending(ids) or len(ids) != len(expected)
-            or any(expected.get(rid) != kid for rid, kid, _, _ in wraps)):
+    expected = {d.device_id: d for d in devices}
+    if not strictly_ascending(ids) or len(ids) != len(expected):
         raise Fatal("bad_wraps")
+    sender_pq = _author_pq(s, s.device(e.author))
+    for rid, kid, suite, wbody in wraps:
+        d = expected.get(rid)
+        if (d is None or d.bundle.key_id != kid or suite != wrap_suite(sender_pq, d.pq)
+                or len(wbody) != BODY_LEN[suite]):
+            raise Fatal("bad_wraps")
 
 
 def _no_epoch(body):
@@ -462,10 +480,10 @@ def _no_epoch(body):
         raise Fatal("bad_wraps")
 
 
-def _epoch_body(body, devices, fresh):
+def _epoch_body(s, e, body, devices, fresh):
     """A removal by a remaining admin starts a new epoch; any other removal carries no secret (6.4)."""
     if fresh:
-        _check_wraps(body, devices)
+        _check_wraps(s, e, body, devices)
     else:
         _no_epoch(body)
 
@@ -483,8 +501,18 @@ def _new_epoch(s, body, secrets):
     s.commits[s.epoch] = body["commit"]
 
 
-def _new_device(cert, bundle, added_by) -> Device:
-    return Device(cert.device_id, cert.account_id, cert.dsk_pub, cert.kind, bundle, added_by)
+def _new_device(e, cert, bundle, added_by) -> Device:
+    """The device an entry e adds; with an X-Wing key, e is what first gave it one (6.1)."""
+    d = Device(cert.device_id, cert.account_id, cert.dsk_pub, cert.kind, bundle, added_by)
+    if d.pq:
+        d.pq_seq, d.pq_at = e.seq, e.created_at
+    return d
+
+
+def _pq_required(s, bundle):
+    """While option bit 3 is set, a new member or device needs an X-Wing key (6.4)."""
+    if s.options & OPT_PQ_ONLY and not bundle.pq:
+        raise Fatal("pq_required")
 
 
 def _genesis(s, e, b, author_acc, secrets):
@@ -496,7 +524,7 @@ def _genesis(s, e, b, author_acc, secrets):
     s.circle_id = circle_id_of(e.raw)
     s.commits = {0: b["commit"]}
     m = Member(c.account_id, c.ik_pub, admin=True)
-    m.devices[c.device_id] = _new_device(c, bu, c.account_id)
+    m.devices[c.device_id] = _new_device(e, c, bu, c.account_id)
     s.members[c.account_id] = m
     if secrets is None:
         return
@@ -530,6 +558,7 @@ def _add_member(s, e, b, author_acc, secrets):
         raise Fatal("kind_not_allowed")
     if not bundle_ok(bu, c.dsk_pub, c.account_id) or not bundle_current(bu, e.created_at):
         raise Fatal("bad_bundle")
+    _pq_required(s, bu)
     if c.account_id in s.members or any(m.ik_pub == c.ik_pub for m in s.members.values()):
         raise Fatal("already_member")
     if s.device(c.device_id) is not None:
@@ -540,7 +569,7 @@ def _add_member(s, e, b, author_acc, secrets):
     if not verify(c.ik_pub, "join-consent", signed, b["consent"]):
         raise Fatal("bad_consent")
     m = Member(c.account_id, c.ik_pub, admin=b["admin"])
-    m.devices[c.device_id] = _new_device(c, bu, author_acc)
+    m.devices[c.device_id] = _new_device(e, c, bu, author_acc)
     s.used_invites.add(b["invite_id"])
     if secrets is not None:
         ok = False
@@ -573,7 +602,7 @@ def _remove_member(s, e, b, author_acc, secrets):
     if s.members[target].admin and len(s.admins()) == 1 and len(s.members) > 1:
         raise Fatal("last_admin")
     fresh = s.members[author_acc].admin and author_acc != target
-    _epoch_body(b, [d for d in s.receiving_devices() if d.account_id != target], fresh)
+    _epoch_body(s, e, b, [d for d in s.receiving_devices() if d.account_id != target], fresh)
     del s.members[target]
     _advance(s, b, secrets, fresh)
 
@@ -595,9 +624,10 @@ def _add_device(s, e, b, author_acc, secrets):
         raise Fatal("too_many_devices")
     if not bundle_ok(bu, c.dsk_pub, c.account_id) or not bundle_current(bu, e.created_at):
         raise Fatal("bad_bundle")
+    _pq_required(s, bu)
     if s.device(c.device_id) is not None:
         raise Fatal("device_active")
-    s.members[author_acc].devices[c.device_id] = _new_device(c, bu, author_acc)
+    s.members[author_acc].devices[c.device_id] = _new_device(e, c, bu, author_acc)
 
 
 def _add_recovery(s, e, b, author_acc, secrets):
@@ -610,7 +640,7 @@ def _add_recovery(s, e, b, author_acc, secrets):
         raise Fatal("too_many_devices")
     if s.device(c.device_id) is not None:
         raise Fatal("device_active")
-    devices[c.device_id] = _new_device(c, None, author_acc)
+    devices[c.device_id] = _new_device(e, c, None, author_acc)
 
 
 def _remove_device(s, e, b, author_acc, secrets):
@@ -626,7 +656,7 @@ def _remove_device(s, e, b, author_acc, secrets):
         del s.members[target.account_id].devices[target.device_id]
         return
     fresh = s.members[author_acc].admin and e.author != target.device_id
-    _epoch_body(b, [d for d in s.receiving_devices() if d.device_id != target.device_id], fresh)
+    _epoch_body(s, e, b, [d for d in s.receiving_devices() if d.device_id != target.device_id], fresh)
     del s.members[target.account_id].devices[target.device_id]
     _advance(s, b, secrets, fresh)
 
@@ -635,15 +665,17 @@ def _update_key(s, e, b, author_acc, secrets):
     dev = s.device(e.author)
     bu = b["bundle"]
     if (not bundle_ok(bu, dev.dsk_pub, dev.account_id) or not bundle_current(bu, e.created_at)
-            or bu.key_id == dev.bundle.key_id):
+            or bu.key_id == dev.bundle.key_id or (dev.pq and not bu.pq)):
         raise Fatal("bad_bundle")
+    if bu.pq and not dev.pq:
+        dev.pq_seq, dev.pq_at = e.seq, e.created_at          # its first X-Wing key (6.1)
     dev.bundle = bu
 
 
 def _rekey(s, e, b, author_acc, secrets):
     if not s.members[author_acc].admin:
         raise Fatal("not_admin")
-    _check_wraps(b, s.receiving_devices())
+    _check_wraps(s, e, b, s.receiving_devices())
     _new_epoch(s, b, secrets)
     s.rekey_pending = False
 
@@ -664,7 +696,12 @@ def _set_options(s, e, b, author_acc, secrets):
         raise Fatal("not_admin")
     if b["options"] & ~OPTIONS_DEFINED:
         raise Fatal("bad_options")
+    locks = b["options"] & OPT_PQ_ONLY and not s.options & OPT_PQ_ONLY
+    if b["options"] & OPT_PQ_ONLY and any(d.bundle is not None and not d.pq for d in s.active_devices()):
+        raise Fatal("bad_options")
     s.options = b["options"]
+    if locks:
+        s.rekey_pending = True                   # the next epoch's secret never travels under X25519
 
 
 def _rotate_identity(s, e, b, author_acc, secrets):
@@ -791,7 +828,8 @@ def state_bytes(s: State) -> bytes:
             out += pid + u8(kind) + u64(start) + u64(end)
         out += u16(len(m.devices))
         for dv in sorted(m.devices.values(), key=lambda d: d.device_id):
-            out += dv.device_id + u8(dv.kind) + (dv.bundle.key_id if dv.bundle else bytes(8))
+            out += (dv.device_id + u8(dv.kind) + (dv.bundle.key_id if dv.bundle else bytes(8))
+                    + u8(dv.pq) + u64(dv.pq_seq if dv.pq else 0) + u64(dv.pq_at if dv.pq else 0))
     return out
 
 
@@ -813,7 +851,8 @@ def state_json(s: State, private: bool = True) -> dict:
         m = s.members[acc]
         d = dict(account_id=acc.hex(), ik_pub=m.ik_pub.hex(), admin=m.admin,
                  devices=[dict(device_id=dv.device_id.hex(), kind=dv.kind,
-                               key_id=dv.bundle.key_id.hex() if dv.bundle else None)
+                               key_id=dv.bundle.key_id.hex() if dv.bundle else None,
+                               pq_seq=dv.pq_seq if dv.pq else None, pq_at=dv.pq_at if dv.pq else None)
                           for dv in sorted(m.devices.values(), key=lambda x: x.device_id)])
         if private:
             d.update(role="teen" if m.role == TEEN else "adult", teen_until=m.teen_until,

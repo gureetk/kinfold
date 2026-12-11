@@ -19,7 +19,18 @@ class Device(
     val keyId: Bytes?,
     /** The account that authored the entry adding this device; `welcome` is checked against it (§8.2). */
     val addedBy: Bytes,
-)
+    /**
+     * The `seq` of the entry that first gave the device an X-Wing key since it was added (§6.1), or
+     * null while it has none. A receiver judges a wrap's suite by whether that entry is at or before
+     * the envelope's `log_head` (§7.6).
+     */
+    val pqSeq: Long? = null,
+    /** That entry's `created_at`, from which a suite 0x0001 wrap has a day of grace (§7.6); null with [pqSeq]. */
+    val pqAt: ULong? = null,
+) {
+    /** Whether the device's current bundle has an X-Wing key. */
+    val pq: Boolean get() = bundle?.pq == true
+}
 
 /** A stored pause of a teen (§5.5): kind 1 pauses sharing, kind 2 allows approximate location. */
 class Pause(val kind: Int, val start: ULong, val end: ULong)
@@ -60,7 +71,7 @@ class CircleState {
 
     /** Every entry hash, in order: `hashes[seq]`. */
     val hashes: MutableList<Bytes> = mutableListOf()
-    private val hashSet: MutableSet<Bytes> = mutableSetOf()
+    private val seqs: MutableMap<Bytes, Long> = mutableMapOf()
 
     /** `(seq, reason)` for every rejected entry and every one accepted with unreadable details. */
     val flags: MutableList<Pair<Long, Reason>> = mutableListOf()
@@ -75,11 +86,14 @@ class CircleState {
     var receivingChangedSeq: Long = -1
 
     fun addHash(hash: Bytes) {
+        seqs[hash] = hashes.size.toLong()
         hashes.add(hash)
-        hashSet.add(hash)
     }
 
-    fun hasEntry(hash: Bytes): Boolean = hash in hashSet
+    fun hasEntry(hash: Bytes): Boolean = hash in seqs
+
+    /** The `seq` of the entry whose hash is [hash], or null if the log doesn't hold it. */
+    fun seqOf(hash: Bytes): Long? = seqs[hash]
 
     fun device(id: Bytes): Device? = members.values.firstNotNullOfOrNull { it.devices[id] }
 
@@ -88,6 +102,12 @@ class CircleState {
 
     /** Active devices of kinds 1–4, by device ID. */
     fun receivingDevices(): List<Device> = activeDevices().filter { it.kind.receives }
+
+    /**
+     * Whether a log entry's author counts as having an X-Wing key (§4.6): its bundle has one, or it
+     * has no bundle (a recovery device) and option bit 3 is set.
+     */
+    fun authorPq(d: Device): Boolean = d.pq || (d.bundle == null && options and Options.PQ_ONLY != 0L)
 
     /** Admins' account IDs, ascending. */
     fun admins(): List<Bytes> = members.values.filter { it.admin }.map { it.accountId }.sorted()
@@ -141,6 +161,9 @@ class CircleState {
                 bytes(d.id)
                 u8(d.kind.code)
                 bytes(d.keyId ?: Bytes.zero(8))
+                flag(d.pq)
+                u64(if (d.pq) checkNotNull(d.pqSeq).toULong() else 0UL)
+                u64(if (d.pq) checkNotNull(d.pqAt) else 0UL)
             }
         }
     }

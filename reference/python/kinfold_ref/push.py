@@ -69,9 +69,10 @@ def push_info(device_id: bytes, kid: bytes) -> bytes:
     return H("push", device_id + kid)
 
 
-def seal_push(push: bytes, device_id: bytes, dek_pub: bytes, ikm_e: bytes) -> bytes:
-    """Always 2,616 bytes: key_id || enc || ciphertext of the push padded to 2,560."""
-    kid = key_id(dek_pub)
+def seal_push(push: bytes, device_id: bytes, dek_pub: bytes, ikm_e: bytes, pq_pub: bytes = b"") -> bytes:
+    """Always 2,616 bytes: key_id || enc || ciphertext of the push padded to 2,560. Always suite
+    0x0001, to the bundle's X25519 key, whose key ID covers any X-Wing key beside it (14.2)."""
+    kid = key_id(dek_pub, pq_pub)
     enc, ct = hpke_seal(dek_pub, push_info(device_id, kid), b"", pad_to(push, PUSH_PLAIN), ikm_e)
     return kid + enc + ct
 
@@ -93,7 +94,7 @@ def open_push(sealed: bytes, device_id: bytes, my_keys: dict, server_key: bytes,
     sk = my_keys.get(kid)
     if sk is None:
         raise PushError("unknown_key")
-    padded = hpke_open(enc, sk, push_info(device_id, kid), b"", ct)
+    padded = hpke_open(enc, sk[:32], push_info(device_id, kid), b"", ct)      # the X25519 half of the key
     if padded is None:
         raise PushError("bad_ciphertext")
     push = unpad(padded, (PUSH_PLAIN,))

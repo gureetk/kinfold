@@ -66,8 +66,8 @@ func TestPushVectors(t *testing.T) {
 		}
 		// ... and a push sealed here opens to the same bytes. Go can't fix the ephemeral key,
 		// so this replaces the byte-exact rebuild, which vectors/README.md makes optional.
-		dek := deviceKey(t, v, tv.Str(cc["device"]), tv.Hex(cc["sealed"])[:8])
-		sealed, err := push.Seal(p, did, dek)
+		keys := deviceKey(t, v, tv.Str(cc["device"]), tv.Hex(cc["sealed"])[:8])
+		sealed, err := push.Seal(p, did, keys)
 		if err != nil || !bytes.Equal(sealed[:8], tv.Hex(cc["sealed"])[:8]) {
 			t.Fatalf("%s: Seal: %v", tv.Str(cc["name"]), err)
 		}
@@ -84,22 +84,23 @@ func TestPushVectors(t *testing.T) {
 	}
 }
 
-// deviceKey finds the encryption key with this key ID among a device's keys.
-func deviceKey(t *testing.T, v tv.V, label string, kid []byte) []byte {
+// deviceKey finds the encryption keys with this key ID among a device's keys.
+func deviceKey(t *testing.T, v tv.V, label string, kid []byte) identity.Bundle {
 	for _, p := range tv.Obj(v["identities"]) {
 		for _, d := range tv.Obj(tv.Obj(p)["devices"]) {
 			if tv.Str(tv.Obj(d)["label"]) != label {
 				continue
 			}
 			for _, k := range tv.Arr(tv.Obj(d)["deks"]) {
-				if pub := tv.Hex(tv.Obj(k)["pub"]); bytes.Equal(identity.KeyID(pub), kid) {
-					return pub
+				pub, pq := tv.Hex(tv.Obj(k)["pub"]), tv.Hex(tv.Obj(k)["pq_pub"])
+				if bytes.Equal(identity.KeyID(pub, pq), kid) {
+					return identity.Bundle{DEK: pub, PQ: pq}
 				}
 			}
 		}
 	}
 	t.Fatalf("no key %x for %s", kid, label)
-	return nil
+	return identity.Bundle{}
 }
 
 func TestBuildRefusesBodiesThatDontFit(t *testing.T) {

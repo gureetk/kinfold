@@ -21,15 +21,15 @@ const (
 	Direct = 2
 
 	HeaderLen     = 88
-	RecipientLen  = 58 // device_id, key_id, suite, body_hash (§4.6)
-	BodyLen       = 80 // a wrap body of suite 0x0001
+	RecipientLen  = 58   // device_id, key_id, suite, body_hash (§4.6)
+	MaxBody       = 1168 // the longest wrap body: suite 0x0002's
 	MaxRecipients = 255
 	// MaxLen, MaxUpload and MaxCopy follow from the other limits (§16.6): an envelope, the
 	// envelope with every recipient's body, and the envelope with one. A server refuses a
 	// larger upload by size.
 	MaxLen    = 80_502
-	MaxUpload = MaxLen + MaxRecipients*BodyLen
-	MaxCopy   = MaxLen + BodyLen
+	MaxUpload = MaxLen + MaxRecipients*MaxBody
+	MaxCopy   = MaxLen + MaxBody
 
 	MaxAgeMS   = 31 * identity.DayMS // sent_at at most 31 days before the clock
 	MaxAheadMS = identity.DayMS      // and at most a day after it
@@ -72,7 +72,8 @@ type Envelope struct {
 	TTL      uint32
 	LogHead  []byte
 	Sig      []byte
-	list     []byte // the recipients, 58 bytes each, as signed
+	list     []byte   // the recipients, 58 bytes each, as signed
+	bodies   [][]byte // set by Check: each recipient's body, cut from the upload
 }
 
 // Count is how many recipients the envelope names, from the length of the list.
@@ -100,27 +101,54 @@ func Parse(raw []byte) (*Envelope, error) {
 	return e, nil
 }
 
-// Body returns the i-th recipient's body in an upload that passed Check, where every body is of
-// suite 0x0001.
-func (e *Envelope) Body(i int) []byte {
-	at := e.End + i*BodyLen
-	return e.Raw[at : at+BodyLen]
+// splitBodies cuts the bodies after the envelope, each as long as its recipient's suite says
+// (§7.5). False unless they are exactly that: every suite known, nothing missing, nothing after.
+// It builds a list as long as the envelope's, so Check calls it only once the signature has
+// verified and the count is known to be at most 255.
+func (e *Envelope) splitBodies() ([][]byte, bool) {
+	bodies := make([][]byte, 0, e.Count())
+	at := e.End
+	for i := range e.Count() {
+		n, known := identity.BodyLen(e.Recipient(i).Suite)
+		if !known || len(e.Raw)-at < n {
+			return nil, false
+		}
+		bodies = append(bodies, e.Raw[at:at+n])
+		at += n
+	}
+	return bodies, at == len(e.Raw)
 }
+
+// Body returns the i-th recipient's body in an upload that passed Check.
+func (e *Envelope) Body(i int) []byte { return e.bodies[i] }
 
 // CopyFor cuts from a stored upload what the server delivers to one of its recipients: the
 // envelope with that device's body alone (§7.1, §7.5). It returns nil for a device the upload
-// doesn't name, or bytes that aren't an upload that passed Check.
+// doesn't name, or bytes that aren't an upload whose bodies are as its recipients say.
 func CopyFor(upload, device []byte) []byte {
 	e, err := Parse(upload)
-	if err != nil || len(upload) != e.End+e.Count()*BodyLen {
+	if err != nil {
 		return nil
 	}
+	// The bodies are walked where they lie, each as long as its recipient's suite says, and no
+	// list is built: these bytes come with no signature checked.
+	var mine []byte
+	at := e.End
 	for i := range e.Count() {
-		if bytes.Equal(e.Recipient(i).ID, device) {
-			return wire.Concat(upload[:e.End], e.Body(i))
+		x := e.Recipient(i)
+		n, known := identity.BodyLen(x.Suite)
+		if !known || len(upload)-at < n {
+			return nil
 		}
+		if mine == nil && bytes.Equal(x.ID, device) {
+			mine = upload[at : at+n]
+		}
+		at += n
 	}
-	return nil
+	if mine == nil || at != len(upload) {
+		return nil
+	}
+	return wire.Concat(upload[:e.End], mine)
 }
 
 // Heads tells where an entry hash sits in the circle's log.
@@ -204,15 +232,16 @@ func Check(s *memberlog.State, heads Heads, seen Seen, raw []byte, now uint64) (
 	// that it can cut the copies; exactly one body for each; and each matching the hash the sender
 	// signed, so that every copy it hands out opens as it was signed.
 	for i := range n {
-		if e.Recipient(i).Suite != identity.Suite {
+		if _, known := identity.BodyLen(e.Recipient(i).Suite); !known {
 			return nil, 0, refuse("bad_wraps")
 		}
 	}
-	if len(raw) != e.End+n*BodyLen {
+	bodies, ok := e.splitBodies()
+	if !ok {
 		return nil, 0, refuse("malformed")
 	}
 	for i := range n {
-		if !bytes.Equal(kcrypto.H("wrap-body", e.Body(i)), e.Recipient(i).BodyHash) {
+		if !bytes.Equal(kcrypto.H("wrap-body", bodies[i]), e.Recipient(i).BodyHash) {
 			return nil, 0, refuse("bad_wrap_body")
 		}
 	}
@@ -249,6 +278,15 @@ func Check(s *memberlog.State, heads Heads, seen Seen, raw []byte, now uint64) (
 			}
 		}
 	}
+	// Last, the suite §4.6 requires of each body, by the current bundles: a server never stores a
+	// suite 0x0001 body for a device that should have had suite 0x0002, nor the reverse.
+	for i := range n {
+		x := e.Recipient(i)
+		if x.Suite != identity.WrapSuite(d.PQ(), s.Device(x.ID).PQ()) {
+			return nil, 0, refuse("bad_wraps")
+		}
+	}
+	e.bodies = bodies
 	return e, Store, nil
 }
 

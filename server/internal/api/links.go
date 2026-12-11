@@ -24,7 +24,7 @@ const (
 	// LinkClaimsPerAccount is how many open direction-2 mailboxes one account may have
 	// written the offer of.
 	LinkClaimsPerAccount = 3
-	maxLinkSlot          = 1 << 10
+	maxLinkSlot          = 4 << 10
 	maxLinkReply         = 256 << 10
 	linkMessageLen       = 1 + 16 + 1 + 12 // a LinkMessage before its ciphertext
 )
@@ -284,8 +284,9 @@ func (s *Server) putLinkSlot(q *request) error {
 
 // linkMessageOK checks what the server can see of a slot's bytes. A LinkMessage: version 0,
 // the path's link ID, the slot's type, a nonce and a ciphertext, nothing after. The
-// response: version 0, the link ID, the session's own certificate, then enc, a ciphertext
-// and a signature under that device's key (PROTOCOL.md §10.3).
+// response: version 0, the link ID, the session's own certificate, then a suite it knows, enc
+// as long as that suite says, a ciphertext and a signature under that device's key
+// (PROTOCOL.md §10.3).
 func linkMessageOK(raw, id []byte, msgType uint8, q *request) bool {
 	r := wire.NewReader(raw)
 	ver, linkID := r.U8(), r.Take(16)
@@ -299,7 +300,11 @@ func linkMessageOK(raw, id []byte, msgType uint8, q *request) bool {
 		return r.Done() && t == msgType && len(ct) > 0
 	}
 	cert := identity.ReadCert(r)
-	r.Take(32)
+	encLen, known := identity.EncLen(r.U16())
+	if !known {
+		return false
+	}
+	r.Take(encLen)
 	ct := r.Vec32()
 	tbs := r.Pos()
 	sig := r.Take(64)

@@ -10,7 +10,6 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/gureetk/kinfold/server/internal/envelope"
 	"github.com/gureetk/kinfold/server/internal/identity"
 	"github.com/gureetk/kinfold/server/internal/kcrypto"
 	"github.com/gureetk/kinfold/server/internal/memberlog"
@@ -42,7 +41,7 @@ func signedEnvelope(d *device, kind uint8, cid []byte, seq, sentAt uint64, ttl u
 	sort.Slice(rs, func(i, j int) bool { return bytes.Compare(rs[i], rs[j]) < 0 })
 	var list, bodies []byte
 	for _, r := range rs {
-		body := wire.Concat(r, make([]byte, envelope.BodyLen-16)) // a body of its own for each recipient
+		body := wire.Concat(r, make([]byte, 80-16)) // a suite 0x0001 body of its own for each recipient
 		list = append(list, wire.Concat(r, make([]byte, 8), wire.U16(1), kcrypto.H("wrap-body", body))...)
 		bodies = append(bodies, body...)
 	}
@@ -63,7 +62,7 @@ func newDeviceOf(t *testing.T, like *device, kind uint8, label string, now uint6
 	cert := append(tbs, kcrypto.Sign(ik, "device-cert", tbs[:60])...)
 	dek := tv.Hex(tv.Arr(tv.Obj(tv.Obj(p["devices"])["phone"])["bundles"])[0])[35:67] // a valid X25519 key
 	btbs := wire.Concat([]byte{0}, wire.U16(1), like.account, identity.DeviceID(pub), dek, wire.U64(now-1000), wire.U64(now+30*86_400_000),
-		[]byte{0}, wire.U32(0))
+		[]byte{0}, wire.U32(0), wire.Vec16(nil)) // no X-Wing key
 	bundle := append(btbs, kcrypto.Sign(dsk, "key-bundle", btbs)...)
 	return &device{label: label, id: identity.DeviceID(pub), kind: kind, dsk: dsk, cert: cert, bundle: bundle, person: like.person,
 		chain: like.chain, account: like.account}

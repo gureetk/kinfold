@@ -112,6 +112,48 @@ func TestEd25519EdgeCases(t *testing.T) {
 	}
 }
 
+// Suite 0x0002 (§3.1): the X-Wing key check on the vectors' keys, and the self-test wrap opened
+// by the standard library's X-Wing, which shares no code with the Python reference that sealed it.
+// Servers never open anything; this only shows that the vectors and Go's X-Wing agree.
+func TestXWing(t *testing.T) {
+	pq := tv.Obj(tv.Load(t)["post_quantum"])
+	for _, c := range tv.Arr(pq["xwing_keys"]) {
+		cc := tv.Obj(c)
+		if kcrypto.XWingKeyInvalid(tv.Hex(cc["pub"])) != tv.Bool(cc["invalid"]) {
+			t.Errorf("X-Wing key %s", tv.Str(cc["name"]))
+		}
+	}
+	st := tv.Obj(pq["self_test"])
+	kem := hpke.MLKEM768X25519()
+	if kem.ID() != 0x647a {
+		t.Fatalf("KEM %#x", kem.ID())
+	}
+	sk, err := kem.NewPrivateKey(tv.Hex(st["seed"]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(sk.PublicKey().Bytes(), tv.Hex(st["pub"])) || kcrypto.XWingKeyInvalid(tv.Hex(st["pub"])) {
+		t.Fatal("self-test key")
+	}
+	_, kdf, aead := kcrypto.HPKE()
+	pt, err := hpke.Open(sk, kdf, aead, tv.Hex(st["info"]), wire.Concat(tv.Hex(st["enc"]), tv.Hex(st["ct"])))
+	if err != nil || !bytes.Equal(pt, tv.Hex(st["secret"])) {
+		t.Fatalf("self-test open: %v", err)
+	}
+	// And a fresh seal to the same key opens again.
+	pk, err := kem.NewPublicKey(tv.Hex(st["pub"]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := hpke.Seal(pk, kdf, aead, []byte("info"), []byte("secret"))
+	if err != nil || len(sealed) != 1120+6+16 {
+		t.Fatalf("seal: %v", err)
+	}
+	if pt, err := hpke.Open(sk, kdf, aead, []byte("info"), sealed); err != nil || string(pt) != "secret" {
+		t.Fatalf("open: %v", err)
+	}
+}
+
 func TestSealRefusesInvalidKeys(t *testing.T) {
 	for _, c := range tv.Arr(tv.Obj(tv.Load(t)["x25519"])["keys"]) {
 		cc := tv.Obj(c)

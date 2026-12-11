@@ -281,7 +281,7 @@ class ClientTest {
         assertEquals(DeviceKeys.ROTATED_LIFE_MS, r.bundle.notAfter - r.bundle.notBefore)
         // Both keys open what was wrapped to them; the old one is retired, last current at the rotation.
         assertEquals(setOf(k.keyId, r.keyId), r.hpkeKeys.keys)
-        assertContentEquals(k.encryption.publicKey, r.hpkeKeys.getValue(k.keyId).publicKey)
+        assertContentEquals(k.encryption.publicKey, r.hpkeKeys.getValue(k.keyId).x25519.publicKey)
         assertEquals(listOf(now + 7UL * day), r.retired.map { it.lastCurrentAt })
         // Kept in storage, retired key and all.
         val back = DeviceKeys.decode(p, r.encode())

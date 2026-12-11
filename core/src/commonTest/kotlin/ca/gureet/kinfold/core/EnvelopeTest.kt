@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 package ca.gureet.kinfold.core
 
-import ca.gureet.kinfold.core.crypto.HpkeKey
+import ca.gureet.kinfold.core.crypto.DeviceKey
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.envelope.Envelope
 import ca.gureet.kinfold.core.envelope.EnvelopeHeader
@@ -10,6 +10,7 @@ import ca.gureet.kinfold.core.envelope.MemoryReplayRecord
 import ca.gureet.kinfold.core.envelope.Receipt
 import ca.gureet.kinfold.core.envelope.ReplayRecord
 import ca.gureet.kinfold.core.log.CircleState
+import ca.gureet.kinfold.core.log.Device
 import ca.gureet.kinfold.core.log.MemberLog
 import ca.gureet.kinfold.core.payload.Approx
 import ca.gureet.kinfold.core.payload.EpochSecrets
@@ -28,11 +29,12 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
- * The `envelopes` and `approx` vectors (PROTOCOL.md §7, §8): every valid envelope opened by each
- * recipient, every invalid one refused for the vector's reason, the server's checks, replays, and a
- * device whose private state is frozen.
+ * The `envelopes` and `approx` vectors (PROTOCOL.md §7, §8), and the envelopes of `post_quantum`
+ * (§17): every valid envelope opened by each recipient, every invalid one refused for the vector's
+ * reason, the server's checks, replays, and a device whose private state is frozen.
  */
 class EnvelopeTest {
     private val crypto = platformCrypto()
@@ -87,7 +89,20 @@ class EnvelopeTest {
             assertEquals(t.str("error"), (got as? Receipt.Refused)?.reason?.code, name)
             val serverError = t.get("server_error").takeUnless { it.isJsonNull }?.asString
             assertEquals(serverError, Envelopes.serverRefusal(p, t.hex("upload"), state, now)?.code, "$name (server)")
+            // A refusal names the sender once its signature has verified (§7.6 step 6), and no one before.
+            val sender = (got as Receipt.Refused).sender
+            if (t.str("error") in BEFORE_SIGNATURE) {
+                assertNull(sender, "$name names no one")
+            } else {
+                namesItsSender(sender, t.hex("copy"), state, name)
+            }
         }
+    }
+
+    private fun namesItsSender(sender: Device?, copy: ByteArray, state: CircleState, name: String) {
+        val signer = Envelope.parse(copy).header.sender
+        assertEquals(signer, assertNotNull(sender, "$name names its sender").id, name)
+        assertEquals(assertNotNull(state.device(signer)).accountId, sender.accountId, "$name: the sender's account in the log")
     }
 
     @Test
@@ -167,7 +182,8 @@ class EnvelopeTest {
                 logHead = Bytes.of(t.hex("log_head")),
             )
             val recipients = original.recipients.map { checkNotNull(state.device(it.id)) }
-            val upload = Envelope.seal(p, crypto.ed25519(sender.hex("dsk_seed")), header, recipients, t.hex("payload_bytes"))
+            val senderPq = checkNotNull(state.device(header.sender)).pq
+            val upload = Envelope.seal(p, crypto.ed25519(sender.hex("dsk_seed")), header, recipients, t.hex("payload_bytes"), senderPq)
             assertEquals(uploadOf(t).size, upload.size, "$name: size")
             assertContentEquals(t.hex("envelope").copyOf(EnvelopeHeader.SIZE), upload.copyOf(EnvelopeHeader.SIZE), "$name: header")
             for (r in t.list("recipients")) {
@@ -180,6 +196,222 @@ class EnvelopeTest {
         }
     }
 
+    /**
+     * The post-quantum envelopes against their own log: mixed suites, refused downgrades, broken
+     * X-Wing bodies, and X25519 bodies a receiver takes but a server refuses. A platform without
+     * X-Wing skips opening suite 0x0002 bodies, as §17 allows, and checks everything else.
+     */
+    @Test
+    fun postQuantum() = sync {
+        val pq = Vectors.group("post_quantum").getAsJsonObject("envelopes")
+        val pqNow = pq.get("receiver_now").asLong.toULong()
+        val valid = pq.list("valid")
+        assertEquals(listOf("mixed", "classical_sender", "all_xwing"), valid.map { it.str("name") })
+        var opened = 0
+        for (t in valid) {
+            val name = t.str("name")
+            val state = pqStateAt(t.int("log_seq"))
+            val upload = uploadOf(t)
+            val env = Envelope.parse(t.hex("envelope"))
+            val want = objOf(t.getAsJsonObject("payload"))
+            val senderPq = checkNotNull(state.device(env.header.sender)).pq
+            for (r in t.list("recipients")) {
+                val id = Bytes.of(r.hex("device_id"))
+                val suite = env.recipients.single { it.id == id }.suite
+                val receiver = checkNotNull(state.device(id))
+                assertEquals(Protocol.wrapSuite(senderPq, receiver.pq), suite, "$name -> ${r.str("device")}: the suite")
+                assertEquals(Protocol.bodySize(suite), r.hex("body").size, "$name -> ${r.str("device")}: the body")
+                assertContentEquals(copyOf(t, r), Envelope.copyFor(upload, id), "$name: the copy for ${r.str("device")}")
+                if (suite == Protocol.SUITE_XWING && !p.hasXWing) continue
+                val got = Envelopes.open(p, copyOf(t, r), state, id, keys(r.getAsJsonObject("keys")), MemoryReplayRecord(), pqNow)
+                assertIs<Receipt.Accepted>(got, "$name -> ${r.str("device")}: ${(got as? Receipt.Refused)?.reason}")
+                assertEquals(want, got.payload, "$name -> ${r.str("device")}")
+                opened++
+            }
+            assertNull(Envelopes.serverRefusal(p, upload, state, pqNow), "$name: a server stores it")
+            assertEquals(t.bool("rebuild"), env.recipients.all { it.suite == Protocol.SUITE }, "$name: rebuild")
+            // Sealed again here, with each recipient's suite, where this platform can make them all.
+            if (t.bool("rebuild") || p.hasXWing) {
+                val sender = devices.getValue(t.str("sender"))
+                val again = Envelope.seal(
+                    p, crypto.ed25519(sender.hex("dsk_seed")), env.header, env.recipients.map { checkNotNull(state.device(it.id)) },
+                    t.hex("payload_bytes"), senderPq,
+                )
+                assertEquals(upload.size, again.size, "$name: sealed again, size")
+                assertNull(Envelopes.serverRefusal(p, again, state, pqNow), "$name: sealed again, a server stores it")
+                for (r in t.list("recipients")) {
+                    val copy = checkNotNull(Envelope.copyFor(again, Bytes.of(r.hex("device_id"))))
+                    val got = Envelopes.open(p, copy, state, Bytes.of(r.hex("device_id")), keys(r.getAsJsonObject("keys")), MemoryReplayRecord(), pqNow)
+                    assertEquals(want, assertIs<Receipt.Accepted>(got, "$name: sealed again -> ${r.str("device")}").payload)
+                }
+            }
+        }
+        assertTrue(opened >= 5, "the X25519 bodies open everywhere")
+
+        val invalid = pq.list("invalid")
+        assertEquals(16, invalid.size)
+        for (t in invalid) {
+            val name = t.str("name")
+            val state = pqStateAt(t.int("log_seq"))
+            val got = Envelopes.open(p, t.hex("copy"), state, Bytes.of(t.hex("receiver_device_id")), keys(t.getAsJsonObject("receiver_keys")), MemoryReplayRecord(), pqNow)
+            assertEquals(t.str("error"), (got as? Receipt.Refused)?.reason?.code, name)
+            val serverError = t.get("server_error").takeUnless { it.isJsonNull }?.asString
+            assertEquals(serverError, Envelopes.serverRefusal(p, t.hex("upload"), state, pqNow)?.code, "$name (server)")
+            // Each comes after the signature, so the receiver can name who sent it: `downgraded` must (§7.6).
+            namesItsSender((got as Receipt.Refused).sender, t.hex("copy"), state, name)
+        }
+
+        val rejects = pq.list("server_rejects")
+        assertEquals(
+            listOf("grace", "before_sender_key", "grace_last_ms", "before_receiver_key", "sender_key_in_flight", "sender_grace_last_ms", "two_days_last_ms"),
+            rejects.map { it.str("name") },
+        )
+        for (t in rejects) {
+            val name = t.str("name")
+            val state = pqStateAt(t.int("log_seq"))
+            assertEquals(t.str("server_error"), Envelopes.serverRefusal(p, t.hex("upload"), state, pqNow)?.code, "$name (server)")
+            val got = Envelopes.open(p, t.hex("copy"), state, Bytes.of(t.hex("receiver_device_id")), keys(t.getAsJsonObject("receiver_keys")), MemoryReplayRecord(), pqNow)
+            assertEquals(objOf(t.getAsJsonObject("payload")), assertIs<Receipt.Accepted>(got, "$name: the receiver opens it").payload, name)
+        }
+    }
+
+    /**
+     * Step 11's suite by hand (§7.6), on the post-quantum log's last state: `a`, whose X-Wing key
+     * entered the log first, and `b`, judged on a head that holds both keys and on the head just
+     * before b's; then the receiver's own clock, which no vector holds, whose earlier time shortens
+     * its own day and never lengthens it.
+     */
+    @Test
+    fun theSuiteIsJudgedAtTheHead() = sync {
+        val log = Vectors.group("post_quantum").getAsJsonObject("log")
+        val state = pqStateAt(log.int("final_seq"))
+        val pqs = state.receivingDevices().filter { it.pq }.sortedBy { it.pqSeq }
+        val a = pqs.first()
+        val b = pqs.last()
+        val x1 = Protocol.SUITE
+        val x2 = Protocol.SUITE_XWING
+        val day = Envelopes.PQ_GRACE_MS
+        val half = day / 2UL
+        val at = checkNotNull(b.pqAt)
+        val both = checkNotNull(b.pqSeq)
+        val before = both - 1
+        assertTrue(checkNotNull(a.pqSeq) <= before, "a had its key before b")
+        fun refusal(suite: Int, sender: Device, receiver: Device, sentAt: ULong, head: Long, since: ULong? = null) =
+            Envelopes.suiteRefusal(suite, sender, receiver, sentAt, head, since)
+
+        assertEquals(Reason.DOWNGRADED, refusal(x1, a, b, at, both), "X25519 on a head with both keys, at once")
+        assertNull(refusal(x2, a, b, at + day * 2UL, both), "X-Wing on a head with both keys")
+        for ((s, r, who) in listOf(Triple(a, b, "receiver"), Triple(b, a, "sender"))) {
+            assertEquals(Reason.BAD_WRAPS, refusal(x2, s, r, at, before), "X-Wing on a head before the $who's key")
+            assertNull(refusal(x1, s, r, at - 1UL, before), "X25519 before the $who's key")
+            assertNull(refusal(x1, s, r, at + day - 1UL, before), "X25519 in the last millisecond of the $who's day")
+            assertEquals(Reason.DOWNGRADED, refusal(x1, s, r, at + day, before), "X25519 a day after the $who's key")
+        }
+        val classical = Device(b.id, b.accountId, b.dskPub, b.kind, null, null, b.addedBy)
+        assertEquals(Reason.BAD_WRAPS, refusal(x2, a, classical, at, both), "X-Wing to a device without a key")
+        assertNull(refusal(x1, a, classical, at + day * 30UL, both), "X25519 to a device without a key")
+
+        // The receiver's own clock saw its key enter the log half a day before the entry's created_at says.
+        val since = at - half
+        assertEquals(Reason.DOWNGRADED, refusal(x1, a, b, at + half, before, since), "a day by the receiver's own clock")
+        assertNull(refusal(x1, a, b, at + half - 1UL, before, since), "within a day by the receiver's own clock")
+        assertNull(refusal(x1, a, b, at + day - 1UL, before, at + day), "a later time by its own clock changes nothing")
+        assertNull(refusal(x1, b, a, at + day - 1UL, before, since), "the receiver's clock doesn't shorten the sender's day")
+    }
+
+    /**
+     * The receiver's own records and wall clock (§7.6), which no vector holds, by hand: `a` had its
+     * X-Wing key first, and `b` is judged on the head just before its own, as the receiver and as
+     * the sender. A server sets both of the times the log and an envelope give for b's day; what
+     * the receiver noted by its own clock keeps the day from being stretched either way.
+     */
+    @Test
+    fun theReceiversOwnRecordsBoundTheDay() = sync {
+        val log = Vectors.group("post_quantum").getAsJsonObject("log")
+        val state = pqStateAt(log.int("final_seq"))
+        val pqs = state.receivingDevices().filter { it.pq }.sortedBy { it.pqSeq }
+        val a = pqs.first()
+        val b = pqs.last()
+        val x1 = Protocol.SUITE
+        val x2 = Protocol.SUITE_XWING
+        val day = Envelopes.PQ_GRACE_MS
+        val hour = 3_600_000UL
+        val at = checkNotNull(b.pqAt)
+        val before = checkNotNull(b.pqSeq) - 1
+        val ttl = 3600L
+        val life = day + ttl.toULong() * 1000UL
+        val judges = mapOf<String, (ULong, ULong?, ULong?, Long) -> Reason?>(
+            "receiver" to { sentAt, since, wall, ttlS -> Envelopes.suiteRefusal(x1, a, b, sentAt, before, since, null, wall, ttlS) },
+            "sender" to { sentAt, since, wall, ttlS -> Envelopes.suiteRefusal(x1, b, a, sentAt, before, null, since, wall, ttlS) },
+        )
+        for ((who, judge) in judges) {
+            assertNull(judge(at + day - 1UL, null, at + day * 40UL, ttl), "$who: no record, the log's day alone")
+            assertEquals(Reason.DOWNGRADED, judge(at + day - hour, at - hour, at + day, ttl), "$who: a record an hour before pq_at ends the day an hour sooner")
+            assertNull(judge(at + day - hour - 1UL, at - hour, at + day, ttl), "$who: and not a millisecond before that")
+            assertEquals(Reason.DOWNGRADED, judge(at + day, at + hour, at + day, ttl), "$who: a record after pq_at doesn't lengthen the day")
+            // A sender held back and given a signed old time keeps sent_at inside the day; the wall clock ends it.
+            assertNull(judge(at + hour, at, at + life, ttl), "$who: an old sent_at, a day and the lifetime after the record")
+            assertEquals(Reason.DOWNGRADED, judge(at + hour, at, at + life + 1UL, ttl), "$who: a millisecond later by the wall clock")
+            assertNull(judge(at + hour, at, at + life + 1UL, ttl + 1), "$who: a longer-lived envelope has its own lifetime")
+            assertNull(judge(at + hour, at, null, ttl), "$who: with no wall clock only sent_at is judged")
+            assertNull(judge(at + hour, null, at + day * 40UL, ttl), "$who: with no record the wall clock ends nothing")
+            // An entry dated a week ahead of the time this device saw it: the day began when it saw it.
+            assertEquals(Reason.DOWNGRADED, judge(at - day * 6UL, at - day * 7UL, at - day * 6UL, ttl), "$who: an entry dated ahead doesn't put the day off")
+            assertNull(judge(at - day * 6UL - 1UL, at - day * 7UL, at - day * 6UL, ttl), "$who: nor does it cut the day short")
+            // A record later than the wall clock: the clock was set back since, and the day counts from the clock.
+            assertEquals(Reason.DOWNGRADED, judge(at - hour, at + day * 5UL, at - day - hour, ttl), "$who: a record ahead of the wall clock counts from the clock")
+            assertNull(judge(at - hour - 1UL, at + day * 5UL, at - day - hour, ttl), "$who: and no sooner")
+            // A sent_at from before the day began is within it, whatever the record.
+            assertNull(judge(0UL, at - hour, at, ttl), "$who: a sent_at of zero")
+        }
+        assertNull(Envelopes.suiteRefusal(x1, a, b, at + hour, before, at, 0UL, at + hour, ttl), "only the device that lacked X-Wing at the head is judged by its record")
+        assertNull(Envelopes.suiteRefusal(x2, a, b, at, checkNotNull(b.pqSeq), 0UL, 0UL, at + day * 40UL, 0), "X-Wing on a head with both keys, whatever the records")
+        assertEquals(Reason.BAD_WRAPS, Envelopes.suiteRefusal(x2, a, b, at, before, at, at, at, ttl), "X-Wing on a head before the key, whatever the records")
+
+        // A record belongs to one pq_seq: a device added again has another, and its old record isn't its own.
+        fun own(seq: Long) = Envelopes.OwnClock(mapOf(b.id to Envelopes.PqRecord(seq, 5UL)), at)
+        assertEquals(5UL, own(checkNotNull(b.pqSeq)).since(b))
+        assertNull(own(checkNotNull(b.pqSeq) - 1).since(b), "a record for another pq_seq")
+        assertNull(own(checkNotNull(b.pqSeq)).since(a), "a record for another device")
+        assertNull(own(checkNotNull(b.pqSeq)).since(null))
+    }
+
+    /**
+     * The same through [Envelopes.open], on the vector whose X25519 body reached Lena's phone in the
+     * last millisecond of her day, from Nora's tablet, on a head from before both devices' entries.
+     */
+    @Test
+    fun theReceiversOwnRecordsThroughOpen() = sync {
+        val pq = Vectors.group("post_quantum").getAsJsonObject("envelopes")
+        val pqNow = pq.get("receiver_now").asLong.toULong()
+        val t = pq.list("server_rejects").single { it.str("name") == "two_days_last_ms" }
+        val state = pqStateAt(t.int("log_seq"))
+        val env = Envelope.parse(t.hex("copy"))
+        val me = checkNotNull(state.device(Bytes.of(t.hex("receiver_device_id"))))
+        val sender = checkNotNull(state.device(env.header.sender))
+        val head = checkNotNull(state.seqOf(env.header.logHead))
+        val mine = checkNotNull(me.pqAt)
+        val theirs = checkNotNull(sender.pqAt)
+        assertTrue(checkNotNull(me.pqSeq) > head && checkNotNull(sender.pqSeq) > head && mine < theirs, "both lacked X-Wing at the head; the receiver's day is the earlier")
+        val day = Envelopes.PQ_GRACE_MS
+        val sentAt = env.header.sentAt
+        val life = day + env.header.ttlS.toULong() * 1000UL
+        fun record(d: Device, at: ULong, seq: Long = checkNotNull(d.pqSeq)) = d.id to Envelopes.PqRecord(seq, at)
+        suspend fun open(wall: ULong?, vararg records: Pair<Bytes, Envelopes.PqRecord>): Reason? {
+            val own = wall?.let { Envelopes.OwnClock(mapOf(*records), it) }
+            val got = Envelopes.open(p, t.hex("copy"), state, me.id, keys(t.getAsJsonObject("receiver_keys")), MemoryReplayRecord(), pqNow, pqNow, own)
+            return (got as? Receipt.Refused)?.reason.also { if (it == null) assertIs<Receipt.Accepted>(got) }
+        }
+        assertNull(open(null), "by the log alone")
+        assertNull(open(sentAt), "a wall clock and no records")
+        assertNull(open(mine + life, record(sender, theirs), record(me, mine)), "records at the log's times, within the lifetime by the wall clock")
+        assertEquals(Reason.DOWNGRADED, open(theirs + life + 1UL, record(sender, theirs)), "past a day and the lifetime after the sender's record")
+        assertEquals(Reason.DOWNGRADED, open(mine + life + 1UL, record(me, mine)), "the same after its own record")
+        assertEquals(Reason.DOWNGRADED, open(sentAt, record(me, mine - 1UL)), "its own record a millisecond before pq_at ends its day")
+        assertEquals(Reason.DOWNGRADED, open(sentAt, record(sender, sentAt - day)), "the sender's record a day before sent_at ends the sender's day")
+        assertNull(open(sentAt + day * 40UL, record(sender, 0UL, seq = 3)), "a record for the entry that first added the sender isn't for this one")
+    }
+
     /** A circle envelope built from the log as it stands is one a server stores, at either log position. */
     @Test
     fun circleEnvelopeFromTheLog() = sync {
@@ -190,7 +422,7 @@ class EnvelopeTest {
             val header = EnvelopeHeader(EnvelopeHeader.CIRCLE, checkNotNull(state.circleId), id, 7UL, now, 3600, state.head)
             val payload = """{"t":"hb","ts":${now.toLong()},"flags":["sharing"]}""".encodeToByteArray()
             val recipients = Envelopes.circleRecipients(state, id)
-            val raw = Envelope.seal(p, crypto.ed25519(sender.hex("dsk_seed")), header, recipients, payload)
+            val raw = Envelope.seal(p, crypto.ed25519(sender.hex("dsk_seed")), header, recipients, payload, checkNotNull(state.device(id)).pq)
             assertNull(Envelopes.serverRefusal(p, raw, state, now), "at seq $seq")
             assertEquals(state.receivingDevices().size - 1, Envelope.parse(raw).recipients.size)
         }
@@ -292,11 +524,22 @@ class EnvelopeTest {
     private suspend fun open(raw: ByteArray, state: CircleState, me: ByteArray, keys: JsonObject, record: ReplayRecord = MemoryReplayRecord()): Receipt =
         Envelopes.open(p, raw, state, Bytes.of(me), keys(keys), record, now)
 
-    private suspend fun keys(o: JsonObject): Map<Bytes, HpkeKey> =
-        o.entrySet().associate { (kid, sk) -> Bytes.of(hexBytes(kid)) to crypto.x25519(hexBytes(sk.asString)) }
+    private suspend fun keys(o: JsonObject): Map<Bytes, DeviceKey> =
+        o.entrySet().associate { (kid, sk) -> Bytes.of(hexBytes(kid)) to DeviceKey.of(crypto, hexBytes(sk.asString)) }
 
     /** The main log through [seq], with every epoch secret: the receiver's log in these vectors. */
     private suspend fun stateAt(seq: Int): CircleState =
         states.getOrPut(seq) { MemberLog.replay(p, entries.take(seq + 1).map { it.hex("raw") }, secrets).first }
 
+    /** The post-quantum log through [seq], with every epoch secret. */
+    private suspend fun pqStateAt(seq: Int): CircleState {
+        val log = Vectors.group("post_quantum").getAsJsonObject("log")
+        val keys = log.getAsJsonObject("epoch_secrets").entrySet().associate { it.key.toLong() to hexBytes(it.value.asString) }
+        return MemberLog.replay(p, log.list("entries").take(seq + 1).map { it.hex("raw") }, keys).first
+    }
+
+    private companion object {
+        /** The reasons of §7.6 steps 1 to 6, which come before the sender's signature has verified. */
+        val BEFORE_SIGNATURE = setOf("malformed", "bad_version", "bad_kind", "wrong_circle", "sender_not_active", "bad_signature")
+    }
 }

@@ -327,7 +327,7 @@ func (s *Server) preparePush(tx store.Tx, device []byte, ptype uint8, body []byt
 	if err != nil {
 		return nil, err
 	}
-	sealed, err := push.Seal(p, device, b.DEK)
+	sealed, err := push.Seal(p, device, b)
 	if err != nil {
 		return nil, err
 	}

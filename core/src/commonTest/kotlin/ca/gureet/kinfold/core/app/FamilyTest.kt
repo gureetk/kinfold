@@ -111,6 +111,74 @@ class FamilyTest {
         assertEquals(listOf("iPhone 1", "iPad", "iPhone 2"), Family.numbered(listOf("iPhone", "iPad", "iPhone")))
     }
 
+    /**
+     * A device that sent without post-quantum encryption when it should have (§7.6 `downgraded`):
+     * the person is told, naming the device, at most once a day for each device in each circle,
+     * across a restart, and the log holds the device's ID only.
+     */
+    @Test
+    fun aDowngradeIsToldOnceADayForEachDevice() = blocking {
+        val host = Host()
+        val start = host.t
+        val family = Family(host)
+        val shown = ArrayList<Alert>()
+        family.onAlert = { shown.add(it) }
+        family.onDelivery(delivery(1, host.t, "t" to Json.Str("profile"), "name" to Json.Str("Alice")), sharing = false)
+
+        family.downgraded(circle, aliceDevice)
+        val told = shown.single()
+        assertEquals(AlertKind.DOWNGRADED, told.kind)
+        assertEquals(alice, told.account)
+        assertEquals("Alice's phone sent without post-quantum encryption", told.title)
+        assertTrue("protected against future quantum computers" in told.text, told.text)
+        assertTrue("Your server may be keeping your family's changes from that device" in told.text, told.text)
+        assertEquals("A device in your family sent without post-quantum encryption", told.plain().title)
+        assertTrue(told.kind.urgent, "an ordinary alert beside it doesn't take its notification's place")
+        // Listed at once, with nothing else to refresh the list.
+        assertEquals(told.title, family.ui.value.alerts.first().title, "listed too")
+
+        // Within the day: nothing more, after a restart too.
+        host.t = start + 3_600_000UL
+        family.downgraded(circle, aliceDevice)
+        family.flush()
+        val again = Family(host)
+        again.onAlert = { shown.add(it) }
+        again.downgraded(circle, aliceDevice)
+        assertEquals(1, shown.size)
+        again.refresh()
+        assertEquals(told.tag, again.ui.value.alerts.single().tag, "the alert keeps its device across a restart")
+
+        // Another device, or the same device in another circle, is its own.
+        family.downgraded(circle, aliceTablet)
+        family.downgraded(Bytes.of(ByteArray(16) { 9 }), aliceDevice)
+        assertEquals(listOf("Alice's phone", "Alice's tablet", "Alice's phone"), shown.map { it.title.substringBefore(" sent") })
+        // Each device has its own notification, so that a second device's doesn't replace the first's.
+        assertTrue(shown[0].tag != shown[1].tag, "the phone's notification and the tablet's stand side by side")
+        assertEquals(shown[0].tag, shown[2].tag, "one device's replace each other")
+        assertEquals(aliceTablet.id, shown[1].device)
+        assertEquals(alice, shown[1].account)
+
+        // A day after it was told, it is told again.
+        host.t = start + Family.DOWNGRADED_EVERY_MS.toULong() - 1UL
+        family.downgraded(circle, aliceDevice)
+        assertEquals(3, shown.size)
+        host.t = start + Family.DOWNGRADED_EVERY_MS.toULong()
+        family.downgraded(circle, aliceDevice)
+        assertEquals(4, shown.size)
+
+        // A time kept from ahead of the clock, as after the clock was set back, is forgotten: the
+        // person is told again, and not kept waiting until the clock passes it.
+        host.t = start
+        family.downgraded(circle, aliceDevice)
+        assertEquals(5, shown.size)
+        family.downgraded(circle, aliceDevice)
+        assertEquals(5, shown.size)
+
+        val lines = host.lines.filter { "\"e\":\"downgraded\"" in it }
+        assertEquals(listOf(true, false, false, true, true, false, true, true, false), lines.map { "\"told\":true" in it }, lines.joinToString("\n"))
+        assertTrue(lines.none { "Alice" in it || "quantum" in it }, lines.joinToString("\n"))
+    }
+
     @Test
     fun notificationsCanLeaveOutNamesAndNotes() = blocking {
         val host = Host()

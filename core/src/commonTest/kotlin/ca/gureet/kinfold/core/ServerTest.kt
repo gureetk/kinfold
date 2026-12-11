@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 package ca.gureet.kinfold.core
 
-import ca.gureet.kinfold.core.crypto.HpkeKey
+import ca.gureet.kinfold.core.crypto.DeviceKey
 import ca.gureet.kinfold.core.crypto.Label
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.log.CircleState
@@ -216,6 +216,6 @@ class ServerTest {
     /** The main log through [seq], in public mode: a grant's validity needs nothing private. */
     private suspend fun stateAt(seq: Int): CircleState = MemberLog.replay(p, entries.take(seq + 1).map { it.hex("raw") }, null).first
 
-    private suspend fun keys(o: JsonObject): Map<Bytes, HpkeKey> =
-        o.entrySet().associate { (kid, sk) -> Bytes.of(hexBytes(kid)) to crypto.x25519(hexBytes(sk.asString)) }
+    private suspend fun keys(o: JsonObject): Map<Bytes, DeviceKey> =
+        o.entrySet().associate { (kid, sk) -> Bytes.of(hexBytes(kid)) to DeviceKey.of(crypto, hexBytes(sk.asString)) }
 }

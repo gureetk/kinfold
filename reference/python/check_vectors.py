@@ -10,6 +10,7 @@ import hashlib
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -20,7 +21,8 @@ from kinfold_ref import objects as ob  # noqa: E402
 from kinfold_ref import push as ps  # noqa: E402
 from kinfold_ref import rendezvous as rv  # noqa: E402
 from kinfold_ref.crypto import (aead_seal, ed25519_key_invalid, ed25519_public, hkdf_expand, hkdf_extract,  # noqa: E402
-                                hpke_open, hpke_setup_sender, verify, verify_raw, x25519_key_invalid, x25519_public)
+                                hpke_open, hpke_setup_sender, verify, verify_raw, x25519_key_invalid, x25519_public,
+                                xwing_key_invalid, xwing_open, xwing_public)
 from kinfold_ref.encoding import Reader, b64u, pad_to, unb64u, unpad, vec16  # noqa: E402
 
 v = json.load(open(sys.argv[1]))
@@ -90,9 +92,11 @@ for name, p in v["identities"].items():
               and cert.account_id == acc and cert.ik_pub == ik_pub and idn.chain_proves(cert, chain))
         for k in d["deks"]:
             check("identities", d["label"] + " dek", x25519_public(hx(k["sk"])).hex() == k["pub"]
-                  and idn.key_id(hx(k["pub"])).hex() == k["key_id"])
-            dek_sk[hx(k["key_id"])] = hx(k["sk"])
-            dek_pub[hx(k["key_id"])] = hx(k["pub"])
+                  and (k["pq_seed"] == "" or xwing_public(hx(k["pq_seed"])).hex() == k["pq_pub"])
+                  and idn.key_id(hx(k["pub"]), hx(k["pq_pub"])).hex() == k["key_id"])
+            dek_sk[hx(k["key_id"])] = hx(k["sk"]) + hx(k["pq_seed"])       # the private key for a key ID
+            dek_pub[hx(k["key_id"])] = SimpleNamespace(dek_pub=hx(k["pub"]), pq_pub=hx(k["pq_pub"]),
+                                                       key_id=hx(k["key_id"]))
         for b in d["bundles"]:
             bu = idn.read_bundle(Reader(hx(b)))
             check("identities", d["label"] + " bundle", idn.bundle_ok(bu, dsk_pub, acc))
@@ -125,9 +129,9 @@ def run(state, pstate, entry, secs, tag):
     if "new_epoch_secret" in entry and res != "fatal":
         e = lg.parse_entry(raw)
         body = lg.parse_body(e.type, e.body_bytes)
-        for rid, kid, enc_, ct in body["wraps"]:
-            info = lg.epoch_wrap_info(e.circle_id, e.seq, e.prev_hash, entry["new_epoch"], rid, kid)
-            got = hpke_open(enc_, dek_sk[kid], info, b"", ct)
+        for rid, kid, suite, wbody in body["wraps"]:
+            info = lg.epoch_wrap_info(e.circle_id, e.seq, e.prev_hash, entry["new_epoch"], rid, kid, suite)
+            got = idn.open_body(suite, wbody, dek_sk[kid], info)
             check("log", f"{tag} epoch wrap", got == hx(entry["new_epoch_secret"])
                   and lg.epoch_commit(entry["new_epoch"], got) == body["commit"])
     if "terms_commit" in entry and res != "fatal":
@@ -213,7 +217,7 @@ for t in E["valid"]:
     env = ev.read_recipients(ev.parse_envelope(envelope))
     hdr = ev.env_header(t["kind"], state.circle_id, hx(devices[t["sender"]]["device_id"]), t["seq"], t["sent_at"],
                         t["ttl_s"], hx(t["log_head"]))
-    recips = [(rid, dek_pub[kid]) for rid, kid, _, _ in env["recipients"]]
+    recips = [(rid, dek_pub[kid], suite) for rid, kid, suite, _ in env["recipients"]]
     rebuilt, bodies = ev.build_envelope(hx(devices[t["sender"]]["dsk_seed"]), hdr, recips, hx(t["payload_bytes"]),
                                         hx(t["message_secret"]), lambda rid: hx(t["wrap_ikm"][rid.hex()]))
     check("envelopes", f"{t['name']} rebuild",
@@ -499,8 +503,8 @@ for name, r in I["join_result"].items():
     check("invite", f"join result {name}", got["outcome"] == r["outcome"] and got["head"].hex() == r["head"])
 
 # --- device linking ------------------------------------------------------------------------------------
-for name in ("from_existing", "from_new", "from_existing_rotated"):
-    D = v["device_link"][name]
+def check_link(name, D, log_raws, log_secrets):
+    """One exchange; its ADD_DEVICE entry is in the log log_raws, whose epoch secrets are log_secrets."""
     lk = rv.parse_link(hx(D["link"]))
     secret = lk["secret"]
     check("link", f"{name} ids", lk["direction"] == D["direction"] and rv.link_id(secret).hex() == D["link_id"]
@@ -524,6 +528,18 @@ for name in ("from_existing", "from_new", "from_existing_rotated"):
                                  hx(nd["dsk_pub"]), nd["kind"], who["account_id"])
     check("link", f"{name} response", resp == json.loads(D["response_payload"]) and unb64u(resp["cert"]) == hx(nd["cert"])
           and ("ik" in resp) == (lk["direction"] == rv.LINK_FROM_EXISTING))
+    # 10.3: every epoch up to the circle's current one when the device was added, each matching the log;
+    # none for a presence device
+    at = next(i for i, raw in enumerate(log_raws) if lg.parse_entry(raw).type == lg.ADD_DEVICE and hx(nd["cert"]) in raw)
+    state = lg.replay(log_raws, log_secrets, upto=at)[0]
+    epochs = [unb64u(x) for c in resp["circles"] for x in c["epochs"]]
+    want = 0 if nd["kind"] == idn.HOME_ASSISTANT else state.epoch + 1
+    check("link", f"{name} epochs", len(epochs) == want
+          and all(lg.epoch_commit(i, x) == state.commits[i] for i, x in enumerate(epochs)))
+
+
+for name in ("from_existing", "from_new", "from_new_home_assistant", "from_existing_rotated"):
+    check_link(name, v["device_link"][name], raws, secrets)
 for t in v["device_link"]["refused"]:
     check("link", "refused: " + t["name"], refused(
         lambda: rv.open_link_request(hx(t["secret"]), t["direction"], hx(t["account_id"]), hx(t["commit_message"]),
@@ -583,8 +599,8 @@ for t in PU["valid"]:
     check("push", t["name"], got["type"] == t["type"] and got["sent_at"] == t["sent_at"]
           and len(hx(t["sealed"])) == ps.PUSH_SEALED)
     kid = hx(t["sealed"])[:8]
-    check("push", t["name"] + " rebuild", ps.seal_push(hx(t["push"]), hx(t["device_id"]), dek_pub[kid],
-                                                       hx(t["ikm"])) == hx(t["sealed"]))
+    check("push", t["name"] + " rebuild", ps.seal_push(hx(t["push"]), hx(t["device_id"]), dek_pub[kid].dek_pub,
+                                                       hx(t["ikm"]), dek_pub[kid].pq_pub) == hx(t["sealed"]))
     if t["type"] == ps.RECORDS:
         check("push", t["name"] + " records", ps.records_body(got["records"]) == hx(t["body"]))
     if t["type"] == ps.SILENCE:
@@ -598,6 +614,149 @@ RL = PU["relay"]
 args = (hx(PU["server_key"]), hx(RL["capability"]), hx(RL["sealed"]), RL["sent_at"])
 check("push", "relay signature", ps.relay_sig_ok(*args, RL["delivery"], hx(RL["sig"]))
       and not any(ps.relay_sig_ok(*args, d, hx(RL["sig"])) for d in (1, 2, 3) if d != RL["delivery"]))
+
+
+# --- post-quantum (suite 0x0002) ----------------------------------------------------------------------
+PQ = v["post_quantum"]
+for k in PQ["xwing_keys"]:
+    check("pq", "key " + k["name"], xwing_key_invalid(hx(k["pub"])) == k["invalid"])
+T = PQ["self_test"]
+check("pq", "self-test", xwing_public(hx(T["seed"])) == hx(T["pub"])
+      and xwing_open(hx(T["enc"]), hx(T["seed"]), hx(T["info"]), hx(T["ct"])) == hx(T["secret"]))
+QL = PQ["log"]
+q_secrets = {int(k): hx(x) for k, x in QL["epoch_secrets"].items()}
+q_raws = [hx(e["raw"]) for e in QL["entries"]]
+st, pst = lg.State(), lg.State()
+for e in QL["entries"]:
+    st, pst = run(st, pst, e, q_secrets, f"pq seq {e['seq']}")
+check("pq", "circle_id", st.circle_id.hex() == QL["circle_id"] and st.seq == QL["final_seq"])
+for c in QL["cases"]:
+    s0, p0 = lg.replay(q_raws, q_secrets, upto=c["base_seq"])[0], lg.replay(q_raws, None, upto=c["base_seq"])[0]
+    secs = {**q_secrets, **{int(k): hx(x) for k, x in c.get("new_epoch_secrets", {}).items()}}
+    for e in c["entries"]:
+        s0, p0 = run(s0, p0, e, secs, "pq " + c["name"])
+QE = PQ["envelopes"]
+q_states = {}
+
+
+def q_state(seq):
+    if seq not in q_states:
+        q_states[seq] = lg.replay(q_raws, q_secrets, upto=seq)[0]
+    return q_states[seq]
+
+
+for t in QE["valid"]:
+    state, envelope = q_state(t["log_seq"]), hx(t["envelope"])
+    upload = envelope + b"".join(hx(r["body"]) for r in t["recipients"])
+    for r in t["recipients"]:
+        check("pq", f"{t['name']} -> {r['device']}",
+              client(copy_of(t, r), state, hx(r["device_id"]), keys(r["keys"])) == t["payload"])
+        check("pq", f"{t['name']} copy for {r['device']}", ev.copy_for(upload, hx(r["device_id"])) == copy_of(t, r))
+    check("pq", f"{t['name']} server", server(upload, state) is None)
+    if t["rebuild"]:            # X25519 bodies only: an X-Wing seal can't be made again (3.5)
+        env = ev.read_recipients(ev.parse_envelope(envelope))
+        hdr = ev.env_header(t["kind"], state.circle_id, hx(devices[t["sender"]]["device_id"]), t["seq"],
+                            t["sent_at"], t["ttl_s"], hx(t["log_head"]))
+        recips = [(rid, dek_pub[kid], suite) for rid, kid, suite, _ in env["recipients"]]
+        rebuilt, bodies = ev.build_envelope(hx(devices[t["sender"]]["dsk_seed"]), hdr, recips,
+                                            hx(t["payload_bytes"]), hx(t["message_secret"]),
+                                            lambda rid: hx(t["wrap_ikm"][rid.hex()]))
+        check("pq", f"{t['name']} rebuild", rebuilt == envelope and bodies == [hx(r["body"]) for r in t["recipients"]])
+for t in QE["invalid"]:
+    state = q_state(t["log_seq"])
+    check("pq", t["name"], client(hx(t["copy"]), state, hx(t["receiver_device_id"]), keys(t["receiver_keys"]))
+          == t["error"])
+    check("pq", t["name"] + " server", server(hx(t["upload"]), state) == t["server_error"])
+for t in QE["server_rejects"]:
+    state = q_state(t["log_seq"])
+    check("pq", t["name"] + " server", server(hx(t["upload"]), state) == t["server_error"])
+    check("pq", t["name"] + " client",
+          client(hx(t["copy"]), state, hx(t["receiver_device_id"]), keys(t["receiver_keys"])) == t["payload"])
+
+# The receiver's own records and wall clock (7.6), which no vector holds: by hand, on the last state's
+# devices. `a` had its X-Wing key first; `b` is judged on the head just before its own.
+qa, *_, qb = sorted((d for d in st.receiving_devices() if d.pq), key=lambda d: d.pq_seq)
+X1, X2, DAY_MS, HOUR_MS = idn.SUITE, idn.SUITE_XWING, ev.PQ_GRACE_MS, 3_600_000
+q_before, q_at, q_ttl = qb.pq_seq - 1, qb.pq_at, 3600
+q_life = DAY_MS + q_ttl * 1000
+for who, judge in (("receiver", lambda sent, since, wall, ttl=q_ttl:
+                    ev.suite_refusal(X1, qa, qb, sent, q_before, since, None, wall, ttl)),
+                   ("sender", lambda sent, since, wall, ttl=q_ttl:
+                    ev.suite_refusal(X1, qb, qa, sent, q_before, None, since, wall, ttl))):
+    for name, got, want in [
+            ("none kept", judge(q_at + DAY_MS - 1, None, q_at + 40 * DAY_MS), None),
+            ("an hour before pq_at", judge(q_at + DAY_MS - HOUR_MS, q_at - HOUR_MS, q_at + DAY_MS), "downgraded"),
+            ("a millisecond inside that", judge(q_at + DAY_MS - HOUR_MS - 1, q_at - HOUR_MS, q_at + DAY_MS), None),
+            ("after pq_at", judge(q_at + DAY_MS, q_at + HOUR_MS, q_at + DAY_MS), "downgraded"),
+            # A sender held back and given a signed old time keeps sent_at inside the day; the wall clock ends it.
+            ("old sent_at, within the lifetime", judge(q_at + HOUR_MS, q_at, q_at + q_life), None),
+            ("old sent_at, past the lifetime", judge(q_at + HOUR_MS, q_at, q_at + q_life + 1), "downgraded"),
+            ("a longer lifetime", judge(q_at + HOUR_MS, q_at, q_at + q_life + 1, q_ttl + 1), None),
+            ("no wall clock", judge(q_at + HOUR_MS, q_at, None), None),
+            ("no record", judge(q_at + HOUR_MS, None, q_at + 40 * DAY_MS), None),
+            # An entry dated a week ahead of the time this device saw it: the day began when it saw it.
+            ("an entry dated ahead", judge(q_at - 6 * DAY_MS, q_at - 7 * DAY_MS, q_at - 6 * DAY_MS), "downgraded"),
+            ("a millisecond inside that day", judge(q_at - 6 * DAY_MS - 1, q_at - 7 * DAY_MS, q_at - 6 * DAY_MS), None),
+            # A record later than the wall clock: the clock was set back since, and the day counts from the clock.
+            ("a record ahead of the clock", judge(q_at - HOUR_MS, q_at + 5 * DAY_MS, q_at - DAY_MS - HOUR_MS),
+             "downgraded"),
+            ("a millisecond inside that one", judge(q_at - HOUR_MS - 1, q_at + 5 * DAY_MS, q_at - DAY_MS - HOUR_MS),
+             None)]:
+        check("pq", f"own record, {who}: {name}", got == want)
+check("pq", "own record: only for the device that lacked X-Wing at the head",
+      ev.suite_refusal(X1, qa, qb, q_at + HOUR_MS, q_before, q_at, 0, q_at + HOUR_MS, q_ttl) is None)
+check("pq", "own record: X-Wing whatever the records",
+      ev.suite_refusal(X2, qa, qb, q_at, qb.pq_seq, 0, 0, q_at + 40 * DAY_MS, 0) is None
+      and ev.suite_refusal(X2, qa, qb, q_at, q_before, q_at, q_at, q_at, q_ttl) == "bad_wraps")
+# A record belongs to one pq_seq: a device added again has another, and its old record isn't its own.
+check("pq", "own record: one pq_seq", ev.pq_record({qb.device_id: (qb.pq_seq, 5)}, qb) == 5
+      and ev.pq_record({qb.device_id: (qb.pq_seq - 1, 5)}, qb) is None
+      and ev.pq_record({qb.device_id: (qb.pq_seq, 5)}, qa) is None and ev.pq_record(None, qb) is None)
+# The same through open_envelope: an X25519 body in the last millisecond of the receiver's day, on a head from
+# before both devices' entries, which the receiver opens by the log alone.
+t = next(x for x in QE["server_rejects"] if x["name"] == "two_days_last_ms")
+state, q_me = q_state(t["log_seq"]), hx(t["receiver_device_id"])
+q_env = ev.parse_envelope(hx(t["copy"]))
+q_sender, q_mine = state.device(q_env["sender"]), state.device(q_me)
+q_life = DAY_MS + q_env["ttl_s"] * 1000
+
+
+def q_receive(records=None, wall_now=None):
+    try:
+        ev.open_envelope(hx(t["copy"]), state, q_me, keys(t["receiver_keys"]), set(), NOW, records, wall_now)
+        return "opened"
+    except ev.EnvelopeError as e:
+        return e.reason
+
+
+q_theirs, q_own = {q_sender.device_id: (q_sender.pq_seq, q_sender.pq_at)}, {q_me: (q_mine.pq_seq, q_mine.pq_at)}
+check("pq", "own record: the vector's two devices", q_mine.pq_at < q_sender.pq_at
+      and min(q_mine.pq_seq, q_sender.pq_seq) > state.hashes.index(q_env["log_head"]))
+for name, got, want in [
+        ("by the log alone", q_receive(), "opened"),
+        ("within the lifetime", q_receive({**q_theirs, **q_own}, q_mine.pq_at + q_life), "opened"),
+        ("past the lifetime after the sender's record", q_receive(q_theirs, q_sender.pq_at + q_life + 1), "downgraded"),
+        ("past the lifetime after its own record", q_receive(q_own, q_mine.pq_at + q_life + 1), "downgraded"),
+        ("its own record a millisecond early", q_receive({q_me: (q_mine.pq_seq, q_mine.pq_at - 1)}, q_env["sent_at"]),
+         "downgraded"),
+        ("the sender's record a day before sent_at",
+         q_receive({q_sender.device_id: (q_sender.pq_seq, q_env["sent_at"] - DAY_MS)}, q_env["sent_at"]), "downgraded"),
+        ("a record for the entry that first added the sender",
+         q_receive({q_sender.device_id: (3, 0)}, q_env["sent_at"] + 40 * DAY_MS), "opened"),
+        ("no wall clock", q_receive({**q_theirs, **q_own}), "opened")]:
+    check("pq", "own record, open_envelope: " + name, got == want)
+check_link("pq", PQ["device_link"], q_raws, q_secrets)
+check("pq", "link suite", hx(PQ["device_link"]["response"])[17 + idn.CERT_LEN:19 + idn.CERT_LEN] == b"\x00\x02")
+for t in PQ["device_link_refused"]:
+    nd = devices[t["new_device"]]
+    try:
+        rv.open_link_response(hx(t["secret"]), hx(t["ik_pub"]), hx(t["response"]), hx(t["new_device_dek_sk"]),
+                              hx(nd["dsk_pub"]), nd["kind"], hx(t["account_id"]))
+        why = None
+    except rv.RendezvousError as e:
+        why = e.reason
+    # Refused, and for the reason 10.3 names where it names one.
+    check("pq", "link refused: " + t["name"], why is not None and t.get("error", why) == why)
 
 for g, n in counts.items():
     print(f"{g:12} {n:4} checks")

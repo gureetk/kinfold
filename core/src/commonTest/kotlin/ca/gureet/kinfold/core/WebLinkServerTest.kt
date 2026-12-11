@@ -17,6 +17,7 @@ import ca.gureet.kinfold.core.client.joinAsks
 import ca.gureet.kinfold.core.client.offerLink
 import ca.gureet.kinfold.core.client.scanWebLink
 import ca.gureet.kinfold.core.client.setOptions
+import ca.gureet.kinfold.core.crypto.DeviceKey
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.core.identity.Ids
@@ -171,7 +172,7 @@ class WebLinkServerTest {
         }
 
         suspend fun response(): Json.Obj =
-            Linking.openResponse(p, secret, account, ikPub, slot("response"), p.crypto.x25519(dekPrivate), dskPub, DeviceKind.WEB)
+            Linking.openResponse(p, secret, account, ikPub, slot("response"), DeviceKey(p.crypto.x25519(dekPrivate)), dskPub, DeviceKind.WEB)
 
         private suspend fun slot(name: String): ByteArray {
             repeat(10) { api.linkSlot(linkId, name, 5)?.let { return it } }

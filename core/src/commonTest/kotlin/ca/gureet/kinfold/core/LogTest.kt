@@ -4,6 +4,7 @@ package ca.gureet.kinfold.core
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.log.CircleState
 import ca.gureet.kinfold.core.log.MemberLog
+import ca.gureet.kinfold.core.log.Options
 import ca.gureet.kinfold.core.log.Outcome
 import ca.gureet.kinfold.core.log.Role
 import ca.gureet.kinfold.core.wire.hexBytes
@@ -14,8 +15,9 @@ import kotlin.test.assertTrue
 import kotlin.test.fail
 
 /**
- * The `log` vectors (PROTOCOL.md §5, §6): the main log and every case, as a client with the
- * epoch secrets and as a server in public mode, outcome by outcome and state by state.
+ * The `log` vectors (PROTOCOL.md §5, §6), and the post-quantum log of §17: each log and every
+ * case, as a client with the epoch secrets and as a server in public mode, outcome by outcome and
+ * state by state.
  */
 class LogTest {
     private val p = Primitives(platformCrypto())
@@ -64,6 +66,34 @@ class LogTest {
     }
 
     @Test
+    fun postQuantumLog() = sync {
+        val pq = Vectors.group("post_quantum").getAsJsonObject("log")
+        val pqEntries = pq.list("entries")
+        val pqSecrets = pq.getAsJsonObject("epoch_secrets").entrySet().associate { it.key.toLong() to hexBytes(it.value.asString) }
+        var client = CircleState()
+        var server = CircleState()
+        for (e in pqEntries) {
+            val name = "post-quantum entry ${e.int("seq")}: ${e.str("description")}"
+            client = check(name, client, e, pqSecrets, private = true)
+            server = check(name, server, e, null, private = false)
+        }
+        assertEquals(pq.int("final_seq").toLong(), client.seq)
+        assertTrue(client.options and Options.PQ_ONLY != 0L, "the log ends locked to X-Wing")
+        assertTrue(client.receivingDevices().all { it.pq && it.pqSeq != null && it.pqAt != null }, "every receiving device has an X-Wing key")
+        val cases = pq.list("cases")
+        assertEquals(24, cases.size)
+        for (c in cases) {
+            var cClient = replay(c.int("base_seq"), pqSecrets, pqEntries)
+            var cServer = replay(c.int("base_seq"), null, pqEntries)
+            for (e in c.list("entries")) {
+                val name = "post-quantum ${c.str("name")} (${c.str("description")}), entry ${e.int("seq")}"
+                cClient = check(name, cClient, e, pqSecrets, private = true)
+                cServer = check(name, cServer, e, null, private = false)
+            }
+        }
+    }
+
+    @Test
     fun stateHash() = sync {
         val h = v.getAsJsonObject("state_hash")
         val state = replay(h.int("log_seq"), secrets)
@@ -71,9 +101,9 @@ class LogTest {
         assertEquals(h.str("state_hash"), state.stateHash(p)?.hex)
     }
 
-    /** The main log, replayed through [seq] (-1 for none). */
-    private suspend fun replay(seq: Int, keys: Map<Long, ByteArray>?): CircleState {
-        val (state, outcomes) = MemberLog.replay(p, entries.take(seq + 1).map { it.hex("raw") }, keys)
+    /** The main log, or [log], replayed through [seq] (-1 for none). */
+    private suspend fun replay(seq: Int, keys: Map<Long, ByteArray>?, log: List<JsonObject> = entries): CircleState {
+        val (state, outcomes) = MemberLog.replay(p, log.take(seq + 1).map { it.hex("raw") }, keys)
         assertTrue(outcomes.all { it is Outcome.Applied })
         return state
     }
@@ -135,6 +165,8 @@ class LogTest {
                                 addProperty("device_id", d.id.hex)
                                 addProperty("kind", d.kind.code)
                                 add("key_id", d.keyId?.let { JsonPrimitive(it.hex) } ?: JsonNull.INSTANCE)
+                                add("pq_seq", d.pqSeq?.let { JsonPrimitive(it) } ?: JsonNull.INSTANCE)
+                                add("pq_at", d.pqAt?.let { JsonPrimitive(it.toLong()) } ?: JsonNull.INSTANCE)
                             },
                         )
                     }

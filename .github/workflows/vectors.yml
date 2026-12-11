@@ -27,9 +27,10 @@ jobs:
         with:
           persist-credentials: false
 
+      # Node 26.10 or later has X-Wing in WebCrypto, so every suite 0x0002 check runs.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22"
+          node-version: "26"
 
       - name: Python reference checks the vectors
         run: |
@@ -46,7 +47,9 @@ jobs:
           cmp "$RUNNER_TEMP/regenerated.json" spec/vectors/kinfold-v0.json
 
       - name: Independent WebCrypto implementation checks the vectors
-        run: node reference/js/verify.mjs spec/vectors/kinfold-v0.json
+        run: |
+          node --version
+          KINFOLD_REQUIRE_XWING=1 node reference/js/verify.mjs spec/vectors/kinfold-v0.json
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:

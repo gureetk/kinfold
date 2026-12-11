@@ -3,8 +3,10 @@
 (section 10), share links (section 12)."""
 import json
 
-from .crypto import VERSION, H, aead_open, aead_seal, ed25519_public, hpke_open, hpke_seal, kdf, sign, verify
-from .encoding import DecodeError, Reader, b64u, pad, u8, u64, unb64u, unpad, utf8, vec16, vec32
+from .crypto import (SUITE, SUITE_XWING, VERSION, XWING_ENC_LEN, H, aead_open, aead_seal, ed25519_public, hpke_open,
+                     hpke_seal, kdf, sign, verify, xwing_open)
+from .crypto import xwing_seal as fresh_xwing_seal
+from .encoding import DecodeError, Reader, b64u, pad, u8, u16, u64, unb64u, unpad, utf8, vec16, vec32
 from .identity import (HOME_ASSISTANT, PHONE, TABLET, WEB, bundle_current, bundle_ok, cert_wellformed, chain_proves,
                        device_id, parse_chain, read_bundle, read_cert)
 from .log import read_terms, terms_commit
@@ -242,25 +244,37 @@ def open_link_request(secret, direction, account_id, commit_msg, r_old, request_
     return dict(dsk_pub=dsk_pub, kind=kind, bundle=bundle, name=name, code=link_code(secret, r_old, r_new, body))
 
 
-def link_response_info(secret, new_device_id) -> bytes:
-    return H("link-info", link_id(secret) + new_device_id)
+def link_response_info(secret, new_device_id, suite) -> bytes:
+    return H("link-info", link_id(secret) + new_device_id + u16(suite))
 
 
-def make_link_response(secret, sender_dsk_seed, sender_cert_raw, new_dek_pub, new_device_id,
-                       payload: bytes, ikm_e: bytes) -> bytes:
-    enc, ct = hpke_seal(new_dek_pub, link_response_info(secret, new_device_id), b"", payload, ikm_e)
-    body = u8(VERSION) + link_id(secret) + sender_cert_raw + enc + vec32(ct)
+ENC_LEN = {SUITE: 32, SUITE_XWING: XWING_ENC_LEN}
+
+
+def make_link_response(secret, sender_dsk_seed, sender_cert_raw, new_bundle, new_device_id, payload: bytes,
+                       ikm_e: bytes, suite: int, xwing_seal=None) -> bytes:
+    """Sealed with suite 0x0002 when the new device's bundle has an X-Wing key and this device can
+    use it (10.3); ikm_e fixes suite 0x0001's ephemeral key, xwing_seal seals suite 0x0002."""
+    info = link_response_info(secret, new_device_id, suite)
+    if suite == SUITE:
+        enc, ct = hpke_seal(new_bundle.dek_pub, info, b"", payload, ikm_e)
+    else:
+        enc, ct = (xwing_seal or fresh_xwing_seal)(new_bundle.pq_pub, info, payload)
+    body = u8(VERSION) + link_id(secret) + sender_cert_raw + u16(suite) + enc + vec32(ct)
     return body + sign(sender_dsk_seed, "link-response", body)
 
 
-def open_link_response(secret, expected_ik_pub, msg, my_dek_sk, my_dsk_pub, my_kind, my_account_id) -> dict:
+def open_link_response(secret, expected_ik_pub, msg, my_sk, my_dsk_pub, my_kind, my_account_id) -> dict:
     """Run by the new device (10.3). my_account_id and expected_ik_pub come from the code
-    (direction 1) or the offer (direction 2)."""
+    (direction 1) or the offer (direction 2). my_sk: the X25519 private key, then the X-Wing
+    seed if its bundle had an X-Wing key."""
     my_device_id = device_id(my_dsk_pub)
     try:
         r = Reader(msg)
-        version, lid, sender = r.u8(), r.take(16), read_cert(r)
-        enc, ct, sig = r.take(32), r.vec32(), r.take(64)
+        version, lid, sender, suite = r.u8(), r.take(16), read_cert(r), r.u16()
+        if suite not in ENC_LEN:
+            raise DecodeError("suite")
+        enc, ct, sig = r.take(ENC_LEN[suite]), r.vec32(), r.take(64)
         r.end()
     except DecodeError:
         raise RendezvousError("malformed")
@@ -271,7 +285,11 @@ def open_link_response(secret, expected_ik_pub, msg, my_dek_sk, my_dsk_pub, my_k
         raise RendezvousError("bad_cert")
     if not verify(sender.dsk_pub, "link-response", msg[:-64], sig):
         raise RendezvousError("bad_signature")
-    pt = hpke_open(enc, my_dek_sk, link_response_info(secret, my_device_id), b"", ct)
+    info = link_response_info(secret, my_device_id, suite)
+    if suite == SUITE:
+        pt = hpke_open(enc, my_sk[:32], info, b"", ct)
+    else:
+        pt = xwing_open(enc, my_sk[32:64], info, ct) if len(my_sk) >= 64 else None
     if pt is None:
         raise RendezvousError("bad_ciphertext")
     try:

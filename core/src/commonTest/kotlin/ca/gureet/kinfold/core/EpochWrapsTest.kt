@@ -2,7 +2,7 @@
 package ca.gureet.kinfold.core
 
 import ca.gureet.kinfold.core.client.EpochWraps
-import ca.gureet.kinfold.core.crypto.HpkeKey
+import ca.gureet.kinfold.core.crypto.DeviceKey
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.log.Body
 import ca.gureet.kinfold.core.log.Details
@@ -33,13 +33,13 @@ class EpochWrapsTest {
         log.getAsJsonObject("epoch_secrets").entrySet().associate { it.key.toLong() to hexBytes(it.value.asString) }
 
     /** Each of the vectors' receiving devices: its ID, and its encryption keys by key ID. */
-    private suspend fun devices(): Map<Bytes, Map<Bytes, HpkeKey>> {
-        val out = LinkedHashMap<Bytes, Map<Bytes, HpkeKey>>()
+    private suspend fun devices(): Map<Bytes, Map<Bytes, DeviceKey>> {
+        val out = LinkedHashMap<Bytes, Map<Bytes, DeviceKey>>()
         for ((_, identity) in Vectors.group("identities").entrySet()) {
             for ((_, d) in identity.asJsonObject.getAsJsonObject("devices").entrySet()) {
                 val deks = d.asJsonObject.list("deks")
                 if (deks.isEmpty()) continue
-                out[Bytes.of(d.asJsonObject.hex("device_id"))] = deks.associate { Bytes.of(it.hex("key_id")) to crypto.x25519(it.hex("sk")) }
+                out[Bytes.of(d.asJsonObject.hex("device_id"))] = deks.associate { Bytes.of(it.hex("key_id")) to deviceKey(crypto, it) }
             }
         }
         return out
@@ -95,7 +95,7 @@ class EpochWrapsTest {
         val old = LogEntry.parse(entries[7].hex("raw"))
         val target = (Body.parse(EntryType.REMOVE_DEVICE, old.body) as Body.RemoveDevice).deviceId
         val secret = p.random(32)
-        val wraps = EpochWraps.seal(p, old.header, before.receivingDevices().filter { it.id != target }, secret)
+        val wraps = EpochWraps.seal(p, before, old.header, before.receivingDevices().filter { it.id != target }, secret)
         val body = Body.RemoveDevice(target, Details.epochCommit(p, 1, secret), wraps)
         val jordanPhone = Vectors.group("identities").getAsJsonObject("jordan").getAsJsonObject("devices").getAsJsonObject("phone")
         val raw = LogEntry.build(p, crypto.ed25519(jordanPhone.hex("dsk_seed")), old.header, body.encode())
@@ -112,9 +112,39 @@ class EpochWrapsTest {
         }
 
         // Leaving a device out, or wrapping to one that goes, breaks the log.
-        for (bad in listOf(wraps.drop(1), EpochWraps.seal(p, old.header, before.receivingDevices(), secret))) {
+        for (bad in listOf(wraps.drop(1), EpochWraps.seal(p, before, old.header, before.receivingDevices(), secret))) {
             val r = LogEntry.build(p, crypto.ed25519(jordanPhone.hex("dsk_seed")), old.header, Body.RemoveDevice(target, body.epochCommit, bad).encode())
             assertEquals("bad_wraps", assertIs<Outcome.Fatal>(MemberLog.apply(p, before, r, secrets)).reason.code)
         }
+    }
+
+    /**
+     * The post-quantum log's new epochs (§17): each wrap has the suite its author and recipient
+     * call for, and opens to the secret. A platform without X-Wing skips the suite 0x0002 wraps.
+     */
+    @Test
+    fun postQuantumWraps() = sync {
+        val pq = Vectors.group("post_quantum").getAsJsonObject("log")
+        val pqEntries = pq.list("entries")
+        val pqSecrets = pq.getAsJsonObject("epoch_secrets").entrySet().associate { it.key.toLong() to hexBytes(it.value.asString) }
+        val devices = devices()
+        val starts = pqEntries.filter { it.has("new_epoch") }
+        assertEquals(listOf(2, 8, 10, 12, 14), starts.map { it.int("seq") })
+        val suites = mutableSetOf<Int>()
+        for (e in starts) {
+            val seq = e.int("seq")
+            val raw = e.hex("raw")
+            val before = MemberLog.replay(p, pqEntries.take(seq).map { it.hex("raw") }, pqSecrets).first
+            val authorPq = before.authorPq(checkNotNull(before.device(LogEntry.parse(raw).header.author)))
+            for (w in wrapsOf(raw)) {
+                val receiver = checkNotNull(before.device(w.recipient))
+                assertEquals(Protocol.wrapSuite(authorPq, receiver.pq), w.suite, "entry $seq, device ${w.recipient.hex}: the suite")
+                suites += w.suite
+                if (w.suite == Protocol.SUITE_XWING && !p.hasXWing) continue
+                val opened = EpochWraps.open(p, raw, w.recipient, devices.getValue(w.recipient))
+                assertContentEquals(e.hex("new_epoch_secret"), assertIs<EpochWraps.Opened.Secret>(opened, "entry $seq, device ${w.recipient.hex}").secret)
+            }
+        }
+        assertEquals(setOf(Protocol.SUITE, Protocol.SUITE_XWING), suites, "both suites, side by side in entry 8")
     }
 }

@@ -155,9 +155,12 @@ internal class CircleAlerts(private val f: Family) {
                 alert(AlertKind.OLD_KEY, ch.account, "${name(ch.account)}'s old identity key is back", "A key they replaced is in use again: someone may have their old phone. Compare safety codes with them in person.")
             }
             is CircleChange.Options -> {
+                val pq = Options.PQ_ONLY
                 val text = listOfNotNull(
-                    ch.allowed.takeIf { it != 0L }?.let { "$by allowed ${kinds(it)} in the family." },
-                    ch.stopped.takeIf { it != 0L }?.let { "$by stopped allowing ${kinds(it)}; any already added stay until removed." },
+                    (ch.allowed and pq.inv()).takeIf { it != 0L }?.let { "$by allowed ${kinds(it)} in the family." },
+                    (ch.stopped and pq.inv()).takeIf { it != 0L }?.let { "$by stopped allowing ${kinds(it)}; any already added stay until removed." },
+                    "$by made post-quantum encryption a must: a device that can't use it can't be added.".takeIf { ch.allowed and pq != 0L },
+                    "$by stopped requiring post-quantum encryption: a device that can't use it can be added again.".takeIf { ch.stopped and pq != 0L },
                 ).joinToString(" ")
                 alert(AlertKind.SETTINGS, null, "The family's settings changed", text)
             }

@@ -42,10 +42,24 @@ import (
 //go:embed static/familymap.mjs static/blocks.mjs static/store.mjs static/qr.mjs static/kinfold.mjs static/kinfold.mjs.LICENSE.txt
 var static embed.FS
 
+// The most body a forwarded call can need, from the limits the server holds each call to (API.md §3).
+// A request is read whole here before it is sent on, so each call gets its own limit: one for them
+// all would let a call that takes a few hundred bytes hold hundreds of kilobytes for as long as it
+// takes to arrive, before the server says no.
 const (
-	// MaxBody is the largest request body forwarded: an envelope upload is at most 100,902 bytes
-	// and a log entry 65,536 (API.md §3).
-	MaxBody = 128 << 10
+	// maxLogEntry is a log entry (spec §16.6).
+	maxLogEntry = 327_680
+	// maxUpload is an envelope upload: the envelope, 80,502 bytes at most, and 255 wrap bodies of at
+	// most 1,168.
+	maxUpload = 378_342
+	// maxJSON is a JSON body.
+	maxJSON = 16 << 10
+	// maxLinkSlot is a link slot. The `response` slot may hold 256 KB, but only a phone writes it,
+	// with a session of its own, and a phone doesn't call through this program.
+	maxLinkSlot = 4 << 10
+)
+
+const (
 	// streamFirst is how long the page has to send its session once its stream opens.
 	streamFirst = 10 * time.Second
 	// streamPing is how often the stream's other end hears from this device: the server closes
@@ -163,37 +177,41 @@ func pack() (map[string]viewer.File, error) {
 	return files, nil
 }
 
-// The calls a web device makes (API.md), forwarded by path below /api.
-var forwarded = []string{
-	"GET /.well-known/kinfold",
-	"POST /v1/links",
-	"GET /v1/links/{link}/{slot}",
-	"PUT /v1/links/{link}/{slot}",
-	"POST /v1/auth/challenge",
-	"POST /v1/auth/session",
-	"DELETE /v1/auth/session",
-	"GET /v1/devices",
-	"DELETE /v1/devices/{device}",
-	"GET /v1/circles",
-	"GET /v1/circles/{circle}/head",
-	"GET /v1/circles/{circle}/log",
-	"POST /v1/circles/{circle}/log",
-	"POST /v1/circles/{circle}/envelopes",
-	"GET /v1/inbox",
-	"GET /v1/circles/{circle}/objects",
-	"GET /v1/circles/{circle}/objects/{object}",
-	"GET /v1/tiles",
-	"POST /v1/search",
-	"GET /tiles/{file}",
+// The calls a web device makes (API.md), forwarded by path below /api, and the most body each can
+// need: none for a call that sends none.
+var forwarded = []struct {
+	route string
+	limit int64
+}{
+	{"GET /.well-known/kinfold", 0},
+	{"POST /v1/links", maxJSON},
+	{"GET /v1/links/{link}/{slot}", 0},
+	{"PUT /v1/links/{link}/{slot}", maxLinkSlot},
+	{"POST /v1/auth/challenge", maxJSON},
+	{"POST /v1/auth/session", maxJSON},
+	{"DELETE /v1/auth/session", 0},
+	{"GET /v1/devices", 0},
+	{"DELETE /v1/devices/{device}", 0},
+	{"GET /v1/circles", 0},
+	{"GET /v1/circles/{circle}/head", 0},
+	{"GET /v1/circles/{circle}/log", 0},
+	{"POST /v1/circles/{circle}/log", maxLogEntry},
+	{"POST /v1/circles/{circle}/envelopes", maxUpload},
+	{"GET /v1/inbox", 0},
+	{"GET /v1/circles/{circle}/objects", 0},
+	{"GET /v1/circles/{circle}/objects/{object}", 0},
+	{"GET /v1/tiles", 0},
+	{"POST /v1/search", maxJSON},
+	{"GET /tiles/{file}", 0},
 }
 
 func (m *Map) routes() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { m.file(w, r, "index.html") })
 	mux.HandleFunc("GET /assets/{name...}", func(w http.ResponseWriter, r *http.Request) { m.file(w, r, r.PathValue("name")) })
-	for _, route := range forwarded {
-		method, p, _ := strings.Cut(route, " ")
-		mux.Handle(method+" /api"+p, m.forward())
+	for _, call := range forwarded {
+		method, p, _ := strings.Cut(call.route, " ")
+		mux.Handle(method+" /api"+p, m.forward(call.limit))
 	}
 	mux.HandleFunc("GET /api/v1/stream", m.stream)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -273,9 +291,9 @@ var requestHeaders = []string{"Authorization", "Kinfold-Api", "Kinfold-Wake", "C
 var responseHeaders = []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Retry-After",
 	"Kinfold-Time", "Kinfold-Seq", "Kinfold-Head", "Kinfold-Cursor", "Kinfold-More", "Cache-Control"}
 
-// forward sends a call on to the server. Its body is read here first, so that one too large
-// is refused here (413), and the server gets it with its length.
-func (m *Map) forward() http.Handler {
+// forward sends a call on to the server. Its body is read here first, so that one over limit
+// bytes is refused here (413), and the server gets it with its length.
+func (m *Map) forward(limit int64) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The list above is matched segment by segment; the server is sent the decoded path.
 		// So a path whose decoding adds a segment or a dot segment (an escaped slash, say)
@@ -286,7 +304,7 @@ func (m *Map) forward() http.Handler {
 			return
 		}
 		if r.Body != nil && r.Body != http.NoBody {
-			b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxBody))
+			b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 			if err != nil {
 				writeError(w, http.StatusRequestEntityTooLarge, "too_large", "the body is too large")
 				return
