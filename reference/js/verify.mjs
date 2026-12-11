@@ -1713,6 +1713,10 @@ for (const ev of PQE.invalid) {
     if (mine?.suite === K.SUITE_XWING && ev.error === 'bad_wrap' && !XWING) return skipXWing();
     const res = await K.receiveEnvelope(await pqReceiver(ev.log_seq, ev.receiver_device_id, ev.receiver_keys), X(ev.copy));
     checkEq(`pq invalid ${ev.name} (${ev.description})`, outcome(res), ev.error);
+    // The sender signed it, so the refusal names the sender, as the device in the receiver's log (§7.6).
+    check(`pq invalid ${ev.name}: the refusal names the sender`,
+      !res.ok && res.sender && bytesEqual(res.sender.device.device_id, K.parseEnvelope(X(ev.copy)).sender_device_id)
+      && res.sender.member.account_id.length === 16);
   });
 }
 for (const ev of PQE.server_rejects) {
@@ -1741,6 +1745,43 @@ await attempt('pq downgrade edges', async () => {
   const classical = { ...b, pq_pub: new Uint8Array(0) };
   checkEq('X-Wing to a device without one: bad_wraps', K.suiteRefusal(K.SUITE_XWING, a, classical, a.pq_at, both), 'bad_wraps');
   checkEq('X25519 to a device without one: allowed', K.suiteRefusal(K.SUITE, a, classical, b.pq_at + 30n * day, both), null);
+});
+await attempt('pq own clock', async () => {
+  // §7.6: a receiver's own day runs from the earlier of the time its own clock gave its X-Wing key and
+  // that key's pq_at, so a server that pushed the trusted time forward can't stretch it. By hand:
+  const st = pqStates[PQL.final_seq].client;
+  const pqs = K.receivingDevices(st).filter(d => K.hasPq(d)).sort((x, y) => (x.pq_seq < y.pq_seq ? -1 : 1));
+  const [a, b] = [pqs[0], pqs[pqs.length - 1]];
+  const day = K.PQ_GRACE_MS, before = b.pq_seq - 1n;
+  const own = since => K.suiteRefusal(K.SUITE, a, b, b.pq_at + day - 1n, before, since);
+  checkEq('own time not kept: the last millisecond of the day is allowed', own(null), null);
+  checkEq('own time not given: the same', own(undefined), null);
+  checkEq('own time an hour before pq_at: that millisecond is past the day', own(b.pq_at - 3_600_000n), 'downgraded');
+  checkEq('own time as a number', own(Number(b.pq_at - 3_600_000n)), 'downgraded');
+  checkEq('own time exactly a millisecond before pq_at: past the day', own(b.pq_at - 1n), 'downgraded');
+  checkEq('own time at pq_at: the same day', own(b.pq_at), null);
+  checkEq('own time later than pq_at does not stretch the day', own(b.pq_at + 5n * day), null);
+  checkEq('a later own time does not stretch it past the day either',
+    K.suiteRefusal(K.SUITE, a, b, b.pq_at + day, before, b.pq_at + 5n * day), 'downgraded');
+  // Only the receiver's half: the sender's day runs from the sender's pq_at, whatever the receiver's own time.
+  checkEq('the own time is the receiver\'s alone', K.suiteRefusal(K.SUITE, b, a, b.pq_at + day - 1n, before, 0n), null);
+  checkEq('and with a head holding both keys, no grace to shorten', K.suiteRefusal(K.SUITE_XWING, a, b, b.pq_at, b.pq_seq, 0n), null);
+  // The same through receiveEnvelope: an X25519 body half a day after the receiver's key, which it opens.
+  const ev = PQE.server_rejects.find(x => x.name === 'grace');
+  const sentAt = K.parseEnvelope(X(ev.copy)).sent_at;
+  const receive = async since => {
+    const ctx = await pqReceiver(ev.log_seq, ev.receiver_device_id, ev.receiver_keys);
+    if (since !== undefined) ctx.pqSince = since;
+    return K.receiveEnvelope(ctx, X(ev.copy));
+  };
+  const plain = await receive();
+  check('receiveEnvelope: opened with no own time', plain.ok, plain.error);
+  const late = await receive(sentAt - day);
+  checkEq('receiveEnvelope: an own time a day before sent_at refuses it', [late.ok, late.error], [false, 'downgraded']);
+  check('receiveEnvelope: the refusal names the sender', late.sender
+    && bytesEqual(late.sender.device.device_id, K.parseEnvelope(X(ev.copy)).sender_device_id));
+  const edge = await receive(sentAt - day + 1n);
+  check('receiveEnvelope: an own time a millisecond short of that day opens it', edge.ok, edge.error);
 });
 await checkLink('post_quantum.device_link', PQ.device_link, PQL, pqStates);
 // Link responses the new device refuses (§10.3, §3.5): `error` where §10.3 names the reason (a suite it doesn't

@@ -206,7 +206,7 @@ func TestPage(t *testing.T) {
 		t.Error("the page doesn't load its script as a file, or carries one inline")
 	}
 
-	for _, name := range []string{"app.js", "device.mjs", "family.mjs", "familymap.mjs", "blocks.mjs", "store.mjs", "qr.mjs", "kinfold.mjs", "webmap.css",
+	for _, name := range []string{"app.js", "device.mjs", "family.mjs", "familymap.mjs", "blocks.mjs", "store.mjs", "qr.mjs", "pq.mjs", "kinfold.mjs", "webmap.css",
 		"maplibre-gl.mjs", "maplibre-gl-worker.mjs", "maplibre-gl.css", "pmtiles.js", "map-style.json", "map-style-dark.json",
 		"mapstyle.js", "glyphs/Noto%20Sans%20Regular/0-255.pbf", "kinfold.mjs.LICENSE.txt", "maplibre-gl.LICENSE.txt"} {
 		resp := do(t, "GET", srv.URL+"/assets/"+name, nil, map[string]string{"Accept-Encoding": "gzip"})
@@ -224,7 +224,7 @@ func TestPage(t *testing.T) {
 	if resp := do(t, "GET", srv.URL+"/assets/../webmap.go", nil, nil); resp.StatusCode == 200 {
 		t.Error("a path out of the assets is served")
 	}
-	for _, p := range []string{"/assets/webmap.go", "/assets/vendor.py", "/assets/share.js", "/assets/index.html.bak", "/assets/family_test.mjs", "/assets/blocks_test.mjs", "/assets/qr_test.mjs", "/assets/device_test.mjs",
+	for _, p := range []string{"/assets/webmap.go", "/assets/vendor.py", "/assets/share.js", "/assets/index.html.bak", "/assets/family_test.mjs", "/assets/blocks_test.mjs", "/assets/qr_test.mjs", "/assets/device_test.mjs", "/assets/pq_test.mjs",
 		"/assets/glyphs/Noto%20Sans%20Bold/0-255.pbf", "/nothing", "/api", "/api/v1/accounts", "/static/app.js"} {
 		if resp := do(t, "GET", srv.URL+p, nil, nil); resp.StatusCode != http.StatusNotFound {
 			t.Errorf("%s: %d", p, resp.StatusCode)
@@ -521,9 +521,12 @@ func TestScripts(t *testing.T) {
 			t.Fatalf("%s: %v\n%s", f, err, out)
 		}
 	}
-	// The browser of core's WebMapServerTest, which runs it.
-	if out, err := exec.Command(node, "--check", "testdata/peer.mjs").CombinedOutput(); err != nil {
-		t.Fatalf("peer.mjs: %v\n%s", err, out)
+	// The browser of core's WebMapServerTest, which runs it, and the real-browser test, which CI
+	// runs in Chrome (testdata/browser.mjs).
+	for _, name := range []string{"peer.mjs", "browser.mjs", "browser_page.mjs"} {
+		if out, err := exec.Command(node, "--check", "testdata/"+name).CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v\n%s", name, err, out)
+		}
 	}
 	for _, name := range []string{"app.js"} {
 		src, err := os.ReadFile("static/" + name)

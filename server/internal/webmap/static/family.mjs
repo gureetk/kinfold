@@ -8,7 +8,7 @@
 // Each function takes the model and gives it back changed; nothing here touches the network,
 // the page or a key. Accounts, devices, places and families are keyed by their IDs in hex.
 
-import { toHex as hex, b64uDecode, bytesEqual } from './kinfold.mjs';
+import { toHex as hex, b64uDecode, bytesEqual, hasPq, OPTION } from './kinfold.mjs';
 
 const DAY = 86_400_000;
 /** How long this browser keeps a history, unless a teen's rules say less (§5.5). */
@@ -37,6 +37,7 @@ export function emptyFamily() {
     walks: {},     // account → { id, ts, until, place, note, family }
     sos: {},       // account → { ts, lat, lon, acc, note, cause, family }
     stopped: {},   // account → when their phone said it stopped sharing (§8.2 `stopped`), until it shares again
+    downgradedAt: {},  // family/device → when a `downgraded` refusal from it was last shown, so it is shown once a day
     nextEvent: 1,
   };
 }
@@ -75,6 +76,63 @@ export function keepDays(states, account, me, mine = HISTORY_DAYS) {
 function event(f, e) {
   f.events.unshift({ id: f.nextEvent++, ...e });
   if (f.events.length > MAX_EVENTS) f.events.length = MAX_EVENTS;
+}
+
+/** One sender device's `downgraded` refusals are shown at most this often in each family. */
+const DOWNGRADED_EVERY = DAY;
+
+/**
+ * Forgets what is too old to count: a `downgraded` notice from more than a day ago, and one dated
+ * more than a day ahead, which only a clock that was moved can have made.
+ */
+function dropStaleDowngrades(f, now) {
+  for (const [k, at] of Object.entries(f.downgradedAt ?? {})) if (Math.abs(now - at) >= DOWNGRADED_EVERY) delete f.downgradedAt[k];
+}
+
+/**
+ * An envelope whose sender's signature verified was refused as `downgraded` (§7.6): it was sealed
+ * without post-quantum encryption when the family's log shows the sender knew both ends had it,
+ * which an honest server never delivers, so a server may be keeping the family's changes from that
+ * device. Adds an event naming the sender, at most once a day for each sender device in each
+ * family; false if it was shown within the day. r = { circleId, sender: { accountId, deviceId, kind } }
+ * from the device's refusal, and now is trusted time. What the envelope held is never read, so
+ * nothing of it is kept, only who sent it.
+ */
+export function downgraded(f, r, now) {
+  const account = hex(r.sender.accountId), device = hex(r.sender.deviceId), family = hex(r.circleId);
+  dropStaleDowngrades(f, now);
+  const seen = f.downgradedAt ?? (f.downgradedAt = {});
+  const key = `${family}/${device}`;
+  if (key in seen) return false;
+  seen[key] = now;
+  event(f, { ts: now, family, account, k: 'downgraded', device, kind: r.sender.kind });
+  return true;
+}
+
+/**
+ * This browser was linked by a phone that had an X-Wing key and answered with suite 0x0001 though
+ * this browser's request had one too (§10.3): the phone had lost post-quantum support, and what it
+ * sent, the family's secrets, came under X25519 alone. Adds an event naming the phone, once for each
+ * phone in each family; false if there is one. r = { circleId, sender: { accountId, deviceId, kind } }
+ * from the device, and now is trusted time.
+ */
+export function linkedClassical(f, r, now) {
+  const account = hex(r.sender.accountId), device = hex(r.sender.deviceId), family = hex(r.circleId);
+  if (f.events.some(e => e.k === 'linked_classical' && e.family === family && e.device === device)) return false;
+  event(f, { ts: now, family, account, k: 'linked_classical', device, kind: r.sender.kind });
+  return true;
+}
+
+/** The events the page's banner keeps in view for a day, because a person who isn't looking at the events tab would miss them. */
+const NOTICE_KINDS = new Set(['downgraded', 'linked_classical']);
+
+/**
+ * The events of those kinds from the last day by trusted time now, newest first: the banner's
+ * notices. One dated more than a day ahead, which only a clock that was moved can have made, is
+ * left out, as dropStaleDowngrades leaves it.
+ */
+export function pqNotices(f, now) {
+  return f.events.filter(e => NOTICE_KINDS.has(e.k) && Math.abs(now - e.ts) < DAY);
 }
 
 /**
@@ -374,7 +432,27 @@ export function prune(f, states, me, now, mine = HISTORY_DAYS) {
     for (const k of Object.keys(map)) if (!members.has(k)) delete map[k];
   }
   for (const k of Object.keys(f.places)) if (!states.some(st => hex(st.circle_id) === k)) delete f.places[k];
+  dropStaleDowngrades(f, now);
   return f;
+}
+
+/**
+ * Whether the families require post-quantum encryption (option bit 3, §16.7), and the people with
+ * a device that can't use it yet, which keeps a family from requiring it (§4.7). states: the
+ * verified states of the families this browser is in. required: 'all', 'some' or 'none'; waitsFor:
+ * account hexes, in the order the families list them.
+ */
+export function postQuantumFamily(states) {
+  const requires = states.map(st => !!(st.options & OPTION.PQ_ONLY));
+  const required = requires.every(Boolean) ? 'all' : requires.some(Boolean) ? 'some' : 'none';
+  const waitsFor = [];
+  for (const st of states) {
+    for (const [account, m] of st.members) {
+      // A recovery kit has no bundle, so no X-Wing key to want (§4.6).
+      if ([...m.devices.values()].some(d => d.bundle && !hasPq(d)) && !waitsFor.includes(account)) waitsFor.push(account);
+    }
+  }
+  return { required, waitsFor };
 }
 
 /**

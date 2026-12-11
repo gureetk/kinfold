@@ -4,11 +4,12 @@
 // Every name, note and place here comes from other people's phones, so it goes into the page as
 // text, never as markup.
 
-import { Api, Linking, WebDevice, DeviceError, ApiError, IdleError } from './device.mjs';
+import { Api, Linking, WebDevice, DeviceError, ApiError, IdleError, NotSavedError, holdsLostDevice, dropStrayProbe } from './device.mjs';
 import { IdbStore } from './store.mjs';
 import * as F from './family.mjs';
-import { toHex as hex, b64uEncode } from './kinfold.mjs';
+import { toHex as hex, b64uEncode, KIND } from './kinfold.mjs';
 import { openFamilyMap } from './familymap.mjs';
+import { xwingStatus } from './pq.mjs';
 import * as QR from './qr.mjs';
 
 const $ = id => document.getElementById(id);
@@ -171,9 +172,16 @@ async function run() {
     $('loading-text').textContent = 'This browser won\'t let the page keep anything, as in a private window. The web map needs to keep its keys.';
     return;
   }
+  // A probe record left by a page that closed while linking is no device: the store reads as empty.
+  await dropStrayProbe(store);
   api = new Api('/api');
   device = await WebDevice.load(api, store);
   if (!device) {
+    // A device record that can't be read back can't be used again; Start again deletes what is left.
+    if (await holdsLostDevice(store)) {
+      showGone('This browser lost its keys', 'It can\'t read back the keys it saved, so it can\'t open what your family sends. On your phone, remove this browser in Your family. Then start again here, which deletes what this browser still holds.');
+      return;
+    }
     showIntro();
     return;
   }
@@ -184,6 +192,83 @@ function showIntro(error) {
   show('intro');
   $('intro-error').hidden = !error;
   $('intro-error').textContent = error ?? '';
+  xwingStatus().then(s => {
+    $('intro-pq').textContent = INTRO_PQ[s];
+    $('intro-pq').hidden = false;
+  });
+}
+
+// Post-quantum encryption in words (PROTOCOL.md §4.4), as the apps put it.
+const OLDER_BROWSER = 'If your family requires it, only an admin\'s phone can add this browser, after a warning. Chrome and Edge 155 and later have it.';
+const INTRO_PQ = {
+  ready: 'This browser can use post-quantum encryption: what\'s sent to it is sealed so that even a future quantum computer couldn\'t open a recording of it, as long as the device that sends it and every device it\'s sent to can use it too.',
+  unsupported: `This browser can't use post-quantum encryption, so it uses today's encryption. ${OLDER_BROWSER}`,
+  failed: `This browser offers post-quantum encryption but failed Kinfold's check, so it uses today's encryption. ${OLDER_BROWSER}`,
+};
+const PQ_STATUS = { on: 'On', starting: 'Turning on', unsupported: 'Not in this browser', failed: 'Off: failed its check', lost: 'Lost' };
+
+/** What this browser's post-quantum state means for it. */
+function pqExplain(state) {
+  switch (state) {
+    case 'on': return 'What this browser sends and receives is sealed so that even a future quantum computer couldn\'t open a recording of it, as long as the device that sends it and every device it\'s sent to can use it too.';
+    case 'starting': return 'This browser\'s post-quantum key hasn\'t reached your family yet. Until it does, what it sends and receives is protected as before.'
+      + (device.postQuantumStalled ? ' It has been a day or more, so your server may be refusing the key. Tell whoever runs your server.' : '');
+    case 'unsupported': return 'This browser doesn\'t offer it yet: Chrome and Edge 155 and later do. Until then this browser uses today\'s encryption, as before.';
+    case 'failed': return 'This browser offers it, but failed Kinfold\'s check, so Kinfold doesn\'t use it here. A browser update may fix it. Until then this browser uses today\'s encryption.';
+    case 'lost': return 'This browser used post-quantum encryption and no longer can, perhaps since a browser update. Its key stays in use, and it can\'t renew it, so remove this browser from your family and link it again. “Remove this browser”, below, does that.';
+    default: return '';
+  }
+}
+
+/**
+ * Whether the family requires post-quantum encryption (option bit 3, §16.7), in a row and a few
+ * words as the apps put it, and who has a device that keeps it from being required yet.
+ */
+function pqFamily(st) {
+  const { required, waitsFor } = F.postQuantumFamily(st);
+  const who = waitsFor.map(a => (a === me() ? 'you' : nameOf(a))).join(', ');
+  const row = { all: 'Yes', some: 'In some families', none: 'Not yet' }[required];
+  if (required === 'all') return [row, 'Required: every device in your family uses it, and one that can\'t is added only if an admin allows it.'];
+  if (required === 'some') {
+    return [row, 'Required in some of your families, not in all of them.'
+      + (waitsFor.length ? ` Not yet in the others, since some devices can't use it: ${who}. Until they can, what's sent to those families is protected only as well as today's encryption.` : '')];
+  }
+  if (!waitsFor.length) return [row, 'Not required yet. Every device in your family can use it, so an admin\'s phone will require it soon.'];
+  return [row, `Not required yet, since some devices can't use it: ${who}. Until they can, what's sent to your whole family is protected only as well as today's encryption.`];
+}
+
+/** What the banner says of an event (family.mjs pqNotices), in a line. */
+function noticeLine(e) {
+  if (e.k === 'downgraded') {
+    return `${eventText(e)}, though it should have used it, so this browser didn't open it. Your server may be keeping your family's changes from that device.`;
+  }
+  const word = DEVICE_WORDS[e.kind] ?? 'device';
+  return `${eventText(e)}, because that ${word} can no longer use it. Remove the ${word} from your family and add it again.`;
+}
+
+/**
+ * The banner for what needs this browser's person: a browser that lost post-quantum encryption, or
+ * whose key isn't reaching the family, and each refusal or link without it from the last day,
+ * which the events tab would show only to someone who opened it.
+ */
+function renderPqBanner() {
+  const b = $('pq-banner');
+  const lost = device.postQuantum === 'lost';
+  const notices = F.pqNotices(family, api.clock.now());
+  b.hidden = !lost && !device.postQuantumStalled && !notices.length;
+  if (b.hidden) return;
+  const line = (text, label, onclick) => el('div', {}, el('span', {}, text), el('button', { type: 'button', class: 'secondary', onclick }, label));
+  const lines = [];
+  // The way out is the page's own button; this only opens its question, which the person still answers.
+  if (lost) {
+    lines.push(line('This browser can no longer use post-quantum encryption, and it can\'t renew its key. Remove it from your family, then link it again.',
+      'Remove this browser', () => { $('tab-settings').click(); $('remove').click(); }));
+  } else if (device.postQuantumStalled) {
+    lines.push(line('This browser\'s post-quantum key hasn\'t reached your family in a day. Your server may be refusing it.',
+      'Read more', () => $('tab-settings').click()));
+  }
+  for (const e of notices) lines.push(line(noticeLine(e), 'Read more', () => $('tab-events').click()));
+  b.replaceChildren(...lines);
 }
 
 async function start() {
@@ -198,6 +283,22 @@ async function start() {
     F.placeObject(family, o.circleId, o.payload);
     saveSoon();
     renderSoon();
+  };
+  device.listeners.onRefused = r => {
+    // A device sent without post-quantum encryption when its log shows it knew it should have (§7.6): a server may be holding its changes back.
+    if (r.error !== 'downgraded' || !r.sender || !r.circleId) return;
+    if (F.downgraded(family, r, api.clock.now())) {
+      // Kept at once: a reload must not show it again.
+      if (!gone) store.put('family', family).catch(() => {});
+      renderSoon();
+    }
+  };
+  device.listeners.onLinkedClassical = r => {
+    // The phone that linked this browser had lost X-Wing (§10.3): the person is told, and the banner keeps it for a day.
+    if (F.linkedClassical(family, r, api.clock.now())) {
+      if (!gone) store.put('family', family).catch(() => {});
+      renderSoon();
+    }
   };
   device.listeners.onChange = () => {
     // A family this browser left: what it held of the family goes at once, not at the next prune.
@@ -255,8 +356,7 @@ async function start() {
   }, HOUR));
   intervals.push(setInterval(() => {
     if (!device) return;
-    device.rec.usedAt = api.clock.now();
-    device.saveDevice().catch(() => {});
+    device.touch().catch(() => {});
     renderSoon();
   }, 60_000));
   F.prune(family, states(), me(), api.clock.now());
@@ -325,6 +425,9 @@ async function link(name, signal) {
     await start();
   } catch (e) {
     if (signal.aborted) return;
+    if (e instanceof NotSavedError) {
+      return failed('Your phone added this browser, but this browser couldn\'t save its keys. On your phone, remove it in Your family. Then cancel here and start again.');
+    }
     failed(e instanceof DeviceError ? `Linking didn't work: ${e.message}.` : 'Linking didn\'t work: the server stopped answering. Cancel, then try again.');
   }
 }
@@ -409,6 +512,7 @@ function render() {
 
   const everyone = F.people(family, st, me(), now);
   renderSos(everyone, now);
+  renderPqBanner();
   if (tab === 'people' && !selected) renderPeople(everyone, now);
   if (tab === 'people' && selected) renderPerson(everyone.find(p => p.account === selected), now);
   if (tab === 'events') renderEvents(now);
@@ -511,7 +615,34 @@ function renderPerson(p, now) {
     ].filter(Boolean).join(' · '))))) : [el('li', {}, el('div', { class: 'sub' }, 'No drive reports.'))]));
 }
 
+const DEVICE_WORDS = {
+  [KIND.PHONE]: 'phone', [KIND.TABLET]: 'tablet', [KIND.WEB]: 'web browser', [KIND.HOME_ASSISTANT]: 'Home Assistant install', [KIND.RECOVERY]: 'recovery kit',
+};
+
+/** A person's device as the apps name it: "Sam's phone", or "Your phone" for this browser's own person, and its name if it has one. */
+function deviceOf(e) {
+  const named = family.deviceNames[e.device];
+  return `${e.account === me() ? 'Your' : `${nameOf(e.account)}'s`} ${DEVICE_WORDS[e.kind] ?? 'device'}${named ? ` “${named}”` : ''}`;
+}
+
+/** What more a `downgraded` event (PROTOCOL.md §7.6) or a `linked_classical` one (§10.3) says, in the apps' words. */
+function eventDetail(e) {
+  if (e.k === 'linked_classical') {
+    const word = DEVICE_WORDS[e.kind] ?? 'device';
+    return `That ${word} can no longer use post-quantum encryption, so your family's secrets came to this browser with today's encryption only, `
+      + `which a future quantum computer could open from a recording. That ${word}'s key stays in use and can't be renewed: remove it from your family and add it again.`;
+  }
+  if (e.k !== 'downgraded') return null;
+  const check = e.account === me()
+    ? `Check that your ${DEVICE_WORDS[e.kind] ?? 'device'} sees the same people and devices in the family as this browser`
+    : 'Check with them in person that you both see the same people and devices in the family';
+  return 'A message from it wasn\'t protected against future quantum computers, though it should have been, so this browser didn\'t open it. '
+    + `Your server may be keeping your family's changes from that device. ${check}, and if it keeps happening, tell whoever runs your server.`;
+}
+
 function eventText(e) {
+  if (e.k === 'downgraded') return `${deviceOf(e)} sent without post-quantum encryption`;
+  if (e.k === 'linked_classical') return `${deviceOf(e)} added this browser without post-quantum encryption`;
   const n = nameOf(e.account);
   const place = F.placeName(family, e.family, e.place) ?? 'a place';
   const passenger = e.as === 'passenger' ? ' (marked as a passenger)' : '';
@@ -534,7 +665,9 @@ function eventText(e) {
 function renderEvents(now) {
   const list = family.events;
   $('events').replaceChildren(...(list.length ? list.map(e => el('li', {}, el('div', {},
-    el('span', {}, eventText(e)), el('br'), el('span', { class: 'sub' }, `${dateTime(e.ts)} (${ago(e.ts, now)})`))))
+    el('span', {}, eventText(e)), el('br'),
+    eventDetail(e) ? [el('span', { class: 'sub' }, eventDetail(e)), el('br')] : null,
+    el('span', { class: 'sub' }, `${dateTime(e.ts)} (${ago(e.ts, now)})`))))
     : [el('li', {}, el('div', { class: 'sub' }, 'Nothing yet. Arrivals, departures, check-ins and alerts show here as they reach this browser.'))]));
 }
 
@@ -556,14 +689,20 @@ function renderSos(everyone, now) {
 }
 
 function renderSettings(st) {
+  const [familyRow, familyNote] = pqFamily(st);
   const rows = [
     ['Name', device.name],
     ['Families', st.map(s => s.name || 'A family').join(', ')],
     ['Added', new Date(device.rec.linkedAt).toLocaleDateString(undefined, { dateStyle: 'medium' })],
     ['Server', device.rec.serverUrl],
     ['Device ID', b64uEncode(device.deviceId)],
+    ['Post-quantum encryption', PQ_STATUS[device.postQuantum] ?? 'Checking…'],
+    ['Your family requires it', familyRow],
   ];
   $('about').replaceChildren(...rows.flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v)]));
+  $('pq-note').textContent = pqExplain(device.postQuantum);
+  $('pq-note').classList.toggle('error', device.postQuantum === 'lost' || device.postQuantumStalled);
+  $('pq-family').textContent = familyNote;
 }
 
 main();

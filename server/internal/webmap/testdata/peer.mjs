@@ -3,7 +3,8 @@
 // The web map's device code in Node, for core/src/jvmTest's WebMapServerTest: a browser that a
 // phone running the core links and then shares with, through `kinfold-web map` in front of a
 // real server. It writes one JSON line per event on stdout and takes one command per line on
-// stdin: "renew" (a new key, published in every family), "catch_up" and "remove".
+// stdin: "renew" (a new key, published in every family), "catch_up" and "remove". "open" and
+// "renewed" carry the X-Wing half of the browser's current key, empty in a Node without X-Wing.
 //
 // Usage: node peer.mjs URL [NAME]   (URL is kinfold-web map's address)
 
@@ -52,14 +53,15 @@ device.listeners.onChange = () => {
   }
 };
 await device.open();
-say({ event: 'open', device: device.deviceId, account: device.accountId, circles: device.activeCircles().map(c => c.id) });
+const current = () => device.rec.deks.find(k => k.retiredAt === null);
+const pqPub = () => current().pq?.pub ?? new Uint8Array(0);
+say({ event: 'open', device: device.deviceId, account: device.accountId, circles: device.activeCircles().map(c => c.id), pq: pqPub() });
 device.runStream();
 
 const commands = {
   async renew() {
     await device.renewKey(true);
-    const mine = device.rec.deks.find(k => k.retiredAt === null);
-    say({ event: 'renewed', key: mine.pub });
+    say({ event: 'renewed', key: current().pub, pq: pqPub() });
   },
   async catch_up() {
     await device.catchUp();
