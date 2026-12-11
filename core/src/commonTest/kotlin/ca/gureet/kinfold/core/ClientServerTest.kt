@@ -359,10 +359,10 @@ class ClientServerTest {
         // still opens: B keeps the retired key.
         val stale = EnvelopeHeader(EnvelopeHeader.CIRCLE, circle, a.keys.deviceId, 1_000_000UL, a.clock.now(), Client.DEFAULT_TTL_S, before.head)
         val inFlight = Envelope.seal(p, a.keys.signing, stale, Envelopes.circleRecipients(before, a.keys.deviceId), Payloads.loc(a.clock.now(), 488_000_000, -1_227_000_000, 20).encode())
-        assertTrue(Envelope.parse(inFlight).wraps.any { it.keyId == oldKey })
+        assertTrue(Envelope.parse(inFlight).recipients.any { it.keyId == oldKey })
         b2.receive(encode {
             u64(a.clock.now())
-            bytes(inFlight)
+            bytes(Envelope.copyFor(inFlight, b2.keys.deviceId)!!)
         })
         b2Saw.delivery { it.payload.long("lat") == 488_000_000L }
         // The retired key is kept in storage, for the next start; nothing is due again yet.

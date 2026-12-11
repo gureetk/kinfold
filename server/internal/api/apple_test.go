@@ -165,7 +165,7 @@ func TestPushApple(t *testing.T) {
 	chat := envelopeNamed(t, "f17") // alex/phone, a circle envelope to maya and others
 	expect(t, l.postWake(chat, "notify"), http.StatusCreated, "")
 	pushType, ptype, body := appleOpened(t, l.srv.ServerKey(), maya, key, l.clk.Now(), apple.next(t, "maya-notify"))
-	if pushType != "alert" || ptype != push.Records || !bytes.Equal(body, push.RecordsBody([][]byte{push.Record(l.clk.Now(), chat)})) {
+	if pushType != "alert" || ptype != push.Records || !bytes.Equal(body, push.RecordsBody([][]byte{push.Record(l.clk.Now(), copyNamed(t, "f17", maya))})) {
 		t.Fatalf("notify: a %s push of type %d", pushType, ptype)
 	}
 

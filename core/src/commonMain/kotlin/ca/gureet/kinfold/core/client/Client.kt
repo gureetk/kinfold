@@ -1101,7 +1101,7 @@ class Client private constructor(
     }
 
     /**
-     * Handles one delivery record, `u64 received_at ‖ envelope` (API.md §7), from the inbox, the
+     * Handles one delivery record, `u64 received_at ‖ copy` (API.md §7), from the inbox, the
      * stream or a push: opens it as §7.6 requires, after catching up the log if the envelope names
      * a head or a sender the device doesn't know yet, and acts on what it carries.
      */
@@ -1110,7 +1110,7 @@ class Client private constructor(
         val receivedAt = readAll(record.copyOf(8)) { u64() }
         val raw = record.copyOfRange(8, record.size)
         val circleId = try {
-            Envelope.parse(raw).header.circleId
+            Envelope.headerOf(raw).circleId
         } catch (e: ProtocolException) {
             return listener.refused(null, e.reason)
         }
@@ -1126,7 +1126,7 @@ class Client private constructor(
                 // Still unknown after fetching all the server offers, from a sender whose
                 // signature verified (§7.6 steps 5 and 6 come before 7): a fork (§7.7).
                 if (receipt.reason == Reason.UNKNOWN_LOG_HEAD) {
-                    val h = Envelope.parse(raw).header
+                    val h = Envelope.headerOf(raw)
                     markForked(circleId, h.sender, h.logHead)
                 }
                 listener.refused(circleId, receipt.reason)

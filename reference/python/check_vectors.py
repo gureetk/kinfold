@@ -195,30 +195,40 @@ def client(raw, state, device_id, ks, seen=None):
         return e.reason
 
 
+def copy_of(t, r):
+    """The copy a recipient of a valid envelope gets: the envelope and its own body (7.1)."""
+    return hx(t["envelope"]) + hx(r["body"])
+
+
 for t in E["valid"]:
-    state, raw = state_at(t["log_seq"]), hx(t["raw"])
+    state, envelope = state_at(t["log_seq"]), hx(t["envelope"])
+    upload = envelope + b"".join(hx(r["body"]) for r in t["recipients"])
     for r in t["recipients"]:
         check("envelopes", f"{t['name']} -> {r['device']}",
-              client(raw, state, hx(r["device_id"]), keys(r["keys"])) == t["payload"])
-    check("envelopes", f"{t['name']} server", server(raw, state) is None)
+              client(copy_of(t, r), state, hx(r["device_id"]), keys(r["keys"])) == t["payload"])
+        check("envelopes", f"{t['name']} copy for {r['device']}",
+              ev.copy_for(upload, hx(r["device_id"])) == copy_of(t, r))
+    check("envelopes", f"{t['name']} server", server(upload, state) is None)
     # deterministic rebuild ("seal" test): optional for platforms that cannot fix the HPKE ephemeral key
-    env = ev.parse_envelope(raw)
+    env = ev.read_recipients(ev.parse_envelope(envelope))
     hdr = ev.env_header(t["kind"], state.circle_id, hx(devices[t["sender"]]["device_id"]), t["seq"], t["sent_at"],
                         t["ttl_s"], hx(t["log_head"]))
-    recips = [(rid, dek_pub[kid]) for rid, kid, _, _ in env["wraps"]]
-    rebuilt = ev.build_envelope(hx(devices[t["sender"]]["dsk_seed"]), hdr, recips, hx(t["payload_bytes"]),
-                                hx(t["message_secret"]), lambda rid: hx(t["wrap_ikm"][rid.hex()]))
-    check("envelopes", f"{t['name']} rebuild", rebuilt == raw and len(ev.pad(hx(t["payload_bytes"]))) == t["padded_length"])
+    recips = [(rid, dek_pub[kid]) for rid, kid, _, _ in env["recipients"]]
+    rebuilt, bodies = ev.build_envelope(hx(devices[t["sender"]]["dsk_seed"]), hdr, recips, hx(t["payload_bytes"]),
+                                        hx(t["message_secret"]), lambda rid: hx(t["wrap_ikm"][rid.hex()]))
+    check("envelopes", f"{t['name']} rebuild",
+          rebuilt == envelope and bodies == [hx(r["body"]) for r in t["recipients"]]
+          and len(ev.pad(hx(t["payload_bytes"]))) == t["padded_length"])
 for t in E["invalid"]:
     state = state_at(t["log_seq"])
     check("envelopes", t["name"],
-          client(hx(t["raw"]), state, hx(t["receiver_device_id"]), keys(t["receiver_keys"])) == t["error"])
-    check("envelopes", t["name"] + " server", server(hx(t["raw"]), state) == t["server_error"])
+          client(hx(t["copy"]), state, hx(t["receiver_device_id"]), keys(t["receiver_keys"])) == t["error"])
+    check("envelopes", t["name"] + " server", server(hx(t["upload"]), state) == t["server_error"])
 for t in E["server_rejects"]:
     state = state_at(t["log_seq"])
-    check("envelopes", t["name"] + " server", server(hx(t["raw"]), state) == t["server_error"])
+    check("envelopes", t["name"] + " server", server(hx(t["upload"]), state) == t["server_error"])
     check("envelopes", t["name"] + " client",
-          client(hx(t["raw"]), state, hx(t["receiver_device_id"]), keys(t["receiver_keys"])) == t["payload"])
+          client(hx(t["copy"]), state, hx(t["receiver_device_id"]), keys(t["receiver_keys"])) == t["payload"])
 t = E["replay"]
 seen, got = set(), []
 for raw in t["sequence"]:
@@ -234,6 +244,24 @@ for raw in t["sequence"]:
         got.append(e.reason)
 check("envelopes", "server repost", got == t["results"])
 
+# 7.6 steps 6 and 10, beyond the vector file: a record whose recipient list is as long as the record
+# is refused for its signature, and the list isn't built until the signature has verified.
+t = E["valid"][0]
+r = t["recipients"][0]
+head, many = hx(t["envelope"])[:88], 70_000 * 58
+
+
+def forge(blob):
+    return head + len(blob).to_bytes(4, "big") + blob + (272).to_bytes(4, "big") + bytes(272) + bytes(64)
+
+
+check("envelopes", "forged long list: counted from its length", ev.parse_envelope(forge(b"\1" * many))["recipient_count"] == 70_000
+      and "recipients" not in ev.parse_envelope(forge(b"\1" * many)))
+check("envelopes", "forged long list: bad_signature",
+      client(forge(b"\1" * many), state_at(t["log_seq"]), hx(r["device_id"]), keys(r["keys"])) == "bad_signature")
+check("envelopes", "forged list cut off mid-recipient: malformed",
+      client(forge(b"\1" * (many - 1)), state_at(t["log_seq"]), hx(r["device_id"]), keys(r["keys"])) == "malformed")
+
 # 7.6, beyond the vector file: a device whose private state is frozen (6.5) holds the payloads whose
 # sender rule needs roles, and opens them once it has caught up. Rules that need no roles still apply.
 frozen = lg.replay(raws, {0: secrets[0]})[0]
@@ -242,9 +270,13 @@ by_name = {t["name"]: t for t in E["valid"] + E["invalid"]}
 
 def held(name):
     t = by_name[name]
-    r = t["recipients"][0] if "recipients" in t else dict(device_id=t["receiver_device_id"], keys=t["receiver_keys"])
+    if "recipients" in t:
+        r = t["recipients"][0]
+        raw = copy_of(t, r)
+    else:
+        r, raw = dict(device_id=t["receiver_device_id"], keys=t["receiver_keys"]), hx(t["copy"])
     try:
-        ev.open_envelope(hx(t["raw"]), frozen, hx(r["device_id"]), keys(r["keys"]), set(), NOW)
+        ev.open_envelope(raw, frozen, hx(r["device_id"]), keys(r["keys"]), set(), NOW)
         return False
     except ev.Held:
         return True
@@ -259,11 +291,11 @@ for name in ("f1", "f5", "f6", "f7", "f10"):
     t = by_name[name]
     r = t["recipients"][0]
     check("envelopes", f"opened while frozen: {name}",
-          client(hx(t["raw"]), frozen, hx(r["device_id"]), keys(r["keys"])) == t["payload"])
+          client(copy_of(t, r), frozen, hx(r["device_id"]), keys(r["keys"])) == t["payload"])
 for name in ("not_allowed_web_sends_location", "not_allowed_place_in_envelope"):
     t = by_name[name]
     check("envelopes", f"refused while frozen: {name}",
-          client(hx(t["raw"]), frozen, hx(t["receiver_device_id"]), keys(t["receiver_keys"])) == "not_allowed")
+          client(hx(t["copy"]), frozen, hx(t["receiver_device_id"]), keys(t["receiver_keys"])) == "not_allowed")
 
 # --- stored objects (8.7) ------------------------------------------------------------------------
 SO = v["stored_objects"]

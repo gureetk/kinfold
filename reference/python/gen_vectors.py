@@ -1552,7 +1552,8 @@ for name, desc, fn in FINAL_CASES + [kind_case(d, t) for d in (jw, jh, jr) for t
 HEAD6 = bytes.fromhex(B.records[6]["hash"])
 RECEIVER_NOW = T0 + 2 * DAY + 5 * MIN
 SERVER_REASONS = {"malformed", "bad_version", "bad_kind", "wrong_circle", "sender_not_active", "bad_signature",
-                  "unknown_log_head", "expired", "bad_time", "replay", "bad_wraps", "bad_ttl", "stale_head"}
+                  "unknown_log_head", "expired", "bad_time", "replay", "bad_wraps", "bad_ttl", "stale_head",
+                  "bad_wrap_body"}
 LOGS = {BASE: (S13, HEAD13), FINAL: (SF, HEADF)}
 
 
@@ -1573,26 +1574,51 @@ def server(raw, st, seen=None):
         return e.reason
 
 
+class Sealed:
+    """An envelope as its sender builds it: the signed Envelope and each recipient's wrap body, in the
+    envelope's order (7.1). The server gets the upload; each recipient gets its copy."""
+
+    def __init__(self, envelope: bytes, bodies: list):
+        self.envelope, self.bodies = envelope, bodies          # bodies: (device_id, body) pairs
+
+    def upload(self) -> bytes:
+        return self.envelope + b"".join(b for _, b in self.bodies)
+
+    def copy(self, device_id: bytes) -> bytes:
+        """The envelope with this device's body; with none for a device it doesn't name."""
+        return self.envelope + dict(self.bodies).get(device_id, b"")
+
+    def with_envelope(self, fn):
+        """The same bodies after an envelope that `fn` changed."""
+        return Sealed(fn(self.envelope), self.bodies)
+
+
 def env(tag, sender, kind, recipients, payload_obj, seq=1, head=None, cid=None, pad_override=None,
-        payload_secret=None, wrap_hook=None, reorder=False, sent_at=T0 + 2 * DAY, ttl=7 * 86400, at_seq=BASE):
-    """recipients: devices (wrapped to their current key) or (device_id, dek_pub) pairs."""
+        payload_secret=None, wrap_hook=None, recips_hook=None, reorder=False, sent_at=T0 + 2 * DAY,
+        ttl=7 * 86400, at_seq=BASE):
+    """recipients: devices (wrapped to their current key) or (device_id, dek_pub) pairs.
+    wrap_hook changes the (device_id, key_id, suite, body) list before the recipients are hashed and signed;
+    recips_hook changes the recipients' bytes before they are signed."""
     recipients = [(r.id, r.dek_pub) if isinstance(r, Device) else r for r in recipients]
     hdr = ev.env_header(kind, cid or CID, sender.id, seq, sent_at, ttl, head or LOGS[at_seq][1])
     secret = rnd(f"env/{tag}/secret")
     ikm = lambda rid: rnd(f"env/{tag}/wrap/{rid.hex()}")
-    wraps = ev.seal_wraps(hdr, recipients, secret, ikm)
+    sealed = ev.seal_bodies(hdr, recipients, secret, ikm)
     if wrap_hook:
-        wraps = wrap_hook(wraps)
+        sealed = wrap_hook(sealed)
     if reorder:
-        wraps = wraps[104:] + wraps[:104]
+        sealed = sealed[1:] + sealed[:1]
+    recips = ev.recipients_blob(sealed)
+    if recips_hook:
+        recips = recips_hook(recips)
     pb = payload_obj if isinstance(payload_obj, bytes) else ev.payload_bytes(payload_obj)
     padded = pad_override if pad_override is not None else ev.pad(pb)
-    raw = ev.assemble(sender.dsk, hdr, wraps, ev.seal_payload(hdr, wraps, padded, payload_secret or secret))
+    envelope = ev.assemble(sender.dsk, hdr, recips, ev.seal_payload(hdr, recips, padded, payload_secret or secret))
     meta = dict(sender=sender.label, kind=kind, seq=seq, sent_at=sent_at, ttl_s=ttl,
                 log_head=(head or LOGS[at_seq][1]).hex(), message_secret=secret.hex(),
                 wrap_ikm={rid.hex(): ikm(rid).hex() for rid, _ in recipients},
-                payload_bytes=pb.hex(), padded_length=len(padded), raw=raw.hex())
-    return raw, meta
+                payload_bytes=pb.hex(), padded_length=len(padded), envelope=envelope.hex())
+    return Sealed(envelope, [(x[0], x[3]) for x in sealed]), meta
 
 
 LOC = {"t": "loc", "ts": T0 + 2 * DAY - 4000, "lat": 436532000, "lon": -793832000, "acc": 12, "spd": 0,
@@ -1643,6 +1669,7 @@ def nest(depth):
 
 
 valid_envs = []
+SEALED = {}
 VALID = [
     # (tag, description, sender, kind, recipients, payload, sent_at, log seq, head)
     ("e1", "Jordan's location to the circle", jp, ev.CIRCLE, [ap, mp], LOC, None, BASE, None),
@@ -1713,44 +1740,57 @@ VALID = [
 TTL = {"f22": 900, "f23": 86_400, "f24": 86_400, "f25": 86_400}
 for tag, desc, sender, kind, recips, payload, sent, at_seq, head in VALID:
     st = LOGS[at_seq][0]
-    raw, meta = env(tag, sender, kind, recips, payload, sent_at=sent or T0 + 2 * DAY, ttl=TTL.get(tag, 7 * 86400),
-                    at_seq=at_seq, head=head)
+    sealed, meta = env(tag, sender, kind, recips, payload, sent_at=sent or T0 + 2 * DAY, ttl=TTL.get(tag, 7 * 86400),
+                       at_seq=at_seq, head=head)
     expect = ev.parse_payload(payload) if isinstance(payload, bytes) else payload
-    assert server(raw, st) is None, tag
+    upload = sealed.upload()
+    assert server(upload, st) is None, tag
     rec = []
-    for d in recips:
-        got = open_env(raw, st, d)
+    for d in sorted(recips, key=lambda x: x.id):                  # the envelope's order
+        mine = sealed.copy(d.id)
+        assert ev.copy_for(upload, d.id) == mine, tag
+        got = open_env(mine, st, d)
         assert got == expect, (tag, got)
-        rec.append(dict(device=d.label, device_id=d.id.hex(), keys=d.all_keys()))
+        rec.append(dict(device=d.label, device_id=d.id.hex(), keys=d.all_keys(), body=dict(sealed.bodies)[d.id].hex()))
+    assert upload == sealed.envelope + b"".join(bytes.fromhex(r["body"]) for r in rec), tag
+    SEALED[tag] = sealed
     valid_envs.append(dict(name=tag, description=desc, log_seq=at_seq, **meta, payload=expect, recipients=rec))
 
-E1 = bytes.fromhex(valid_envs[0]["raw"])
-E6 = bytes.fromhex(valid_envs[5]["raw"])
+E1, E6 = SEALED["e1"], SEALED["e6"]
 invalid_envs = []
 
 
-def bad(name, desc, raw, receiver, reason, keys=None, at_seq=BASE, server_reason="same"):
-    """An envelope the receiver must refuse with `reason`. server_reason: what a server answers
-    (None = it stores the envelope); by default the same code when a server can see the fault."""
+def bad(name, desc, sealed, receiver, reason, keys=None, at_seq=BASE, server_reason="same"):
+    """An envelope the receiver must refuse with `reason`. sealed: a Sealed, or the (copy, upload) pair
+    the receiver and the server get. server_reason: what a server answers (None = it stores the upload);
+    by default the same code when a server can see the fault."""
+    copy, upload = sealed if isinstance(sealed, tuple) else (sealed.copy(receiver.id), sealed.upload())
     st = LOGS[at_seq][0]
     k = keys or receiver.all_keys()
     try:
-        open_env(raw, st, receiver, k)
+        open_env(copy, st, receiver, k)
         got = "ok"
     except ev.EnvelopeError as e:
         got = e.reason
     assert got == reason, (name, got)
     if server_reason == "same":
         server_reason = reason if reason in SERVER_REASONS else None
-    assert server(raw, st) == server_reason, (name, server(raw, st))
-    invalid_envs.append(dict(name=name, description=desc, log_seq=at_seq, raw=raw.hex(), receiver=receiver.label,
-                             receiver_device_id=receiver.id.hex(), receiver_keys=k, error=reason,
-                             server_error=server_reason))
+    assert server(upload, st) == server_reason, (name, server(upload, st))
+    invalid_envs.append(dict(name=name, description=desc, log_seq=at_seq, copy=copy.hex(), upload=upload.hex(),
+                             receiver=receiver.label, receiver_device_id=receiver.id.hex(), receiver_keys=k,
+                             error=reason, server_error=server_reason))
+
+
+def flip(b: bytes, i: int) -> bytes:
+    return b[:i] + bytes([b[i] ^ 1]) + b[i + 1:]
 
 
 both = [ap, mp]
-bad("malformed", "cut short", E1[:-3], ap, "malformed")
-bad("bad_version", "version byte 1 (signature not reached)", b"\x01" + E1[1:], ap, "bad_version")
+bad("malformed", "cut short, inside the signature", (E1.envelope[:-3], E1.envelope[:-3]), ap, "malformed")
+bad("malformed_recipients", "a list of recipients one byte longer than a whole number of them",
+    env("mr", jp, 1, both, LOC, recips_hook=lambda r: r + b"\x00")[0], ap, "malformed")
+bad("bad_version", "version byte 1 (signature not reached)", E1.with_envelope(lambda b: b"\x01" + b[1:]), ap,
+    "bad_version")
 bad("bad_kind", "kind 3", env("k3", jp, 3, both, LOC)[0], ap, "bad_kind")
 bad("wrong_circle", "another circle's ID", env("wc", jp, 1, both, LOC, cid=rnd("other-circle", 16))[0], ap,
     "wrong_circle")
@@ -1758,11 +1798,11 @@ bad("sender_not_active", "from the removed tablet",
     env("na", jt, 1, [jp] + both, LOC, head=HEAD6)[0], ap, "sender_not_active")
 bad("sender_before_log_head", "from the removed tablet, with a log head nobody knows: the sender check comes first",
     env("nb", jt, 1, [jp] + both, LOC, head=rnd("nohead"))[0], ap, "sender_not_active")
-bad("bad_signature", "seq changed after signing", E1[:36] + bytes([E1[36] ^ 1]) + E1[37:], ap, "bad_signature")
+bad("bad_signature", "seq changed after signing", E1.with_envelope(lambda b: flip(b, 36)), ap, "bad_signature")
 UNKNOWN_HEAD = env("ul", jp, 1, both, LOC, head=rnd("nohead"))[0]
 bad("signature_before_log_head", "an unknown log head and a damaged signature: the signature check comes first, so "
-    "no fork alarm rests on an envelope nobody signed", UNKNOWN_HEAD[:-1] + bytes([UNKNOWN_HEAD[-1] ^ 1]), ap,
-    "bad_signature")
+    "no fork alarm rests on an envelope nobody signed", UNKNOWN_HEAD.with_envelope(lambda b: flip(b, len(b) - 1)),
+    ap, "bad_signature")
 bad("unknown_log_head", "validly signed, with a log head that isn't in the receiver's log", UNKNOWN_HEAD, ap,
     "unknown_log_head")
 bad("expired", "sent 31 days and 1 ms before the receiver's clock",
@@ -1772,26 +1812,55 @@ bad("bad_time", "sent more than a day after the receiver's clock",
 bad("bad_time_end_of_time", "sent at the last millisecond a u64 can hold: far ahead of the receiver's clock, though "
     "sent_at + 31 days, wrapped around, would look long past", env("et", jp, 1, both, LOC, sent_at=U64_MAX)[0], ap,
     "bad_time")
-bad("bad_wraps", "wraps not sorted by device ID", env("ro", jp, 1, both, LOC, reorder=True)[0], ap, "bad_wraps")
-bad("bad_wraps_none", "no wraps at all", env("nw", jp, 2, [], LOC)[0], ap, "bad_wraps")
+bad("bad_wraps", "recipients not sorted by device ID", env("ro", jp, 1, both, LOC, reorder=True)[0], ap, "bad_wraps")
+bad("bad_wraps_none", "no recipients at all", env("nw", jp, 2, [], LOC)[0], ap, "bad_wraps")
 crowd = [(rnd(f"crowd/{i}", 16), x25519_public(rnd(f"crowd/{i}/dek"))) for i in range(254)]
-bad("bad_wraps_256", "256 wraps (limit 255)", env("cw", jp, 2, both + crowd, LIVE_REQ)[0], ap, "bad_wraps")
-bad("not_a_recipient", "a direct envelope for someone else", E6, ap, "not_a_recipient")
+bad("bad_wraps_256", "256 recipients (limit 255)", env("cw", jp, 2, both + crowd, LIVE_REQ)[0], ap, "bad_wraps")
+
+
+def suite_for(dev, suite):
+    def hook(sealed):
+        return [(rid, kid, suite if rid == dev.id else s, body) for rid, kid, s, body in sealed]
+    return hook
+
+
+bad("bad_wrap_suite", "Alex's own recipient entry names suite 0x0003, which no draft defines: the sender signed a "
+    "suite he can't open (the body is an ordinary one)", env("sa", jp, 1, both, LOC, wrap_hook=suite_for(ap, 3))[0],
+    ap, "bad_wrap", server_reason="bad_wraps")
+bad("not_a_recipient", "Jordan's copy of a direct envelope for him, delivered to Alex's phone",
+    (E6.copy(jp.id), E6.upload()), ap, "not_a_recipient")
+# What only the server or the network can do: the receiver's body doesn't match the signed list (7.6)
+E1_AP = E1.copy(ap.id)
+bad("bad_wrap_body", "Alex's phone gets the copy meant for Maya's phone: the body is hers",
+    (E1.copy(mp.id), E1.upload()), ap, "bad_wrap_body", server_reason=None)
+bad("bad_wrap_body_changed", "a byte of Alex's body changed after the sender hashed it",
+    (flip(E1_AP, len(E1_AP) - 20), E1.upload()), ap, "bad_wrap_body", server_reason=None)
+bad("bad_wrap_body_short", "Alex's body without its last byte", (E1_AP[:-1], E1.upload()), ap, "bad_wrap_body",
+    server_reason=None)
+bad("bad_wrap_body_long", "a byte after Alex's body", (E1_AP + b"\x00", E1.upload()), ap, "bad_wrap_body",
+    server_reason=None)
+bad("bad_wrap_body_missing", "the envelope without Alex's body", (E1.envelope, E1.upload()), ap, "bad_wrap_body",
+    server_reason=None)
+bad("bad_wrap_body_before_key", "a changed body, for a receiver that doesn't hold the key it names: the body is "
+    "checked first", (flip(E1_AP, len(E1_AP) - 20), E1.upload()), ap, "bad_wrap_body", keys=jp.all_keys(),
+    server_reason=None)
+bad("bad_signature_before_bodies", "a damaged signature, and an upload without its last body: a server checks the "
+    "bodies only after steps 1 to 10", (E1.with_envelope(lambda b: flip(b, len(b) - 1)).copy(ap.id),
+                                        flip(E1.envelope, len(E1.envelope) - 1) + E1.bodies[0][1]), ap,
+    "bad_signature")
 bad("unknown_key", "wrapped to Maya's retired key", env("uk", jp, 1, [ap, (mp.id, mp.deks[0][1])], LOC)[0], mp,
     "unknown_key", keys=mp.keys())
 
 
 def garble_for(dev):
-    def hook(w):
-        out = bytearray(w)
-        for i in range(0, len(w), 104):
-            if w[i:i + 16] == dev.id:
-                out[i + 56:i + 104] = rnd("garbage", 48)
-        return bytes(out)
+    def hook(sealed):
+        return [(rid, kid, s, body[:32] + rnd("garbage", 48) if rid == dev.id else body)
+                for rid, kid, s, body in sealed]
     return hook
 
 
-bad("bad_wrap", "Alex's wrap holds garbage", env("bw", jp, 1, both, LOC, wrap_hook=garble_for(ap))[0], ap, "bad_wrap")
+bad("bad_wrap", "Alex's body holds garbage, and its recipient entry carries the garbage's hash: the sender signed it",
+    env("bw", jp, 1, both, LOC, wrap_hook=garble_for(ap))[0], ap, "bad_wrap")
 bad("bad_ciphertext", "payload sealed under a different message secret",
     env("bc", jp, 1, both, LOC, payload_secret=rnd("other-secret"))[0], ap, "bad_ciphertext")
 bad("bad_padding", "no 0x80 marker", env("bp", jp, 1, both, LOC, pad_override=ev.payload_bytes(LOC) + bytes(
@@ -1875,38 +1944,43 @@ bad("presence_from_web_to_phone", "Jordan's browser sends Maya's phone a `presen
     "send", env("hp", jw, ev.DIRECT, [mp], PRESENCE_HOME, at_seq=FINAL)[0], mp, "not_allowed", at_seq=FINAL)
 
 seen = set()
-first = open_env(E1, S13, ap, seen=seen)
+first = open_env(E1_AP, S13, ap, seen=seen)
 try:
-    open_env(E1, S13, ap, seen=seen)
+    open_env(E1_AP, S13, ap, seen=seen)
     raise AssertionError("replay accepted")
 except ev.EnvelopeError as e:
     assert e.reason == "replay"
 replay_case = dict(name="replay", description="the same envelope delivered twice", log_seq=BASE,
                    receiver=ap.label, receiver_device_id=ap.id.hex(), receiver_keys=ap.all_keys(),
-                   sequence=[E1.hex(), E1.hex()], results=["ok", "replay"])
+                   sequence=[E1_AP.hex(), E1_AP.hex()], results=["ok", "replay"])
 
-E1B = env("e1-other", jp, ev.CIRCLE, both, LOC_APPROX)[0]       # the same seq as E1, different bytes
+E1B = env("e1-other", jp, ev.CIRCLE, both, LOC_APPROX)[0].upload()   # the same seq as E1, different bytes
 sseen = {}
 got = []
-for raw in (E1, E1, E1B):
+E1_CHANGED = E1.envelope + E1.bodies[0][1] + flip(E1.bodies[1][1], 40)   # E1's envelope, its last body changed
+for raw in (E1.upload(), E1.upload(), E1B, E1_CHANGED):
     try:
         got.append(ev.server_check(raw, S13, RECEIVER_NOW, sseen))
     except ev.EnvelopeError as e:
         got.append(e.reason)
-assert got == ["stored", "duplicate", "replay"]
-server_repost = dict(name="repost", description="a server takes the same bytes again as a success (a retry after a "
-                     "lost reply) and refuses different bytes under the same seq", log_seq=BASE,
-                     sequence=[E1.hex(), E1.hex(), E1B.hex()], results=got)
+assert got == ["stored", "duplicate", "replay", "replay"]
+server_repost = dict(name="repost", description="a server takes the same upload again as a success (a retry after a "
+                     "lost reply) and refuses different bytes under the same seq: another envelope, or the same "
+                     "envelope with a body changed", log_seq=BASE,
+                     sequence=[E1.upload().hex(), E1.upload().hex(), E1B.hex(), E1_CHANGED.hex()], results=got)
 
 server_rejects = []
 
 
-def server_only(name, desc, raw, reason, receiver, at_seq=BASE):
+def server_only(name, desc, sealed, reason, receiver, at_seq=BASE, note="; recipients can still open it"):
+    """An upload a server refuses with `reason`, whose copy for `receiver` still opens. sealed: a Sealed,
+    or the (copy, upload) pair."""
+    copy, upload = sealed if isinstance(sealed, tuple) else (sealed.copy(receiver.id), sealed.upload())
     st = LOGS[at_seq][0]
-    assert server(raw, st) == reason, (name, server(raw, st))
-    payload = open_env(raw, st, receiver)
-    server_rejects.append(dict(name=name, description=desc + "; recipients can still open it", log_seq=at_seq,
-                               raw=raw.hex(), server_error=reason, receiver=receiver.label,
+    assert server(upload, st) == reason, (name, server(upload, st))
+    payload = open_env(copy, st, receiver)
+    server_rejects.append(dict(name=name, description=desc + note, log_seq=at_seq,
+                               copy=copy.hex(), upload=upload.hex(), server_error=reason, receiver=receiver.label,
                                receiver_device_id=receiver.id.hex(), receiver_keys=receiver.all_keys(),
                                payload=payload))
 
@@ -1931,6 +2005,31 @@ server_only("presence_device_not_alone", "a `presence` wrapped to the install an
 server_only("presence_device_ttl", "a `presence` kept for an hour: every envelope to an install is kept exactly a "
             "day, so its lifetime says nothing", env("hl", jp, 2, [jh], PRESENCE_HOME, ttl=3600, at_seq=FINAL)[0],
             "bad_ttl", jh, FINAL)
+# The bodies of an upload (7.5): a suite the server knows, exactly one body for each recipient, each matching its
+# hash, checked before the server's other checks
+(R1, B1), (R2, B2) = E1.bodies
+FIRST = ap if R1 == ap.id else mp
+FIRST_ONLY = "; the first recipient's copy still opens"
+server_only("upload_unknown_suite", "Maya's recipient entry names suite 0x0003, which no draft defines: a server "
+            "can't cut her copy, and Alex's opens, since another device's suite is no concern of his",
+            env("su", jp, 1, both, LOC, wrap_hook=suite_for(mp, 3))[0], "bad_wraps", ap, note="")
+server_only("upload_body_changed", "the second body of the upload changed after the sender hashed it",
+            (E1.copy(R1), E1.envelope + B1 + flip(B2, 40)), "bad_wrap_body", FIRST, note=FIRST_ONLY)
+server_only("upload_body_missing", "an upload without its last body", (E1.copy(R1), E1.envelope + B1), "malformed",
+            FIRST, note=FIRST_ONLY)
+server_only("upload_body_short", "an upload whose last body is a byte short", (E1.copy(R1), E1.upload()[:-1]),
+            "malformed", FIRST, note=FIRST_ONLY)
+server_only("upload_extra_byte", "an upload with a byte after its bodies", (E1.copy(R1), E1.upload() + b"\x00"),
+            "malformed", FIRST)
+TT = env("tb", jp, 1, both, LOC, ttl=30)[0]
+server_only("upload_body_missing_before_ttl", "an upload without its last body and with a ttl_s of 30: the bodies "
+            "are checked before the lifetime", (TT.copy(TT.bodies[0][0]), TT.envelope + TT.bodies[0][1]), "malformed",
+            ap if TT.bodies[0][0] == ap.id else mp, note=FIRST_ONLY)
+SH = env("sb", jp, 1, both, LOC, head=HEAD13, at_seq=FINAL)[0]
+server_only("upload_body_changed_before_head", "a circle envelope on a stale head whose last body changed: the "
+            "bodies are checked before the head", (SH.copy(SH.bodies[0][0]),
+                                                   SH.envelope + SH.bodies[0][1] + flip(SH.bodies[1][1], 40)),
+            "bad_wrap_body", ap if SH.bodies[0][0] == ap.id else mp, FINAL, note=FIRST_ONLY)
 
 # ======================= stored objects ======================================================
 HEAD9 = bytes.fromhex(B.records[9]["hash"])      # epoch 1, before the rekey of entry 10
@@ -2400,7 +2499,7 @@ grant_vec = dict(log_seq=FINAL, now=RECEIVER_NOW, grants=grants,
 
 # push messages (14.2) and the relay signature (14.4)
 PUSH_AT = RECEIVER_NOW
-RECORD = (PUSH_AT - 1500, bytes.fromhex(valid_envs[5]["raw"]))       # e6: Maya's live request to Jordan's phone
+RECORD = (PUSH_AT - 1500, E6.copy(jp.id))       # e6: Maya's live request, as Jordan's phone gets it
 pushes = []
 for name, desc, dev, ptype, body in [
         ("wake", "connect and fetch the inbox", jp, ps.WAKE, b""),

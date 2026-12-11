@@ -88,6 +88,13 @@ export class Reader {
   u32() { const b = this.take(4); return ((b[0] << 24) >>> 0) + (b[1] << 16) + (b[2] << 8) + b[3]; }
   u64() { const b = this.take(8); let v = 0n; for (const x of b) v = (v << 8n) | BigInt(x); return v; }
   bytes(n) { return this.take(n); }
+  /** Like take, but a view of the buffer rather than a copy. */
+  view(n) {
+    if (n > this.buf.length - this.off) throw new ParseError('input ends before a field is complete');
+    const v = this.buf.subarray(this.off, this.off + n);
+    this.off += n;
+    return v;
+  }
   vec16() { return this.take(this.u16()); }
   vec32() { return this.take(this.u32()); }
   flag() {
@@ -1420,7 +1427,10 @@ export function stateToJSON(s, { publicOnly = false } = {}) {
 
 export const ENV_HEADER_LEN = 88;
 export const BUCKETS = [256, 512, 1024, 2048, 4096, 8192, 16384, 65536];
-export const MAX_WRAPS = 255;
+export const MAX_RECIPIENTS = 255;
+export const RECIPIENT_LEN = 58;
+/** A wrap body's length by the suite its recipient names (§4.6). */
+export const BODY_LEN = new Map([[SUITE, 80]]);
 
 /** §7.4 PadTo(p, n) = p ‖ 0x80 ‖ zero bytes, to exactly n bytes. */
 export function padTo(p, n) {
@@ -1454,23 +1464,79 @@ export function serializeEnvelopeHeader(h) {
     u64(h.seq), u64(h.sent_at), u32(h.ttl_s), h.log_head);
 }
 
+/** §4.6 Recipient structs: { device_id, key_id, suite, body_hash }. */
+export function parseRecipients(bytes) {
+  if (bytes.length % RECIPIENT_LEN !== 0) throw new ParseError('recipient list length is not a multiple of 58');
+  const out = [];
+  for (let i = 0; i < bytes.length; i += RECIPIENT_LEN) {
+    const r = new Reader(bytes.slice(i, i + RECIPIENT_LEN));
+    out.push({ device_id: r.bytes(16), key_id: r.bytes(8), suite: r.u16(), body_hash: r.bytes(32) });
+  }
+  return out;
+}
+
+export const serializeRecipients = list => concat(...list.map(x => concat(x.device_id, x.key_id, u16(x.suite), x.body_hash)));
+
+/**
+ * Parse the envelope at the start of a copy or an upload (§7.1). `rest` is what follows it: the
+ * receiver's body in a copy, every body in an upload.
+ *
+ * Parsing copies `raw` once, and the parts it returns are views of that copy, so that a record as
+ * long as an inbox page costs one copy of itself before its signature is checked. Treat them as
+ * read-only.
+ */
 export function parseEnvelope(raw) {
-  const r = new Reader(raw);
-  const v = { raw: raw.slice() };
+  const own = raw.slice();
+  const r = new Reader(own);
+  const v = {};
   v.version = r.u8(); v.suite = r.u16(); v.kind = r.u8(); v.circle_id = r.bytes(16);
   v.sender_device_id = r.bytes(16); v.seq = r.u64(); v.sent_at = r.u64(); v.ttl_s = r.u32(); v.log_head = r.bytes(32);
-  v.header = raw.slice(0, ENV_HEADER_LEN);
-  const wrapBytes = r.vec32();
-  v.wraps = parseWraps(wrapBytes);
-  v.throughWraps = raw.slice(0, ENV_HEADER_LEN + 4 + wrapBytes.length);
-  v.ciphertext = r.vec32();
+  v.header = own.subarray(0, ENV_HEADER_LEN);
+  const recipientBytes = r.view(r.u32());
+  if (recipientBytes.length % RECIPIENT_LEN !== 0) throw new ParseError('recipient list length is not a multiple of 58');
+  // The list stays as bytes until `recipients` is read, which a receiver does only after the
+  // signature has verified and the count is known to be at most 255 (§7.6 steps 6 and 10): a list
+  // a record could make as long as the record itself costs nothing until then.
+  v.recipientCount = recipientBytes.length / RECIPIENT_LEN;
+  let list;
+  Object.defineProperty(v, 'recipients', { enumerable: true, get: () => list ?? (list = parseRecipients(recipientBytes)) });
+  v.throughRecipients = own.subarray(0, r.off);
+  v.ciphertext = r.view(r.u32());
   v.sig = r.bytes(64);
-  r.end();
-  v.signed = raw.slice(0, raw.length - 64);
+  v.envelope = own.subarray(0, r.off);
+  v.signed = own.subarray(0, r.off - 64);
+  v.rest = own.subarray(r.off);
   return v;
 }
 
-export const envelopeWrapInfo = (header, deviceId, keyId) => H('wrap', header, deviceId, keyId);
+export const envelopeWrapInfo = (header, deviceId, keyId, suite = SUITE) => H('wrap', header, deviceId, keyId, u16(suite));
+export const wrapBodyHash = body => H('wrap-body', body);
+
+/**
+ * Split an upload into its envelope and the recipients' bodies (§7.5). Throws ParseError unless
+ * the bodies are exactly as the recipients say. Every recipient's suite must be known (§7.5).
+ */
+export function splitUpload(raw) {
+  const v = parseEnvelope(raw);
+  const bodies = [];
+  let at = 0;
+  for (const x of v.recipients) {
+    const n = BODY_LEN.get(x.suite);
+    if (n === undefined) throw new ParseError('unknown suite');
+    if (v.rest.length - at < n) throw new ParseError('upload cut short');
+    bodies.push(v.rest.slice(at, at + n));
+    at += n;
+  }
+  if (at !== v.rest.length) throw new ParseError('bytes after the bodies');
+  return { v, bodies };
+}
+
+/** What a server delivers to one recipient (§7.5): the envelope with that device's body alone. Null if it isn't one. */
+export function copyFor(upload, deviceId) {
+  const { v, bodies } = splitUpload(upload);
+  const i = v.recipients.findIndex(x => bytesEqual(x.device_id, deviceId));
+  return i < 0 ? null : concat(v.envelope, bodies[i]);
+}
 
 async function payloadKeys(messageSecret) {
   return { key: await KDF(messageSecret, 'payload-key', 32), nonce: await KDF(messageSecret, 'payload-nonce', 12) };
@@ -1479,16 +1545,26 @@ async function payloadKeys(messageSecret) {
 /**
  * §7.3/§7.5 Build an envelope. `recipients`: [{device_id, key_id, dek_pub, ikmE?}].
  * `messageSecret` and per-recipient `ikmE` are only for byte-exact test vectors.
+ * Returns { envelope, bodies: [{device_id, body}] in the envelope's order, upload }: the server
+ * gets the upload, and each recipient the envelope with its own body (§7.1).
  */
 export async function sealEnvelope({ header, recipients, payload, signer, messageSecret = randomBytes(32) }) {
   const hdr = serializeEnvelopeHeader(header);
-  const wraps = await sealWraps(recipients, messageSecret, r => envelopeWrapInfo(hdr, r.device_id, r.key_id));
-  const wrapBytes = serializeWraps(wraps);
-  const aad = await H('env-aad', hdr, vec32(wrapBytes));
+  const sorted = [...recipients].sort((a, b) => compareBytes(a.device_id, b.device_id));
+  const bodies = [], list = [];
+  for (const r of sorted) {
+    const { enc, ct } = await hpkeSeal(r.dek_pub, await envelopeWrapInfo(hdr, r.device_id, r.key_id), messageSecret, r.ikmE);
+    const body = concat(enc, ct);
+    bodies.push({ device_id: r.device_id, body });
+    list.push({ device_id: r.device_id, key_id: r.key_id, suite: SUITE, body_hash: await wrapBodyHash(body) });
+  }
+  const recipientBytes = serializeRecipients(list);
+  const aad = await H('env-aad', hdr, vec32(recipientBytes));
   const { key, nonce } = await payloadKeys(messageSecret);
   const ct = await aeadSeal(key, nonce, pad(payload), aad);
-  const unsigned = concat(hdr, vec32(wrapBytes), vec32(ct));
-  return concat(unsigned, await sign(signer, 'envelope', unsigned));
+  const unsigned = concat(hdr, vec32(recipientBytes), vec32(ct));
+  const envelope = concat(unsigned, await sign(signer, 'envelope', unsigned));
+  return { envelope, bodies, upload: concat(envelope, ...bodies.map(b => b.body)) };
 }
 
 // §8.1 payload limits
@@ -1639,7 +1715,7 @@ export function pruneReplayRecord(replay, now) {
   for (const [k, v] of replay) if (BigInt(now) - v.sentAt > MAX_ENVELOPE_AGE_MS) replay.delete(k);
 }
 
-/** §7.6 steps 1-10, shared by receivers and servers. ctx = { state, now, replay }. */
+/** §7.6 steps 1-10 on the envelope at the start of `raw`, shared by receivers and servers. ctx = { state, now, replay }. */
 async function envelopeSteps1to10(ctx, raw) {
   let v;
   try { v = parseEnvelope(raw); } catch (x) { if (x instanceof ParseError) return { error: 'malformed' }; throw x; }   // 1
@@ -1655,12 +1731,33 @@ async function envelopeSteps1to10(ctx, raw) {
   if (v.sent_at - now > MAX_CLOCK_AHEAD_MS) return { error: 'bad_time' };
   const replayKey = `${toHex(v.sender_device_id)}:${v.seq}`;                                                          // 9
   if (ctx.replay.has(replayKey)) return { error: 'replay', v, replayKey };
-  if (v.wraps.length < 1 || v.wraps.length > MAX_WRAPS || !wrapsAscending(v.wraps)) return { error: 'bad_wraps' };    // 10
+  // 10: the count comes from the length, so the list is built only once it is known to be short
+  if (v.recipientCount < 1 || v.recipientCount > MAX_RECIPIENTS) return { error: 'bad_wraps' };
+  const rs = v.recipients;
+  if (!rs.every((x, i) => i === 0 || compareBytes(rs[i - 1].device_id, x.device_id) < 0)) return { error: 'bad_wraps' };
   return { v, replayKey, sender };
 }
 
 /**
- * §7.6 Receive. ctx = { state (verified log state, with its private fields), now (ms, the
+ * §7.6 step 11 on a parsed copy: find this device's recipient, check its body against the signed
+ * hash, and open it. Returns { secret } or { error }.
+ */
+async function openWrapBody(v, deviceId, keys) {
+  const x = v.recipients.find(r => bytesEqual(r.device_id, deviceId));
+  if (!x) return { error: 'not_a_recipient' };
+  if (!BODY_LEN.has(x.suite)) return { error: 'bad_wrap' };   // the sender signed a suite this device doesn't support
+  const body = v.rest;
+  if (body.length !== BODY_LEN.get(x.suite) || !bytesEqual(await wrapBodyHash(body), x.body_hash)) return { error: 'bad_wrap_body' };
+  const k = keys.get(toHex(x.key_id));
+  if (!k) return { error: 'unknown_key' };
+  const pt = await hpkeOpen(body.slice(0, 32), k, await envelopeWrapInfo(v.header, x.device_id, x.key_id, x.suite), body.slice(32));
+  if (!pt || pt.length !== 32) return { error: 'bad_wrap' };
+  return { secret: pt };
+}
+
+/**
+ * §7.6 Receive the copy of an envelope delivered to this device: the envelope and its own wrap body.
+ * ctx = { state (verified log state, with its private fields), now (ms, the
  * receiver's clock), deviceId, keys: Map keyIdHex -> {key, pub}, replay: Map from newReplayRecord() }.
  * Returns { ok: true, payload, payloadBytes, padded, envelope }, { ok: false, error }, or
  * { ok: false, held: true } for a payload that must wait for this client's private state.
@@ -1671,10 +1768,10 @@ export async function receiveEnvelope(ctx, raw) {
   const pre = await envelopeSteps1to10(ctx, raw);
   if (pre.error) return fail(pre.error);
   const { v, replayKey, sender } = pre;
-  const opened = await openWrap(v.wraps, ctx.deviceId, ctx.keys, w => envelopeWrapInfo(v.header, w.recipient_device_id, w.key_id));   // 11
+  const opened = await openWrapBody(v, ctx.deviceId, ctx.keys);                                // 11
   if (opened.error) return fail(opened.error);
   const { key, nonce } = await payloadKeys(opened.secret);
-  const padded = await aeadOpen(key, nonce, v.ciphertext, await H('env-aad', v.throughWraps));   // 12
+  const padded = await aeadOpen(key, nonce, v.ciphertext, await H('env-aad', v.throughRecipients));   // 12
   if (!padded) return fail('bad_ciphertext');
   const payloadBytes = unpad(padded);                                                           // 13
   if (!payloadBytes) return fail('bad_padding');
@@ -1688,10 +1785,12 @@ export async function receiveEnvelope(ctx, raw) {
 }
 
 /**
- * §7.5 The server's checks before storing an envelope: §7.6 steps 1-10 with the server's own
- * clock and log; every wrap names a receiving device (bad_wraps); ttl_s in range (bad_ttl); and
+ * §7.5 The server's checks before storing an upload: §7.6 steps 1-10 with the server's own
+ * clock and log; every recipient's suite one it knows (bad_wraps); exactly the recipients' bodies
+ * after the envelope (malformed), each matching its hash (bad_wrap_body); every recipient a
+ * receiving device (bad_wraps); ttl_s in range (bad_ttl); and
  * for a circle envelope, a log head no older than the last change to the set of receiving
- * devices (stale_head) and a wrap for every one of them but the sender (bad_wraps).
+ * devices (stale_head) and a recipient for every one of them but the sender (bad_wraps).
  * Returns { ok: true, stored | duplicate } or { ok: false, error }. ctx = { state, now, replay }.
  */
 export async function serverCheckEnvelope(ctx, raw) {
@@ -1700,9 +1799,16 @@ export async function serverCheckEnvelope(ctx, raw) {
   if (pre.error === 'replay' && ctx.replay.get(pre.replayKey).digest === digest) return { ok: true, duplicate: true };
   if (pre.error) return { ok: false, error: pre.error };
   const { v, replayKey } = pre;
+  // A suite the server doesn't know: it can't cut the copies.
+  if (v.recipients.some(x => !BODY_LEN.has(x.suite))) return { ok: false, error: 'bad_wraps' };
+  let bodies;
+  try { ({ bodies } = splitUpload(raw)); } catch (x) { if (x instanceof ParseError) return { ok: false, error: 'malformed' }; throw x; }
+  for (let i = 0; i < bodies.length; i++) {
+    if (!bytesEqual(await wrapBodyHash(bodies[i]), v.recipients[i].body_hash)) return { ok: false, error: 'bad_wrap_body' };
+  }
   const receiving = new Set(receivingDevices(ctx.state).map(d => toHex(d.device_id)));
   const presence = new Set(activeDevices(ctx.state).filter(d => isPresenceKind(d.kind)).map(d => toHex(d.device_id)));
-  const named = v.wraps.map(w => toHex(w.recipient_device_id));
+  const named = v.recipients.map(x => toHex(x.device_id));
   if (named.some(id => presence.has(id))) {
     // A presence device gets one thing: a direct envelope, to it alone, from a phone or tablet, with
     // a fixed lifetime that says nothing about what it carries (§7.5).
@@ -2404,7 +2510,7 @@ export async function openPush(sealed, deviceId, keys, serverKey, now) {
       out.records = [];
       while (b.off < body.length) {
         const rec = new Reader(b.vec32());
-        out.records.push({ received_at: rec.u64(), envelope: rec.take(rec.buf.length - 8) });
+        out.records.push({ received_at: rec.u64(), copy: rec.take(rec.buf.length - 8) });   // the envelope with this device's body
       }
       if (out.records.length === 0) return fail('no records');
     } else if (type === PUSH.SILENCE) {

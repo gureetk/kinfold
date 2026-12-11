@@ -30,7 +30,7 @@ const (
 	msgPush   = 0x04
 	msgEvent  = 0x05
 	msgTime   = 0x06
-	msgPost   = 0x10 // device → server: u32 id ‖ u8 wake ‖ envelope (stream_post)
+	msgPost   = 0x10 // device → server: u32 id ‖ u8 wake ‖ upload (stream_post)
 	msgResult = 0x11 // server → device: u32 id ‖ u16 status ‖ JSON
 )
 
@@ -323,7 +323,7 @@ func (s *Server) openStream(q *request) error {
 		return nil // Accept has answered
 	}
 	st.conn = conn
-	conn.SetReadLimit(1 + 4 + 1 + envelope.MaxLen) // a post message
+	conn.SetReadLimit(1 + 4 + 1 + envelope.MaxUpload) // a post message
 	l := s.limits()
 	if ok, _ := s.limiter.allow("stream/"+string(q.dev.ID), l.StreamsPerMinute, minute, q.now); !ok {
 		conn.Close(CloseRateLimited, closeReasons[CloseRateLimited])
@@ -395,8 +395,10 @@ func (s *Server) runStream(st *stream, cursor uint64, upgrade *http.Request) {
 				return err
 			}
 			for _, e := range envs {
-				if err := write(wire.Concat([]byte{msgRecord}, wire.U64(e.ReceivedAt), e.Raw)); err != nil {
-					return err
+				if c := deliveryCopy(e, st.dev.ID); c != nil {
+					if err := write(wire.Concat([]byte{msgRecord}, wire.U64(e.ReceivedAt), c)); err != nil {
+						return err
+					}
 				}
 				cursor, sent = e.Seq, true
 			}

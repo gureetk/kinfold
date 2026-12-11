@@ -33,7 +33,7 @@ class SignedTimeTest {
         )
         return encode {
             u64(sentAt)
-            bytes(env)
+            bytes(Envelope.copyFor(env, t.a.keys.deviceId)!!) // what the server delivers: the envelope and this device's body
         }
     }
 

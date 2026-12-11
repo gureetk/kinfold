@@ -170,7 +170,7 @@ func newWorld(t *testing.T) *world {
 	env := tv.Obj(v["envelopes"])
 	for _, g := range []string{"valid", "invalid", "server_rejects"} {
 		for _, c := range tv.Arr(env[g]) {
-			w.envs = append(w.envs, tv.Hex(tv.Obj(c)["raw"]))
+			w.envs = append(w.envs, tv.Upload(tv.Obj(c)))
 		}
 	}
 	for _, g := range tv.Arr(tv.Obj(v["watch_grants"])["grants"]) {
@@ -331,6 +331,57 @@ func wrapsFor(r *rand.Rand, devs []*memberlog.Device, extra []byte) []byte {
 		ws = append(ws, randBytes(r, 104))
 	}
 	return wire.Concat(ws...)
+}
+
+// recipientsFor names devices with their current key IDs, each with a body that matches its
+// hash, perturbed now and then (PROTOCOL.md §7.1, §7.5). It returns the list of recipients and
+// what follows the envelope in the upload.
+func recipientsFor(r *rand.Rand, devs []*memberlog.Device, extra []byte) (list, bodies []byte) {
+	var rs, bs [][]byte
+	add := func(id, kid []byte) {
+		b := randBytes(r, envelope.BodyLen)
+		rs, bs = append(rs, wire.Concat(id, kid, wire.U16(1), kcrypto.H("wrap-body", b))), append(bs, b)
+	}
+	for _, d := range devs {
+		add(d.ID, d.Bundle.KeyID())
+	}
+	switch r.IntN(18) {
+	case 0:
+		if len(rs) > 0 {
+			rs, bs = rs[1:], bs[1:]
+		}
+	case 1:
+		if extra != nil {
+			add(extra, randBytes(r, 8))
+		}
+	case 2:
+		if len(rs) > 1 {
+			rs[0], rs[1], bs[0], bs[1] = rs[1], rs[0], bs[1], bs[0]
+		}
+	case 3:
+		if len(rs) > 0 {
+			rs[0][16] ^= 1 // a stale key ID
+		}
+	case 4:
+		add(randBytes(r, 16), randBytes(r, 8))
+	case 5:
+		if len(rs) > 0 {
+			rs[0][25] = byte(r.IntN(4)) // another suite, or none
+		}
+	case 6:
+		if len(bs) > 0 {
+			bs[0][r.IntN(envelope.BodyLen)] ^= 1 // a body that doesn't match its hash
+		}
+	case 7:
+		if len(bs) > 0 {
+			bs = bs[1:] // a body left out
+		}
+	case 8:
+		bs = append(bs, []byte{0}) // a byte after the bodies
+	case 9:
+		rs = append(rs, []byte{0}) // a list that isn't whole recipients
+	}
+	return wire.Concat(rs...), wire.Concat(bs...)
 }
 
 func epochFields(r *rand.Rand, devs []*memberlog.Device, extra []byte) []byte {
@@ -615,18 +666,18 @@ func (w *world) envelope(r *rand.Rand, g *gstate) []byte {
 	if devs := activeDevices(s); len(devs) > 0 {
 		extra = pick(r, devs).ID // perhaps the sender, perhaps a recovery device
 	}
-	wraps := wrapsFor(r, named, extra)
+	list, bodies := recipientsFor(r, named, extra)
 	hdr := wire.Concat([]byte{0}, wire.U16(1), []byte{kind}, cid, senderID, wire.U64(uint64(r.IntN(4))), wire.U64(sentAt),
 		wire.U32(ttl), head)
 	if chance(r, 0.01) {
 		hdr[2] = 2
 	}
-	tbs := wire.Concat(hdr, wire.Vec32(wraps), wire.Vec32(randBytes(r, 16+r.IntN(48))))
+	tbs := wire.Concat(hdr, wire.Vec32(list), wire.Vec32(randBytes(r, 16+r.IntN(48))))
 	sig := randBytes(r, 64)
 	if sender != nil && chance(r, 0.97) {
 		sig = kcrypto.Sign(sender.dsk, "envelope", tbs)
 	}
-	return append(tbs, sig...)
+	return wire.Concat(tbs, sig, bodies)
 }
 
 // ---- watch grants ----
