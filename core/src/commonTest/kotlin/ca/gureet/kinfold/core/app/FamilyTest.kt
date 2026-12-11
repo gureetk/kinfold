@@ -6,6 +6,7 @@ import ca.gureet.kinfold.core.client.Client
 import ca.gureet.kinfold.core.client.Delivery
 import ca.gureet.kinfold.core.client.MemoryStorage
 import ca.gureet.kinfold.core.client.Storage
+import ca.gureet.kinfold.core.client.StreamChange
 import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.core.log.Device
 import ca.gureet.kinfold.core.payload.Json
@@ -177,6 +178,47 @@ class FamilyTest {
         val lines = host.lines.filter { "\"e\":\"downgraded\"" in it }
         assertEquals(listOf(true, false, false, true, true, false, true, true, false), lines.map { "\"told\":true" in it }, lines.joinToString("\n"))
         assertTrue(lines.none { "Alice" in it || "quantum" in it }, lines.joinToString("\n"))
+    }
+
+    /**
+     * The client says this phone's post-quantum key has stayed out of the family's log for a day
+     * (§4.5): the person is told, in words about this phone alone, and the log holds the fact and
+     * nothing else.
+     */
+    @Test
+    fun aKeyThatCantBePublishedIsToldAsAnAlert() = blocking {
+        val host = Host()
+        val family = Family(host)
+        val shown = ArrayList<Alert>()
+        val hooks = object : FamilyHooks {
+            override fun sharing(): Boolean = false
+
+            override fun live(forMs: Long) {}
+
+            override fun silenceAlert(id: Int, title: String, text: String) {}
+
+            override fun alert(alert: Alert) {
+                shown.add(alert)
+            }
+
+            override fun joinRequest(name: String) {}
+
+            override fun stream(change: StreamChange) {}
+        }
+        FamilyEvents(family, host, hooks, Reach { "noon" }).keyNotPublished()
+
+        val told = shown.single()
+        assertEquals(AlertKind.PQ_KEY, told.kind)
+        assertNull(told.account)
+        assertEquals("This phone can't publish its post-quantum key", told.title)
+        assertTrue("Your server may be refusing it" in told.text, told.text)
+        assertTrue("protected as before" in told.text, told.text)
+        assertEquals(told.title, told.plain().title)
+        family.refresh()
+        assertEquals(told.title, family.ui.value.alerts.first().title, "listed too")
+        val lines = host.lines.filter { "\"e\":\"key\"" in it }
+        assertEquals(1, lines.size, host.lines.joinToString("\n"))
+        assertTrue("not_published" in lines.single() && "quantum" !in lines.single(), lines.single())
     }
 
     @Test

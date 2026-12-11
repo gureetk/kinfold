@@ -49,6 +49,7 @@ import ca.gureet.kinfold.core.client.ClientException
 import ca.gureet.kinfold.core.client.IdentityLockedException
 import ca.gureet.kinfold.core.client.LinkAsk
 import ca.gureet.kinfold.core.client.LinkOffer
+import ca.gureet.kinfold.core.client.PostQuantumLostException
 import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.qr.Qr
 import kotlinx.coroutines.CancellationException
@@ -319,6 +320,9 @@ fun AddDeviceScreen(onBack: () -> Unit) {
                 } catch (e: IdentityLockedException) {
                     error = Guard.explain(e)
                     cancelled = error == null
+                } catch (e: PostQuantumLostException) {
+                    // This phone lost X-Wing and the new device has it: the words say what to do instead.
+                    error = e.message
                 } catch (e: ClientException) {
                     error = "Couldn't add it: ${e.message}."
                 } catch (e: Exception) {
@@ -432,6 +436,9 @@ fun AddWebScreen(code: String, kind: DeviceKind, onBack: () -> Unit) {
                 } catch (e: IdentityLockedException) {
                     error = Guard.explain(e)
                     cancelled = error == null
+                } catch (e: PostQuantumLostException) {
+                    // This phone lost X-Wing and the new device has it: the words say what to do instead.
+                    error = e.message
                 } catch (e: ClientException) {
                     error = "Couldn't add it: ${e.message}."
                 } catch (e: Exception) {

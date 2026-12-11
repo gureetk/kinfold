@@ -2020,6 +2020,42 @@ class Family(internal val host: FamilyHost) {
     }
 
     /**
+     * This phone was just added to its person's account by [sender], which had lost post-quantum
+     * encryption: its answer came with today's encryption alone, though both had X-Wing keys in
+     * the family's log (§10.3). What it carried, the account's key and the family's secrets, has
+     * arrived by now, so the person is told what happened and what to do about the other device.
+     */
+    suspend fun linkedWithoutPostQuantum(sender: Device) {
+        log("linked_classical", "device" to b64(sender.id))
+        val word = deviceWord(sender.kind)
+        addAlert(
+            AlertKind.DEVICE,
+            sender.accountId,
+            "This phone was added without post-quantum encryption",
+            "The $word that added it can no longer use post-quantum encryption, so your account's key and your family's secrets " +
+                "came to this phone with today's encryption only, which a future quantum computer could open from a recording. " +
+                "That $word's key stays in use and can't be renewed: remove it from your family and add it again.",
+        )
+    }
+
+    /**
+     * This phone's post-quantum key has stayed out of the family's log for a day, though it kept
+     * trying to publish it (§4.5). The client tells once for each stretch of failing, so the person
+     * hears of it once; the log holds the fact and nothing else.
+     */
+    suspend fun keyNotPublished() {
+        log("key", "state" to "not_published")
+        addAlert(
+            AlertKind.PQ_KEY,
+            null,
+            "This phone can't publish its post-quantum key",
+            "For a day this phone has tried to give your family its post-quantum key, and couldn't. Your server may be refusing it. " +
+                "Until your family has it, what this phone sends and receives is protected as before. " +
+                "If it keeps happening, tell whoever runs your server.",
+        )
+    }
+
+    /**
      * The server's log of the family has branched from the one this phone checked (§6.7). The
      * client has stopped sending, and keeps the mark until the server serves this phone's
      * history again; the person hears of it once each time it is set.

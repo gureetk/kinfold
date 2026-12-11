@@ -6,6 +6,7 @@ import ca.gureet.kinfold.core.client.IdentityLockedException
 import ca.gureet.kinfold.core.client.Joined
 import ca.gureet.kinfold.core.client.LinkAsk
 import ca.gureet.kinfold.core.client.PendingInvite
+import ca.gureet.kinfold.core.client.PostQuantumLostException
 import ca.gureet.kinfold.core.client.Region
 import ca.gureet.kinfold.core.client.Regions
 import ca.gureet.kinfold.core.client.StreamChange
@@ -576,6 +577,8 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
             }
         }
         return when {
+            // This phone lost X-Wing and the new device has it: the words say what to do instead.
+            e is PostQuantumLostException -> m
             m.contains("declined") -> "The inviter didn't let this phone in."
             m.contains("no answer") -> "Nobody let this phone in in time. Ask for a new invite."
             m.contains("another server") -> "That invite is for another server than the one this phone uses."
