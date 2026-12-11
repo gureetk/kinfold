@@ -273,6 +273,14 @@ fun requiresPostQuantum(st: CircleState): Boolean = st.options and Options.PQ_ON
 fun withoutPostQuantum(st: CircleState): Set<Bytes> = st.activeDevices().filter { it.bundle != null && !it.pq }.mapTo(LinkedHashSet()) { it.accountId }
 
 /**
+ * Whether every device that keeps [st] from requiring post-quantum encryption is a presence
+ * device, which gets no circle envelope and no epoch secret (§4.7), so that only what is sent to
+ * it is as weak as X25519. False when no device keeps it from that.
+ */
+fun onlyPresenceWithoutPostQuantum(st: CircleState): Boolean =
+    st.activeDevices().filter { it.bundle != null && !it.pq }.let { older -> older.isNotEmpty() && older.all { it.kind.isPresence } }
+
+/**
  * Whether adding a member or device without an X-Wing key to [st] takes an admin's agreement, as
  * the apps decide it (§16.7): while the family requires post-quantum encryption (bit 3), and also
  * while it doesn't yet but every device with a bundle has an X-Wing key. Bit 3 then follows from
@@ -330,7 +338,7 @@ suspend fun Client.allowOlderDevices(circleId: Bytes, add: (suspend (CircleState
     try {
         appendEntry(circleId) { st, secrets ->
             if (!requiresPostQuantum(st)) throw AlreadyDone()
-            if (st.members[keys.accountId]?.admin != true) throw PostQuantumRequiredException(canAllow = false)
+            if (st.members[keys.accountId]?.admin != true) throw PostQuantumRequiredException(canAllow = false, required = true)
             if (add != null) checkWithoutPqOnly(st, secrets, add)
             LogEntry.build(p, keys.signing, nextHeader(st, EntryType.SET_OPTIONS), Body.SetOptions(st.options and Options.PQ_ONLY.inv()).encode())
         }

@@ -14,6 +14,7 @@ import ca.gureet.kinfold.core.client.PendingInvite
 import ca.gureet.kinfold.core.client.PostQuantum
 import ca.gureet.kinfold.core.client.PostQuantumRequiredException
 import ca.gureet.kinfold.core.client.olderNeedsAdmin
+import ca.gureet.kinfold.core.client.onlyPresenceWithoutPostQuantum
 import ca.gureet.kinfold.core.client.removeLost
 import ca.gureet.kinfold.core.client.requirePostQuantum
 import ca.gureet.kinfold.core.client.requiresPostQuantum
@@ -255,6 +256,14 @@ data class FamilyState(
     val requiresPostQuantum: Boolean = false,
     /** While it doesn't: those with a device that can't use it yet, by name. */
     val postQuantumWaitsFor: List<String> = emptyList(),
+    /** Whether each of those devices is a Home Assistant install, which is sent only whether people are at one place (§4.7). */
+    val postQuantumWaitsForPresence: Boolean = false,
+    /**
+     * Whether a device that can't use post-quantum encryption is added only if an admin allows
+     * it, and never by a recovery kit ([olderNeedsAdmin], §16.7): the family requires it, or
+     * every device in it uses it.
+     */
+    val olderNeedsAdmin: Boolean = false,
     /**
      * Whether the family's server mints registration tokens with invites (`member_tokens`, API.md
      * §9). An invite made without one on such a server is past the day's tokens for this account.
@@ -628,7 +637,7 @@ class Family(internal val host: FamilyHost) {
             for (a in found) {
                 val who = a.name.replace('\n', ' ').trim()
                 val device = deviceWord(a.contents.cert.kind ?: DeviceKind.PHONE)
-                val older = olderDevice(c, a.postQuantum, if (who.isEmpty()) "their $device" else "$who's $device")
+                val older = olderDevice(c, a.postQuantum, if (who.isEmpty()) "their $device" else "$who's $device", presence = false)
                 asks.add(Ask(pending, a, SafetyCode.code(c.p, c.keys.identityPub, a.ikPub.toByteArray()), older))
             }
         }
@@ -870,14 +879,16 @@ class Family(internal val host: FamilyHost) {
      * family requires, or that every device in it uses ([olderNeedsAdmin], §16.7); null if nothing
      * needs saying.
      */
-    suspend fun olderDevice(ask: LinkAsk): OlderDevice? = client()?.let { olderDevice(it, ask.postQuantum, "this ${deviceWord(ask.kind)}") }
+    suspend fun olderDevice(ask: LinkAsk): OlderDevice? =
+        client()?.let { olderDevice(it, ask.postQuantum, "this ${deviceWord(ask.kind)}", ask.kind.isPresence) }
 
-    private suspend fun olderDevice(c: Client, postQuantum: Boolean, what: String): OlderDevice? {
+    private suspend fun olderDevice(c: Client, postQuantum: Boolean, what: String, presence: Boolean): OlderDevice? {
         if (postQuantum) return null
         val st = c.circles().firstOrNull()?.let { c.state(it) } ?: return null
         if (!olderNeedsAdmin(st)) return null
         val admin = st.members[c.keys.accountId]?.admin == true
-        return OlderDevice(admin, if (admin) PostQuantumWords.older(what) else PostQuantumWords.NOT_ADMIN)
+        val requires = requiresPostQuantum(st)
+        return OlderDevice(admin, if (admin) PostQuantumWords.older(what, requires, presence) else PostQuantumWords.notAdmin(requires))
     }
 
     /** The new device's request once it has scanned the code, or null if none came in time. */
@@ -892,7 +903,7 @@ class Family(internal val host: FamilyHost) {
      * a phone or tablet, and signs a web browser's certificate. [PostQuantumRequiredException],
      * before the check, when the family requires post-quantum encryption and the device can't use
      * it: for an admin, the app shows [PostQuantumWords.older] and, only if they agree, calls this
-     * again with [allowOlder]; for anyone else, [PostQuantumWords.NOT_ADMIN].
+     * again with [allowOlder]; for anyone else, [PostQuantumWords.notAdmin].
      */
     suspend fun confirmLink(ask: LinkAsk, allowOlder: Boolean = false) {
         val c = client() ?: throw ClientException("this phone isn't set up")
@@ -2419,6 +2430,8 @@ class Family(internal val host: FamilyHost) {
             postQuantum = c.postQuantum(),
             requiresPostQuantum = st != null && requiresPostQuantum(st),
             postQuantumWaitsFor = if (st == null || requiresPostQuantum(st)) emptyList() else withoutPostQuantum(st).map { nameOf(it) }.sorted(),
+            postQuantumWaitsForPresence = st != null && !requiresPostQuantum(st) && onlyPresenceWithoutPostQuantum(st),
+            olderNeedsAdmin = st != null && olderNeedsAdmin(st),
             serverMintsTokens = "member_tokens" in c.features,
             presence = if (st != null) homeAssistant.view(c, st, placeList, places.lastFixAt() > 0, nameOf) else HomeAssistantView(),
             places = placeList,

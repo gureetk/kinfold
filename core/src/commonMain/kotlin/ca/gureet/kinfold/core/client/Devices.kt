@@ -238,7 +238,7 @@ suspend fun Client.confirmLink(ask: LinkAsk, allowOlder: Boolean = false) {
     if (!ask.postQuantum) {
         val guarded = linkTargets(ask).mapNotNull { state(it) }.filter { olderNeedsAdmin(it) }
         val admin = guarded.all { it.members[keys.accountId]?.admin == true }
-        if (guarded.isNotEmpty() && !(allowOlder && admin)) throw PostQuantumRequiredException(admin)
+        if (guarded.isNotEmpty() && !(allowOlder && admin)) throw PostQuantumRequiredException(admin, guarded.any { requiresPostQuantum(it) })
     }
     withIdentityKey(IdentityUse.ADD_DEVICE) { seed, ik -> confirmLink(ask, seed, ik, allowOlder) }
 }
@@ -329,7 +329,7 @@ private suspend fun Client.appendDevice(circleId: Bytes, cert: DeviceCert, bundl
         appendEntry(circleId) { st, _ ->
             if (st.device(id) != null) throw AlreadyDone()
             val admin = st.members[keys.accountId]?.admin == true
-            if (!bundle.pq && (requiresPostQuantum(st) || olderNeedsAdmin(st) && !(allowOlder && admin))) throw PostQuantumRequiredException(admin)
+            if (!bundle.pq && (requiresPostQuantum(st) || olderNeedsAdmin(st) && !(allowOlder && admin))) throw PostQuantumRequiredException(admin, requiresPostQuantum(st))
             addDeviceEntry(st, cert, bundle)
         }
     } catch (_: AlreadyDone) {
@@ -892,7 +892,7 @@ private class RecoverySteps(
                 var now = read.state
                 val entries = ArrayList(read.entries)
                 if (now.device(keys.deviceId) == null) {
-                    if (olderNeedsAdmin(now) && !keys.bundle.pq) throw PostQuantumRequiredException(canAllow = false)
+                    if (olderNeedsAdmin(now) && !keys.bundle.pq) throw PostQuantumRequiredException(canAllow = false, required = requiresPostQuantum(now))
                     val raw = entry(now, EntryType.ADD_DEVICE, Body.AddDevice(keys.cert, keys.bundle).encode())
                     now = post(now, raw)
                     entries.add(raw)
@@ -913,7 +913,7 @@ private class RecoverySteps(
      */
     suspend fun checkOlder() {
         val st = log()?.state ?: return
-        if (st.device(recoveryId)?.accountId == keys.accountId && olderNeedsAdmin(st)) throw PostQuantumRequiredException(canAllow = false)
+        if (st.device(recoveryId)?.accountId == keys.accountId && olderNeedsAdmin(st)) throw PostQuantumRequiredException(canAllow = false, required = requiresPostQuantum(st))
     }
 
     /** The circle's whole log, verified; null when the server won't show it to the recovery device. */
