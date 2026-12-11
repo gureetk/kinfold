@@ -91,9 +91,10 @@ enum class AlertKind(val wire: String, val notifies: Boolean, val urgent: Boolea
     /**
      * A device in the family sent something without post-quantum encryption when it should have
      * used it, so this phone refused it (§7.6 `downgraded`): the server may be keeping the
-     * family's changes from that device.
+     * family's changes from that device. Urgent, so that an ordinary alert that comes with it
+     * doesn't take its notification's place.
      */
-    DOWNGRADED("downgraded", notifies = true, urgent = false),
+    DOWNGRADED("downgraded", notifies = true, urgent = true),
 
     /** Someone arrived at one of the family's places or left it (§8.2 `evt`). */
     PLACE("place", notifies = true, urgent = false),
@@ -197,7 +198,9 @@ enum class AlertKind(val wire: String, val notifies: Boolean, val urgent: Boolea
 /**
  * One line of the alerts list, kept on this phone only, in the sealed `app-family` file. [id]
  * increases with each alert; [tag] is the same for alerts that replace each other's notification,
- * such as one person's SOS and its end. [account] is the person it is about, if any.
+ * such as one person's SOS and its end. [account] is the person it is about, if any, and [device]
+ * the one device of theirs, where the alert is about a device: then two devices' notifications
+ * stand side by side.
  */
 data class Alert(
     val id: Int,
@@ -207,8 +210,9 @@ data class Alert(
     val at: Long,
     val title: String,
     val text: String,
+    val device: Bytes? = null,
 ) {
-    val tag: String get() = group + ":" + (account?.let { Base64Url.encode(it.toByteArray()) } ?: id.toString())
+    val tag: String get() = group + ":" + ((device ?: account)?.let { Base64Url.encode(it.toByteArray()) } ?: id.toString())
 
     /** A walk's start, end and lateness replace one another's notification, as an SOS and its end do. */
     private val group: String get() = if (kind == AlertKind.WALK_LATE) "walk" else kind.wire.removeSuffix("_end")
@@ -224,7 +228,7 @@ data class Alert(
             Json.Num(at),
             Json.Str(title),
             Json.Str(text),
-        ),
+        ) + listOfNotNull(device?.let { Json.Str(Base64Url.encode(it.toByteArray())) }),
     )
 
     companion object {
@@ -241,7 +245,8 @@ data class Alert(
             val at = (a[3] as? Json.Num)?.value ?: return null
             val title = (a[4] as? Json.Str)?.value ?: return null
             val text = (a[5] as? Json.Str)?.value ?: return null
-            return Alert(id, kind, account, at, title, text)
+            val device = (a.getOrNull(6) as? Json.Str)?.value?.let { Base64Url.decode(it) }?.let { Bytes.of(it) }
+            return Alert(id, kind, account, at, title, text, device)
         }
     }
 }
