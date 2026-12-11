@@ -138,10 +138,17 @@ struct LinksView: View {
         (state?.links ?? []).filter { $0.expiresAt > now }
     }
 
-    /** "6:30 PM" today, "tomorrow, 6:30 PM" after. */
+    /**
+     * "6:30 PM" today, "tomorrow, 6:30 PM" tomorrow, and for a later day its date as the phone
+     * writes it, such as "Dec 9, 2026, 6:30 PM": "tomorrow" only for tomorrow. Also for the end of
+     * the day that older devices are let in (§16.7), which is a day away, or more if the clocks differ.
+     */
     static func until(_ ms: Int64) -> String {
         let date = Date(timeIntervalSince1970: Double(ms) / 1000)
-        return Calendar.current.isDateInToday(date) ? Shared.timeOfDay(ms) : "tomorrow, " + Shared.timeOfDay(ms)
+        let time = Shared.timeOfDay(ms)
+        if Calendar.current.isDateInToday(date) { return time }
+        if Calendar.current.isDateInTomorrow(date) { return "tomorrow, " + time }
+        return date.formatted(date: .abbreviated, time: .omitted) + ", " + time
     }
 
     private static func views(_ link: SharedLink) -> String {

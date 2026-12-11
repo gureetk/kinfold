@@ -187,36 +187,61 @@ def _common_checks(raw: bytes, state, now: int, seen) -> dict:
     return env
 
 
-def suite_refusal(suite: int, sender, receiver, sent_at: int, head_seq: int):
+def suite_refusal(suite: int, sender, receiver, sent_at: int, head_seq: int,
+                  receiver_since=None, sender_since=None, wall_now=None, ttl_s: int = 0):
     """The suite the log allows for one receiver's body, as that receiver judges it (7.6): None,
     "bad_wraps" or "downgraded". sender and receiver are Devices in its current log; head_seq is
     the seq of the envelope's log_head in that log, the log as the sender saw it. suite is one
-    the receiver supports (0x0001 or 0x0002)."""
+    the receiver supports (0x0001 or 0x0002).
+
+    receiver_since and sender_since are the receiver's own records for the two devices: when, by
+    its own wall clock (ms), the entry at that device's pq_seq first stood in its verified log, or
+    None where it holds none for that pq_seq. wall_now is that wall clock now and ttl_s the
+    envelope's; without a wall clock, as in the vectors, only the log's times are judged."""
     both = sender.pq and receiver is not None and receiver.pq
     if not both:
         return "bad_wraps" if suite == SUITE_XWING else None
-    late = [d for d in (sender, receiver) if d.pq_seq > head_seq]    # no X-Wing key yet at that head
+    late = [(d, r) for d, r in ((sender, sender_since), (receiver, receiver_since))
+            if d.pq_seq > head_seq]                                   # no X-Wing key yet at that head
     if not late:
         # Both keys were in the log the sender signed: X-Wing, with no grace.
         return None if suite == SUITE_XWING else "downgraded"
     if suite == SUITE_XWING:
         return "bad_wraps"
-    # A day after each key that entered the log later; sent_at before it is within the day.
-    if any(sent_at - d.pq_at >= PQ_GRACE_MS for d in late):
-        return "downgraded"
+    for d, record in late:
+        if record is not None and wall_now is not None and record > wall_now:
+            record = wall_now                     # the clock was set back since: count from it
+        # A day after the key entered the log, or after this device saw it there if that is earlier;
+        # sent_at before it is within the day.
+        start = d.pq_at if record is None else min(d.pq_at, record)
+        if sent_at - start >= PQ_GRACE_MS:
+            return "downgraded"
+        # And by this device's own clock, whatever sent_at says: an honest server stores no such
+        # body once its log holds the entry, and keeps an upload no longer than ttl_s.
+        if record is not None and wall_now is not None and wall_now - record > PQ_GRACE_MS + ttl_s * 1000:
+            return "downgraded"
     return None
 
 
-def open_wrap_body(env: dict, state, me: bytes, my_keys: dict):
-    """Step 11 of 7.6 on a parsed copy. Returns (message_secret or None, reason or None)."""
+def pq_record(records, device):
+    """The receiver's own record for a device (7.6), from records: device_id -> (pq_seq, time by
+    its own wall clock). A record for another pq_seq is not this device's."""
+    kept = (records or {}).get(device.device_id) if device is not None else None
+    return kept[1] if kept is not None and kept[0] == device.pq_seq else None
+
+
+def open_wrap_body(env: dict, state, me: bytes, my_keys: dict, records=None, wall_now=None):
+    """Step 11 of 7.6 on a parsed copy. Returns (message_secret or None, reason or None).
+    records and wall_now are the receiver's own records and wall clock (suite_refusal)."""
     mine = [x for x in env["recipients"] if x[0] == me]
     if not mine:
         return None, "not_a_recipient"
     rid, kid, suite, digest = mine[0]
     if suite not in BODY_LEN:
         return None, "bad_wrap"                   # not 0x0001 or 0x0002 (7.6 step 11)
-    why = suite_refusal(suite, env["sender_device"], state.device(me), env["sent_at"],
-                        state.hashes.index(env["log_head"]))
+    sender, receiver = env["sender_device"], state.device(me)
+    why = suite_refusal(suite, sender, receiver, env["sent_at"], state.hashes.index(env["log_head"]),
+                        pq_record(records, receiver), pq_record(records, sender), wall_now, env["ttl_s"])
     if why:
         return None, why
     body = env["rest"]
@@ -231,16 +256,19 @@ def open_wrap_body(env: dict, state, me: bytes, my_keys: dict):
     return secret, None
 
 
-def open_envelope(raw: bytes, state, me: bytes, my_keys: dict, seen: set, now: int) -> dict:
+def open_envelope(raw: bytes, state, me: bytes, my_keys: dict, seen: set, now: int,
+                  records=None, wall_now=None) -> dict:
     """Validate and decrypt the copy of an envelope delivered to device `me` (section 7.6).
 
     state: the receiver's log State (with its private fields); my_keys: key_id ->
     private key (the X25519 key, then for a bundle with an X-Wing key its seed); seen: (sender_device_id, seq) pairs already accepted, updated
-    on success; now: the receiver's clock (ms). Returns the payload; raises EnvelopeError,
-    or Held when the payload has to wait for this device's private state (6.5).
+    on success; now: the receiver's clock (ms); records and wall_now: its own records of when
+    each device's first X-Wing entry reached its log, and its own wall clock (step 11). Returns the
+    payload; raises EnvelopeError, or Held when the payload has to wait for this device's private
+    state (6.5).
     """
     env = _common_checks(raw, state, now, seen)
-    secret, why = open_wrap_body(env, state, me, my_keys)                                           # 11
+    secret, why = open_wrap_body(env, state, me, my_keys, records, wall_now)                        # 11
     if secret is None:
         raise EnvelopeError(why)
     key, nonce = payload_keys(secret)

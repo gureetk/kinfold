@@ -369,8 +369,8 @@ struct FamilyView: View {
         let kitText = hasKit
             ? "You have a recovery kit. If you've lost the paper, make a new one: the old one then stops working."
             : "A printed kit gets you back into your account on a new phone if you lose all of yours. Anyone who has it can add a phone to your account, and the family would be told."
-        // §10.4, §16.7: where the family requires post-quantum encryption, a kit can add only a phone that can use it.
-        let kitRule = state?.requiresPostQuantum == true ? " " + PostQuantumWords.shared.KIT_RULE : ""
+        // §10.4, §16.7: where the family requires post-quantum encryption, or every device in it uses it, a kit can add only a phone that can.
+        let kitRule = state.flatMap { PostQuantumWords.shared.kitRule(f: $0) }.map { " " + $0 } ?? ""
         Form {
             if let failed {
                 Section { Text(failed).foregroundStyle(.red) }
@@ -382,7 +382,7 @@ struct FamilyView: View {
                         .foregroundStyle(.red)
                 }
             }
-            // §10.4, §16.7: where the family requires post-quantum encryption, a recovery kit can't add a phone that can't use it.
+            // §10.4, §16.7: where the family requires post-quantum encryption, or every device in it uses it, a recovery kit can't add a phone that can't.
             if let state, let warning = PostQuantumWords.shared.lockout(f: state) {
                 Section {
                     Text(warning)
@@ -548,8 +548,32 @@ struct FamilyView: View {
                         .font(.caption)
                         .foregroundStyle(pq == PostQuantum.lost ? Color.red : Color.secondary)
                 }
-                Text(PostQuantumWords.shared.family(requires: state?.requiresPostQuantum == true, waitsFor: state?.postQuantumWaitsFor ?? []))
-                    .font(.caption)
+                if let state {
+                    Text(PostQuantumWords.shared.family(
+                        f: state,
+                        openUntil: state.olderDevicesUntil.map { LinksView.until($0.int64Value) }
+                    ))
+                        .font(.caption)
+                }
+                // §16.7: so that someone who isn't an admin can add a device that can't use it.
+                if admin && state?.requiresPostQuantum == true {
+                    Button(PostQuantumWords.shared.LET_IN) {
+                        confirm = FamilyConfirm(
+                            title: PostQuantumWords.shared.LET_IN_TITLE,
+                            text: PostQuantumWords.shared.LET_IN_TEXT,
+                            action: PostQuantumWords.shared.LET_IN_ACTION,
+                            run: { model.app.letOlderDevicesIn(done: $0) }
+                        )
+                    }
+                    .disabled(busy)
+                }
+                // §16.7: an admin may end that day early, once every device can use it again.
+                if state?.canRequireNow == true {
+                    Button(PostQuantumWords.shared.REQUIRE_NOW) {
+                        go { model.app.requirePostQuantumNow(done: $0) }
+                    }
+                    .disabled(busy)
+                }
             } header: {
                 Text(PostQuantumWords.shared.TITLE)
             }

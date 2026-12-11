@@ -233,6 +233,15 @@ interface ClientListener {
      */
     suspend fun lostNotRemoved() {}
 
+    /**
+     * This phone stopped [circleId] requiring post-quantum encryption to let in a device that can't
+     * use it, the device wasn't added after all, and this phone can't make the family require it
+     * again: it can no longer use X-Wing itself, so it couldn't write the epoch that follows
+     * ([requireAgain], PROTOCOL.md §16.7). The day for older devices that its entry opened runs
+     * on, and another admin can end it; the app tells the person.
+     */
+    suspend fun notRequiredAgain(circleId: Bytes) {}
+
     /** A push was dropped without telling anyone (PROTOCOL.md §14.2); the reason is only for logs. */
     suspend fun pushDropped(reason: PushReceipt.Drop) {}
 
@@ -303,6 +312,15 @@ class Client private constructor(
     @Volatile
     var listener: ClientListener = ClientListener.NONE
 
+    /**
+     * Set while [Client.Companion.recover] is still at work on this phone (§10.4): it takes the
+     * lost devices out itself before the phone sends the family anything, so an app's own round
+     * waits for it to return.
+     */
+    @Volatile
+    var recovering: Boolean = false
+        internal set
+
     /** The server's discovery document, as of [start]. */
     @Volatile
     var discovery: Discovery? = null
@@ -372,15 +390,19 @@ class Client private constructor(
         /** Set while the server's log has branched from the one this device verified (§6.7), and kept, so that no process sends meanwhile. */
         var branched = false
 
-        /** When, by this device's own clock, its X-Wing key first entered this log (§7.6); see [notePq]. */
-        var pqSince: PqSince? = null
+        /** By device, when the entry that gave it its X-Wing key first stood in this log, by this device's own clock (§7.6); see [notePq]. */
+        var pqSince: Map<Bytes, Envelopes.PqRecord> = emptyMap()
+
+        /** When the entry that opened a day for older devices first stood in this log, by this device's own clock (§16.7); see [noteDay]. */
+        var daySeen: DaySeen? = null
+
+        /** How far [noteDay] has read the log, and the entry it found opening a day there, if any. */
+        var dayReadTo = -2L
+        var dayOpenedAt: Long? = null
     }
 
     /** Entry [seq] of a circle's log, whose hash is [head]. */
     private class Top(val seq: Long, val head: Bytes)
-
-    /** Entry [seq] of a circle's log gave this device its X-Wing key, and was first in its verified log at [at] by the device's own clock (§7.6). */
-    private class PqSince(val seq: Long, val at: ULong)
 
     /** [device], whose signature verified, named [head], which the server doesn't serve to this device. */
     private class Fork(val device: Bytes, val head: Bytes)
@@ -404,11 +426,14 @@ class Client private constructor(
      * Checks the server against the key the device trusts (§13.1), finishes a registration an
      * earlier run left unfinished, logs in, and catches up the log of every circle the device is in.
      */
-    suspend fun start() {
+    suspend fun start() = start(catchUp = true)
+
+    /** [start], without the circles' logs and objects unless [catchUp]: a recovery fetches the logs itself, in its own order. */
+    internal suspend fun start(catchUp: Boolean) {
         checkServer()
         lock.withLock { storage.read(Names.PENDING_TOKEN) }?.let { register(Bytes.of(it)) }
         login()
-        catchUp()
+        if (catchUp) catchUp()
     }
 
     /**
@@ -708,6 +733,7 @@ class Client private constructor(
                 writeTop(v.id, top)
             }
             notePq(v)
+            noteDay(v)
         }
         val top = v.top
         val cur = v.staged?.state ?: v.state
@@ -747,41 +773,132 @@ class Client private constructor(
     private fun readTop(id: Bytes): Top? = storage.read(Names.logTop(id))?.let { decodeTop(it) }
 
     /**
-     * Notes the time, by this device's own clock, at which its X-Wing key first entered its verified
-     * log of [v]'s circle, once for each entry that gave it one (§7.6). A sender whose head lacked
-     * the key may still seal suite 0x0001 to this device for a day after that entry's `created_at`,
-     * which is the trusted time of the device that wrote it, and a server can push trusted time
-     * forward; the day runs from the earlier of the two, so the server can't stretch it. Kept on the
-     * device only. Under [lock].
+     * Notes the time, by this device's own wall clock, at which each device's first X-Wing entry
+     * first stood in this device's verified log of [v]'s circle: one record for each device with
+     * an X-Wing key, for the entry at its `pq_seq` (§7.6). A sender whose head lacked a key may
+     * still seal suite 0x0001 for a day after that entry, and both of the times the log and the
+     * envelope give for that day are trusted times, which a server moves; the records and the wall
+     * clock are what it can't move (see [Envelopes.suiteRefusal]). Kept on the device only.
+     *
+     * A record ahead of the wall clock is lowered to it: the clock was set back since. One that
+     * another process of this device noted past this process's log stands, so that a process with
+     * an older log never replaces a newer record. A record for a device that this log no longer
+     * shows with that entry is dropped. Under [lock].
      */
     private fun notePq(v: CircleView) {
-        val seq = v.state.device(keys.deviceId)?.takeIf { it.pq }?.pqSeq ?: return
-        if (v.pqSince?.seq == seq) return
-        val now = PqSince(seq, clock.wallNow())
-        var kept = now
+        val wall = clock.wallNow()
+        val want = v.state.activeDevices().filter { it.pq }.associate { it.id to checkNotNull(it.pqSeq) }
+        // Nothing to note and nothing to lower. A record past this log is another process's, and stands.
+        if (want.all { (id, seq) -> v.pqSince[id]?.let { it.seq >= seq && it.at <= wall } == true }) return
+        var kept = v.pqSince
         storage.update(Names.pqSince(v.id)) { stored ->
-            // Another process of this device may have noted it first: the earlier time stands.
-            val earlier = stored?.let { decodePqSince(it) }?.takeIf { it.seq == seq }
-            if (earlier != null) {
-                kept = earlier
-                null
-            } else {
-                encode {
-                    u64(now.seq.toULong())
-                    u64(now.at)
-                }
+            val had = stored?.let { decodePqSince(it) } ?: emptyMap()
+            val next = HashMap<Bytes, Envelopes.PqRecord>()
+            // What a process holding more of the log noted is for an entry this one can't judge, and stays.
+            for ((id, record) in had) {
+                if (record.seq > v.state.seq) next[id] = if (record.at > wall) Envelopes.PqRecord(record.seq, wall) else record
             }
+            for ((id, seq) in want) {
+                if (id in next) continue
+                // Another process may have noted it first: the earlier time stands.
+                val earlier = had[id]?.takeIf { it.seq == seq && it.at <= wall }
+                next[id] = earlier ?: Envelopes.PqRecord(seq, wall)
+            }
+            kept = next
+            if (same(had, next)) null else encodePqSince(next)
         }
         v.pqSince = kept
     }
 
-    private fun decodePqSince(raw: ByteArray): PqSince? = attempt { readAll(raw) { PqSince(u64().toLong(), u64()) } }.getOrNull()
+    private fun same(a: Map<Bytes, Envelopes.PqRecord>, b: Map<Bytes, Envelopes.PqRecord>): Boolean =
+        a.size == b.size && a.all { (id, r) -> b[id]?.let { it.seq == r.seq && it.at == r.at } == true }
 
-    /** [v]'s [PqSince] time, if it is for the entry that gave this device its current X-Wing key. Under [lock]. */
-    private fun pqSince(v: CircleView): ULong? {
+    private fun encodePqSince(records: Map<Bytes, Envelopes.PqRecord>): ByteArray = encode {
+        u8(PQ_SINCE_VERSION)
+        for ((id, r) in records.entries.sortedBy { it.key }) {
+            bytes(id)
+            u64(r.seq.toULong())
+            u64(r.at)
+        }
+    }
+
+    /** The records [encodePqSince] wrote; none from anything else, which only makes [notePq] note them again. */
+    private fun decodePqSince(raw: ByteArray): Map<Bytes, Envelopes.PqRecord>? = attempt {
+        readAll(raw) {
+            require(u8() == PQ_SINCE_VERSION)
+            val out = HashMap<Bytes, Envelopes.PqRecord>()
+            repeat((raw.size - 1) / PQ_SINCE_RECORD) { out[Bytes.of(bytes(16))] = Envelopes.PqRecord(u64().toLong(), u64()) }
+            out
+        }
+    }.getOrNull()
+
+    /**
+     * Notes the time, by this device's own wall clock, at which the `SET_OPTIONS` that opened a
+     * day for older devices (§16.7) first stood in this device's verified log of [v]'s circle.
+     * The day ends a day after that entry's `created_at` by the highest time (§8.4), which a
+     * server can't lower but can keep from running, by signing each new process of the device a
+     * time already past; the record and the wall clock it can't touch, and the day ends by them
+     * too ([olderDevicesUntil]). Kept on the device only, by the rules of [notePq]: a record ahead
+     * of the wall clock is lowered to it, and one that another process of this device noted past
+     * this process's log stands. A record is for one entry, by its `seq`, so one left from an
+     * earlier day counts for nothing and is replaced when the next day opens. Under [lock].
+     */
+    private fun noteDay(v: CircleView) {
+        if (v.dayReadTo != v.state.seq) {
+            v.dayOpenedAt = if (requiresPostQuantum(v.state)) null else postQuantumCleared(v.entries)?.seq
+            v.dayReadTo = v.state.seq
+        }
+        val opened = v.dayOpenedAt ?: return
+        val wall = clock.wallNow()
+        // Nothing to note and nothing to lower. A record past this log is another process's, and stands.
+        if (v.daySeen?.let { (it.seq == opened || it.seq > v.state.seq) && it.at <= wall } == true) return
+        var kept = v.daySeen
+        storage.update(Names.olderDay(v.id)) { stored ->
+            val had = stored?.let { decodeDaySeen(it) }
+            val next = when {
+                // What a process holding more of the log noted is for an entry this one can't judge, and stays.
+                had != null && had.seq > v.state.seq -> if (had.at > wall) DaySeen(had.seq, wall) else had
+                // Another process may have noted it first: the earlier time stands.
+                had != null && had.seq == opened && had.at <= wall -> had
+                else -> DaySeen(opened, wall)
+            }
+            kept = next
+            if (had != null && had.seq == next.seq && had.at == next.at) null else encodeDaySeen(next)
+        }
+        v.daySeen = kept
+    }
+
+    private fun encodeDaySeen(record: DaySeen): ByteArray = encode {
+        u8(DAY_SEEN_VERSION)
+        u64(record.seq.toULong())
+        u64(record.at)
+    }
+
+    /** The record [encodeDaySeen] wrote; none from anything else, which only makes [noteDay] note it again. */
+    private fun decodeDaySeen(raw: ByteArray): DaySeen? = attempt {
+        readAll(raw) {
+            require(u8() == DAY_SEEN_VERSION)
+            DaySeen(u64().toLong(), u64())
+        }
+    }.getOrNull()
+
+    /**
+     * What this device judges [circleId]'s day for older devices by (§16.7), read afresh at each
+     * call: its highest time, whether that is running on a time signed since this process
+     * started, its wall clock, and its own record for the entry that opened the day, noted here
+     * if it wasn't yet. For a caller holding [lock], as inside an append, which judges by the
+     * state it builds on.
+     */
+    internal fun dayClocks(circleId: Bytes): DayClocks {
+        val v = views[circleId]
+        if (v != null) noteDay(v)
+        return DayClocks(clock.highest(), clock.hasSigned, clock.wallNow(), v?.daySeen)
+    }
+
+    /** This device's own records and wall clock for [v]'s circle, for §7.6 step 11. Under [lock]. */
+    private fun ownClock(v: CircleView): Envelopes.OwnClock {
         notePq(v)
-        val seq = v.state.device(keys.deviceId)?.takeIf { it.pq }?.pqSeq ?: return null
-        return v.pqSince?.takeIf { it.seq == seq }?.at
+        return Envelopes.OwnClock(v.pqSince, clock.wallNow())
     }
 
     private fun decodeTop(raw: ByteArray): Top? = attempt { readAll(raw) { Top(u64().toLong(), Bytes.of(bytes(32))) } }.getOrNull()
@@ -869,15 +986,32 @@ class Client private constructor(
         }
     }
 
-    /** Starts keeping [id] as a circle this device is a member of, with any epoch secrets it already holds. */
-    internal suspend fun addCircle(id: Bytes, secrets: Map<Long, ByteArray> = emptyMap()) {
+    /**
+     * Starts keeping [id] as a circle this device is a member of, with any epoch secrets it already
+     * holds. [log] is the circle's log from `GENESIS`, as this device has just read and verified
+     * it, for a device that was added on it (§10.4): the circle starts from that log, with its last
+     * entry as the highest this device has verified (§6.7), so that the device never holds the
+     * circle without the entry that added it, and a server can't serve it less of the log first.
+     */
+    internal suspend fun addCircle(id: Bytes, secrets: Map<Long, ByteArray> = emptyMap(), log: List<ByteArray> = emptyList()) {
         lock.withLock {
             if (id in views) throw ClientException("this device is already in the circle")
             val v = CircleView(id)
+            v.secrets.putAll(secrets)
+            if (log.isNotEmpty()) {
+                val (state, outcomes) = MemberLog.replay(p, log, v.secrets)
+                if (outcomes.size != log.size || outcomes.any { it is Outcome.Fatal } || state.circleId != id) throw ClientException("a circle's log doesn't verify")
+                v.state = state
+                v.entries.addAll(log)
+            }
             views[id] = v
-            if (secrets.isNotEmpty()) {
-                v.secrets.putAll(secrets)
-                storage.write(Names.secrets(id), encodeSecrets(v.secrets))
+            if (secrets.isNotEmpty()) storage.write(Names.secrets(id), encodeSecrets(v.secrets))
+            if (log.isNotEmpty()) {
+                storage.write(Names.log(id), frames(*log.toTypedArray()))
+                val top = Top(v.state.seq, v.state.head)
+                v.top = top
+                writeTop(id, top)
+                notePq(v)
             }
             storage.write(Names.CIRCLES, frames(*views.keys.map { it.toByteArray() }.toTypedArray()))
         }
@@ -888,9 +1022,7 @@ class Client private constructor(
         lock.withLock {
             if (views.remove(id) == null) return false
             objectViews.remove(id)
-            for (name in listOf(Names.log(id), Names.logTop(id), Names.forked(id), Names.branched(id), Names.letThrough(id), Names.secrets(id), Names.replay(id), Names.objects(id), Names.objectState(id), Names.pqSince(id))) {
-                storage.delete(name)
-            }
+            for (name in Names.ofCircle(id)) storage.delete(name)
             storage.write(Names.CIRCLES, frames(*views.keys.map { it.toByteArray() }.toTypedArray()))
         }
         return true
@@ -898,6 +1030,9 @@ class Client private constructor(
 
     /** [circleId]'s verified state itself, not a copy, for a caller holding [lock]; null if the device isn't a member. */
     internal fun liveState(circleId: Bytes): CircleState? = views[circleId]?.state
+
+    /** The raw entries of [circleId]'s verified log, from `GENESIS`, for a caller holding [lock]; empty if the device isn't a member. */
+    internal fun liveEntries(circleId: Bytes): List<ByteArray> = views[circleId]?.entries ?: emptyList()
 
     /** The epoch secrets this device holds for [circleId], for a caller holding [lock]. */
     internal fun liveSecrets(circleId: Bytes): Map<Long, ByteArray> = views[circleId]?.secrets ?: emptyMap()
@@ -931,7 +1066,11 @@ class Client private constructor(
     /**
      * Appends an entry that [build] makes from the circle's current state and epoch secrets, then
      * fetches it back and verifies it like any other. When another entry got there first, catches
-     * up and builds it again. The entry's bytes.
+     * up and builds it again. The entry's bytes. [ClientException] when the server answered that it
+     * took the entry and the log it then serves doesn't hold it: an append counts only once it is
+     * in the verified log, so that whoever asked for it hears that it failed, and tries again or
+     * tells its person. Without [syncAfter], as when the device leaves with the entry and forgets
+     * the circle, there is no log to look in.
      */
     internal suspend fun appendEntry(
         circleId: Bytes,
@@ -948,7 +1087,14 @@ class Client private constructor(
             }
             try {
                 authed { api.append(circleId, raw) }
-                if (syncAfter) sync(circleId)
+                if (syncAfter) {
+                    sync(circleId)
+                    // A server that answers yes and keeps nothing serves a log without the entry.
+                    val hash = LogEntry.hash(p, raw)
+                    if (lock.withLock { views[circleId]?.state?.hasEntry(hash) } == false) {
+                        throw ClientException("the server took an entry that its log of the circle doesn't hold")
+                    }
+                }
                 return raw
             } catch (e: ApiException) {
                 if (e.status != 409 || e.error != "conflict") throw e
@@ -971,9 +1117,30 @@ class Client private constructor(
         lock.withLock {
             val v = views[circleId] ?: notMember()
             checkCanSend(circleId)
-            val cleared = v.state.copy().apply { options = options and Options.PQ_ONLY.inv() }
-            checkOwn(cleared, v.secrets, build(cleared, v.secrets))
+            checkWithoutPqOnly(v.state, v.secrets, build)
         }
+    }
+
+    /**
+     * [checkWithoutPqOnly] on [state], for a caller that holds [lock]: the entry that clears bit 3
+     * runs it from inside its own append ([allowOlderDevices]), on the state that entry builds on,
+     * so that when another entry gets there first the check is made again on the log as it then is.
+     */
+    internal suspend fun checkWithoutPqOnly(state: CircleState, secrets: Map<Long, ByteArray>, build: suspend (CircleState, Map<Long, ByteArray>) -> ByteArray) {
+        val cleared = state.copy().apply { options = options and Options.PQ_ONLY.inv() }
+        checkOwn(cleared, secrets, build(cleared, secrets))
+    }
+
+    /**
+     * Whether this device can write [circleId]'s wraps with X-Wing now (§4.6): it still passes the
+     * self-test with the key it holds, and that circle's verified log shows it with an X-Wing key.
+     * That is what the epoch after bit 3 is set takes (§6.4), in that circle alone: where its key
+     * stands in another circle's log, which [postQuantum] also counts, plays no part.
+     */
+    internal suspend fun sealsPostQuantum(circleId: Bytes): Boolean {
+        val k = keys
+        if (!k.bundle.pq || k.encryptionPq == null || !p.xwingReady()) return false
+        return lock.withLock { views[circleId]?.state?.device(k.deviceId)?.pq == true }
     }
 
     /**
@@ -1026,42 +1193,44 @@ class Client private constructor(
     }
 
     /**
-     * The time this device dates its keys by (§4.5): the highest time held on the server's
-     * signature (§8.4), or null while it holds none in this process, or while trusted time runs
-     * more than [KeyBundle.SKEW_MS] ahead of it. Trusted time takes any later unsigned time, so a
-     * server could push it years ahead. A bundle dated by that would start in the future: the
-     * device would take it for new and stop renewing its keys, and no honest log would take it
-     * until then, so a device gaining X-Wing would stay classical in every log. Retired keys
-     * marked by it would be kept, X-Wing seeds and all, for years. While trusted time runs ahead,
-     * no keys are made.
+     * The time this device dates its keys and its `UPDATE_KEY` entries by (§4.5, §8.4): the
+     * highest time held on the server's signature, or null until a signed time has been taken in
+     * this process (one saved by an earlier process is as old as that process). Never trusted
+     * time, which takes any later unsigned time, so a server could push it years ahead: a bundle
+     * dated by that would start in the future, the device would take it for new and stop renewing
+     * its keys, no honest log would take it until then, and retired keys marked by it would be
+     * kept, X-Wing seeds and all, for years. An `UPDATE_KEY` dated by it would set the device's
+     * `pq_at` ahead and stretch the day §7.6 gives its suite 0x0001 envelopes. Nor is any key held
+     * back while trusted time runs ahead of this one: an unsigned time would then stop rotation,
+     * and a phone gaining X-Wing would stay classical.
      */
-    private fun keyTime(): ULong? {
-        if (!clock.hasHeard) return null
-        val signed = clock.highest()
-        if (signed == 0UL || clock.now() > signed + KeyBundle.SKEW_MS) return null
-        return signed
-    }
+    private fun keyTime(): ULong? = if (clock.hasSigned) clock.highest() else null
 
     /**
      * Whether every circle this device is in holds its current bundle, with an X-Wing key, in the
-     * verified log; true for a device in no circle, which has nothing to wait for. Under [lock].
+     * verified log; true for a device in no circle, which has nothing to wait for. A circle whose
+     * log hasn't been verified yet, as one just added, doesn't. Under [lock].
      */
     private fun publishedEverywhere(k: DeviceKeys): Boolean =
-        views.values.all { v -> v.state.device(k.deviceId)?.let { it.pq && it.keyId == k.keyId } ?: true }
+        views.values.all { v -> v.state.seq >= 0 && (v.state.device(k.deviceId)?.let { it.pq && it.keyId == k.keyId } ?: true) }
 
     /**
      * Run at the end of each round of [renewKeys]. While the device's X-Wing key is missing from a
      * circle's log after a round, whether the server refused the `UPDATE_KEY` or took it and never
-     * showed it, the first such round starts a day, kept in [Names.PQ_UNPUBLISHED]; when it is up
+     * showed it, or the device passed the self-test and has made no X-Wing key yet, as while it
+     * holds no signed time ([keyTime]), the first such round starts a day, kept in [Names.PQ_UNPUBLISHED]; when it is up
      * the listener hears of it once ([ClientListener.keyNotPublished]), and the record keeps that
      * across restarts. The key reaching every log clears the record, so the next stretch of
      * failing is told again. The day runs by this device's own clock, as for [notePq]: nobody
      * sets it, and a person who moves it only changes when they are told.
      */
     private suspend fun watchPublishing() {
+        // A device that passed the self-test and is still classical after a round is waiting too:
+        // its X-Wing key isn't even made yet.
+        val gaining = p.xwingReady()
         val tell = lock.withLock {
             val k = keys
-            if (!k.bundle.pq || publishedEverywhere(k)) {
+            if (if (k.bundle.pq) publishedEverywhere(k) else !gaining) {
                 if (storage.read(Names.PQ_UNPUBLISHED) != null) storage.delete(Names.PQ_UNPUBLISHED)
                 return@withLock false
             }
@@ -1124,6 +1293,7 @@ class Client private constructor(
      */
     suspend fun renewKeys(force: Boolean = false): KeyRenewal {
         var rotated = false
+        var lostNewKey = false
         val dropped = lock.withLock {
             val k = keys
             val now = keyTime() ?: return@withLock 0
@@ -1149,34 +1319,73 @@ class Client private constructor(
             if (next !== k) {
                 // Stored first: a crash after an UPDATE_KEY must not lose the private key it names.
                 storage.write(Names.DEVICE, next.encode())
-                if (rotated && next.bundle.pq && !keepsPqKey(p, storage, next)) {
-                    // A key this device can't read back would be lost with the next start, and
-                    // with it whatever is sealed to it (§4.4). It was never published, so the
-                    // keys go back to what they were, and are renewed next time without X-Wing,
-                    // or not at all if their bundle has an X-Wing key already.
-                    p.xwingFailed()
-                    listener.failed("keeping the device's new post-quantum key", ClientException("the key didn't open as read back"))
-                    rotated = false
-                    next = k.withRetired(inLogs, now)
-                    storage.write(Names.DEVICE, next.encode())
+                if (rotated && next.bundle.pq) {
+                    val kept = try {
+                        keepsPqKey(p, storage, next)
+                    } catch (e: CancellationException) {
+                        // Cancelled before the key was checked: the record goes back, so that no
+                        // later start publishes a key nobody read back.
+                        storage.write(Names.DEVICE, k.encode())
+                        throw e
+                    }
+                    if (kept) {
+                        pqKeyChecked = next.keyId
+                    } else {
+                        // A key this device can't read back would be lost with the next start, and
+                        // with it whatever is sealed to it (§4.4). It was never published, so the
+                        // keys go back to what they were, and are renewed next time without X-Wing,
+                        // or not at all if their bundle has an X-Wing key already. The record is
+                        // put back before anything else can suspend.
+                        p.xwingFailed()
+                        rotated = false
+                        lostNewKey = true
+                        next = k.withRetired(inLogs, now)
+                        storage.write(Names.DEVICE, next.encode())
+                    }
                 }
                 keys = next
             }
             (k.retired.size + (if (rotated) 1 else 0)) - next.retired.size
         }
+        if (lostNewKey) listener.failed("keeping the device's new post-quantum key", ClientException("the key didn't open as read back"))
+        // A record with an X-Wing key this process hasn't read back, as one a crash left between
+        // storing a new key and checking it, is checked before its key is published (§4.4).
+        var unkept = false
+        val publishable = lock.withLock {
+            val k = keys
+            when {
+                !k.bundle.pq || pqKeyChecked == k.keyId || views.values.none { v -> v.state.device(k.deviceId)?.let { it.keyId != k.keyId } ?: false } -> true
+                pqKeyUnkept == k.keyId -> false
+                keepsPqKey(p, storage, k) -> {
+                    pqKeyChecked = k.keyId
+                    true
+                }
+                else -> {
+                    p.xwingFailed()
+                    pqKeyUnkept = k.keyId
+                    unkept = true
+                    false
+                }
+            }
+        }
+        if (unkept) listener.failed("publishing the device's new key", PostQuantumLostException())
         var published = 0
-        for (id in circles()) {
+        for (id in if (publishable) circles() else emptyList()) {
             val due = lock.withLock {
                 val stale = views[id]?.state?.device(keys.deviceId)?.let { it.keyId != keys.keyId } ?: false
                 val failedAt = publishFailedAt[id]
-                stale && (force || failedAt == null || monotonicMillis() - failedAt >= PUBLISH_RETRY_MS)
+                // Nothing is dated before a signed time ([keyTime]); the next round, after a login, publishes.
+                stale && keyTime() != null && (force || failedAt == null || monotonicMillis() - failedAt >= PUBLISH_RETRY_MS)
             }
             if (!due) continue
             val ok = attempt {
                 appendEntry(id) { state, _ ->
+                    // Dated as the bundle is: this entry's created_at becomes the device's pq_at
+                    // when it is its first with an X-Wing key (§6.4, §7.6).
+                    val at = keyTime() ?: throw ClientException("no time held on the server's signature yet")
                     val header = EntryHeader(
                         Protocol.VERSION, Protocol.SUITE, EntryType.UPDATE_KEY.code, id, (state.seq + 1).toULong(), state.head,
-                        clock.now(), keys.deviceId, state.epoch,
+                        at, keys.deviceId, state.epoch,
                     )
                     LogEntry.build(p, keys.signing, header, Body.UpdateKey(keys.bundle).encode())
                 }
@@ -1190,17 +1399,23 @@ class Client private constructor(
     }
 
     /**
-     * The self-test's last step on the X-Wing key of a phone just linked or recovered, as it keeps
-     * it (§4.4). Its bundle travelled before it had a certificate to keep its keys under (§10.2,
-     * §10.4), so this comes once they are stored: a key that doesn't open as read back means the
+     * The self-test's last step on the X-Wing key of a phone just linked, as it keeps it (§4.4).
+     * Its bundle travelled before it had a certificate to keep its keys under (§10.2), so this
+     * comes once they are stored: a key that doesn't open as read back means the
      * phone has lost support from the start, and says so ([postQuantum]).
      */
     internal suspend fun checkKeptPqKey() {
-        val ok = lock.withLock { !keys.bundle.pq || keepsPqKey(p, storage, keys) }
+        val ok = lock.withLock { !keys.bundle.pq || keepsPqKey(p, storage, keys).also { if (it) pqKeyChecked = keys.keyId } }
         if (ok) return
         p.xwingFailed()
         listener.failed("keeping the device's post-quantum key", PostQuantumLostException())
     }
+
+    /** The key ID of the X-Wing key this process last read back from storage and opened with (§4.4). Under [lock]. */
+    private var pqKeyChecked: Bytes? = null
+
+    /** The key ID of an X-Wing key this process found it can't read back, so never publishes. Under [lock]. */
+    private var pqKeyUnkept: Bytes? = null
 
     /** When publishing a bundle last failed in each circle, on the monotonic clock: tried again after [PUBLISH_RETRY_MS]. Under [lock]. */
     private val publishFailedAt = HashMap<Bytes, Long>()
@@ -1381,7 +1596,7 @@ class Client private constructor(
         val receivedAt = readAll(record.copyOf(8)) { u64() }
         val raw = record.copyOfRange(8, record.size)
         val circleId = try {
-            Envelope.parse(raw).header.circleId
+            Envelope.headerOf(raw).circleId
         } catch (e: ProtocolException) {
             return listener.refused(null, e.reason)
         }
@@ -1397,7 +1612,7 @@ class Client private constructor(
                 // Still unknown after fetching all the server offers, from a sender whose
                 // signature verified (§7.6 steps 5 and 6 come before 7): a fork (§7.7).
                 if (receipt.reason == Reason.UNKNOWN_LOG_HEAD) {
-                    val h = Envelope.parse(raw).header
+                    val h = Envelope.headerOf(raw)
                     markForked(circleId, h.sender, h.logHead)
                 }
                 listener.refused(circleId, receipt.reason, receipt.sender)
@@ -1419,7 +1634,7 @@ class Client private constructor(
     /** §7.6 for one envelope of a circle the device is in, keeping the replay record; null for any other circle. */
     private suspend fun open(circleId: Bytes, raw: ByteArray): Receipt? {
         val v = views[circleId] ?: return null
-        val receipt = Envelopes.open(p, raw, v.state, keys.deviceId, keys.hpkeKeys, v.replay, clock.now(), clock.highest(), pqSince(v))
+        val receipt = Envelopes.open(p, raw, v.state, keys.deviceId, keys.hpkeKeys, v.replay, clock.now(), clock.highest(), ownClock(v))
         if (v.replay.added.isNotEmpty()) {
             storage.append(Names.replay(circleId), concat(*v.replay.added.toTypedArray()))
             v.replay.added.clear()
@@ -1727,7 +1942,8 @@ class Client private constructor(
             storage.read(Names.secrets(id))?.let { v.secrets.putAll(decodeSecrets(it)) }
             storage.read(Names.forked(id))?.let { f -> attempt { readAll(f) { Fork(Bytes.of(bytes(16)), Bytes.of(bytes(32))) } }.getOrNull() }?.let { v.fork = it }
             v.branched = storage.read(Names.branched(id)) != null
-            v.pqSince = storage.read(Names.pqSince(id))?.let { decodePqSince(it) }
+            v.pqSince = storage.read(Names.pqSince(id))?.let { decodePqSince(it) } ?: emptyMap()
+            v.daySeen = storage.read(Names.olderDay(id))?.let { decodeDaySeen(it) }
             storage.read(Names.letThrough(id))?.let { raw ->
                 for (i in 0 until raw.size / 32) v.letThrough.add(Bytes.of(raw.copyOfRange(i * 32, i * 32 + 32)))
             }
@@ -1833,6 +2049,11 @@ class Client private constructor(
         private const val SESSION_MARGIN_MS: ULong = 60_000UL
 
         private const val CLOCK_SAVE_MS = 60_000L
+
+        /** The stored form of a circle's own records (§7.6): this byte, then a device ID, a `seq` and a time for each. */
+        private const val PQ_SINCE_VERSION = 1
+        private const val DAY_SEEN_VERSION = 1
+        private const val PQ_SINCE_RECORD = 32
         private const val APPEND_TRIES = 3
 
         /** The most pages one listing of the inbox or of a circle's objects asks for; the rest comes with the next. */
@@ -1899,14 +2120,61 @@ class Client private constructor(
          * (§10.3) or recovered with a kit (§10.4). It keeps the server and the keys, and needs no
          * registration of its own.
          */
-        internal fun adopt(p: Primitives, transport: Transport, storage: Storage, clock: TrustedClock, url: String, key: Bytes, keys: DeviceKeys): Client {
-            check(storage.read(Names.DEVICE) == null) { "this storage already holds a device" }
+        internal fun adopt(p: Primitives, transport: Transport, storage: Storage, clock: TrustedClock, url: String, key: Bytes, keys: DeviceKeys, stored: Boolean = false): Client {
+            if (!stored) check(storage.read(Names.DEVICE) == null) { "this storage already holds a device" }
             storage.write(Names.SERVER, encode {
                 vec16(url.encodeToByteArray())
                 bytes(key)
             })
-            storage.write(Names.DEVICE, keys.encode())
+            if (!stored) storage.write(Names.DEVICE, keys.encode())
             return Client(p, transport, storage, clock, url, key, keys)
+        }
+
+        /**
+         * [adopt], for a phone recovered with a kit (§10.4), whose keys are in [storage] already.
+         * [logs] is each circle the kit added it to, with that circle's verified log as the
+         * recovery read it, the phone's own `ADD_DEVICE` at its end; [lost] is the devices its
+         * person said were lost ([keepLost]). Both are kept before the storage names a server,
+         * which is what makes it a device that a later start loads: so a phone that stops here, or
+         * whose first fetch of a log fails or comes back short, still holds every circle with
+         * itself and the lost devices in it, and the list of what to take out.
+         */
+        internal suspend fun adoptRecovered(
+            p: Primitives,
+            transport: Transport,
+            storage: Storage,
+            clock: TrustedClock,
+            url: String,
+            key: Bytes,
+            keys: DeviceKeys,
+            logs: Map<Bytes, List<ByteArray>>,
+            lost: List<Pair<Bytes, Bytes>>,
+        ): Client {
+            check(storage.read(Names.SERVER) == null) { "this storage already holds a device" }
+            val client = Client(p, transport, storage, clock, url, key, keys)
+            for ((id, log) in logs) client.addCircle(id, log = log)
+            client.keepLost(lost)
+            storage.write(Names.SERVER, encode {
+                vec16(url.encodeToByteArray())
+                bytes(key)
+            })
+            return client
+        }
+
+        /**
+         * Forgets what a recovery that stopped before [storage] named a server left there
+         * ([adoptRecovered]): its keys, the circles it kept and the devices to take out. None of it
+         * was a device yet, and the next try makes new keys.
+         */
+        internal fun forgetUnadopted(storage: Storage) {
+            check(storage.read(Names.SERVER) == null) { "this storage holds a device" }
+            val ids = storage.read(Names.CIRCLES)?.let { framesLenient(it) } ?: emptyList()
+            for (id in ids.filter { it.size == 16 }.map { Bytes.of(it) }) {
+                for (name in Names.ofCircle(id)) storage.delete(name)
+            }
+            storage.delete(Names.CIRCLES)
+            storage.delete(Names.LOST)
+            storage.delete(Names.DEVICE)
         }
 
         private suspend fun create(p: Primitives, transport: Transport, storage: Storage, url: String, key: Bytes, token: Bytes, kind: DeviceKind, ikSeed: ByteArray): Client {
@@ -1981,6 +2249,10 @@ internal object Names {
 
     fun log(circleId: Bytes): String = "log-" + circleId.hex
 
+    /** Everything kept for one circle, which goes when the device forgets it. */
+    fun ofCircle(id: Bytes): List<String> =
+        listOf(log(id), logTop(id), forked(id), branched(id), letThrough(id), secrets(id), replay(id), objects(id), objectState(id), pqSince(id), olderDay(id))
+
     /** The seq and hash of the highest entry of a circle's log this device has verified (§6.7). */
     fun logTop(circleId: Bytes): String = "logtop-" + circleId.hex
 
@@ -1999,6 +2271,12 @@ internal object Names {
 
     /** The `seq` of the entry that gave this device its X-Wing key in a circle, and when by its own clock it first verified it (§7.6). */
     fun pqSince(circleId: Bytes): String = "pqsince-" + circleId.hex
+
+    /**
+     * The `seq` of the entry that opened a circle's day for older devices, and when by its own
+     * clock this device first verified it (§16.7): `u8 version ‖ u64 seq ‖ u64 at` ([Client.dayClocks]).
+     */
+    fun olderDay(circleId: Bytes): String = "olderday-" + circleId.hex
 
     /**
      * Present while the device's X-Wing key is missing from a circle's log after a round of publishing:

@@ -355,10 +355,13 @@ async function logOf(d, { key = 'current', xwing: withPq = true, pqSeq = 5n, pqA
 
 /** A family the device is in, its log as logOf says. */
 async function inFamily(d, how) {
-  const c = { id: K.randomBytes(16), removed: false, state: await logOf(d, how), pqSince: null };
+  const c = { id: K.randomBytes(16), removed: false, state: await logOf(d, how), pqRecords: new Map() };
   d.circles.set(K.toHex(c.id), c);
   return c;
 }
+
+/** The time d's own record in c gives for the entry that gave d's device its current X-Wing key, or null. */
+const ownRecord = (d, c) => K.pqRecord(c.pqRecords, K.findDevice(c.state, d.deviceId)?.device);
 
 // A browser says 'on' only once every family's verified log holds its current X-Wing key. One whose
 // UPDATE_KEY the server refuses says 'starting', and after a day by its own clock, that the server
@@ -484,61 +487,98 @@ async function inFamily(d, how) {
 check('state: has the key, logs don\'t: starting', postQuantumState(true, 'ready', false, false) === 'starting');
 check('state: lost wins over the logs', postQuantumState(true, 'ready', true, false) === 'lost');
 
-// The browser's own clock for its day of grace (§7.6): noted once for the entry that gave it an
-// X-Wing key, kept with the family's record, and used for the receiver's half of the day.
+// The browser's own records for the day of grace (§7.6): one for each device with an X-Wing key, noted
+// once for the entry that first gave it one, and kept with the family's record.
 {
   const { d, store } = await linked(true);
   const wall = { now: 1_800_000_000_000 };
   d.wallNow = () => wall.now;
   const c = await inFamily(d, { pqSeq: 5n, pqAt: NOW });
-  check('before it is noted: nothing', d.pqSinceOf(c) === null);
-  check('noted at the first sight', d.notePq(c) === true && c.pqSince.seq === 5 && c.pqSince.at === wall.now && d.pqSinceOf(c) === wall.now);
+  const mine = K.toHex(d.deviceId);
+  check('before it is noted: nothing', ownRecord(d, c) === null);
+  check('noted at the first sight', d.notePq(c) === true && c.pqRecords.get(mine).seq === 5 && c.pqRecords.get(mine).at === wall.now
+    && ownRecord(d, c) === wall.now);
   const first = wall.now;
   wall.now += 3 * DAY;
-  check('not again for the same entry: the earlier time stands', d.notePq(c) === false && d.pqSinceOf(c) === first);
-  c.state = await logOf(d, { pqSeq: 8n, pqAt: NOW });
-  check('a time for another entry is not this one\'s', d.pqSinceOf(c) === null && d.notePq(c) === true && d.pqSinceOf(c) === wall.now);
-  c.state = await logOf(d, { xwing: false });
-  check('no X-Wing key in the log: nothing to note', d.pqSinceOf(c) === null && d.notePq(c) === false);
+  check('not again for the same entry: the earlier time stands', d.notePq(c) === false && ownRecord(d, c) === first);
 
-  // A sync with nothing new still notes it, and saves it with the family's record: a record from
-  // before this time was kept has none.
+  // Another member's phone with an X-Wing key, and their tablet without one.
+  const phone = K.randomBytes(16), tablet = K.randomBytes(16);
+  c.state.members.set('p', {
+    account_id: K.randomBytes(16),
+    devices: new Map([
+      [K.toHex(phone), { device_id: phone, kind: K.KIND.PHONE, pq_pub: new Uint8Array(1216), pq_seq: 7n, pq_at: BigInt(NOW) }],
+      [K.toHex(tablet), { device_id: tablet, kind: K.KIND.TABLET, pq_pub: new Uint8Array(0), pq_seq: null, pq_at: null }],
+    ]),
+  });
+  check('a record for every device with an X-Wing key, and for no other', d.notePq(c) === true && c.pqRecords.size === 2
+    && c.pqRecords.get(K.toHex(phone)).seq === 7 && c.pqRecords.get(K.toHex(phone)).at === wall.now && ownRecord(d, c) === first);
+  wall.now = first - DAY;
+  check('a record ahead of the clock is lowered to it', d.notePq(c) === true && ownRecord(d, c) === wall.now
+    && c.pqRecords.get(K.toHex(phone)).at === wall.now && d.notePq(c) === false);
+  c.state.members.delete('p');
+  check('a device the log no longer shows: its record is dropped', d.notePq(c) === true && c.pqRecords.size === 1 && ownRecord(d, c) === wall.now);
+  c.state = await logOf(d, { pqSeq: 8n, pqAt: NOW });
+  wall.now += DAY;
+  check('a time for another entry is not this one\'s', ownRecord(d, c) === null && d.notePq(c) === true && ownRecord(d, c) === wall.now);
+  c.state = await logOf(d, { xwing: false });
+  check('no X-Wing key in the log: nothing kept', ownRecord(d, c) === null && d.notePq(c) === true && c.pqRecords.size === 0 && d.notePq(c) === false);
+
+  // A family's record from before the others were kept holds this browser's own alone: carried over.
+  const old = await inFamily(d, { pqSeq: 5n, pqAt: NOW });
+  delete old.pqRecords;
+  old.pqSince = { seq: 5, at: wall.now - 2 * DAY };
+  check('a record from before is carried over', d.notePq(old) === true && ownRecord(d, old) === wall.now - 2 * DAY && !('pqSince' in old)
+    && d.notePq(old) === false);
+
+  // A sync with nothing new still notes it, and saves it with the family's record.
   const g = await inFamily(d, { pqSeq: 2n, pqAt: NOW });
   d.api.token = 'session';
   d.api.tokenEnds = NOW + 30 * DAY;
   d.api.call = async () => ({ status: 200, headers: new Map([['Kinfold-Seq', String(g.state.seq)], ['Kinfold-Head', K.b64uEncode(g.state.head)]]), bytes: new Uint8Array(0) });
   wall.now += DAY;
   check('a sync with no new entries', await d.sync(g) === false);
-  check('it noted the time, and saved it', g.pqSince.seq === 2 && g.pqSince.at === wall.now
-    && (await store.get('circle:' + K.toHex(g.id))).pqSince.at === wall.now);
+  check('it noted the time, and saved it', g.pqRecords.get(mine).seq === 2 && g.pqRecords.get(mine).at === wall.now
+    && (await store.get('circle:' + K.toHex(g.id))).pqRecords.get(mine).at === wall.now);
   wall.now += DAY;
   await d.sync(g);
-  check('a later sync leaves it', (await store.get('circle:' + K.toHex(g.id))).pqSince.at === wall.now - DAY);
+  check('a later sync leaves it', (await store.get('circle:' + K.toHex(g.id))).pqRecords.get(mine).at === wall.now - DAY);
 }
 
-// An envelope without X-Wing, sent when the receiver's own X-Wing key had been in its log for under a
-// day by the server's dating but for over a day by its own clock, is refused as `downgraded` and
-// names its sender; without that time it is opened. The refusal carries who sent it, and nothing else.
+// An envelope without X-Wing from a sender whose head lacked a key is taken for a day after that key
+// entered the log (§7.6 step 11). The log's time for that, and the envelope's sent_at, are trusted
+// times, which a server moves. So the browser also holds the day to its own record of first seeing
+// the key, and ends it by its own clock, whatever sent_at says. A refusal is `downgraded`, names its
+// sender, and carries nothing else.
 {
-  const SENT = NOW - 8 * 3_600_000;
-  /** One delivery: the browser, in a family with a phone whose log head lacks the browser's X-Wing key, receives an X25519 body. */
-  async function delivery(pqSince) {
+  const HOUR = 3_600_000;
+  const KEY_AT = NOW - 20 * HOUR;   // when, by the log, the late key entered it
+  const SENT = NOW - 8 * HOUR;
+  const enc = new TextEncoder();
+  /**
+   * One delivery: the browser, in a family with a phone, receives an X25519 body that the phone sealed
+   * on a head that lacked one of their X-Wing keys: the browser's own, or the phone's for `late:
+   * 'sender'`, as when the server tells a phone that its UPDATE_KEY failed and goes on taking its
+   * envelopes. record is the browser's own record for that key, wall its own clock at the delivery.
+   */
+  async function delivery({ late = 'receiver', record, wall = SENT, sentAt = SENT } = {}) {
     const { d } = await linked(true);
+    d.wallNow = () => wall;
     const b = bundleOf(d);
     const phoneDsk = await K.generateSigningKey(), phoneDek = await K.generateDecryptionKey();
     const phoneId = await K.deviceIdOf(phoneDsk.pub);
     const phoneAccount = K.randomBytes(16);
-    const sentAt = SENT;
+    const own = late === 'receiver';
     const phone = {
       device_id: phoneId, dsk_pub: phoneDsk.pub, kind: K.KIND.PHONE, dek_pub: phoneDek.pub, pq_pub: new Uint8Array(1216),
-      key_id: await K.keyIdOf(phoneDek.pub, new Uint8Array(1216)), pq_seq: 1n, pq_at: BigInt(NOW - 40 * DAY),
+      key_id: await K.keyIdOf(phoneDek.pub, new Uint8Array(1216)), pq_seq: own ? 1n : 5n, pq_at: BigInt(own ? NOW - 40 * DAY : KEY_AT),
     };
-    const c = await inFamily(d, { pqSeq: 5n, pqAt: NOW - 20 * 3_600_000 });   // the browser's key entered the log 20 hours ago
+    const c = await inFamily(d, { pqSeq: own ? 5n : 1n, pqAt: own ? KEY_AT : NOW - 40 * DAY });
     c.state.members.set('p', { account_id: phoneAccount, devices: new Map([[K.toHex(phoneId), phone]]) });
     const head = K.randomBytes(32);
     c.state.circle_id = c.id;
-    c.state.hashes = new Map([[K.toHex(head), 4n]]);   // the head the phone signed holds its key, not the browser's
-    if (pqSince !== undefined) c.pqSince = { seq: 5, at: pqSince };
+    c.state.hashes = new Map([[K.toHex(head), 4n]]);   // the head the phone signed holds one of the two keys, not the late one
+    if (record !== undefined) c.pqRecords.set(K.toHex(own ? d.deviceId : phoneId), { seq: 5, at: record });
     const header = {
       kind: 1, circle_id: c.id, sender_device_id: phoneId, seq: 1n, sent_at: BigInt(sentAt), ttl_s: 3600, log_head: head,
     };
@@ -551,24 +591,40 @@ check('state: lost wins over the logs', postQuantumState(true, 'ready', true, fa
     d.listeners.onRefused = x => got.refused.push(x);
     await d.receiveNow(K.concat(K.u64(BigInt(NOW)), K.copyFor(upload, d.deviceId)));
     await d.flush();
-    return { got, phone, phoneAccount, sentAt };
+    return { got, phone, phoneAccount, sentAt, opened: got.delivered.length === 1 && got.refused.length === 0,
+      downgraded: got.delivered.length === 0 && got.refused.length === 1 && got.refused[0].error === 'downgraded' };
   }
-  const enc = new TextEncoder();
 
-  const open = await delivery(undefined);
-  check('X25519 within a day of the key, no time of its own kept: opened', open.got.delivered.length === 1 && open.got.refused.length === 0);
-  const early = await delivery(SENT - DAY);   // its own clock saw the key a day before sent_at
-  check('its own clock says the day is over: refused as downgraded', early.got.delivered.length === 0 && early.got.refused.length === 1
-    && early.got.refused[0].error === 'downgraded' && early.got.refused[0].what === 'envelope');
-  const r = early.got.refused[0];
-  check('the refusal names the sender', K.bytesEqual(r.sender.accountId, early.phoneAccount) && K.bytesEqual(r.sender.deviceId, early.phone.device_id)
-    && r.sender.kind === K.KIND.PHONE);
-  check('and carries no more than who and which family', Object.keys(r).sort().join() === 'circleId,error,sender,what'
-    && Object.keys(r.sender).sort().join() === 'accountId,deviceId,kind');
-  const later = await delivery(NOW + 5 * DAY);   // an own time later than the log's doesn't stretch the day
-  check('a later own time doesn\'t stretch the day', later.got.delivered.length === 1);
-  const justIn = await delivery(SENT - DAY + 1);
-  check('an own time a millisecond short of the day: opened', justIn.got.delivered.length === 1);
+  for (const late of ['receiver', 'sender']) {
+    const open = await delivery({ late });
+    check(`${late}: X25519 within a day of the key, first seen now: opened`, open.opened);
+    // Its own clock saw the key a day before sent_at, and the envelope came an hour after it was sent.
+    const early = await delivery({ late, record: SENT - DAY, wall: SENT + HOUR });
+    check(`${late}: its own record says the day was over at sent_at: refused as downgraded`, early.downgraded && early.got.refused[0].what === 'envelope');
+    const r = early.got.refused[0];
+    check(`${late}: the refusal names the sender`, K.bytesEqual(r.sender.accountId, early.phoneAccount) && K.bytesEqual(r.sender.deviceId, early.phone.device_id)
+      && r.sender.kind === K.KIND.PHONE);
+    check(`${late}: and carries no more than who and which family`, Object.keys(r).sort().join() === 'circleId,error,sender,what'
+      && Object.keys(r.sender).sort().join() === 'accountId,deviceId,kind');
+    const justIn = await delivery({ late, record: SENT - DAY + 1 });
+    check(`${late}: a record a millisecond short of the day: opened`, justIn.opened);
+    // The browser saw the key later than the log dates it: the day still runs from the log's time.
+    const later = await delivery({ late, record: KEY_AT + 2 * HOUR, wall: KEY_AT + DAY + 2 * HOUR, sentAt: KEY_AT + DAY - 1 });
+    check(`${late}: a later record doesn't stretch the day: opened to its last millisecond`, later.opened);
+    const past = await delivery({ late, record: KEY_AT + 2 * HOUR, wall: KEY_AT + DAY + 2 * HOUR, sentAt: KEY_AT + DAY });
+    check(`${late}: and refused from its end`, past.downgraded);
+
+    // The server signs the sender an old time at every login, so that its sent_at never leaves the
+    // day. The browser's own clock ends the day all the same: a day after its record, and ttl_s more
+    // for an upload an honest server took at the day's last moment.
+    const held = { late, record: KEY_AT, sentAt: KEY_AT + HOUR };
+    check(`${late}: sent_at held inside the day, a day and ttl_s on by its own clock: opened`,
+      (await delivery({ ...held, wall: KEY_AT + DAY + HOUR })).opened);
+    check(`${late}: and a millisecond later, refused as downgraded`, (await delivery({ ...held, wall: KEY_AT + DAY + HOUR + 1 })).downgraded);
+    check(`${late}: and a month later`, (await delivery({ ...held, wall: KEY_AT + 30 * DAY })).downgraded);
+    // A record ahead of the clock means the clock was set back since: the day counts from the clock.
+    check(`${late}: a record ahead of the clock is lowered to it`, (await delivery({ late, record: SENT + 5 * DAY, wall: SENT })).opened);
+  }
 }
 
 // ---- linking ----

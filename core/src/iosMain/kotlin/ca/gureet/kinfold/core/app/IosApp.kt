@@ -555,7 +555,7 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
             } catch (e: Exception) {
                 log("recovery", "state" to "failed", "error" to describe(e))
                 // A kit can't add a phone without post-quantum encryption where the family requires it (§16.7).
-                done(if (e is PostQuantumRequiredException) PostQuantumWords.RECOVERY else explain(e), null, false)
+                done(if (e is PostQuantumRequiredException) PostQuantumWords.recovery(e.required) else explain(e), null, false)
             }
         }
     }
@@ -579,9 +579,7 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
                 IdentityLockedException.Why.NOT_NOW -> "The check shows only while Kinfold is in front. Open it and try again."
             }
         }
-        if (e is PostQuantumRequiredException) {
-            return if (e.canAllow) "Your family now requires post-quantum encryption, and this device can't use it. Try again to read what letting it in means." else PostQuantumWords.NOT_ADMIN
-        }
+        if (e is PostQuantumRequiredException) return PostQuantumWords.refused(e.canAllow, e.required)
         return when {
             // This phone lost X-Wing and the new device has it: the words say what to do instead.
             e is PostQuantumLostException -> m
@@ -719,6 +717,12 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
     /** Lets people in the family add web browsers, or stops new ones (§16.7); admins only. */
     fun allowWebDevices(allow: Boolean, done: (String?) -> Unit) =
         act(if (allow) "allowing web browsers" else "stopping web browsers", done) { family.allowWebDevices(allow) }
+
+    /** Lets anyone in the family add a device that can't use post-quantum encryption, for the day of §16.7; admins only, after [PostQuantumWords.LET_IN_TEXT]. */
+    fun letOlderDevicesIn(done: (String?) -> Unit) = act("letting older devices in", done) { family.letOlderDevicesIn() }
+
+    /** Ends that day at once: the family requires post-quantum encryption again (§16.7); admins only, while [FamilyState.canRequireNow]. */
+    fun requirePostQuantumNow(done: (String?) -> Unit) = act("requiring post-quantum encryption", done) { family.requirePostQuantumNow() }
 
     // ---- Home Assistant (PROTOCOL.md §8.2) ----
 

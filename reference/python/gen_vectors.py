@@ -2997,20 +2997,31 @@ simple(QB, lg.UPDATE_KEY, qlp, qlp.bundle, "Lena's phone gains an X-Wing key and
 QLENA = QB.fork()
 epoch_entry(QB, lg.REMOVE_DEVICE, qnp, "Nora removes the browser (epoch 3): every device left has an X-Wing key, so "
             "every wrap is X-Wing", qnw.id, [qnp, qnt, qtp, qlp], tag="/pq")
-simple(QB, lg.SET_OPTIONS, qtp, u32(lg.OPT_PQ_ONLY), "Theo's phone sees an X-Wing key on every device and sets bit 3 "
-       "again; a rekey is pending")
+simple(QB, lg.SET_OPTIONS, qtp, u32(lg.OPT_PQ_ONLY), "Theo sets bit 3 again, since every device has an X-Wing key (his "
+       "phone wouldn't by itself, less than a day after Nora cleared it); a rekey is pending")
 epoch_entry(QB, lg.REKEY, qnp, "Nora's phone rekeys (epoch 4)", None, [qnp, qnt, qtp, qlp], tag="/pq")
 simple(QB, lg.ADD_RECOVERY, qnp, qnr.cert, "Nora adds a recovery device, which has no bundle")
 QRECOVERY = QB.fork()
 epoch_entry(QB, lg.REMOVE_DEVICE, qnr, "Nora's recovery device removes her tablet (epoch 5): it has no bundle, but the "
             "circle requires X-Wing keys, so its wraps are X-Wing", qnt.id, [qnp, qtp, qlp], tag="/pq")
 QFINAL = QB.state.seq
-QLOGS[QFINAL] = (QB.state, QB.state.head)
+QEND = QB.fork()                              # the log through entry QFINAL, for the cases built on it
+QLOGS[QFINAL] = (QEND.state, QEND.state.head)
 assert QB.state.options & lg.OPT_PQ_ONLY and all(d.pq for d in QB.state.receiving_devices())
 QLENA_SEQ = QMIXED + 1
 QLOGS[QLENA_SEQ] = (QLENA.state, QLENA.state.head)
 assert (QB.state.device(qlp.id).pq_seq, QB.state.device(qlp.id).pq_at) == (QLENA_SEQ, T0 + DAY)
 assert (QB.state.device(qnp.id).pq_seq, QB.state.device(qnp.id).pq_at) == (0, T0)
+QLOGS[QRECOVERY.state.seq] = (QRECOVERY.state, QRECOVERY.state.head)
+QTABLET_FIRST = QRECOVERY.state.device(qnt.id)
+# pq_seq and pq_at count from the entry that last added the device, never from an earlier time in the circle (6.1).
+add_device(QB, qnp, qnt, "Nora adds her tablet again, with the bundle it had: its pq_seq and pq_at are this entry's, "
+           "not those of entry 3, which first added it")
+QREADDED = QB.state.seq
+QLOGS[QREADDED] = (QB.fork().state, QB.state.head)
+QTABLET_AT = QB.state.device(qnt.id).pq_at
+assert (QTABLET_FIRST.pq_seq, QB.state.device(qnt.id).pq_seq) == (3, QREADDED) and QTABLET_AT > QTABLET_FIRST.pq_at
+assert QB.state.options & lg.OPT_PQ_ONLY and all(d.pq for d in QB.state.receiving_devices())
 
 PRETEND_PQ_SEED = rnd("pq/pretend-seed")
 PRETEND_PQ = xwing_public(PRETEND_PQ_SEED)
@@ -3135,11 +3146,19 @@ q_case("lock_with_recovery", "bit 3 may be set while a recovery device, which ha
        lambda b: (clear_lock(b), simple(b, lg.SET_OPTIONS, qtp, u32(lg.OPT_PQ_ONLY), "Theo's phone sets bit 3 again; "
                                         "a rekey is pending")))
 QHA = Device(QN, "ha", idn.HOME_ASSISTANT)    # a Home Assistant install without an X-Wing key
+QHA_PQ = Device(QN, "ha-pq", idn.HOME_ASSISTANT, pq=True)     # and one with an X-Wing key
 q_case("lock_with_home_assistant", "bit 3 while a Home Assistant install has no X-Wing key", QRECOVERY,
        lambda b: (clear_lock(b, lg.OPT_HOME_ASSISTANT),
                   add_device(b, qnp, QHA, "Nora adds a Home Assistant install that has no X-Wing key"),
                   simple(b, lg.SET_OPTIONS, qnp, u32(lg.OPT_HOME_ASSISTANT | lg.OPT_PQ_ONLY), "Nora sets bit 3 again",
                          "fatal", "bad_options")))
+q_case("lock_with_home_assistant_xwing", "bit 3 while a Home Assistant install has an X-Wing key: every device has "
+       "one, so the bit is set", QRECOVERY,
+       lambda b: (clear_lock(b, lg.OPT_HOME_ASSISTANT),
+                  add_device(b, qnp, QHA_PQ, "Nora adds a Home Assistant install that has an X-Wing key"),
+                  simple(b, lg.SET_OPTIONS, qnp, u32(lg.OPT_HOME_ASSISTANT | lg.OPT_PQ_ONLY), "Nora sets bit 3 again; "
+                         "a rekey is pending")))
+assert q_cases[-1]["entries"][-1]["state_after"]["rekey_pending"] is True
 q_case("pq_required_home_assistant", "while bit 3 is set, a Home Assistant install without an X-Wing key can't be "
        "added", QRECOVERY,
        lambda b: (simple(b, lg.SET_OPTIONS, qnp, u32(lg.OPT_PQ_ONLY | lg.OPT_HOME_ASSISTANT), "Nora allows Home "
@@ -3154,12 +3173,10 @@ q_case("xwing_key_short", "an X-Wing key of 1,215 bytes in UPDATE_KEY, from a ph
 q_case("xwing_key_long", "an X-Wing key of 1,217 bytes in ADD_DEVICE, while bit 3 is clear", QOPEN,
        lambda b: add_device(b, qnp, QOLD, "Nora adds a tablet whose X-Wing key is a byte long", "fatal", "bad_bundle",
                             bundle=pq_bundle(b, QOLD, qnt.pq_pub + b"\0", "pq/long/dek")))
-# pq_seq and pq_at count from the entry that last added the device, never from an earlier time in the circle (6.1).
-q_case("readded", "Nora's tablet, removed in entry 14, added again with an X-Wing key: its pq_seq is the new entry's",
-       QB, lambda b: add_device(b, qnp, qnt, "Nora adds her tablet again, with the bundle it had"))
+# The same for a device added again without an X-Wing key: it counts from the entry that then gives it one (6.1).
 QREADD_PQ = xwing_public(rnd("pq/readd/pq-seed"))
-q_case("readded_without_xwing", "Nora's tablet added again without an X-Wing key, which it then publishes: its "
-       "pq_seq is that UPDATE_KEY's", QB,
+q_case("readded_without_xwing", "Nora's tablet, removed in entry 14, added again without an X-Wing key, which it then "
+       "publishes: its pq_seq is that UPDATE_KEY's", QEND,
        lambda b: (clear_lock(b),
                   add_device(b, qnp, qnt, "Nora adds her tablet again, with a bundle that has no X-Wing key",
                              bundle=pq_bundle(b, qnt, b"", "pq/readd/dek/0")),
@@ -3278,9 +3295,12 @@ LENA_AT = T0 + DAY
 LENA_OLD = (qlp.id, qlp.keyset(0), X1)        # the key Theo's log held for Lena before that entry
 
 
-def q_head_case(group, name, desc, tag, sender, receiver, recips, at_seq, sent_at, error, server_error, **kw):
+def q_head_case(group, name, desc, tag, sender, receiver, recips, at_seq, sent_at, error, server_error,
+                log_seq=QFINAL, **kw):
+    """A direct envelope sealed on the head of entry at_seq, judged by a receiver and a server whose log ends at
+    entry log_seq."""
     sealed, _ = q_env(tag, sender, ev.DIRECT, recips, LIVE_REQ, at_seq, sent_at=sent_at, **kw)
-    q_record(group, name, desc, sealed.copy(receiver.id), sealed.upload(), receiver, QFINAL, error, server_error)
+    q_record(group, name, desc, sealed.copy(receiver.id), sealed.upload(), receiver, log_seq, error, server_error)
 
 
 q_head_case(q_server_rejects, "grace_last_ms", "an X25519 body to Lena's phone, on the head before her X-Wing key, "
@@ -3310,6 +3330,35 @@ q_head_case(q_invalid, "xwing_before_receiver_key", "an X-Wing body to Lena's ph
 q_head_case(q_invalid, "xwing_before_sender_key", "an X-Wing body from Lena's phone, on the head before her own X-Wing "
             "key: Theo's phone refuses it; a server, which judges by its own log, stores it", "xwing-early-sender", qlp,
             qtp, [qtp], QMIXED, LENA_AT + 12 * HOUR, "bad_wraps", None, suites={qtp.id: X2})
+# Two devices that lacked X-Wing at the head, with different days. Lena's key entered the log at entry QLENA_SEQ.
+# Nora's tablet had one at the head of entry QMIXED, but was removed and added again in entry QREADDED, an hour after
+# Lena's entry, and counts from there (6.1): by this log it lacked X-Wing at that head too. An X25519 body between
+# the two is allowed until the earlier of the two days ends, whichever of them sent it.
+assert QTABLET_AT == LENA_AT + HOUR
+q_head_case(q_server_rejects, "two_days_last_ms", "an X25519 body from Nora's tablet to Lena's phone, on a head from "
+            "before Lena's X-Wing key and before the tablet was removed and added again, sent in the last millisecond "
+            "of Lena's day, an hour before the tablet's ends: Lena's phone takes it", "two-days-last", qnt, qlp,
+            [LENA_OLD], QMIXED, LENA_AT + DAY - 1, None, "bad_wraps", log_seq=QREADDED)
+q_head_case(q_invalid, "downgraded_two_days", "the same a millisecond later: Lena's day, the receiver's, is over, "
+            "though the tablet's, the sender's, has an hour left", "two-days", qnt, qlp, [LENA_OLD], QMIXED,
+            LENA_AT + DAY, "downgraded", "bad_wraps", log_seq=QREADDED)
+q_head_case(q_invalid, "downgraded_two_days_sender", "an X25519 body from Lena's phone to Nora's tablet on that head, "
+            "sent a day after Lena's X-Wing key entered the log: her day, the sender's, is over, though the tablet's, "
+            "the receiver's, has an hour left", "two-days-sender", qlp, qnt, [qnt], QMIXED, LENA_AT + DAY,
+            "downgraded", "bad_wraps", log_seq=QREADDED)
+# A device that was removed and added again lacked X-Wing, by the log, on every head before the entry that added it
+# again, whatever key it had then. A sender on such a head sealed suite 0x0002, honestly; the receiver refuses it
+# as bad_wraps, and doesn't count it against the sender (7.6).
+QBEFORE_REMOVAL = QRECOVERY.state.seq
+QBETWEEN = T0 + DAY + 45 * MIN                # after entry QBEFORE_REMOVAL was made, before the removal
+q_head_case(q_invalid, "xwing_before_readded_receiver", "an X-Wing body to Nora's tablet, sealed on the head before "
+            "the tablet was removed, by a phone that knew its X-Wing key; the tablet was then removed and added "
+            "again, and counts from that entry: it refuses the body; a server, which judges by its own log, stores it",
+            "xwing-readded-receiver", qtp, qnt, [qnt], QBEFORE_REMOVAL, QBETWEEN, "bad_wraps", None,
+            log_seq=QREADDED)
+q_head_case(q_invalid, "xwing_before_readded_sender", "an X-Wing body from Nora's tablet, sealed on the head before "
+            "it was removed and added again: Theo's phone refuses it; a server stores it",
+            "xwing-readded-sender", qnt, qtp, [qtp], QBEFORE_REMOVAL, QBETWEEN, "bad_wraps", None, log_seq=QREADDED)
 TO_WEB, _ = q_env("to-web", qnp, ev.DIRECT, [(qnw.id, Keyset(qnw.dek_pub, PRETEND_PQ), X2)], LIVE_REQ, QMIXED,
                   sent_at=QSENT)
 q_record(q_invalid, "xwing_to_classical", "an X-Wing body to the browser, which has no X-Wing key",
@@ -3397,7 +3446,7 @@ q_link_refusal("xwing_to_classical", "Jordan's phone answers his tablet, whose r
 post_quantum = dict(
     xwing_keys=xwing_keys, self_test=self_test,
     log=dict(circle_id=QCID.hex(), epoch_secrets={str(k): v.hex() for k, v in QB.secrets.items()}, entries=QB.records,
-             final_seq=QFINAL, cases=q_cases),
+             final_seq=QB.state.seq, cases=q_cases),
     envelopes=dict(receiver_now=RECEIVER_NOW, valid=q_valid, invalid=q_invalid, server_rejects=q_server_rejects),
     device_link=q_link, device_link_refused=q_link_refused)
 if NEW_SEALS:

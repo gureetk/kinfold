@@ -199,11 +199,10 @@ function showIntro(error) {
 }
 
 // Post-quantum encryption in words (PROTOCOL.md §4.4), as the apps put it.
-const OLDER_BROWSER = 'If your family requires it, only an admin\'s phone can add this browser, after a warning. Chrome and Edge 155 and later have it.';
 const INTRO_PQ = {
   ready: 'This browser can use post-quantum encryption: what\'s sent to it is sealed so that even a future quantum computer couldn\'t open a recording of it, as long as the device that sends it and every device it\'s sent to can use it too.',
-  unsupported: `This browser can't use post-quantum encryption, so it uses today's encryption. ${OLDER_BROWSER}`,
-  failed: `This browser offers post-quantum encryption but failed Kinfold's check, so it uses today's encryption. ${OLDER_BROWSER}`,
+  unsupported: `This browser can't use post-quantum encryption, so it uses today's encryption. ${F.OLDER_BROWSER}`,
+  failed: `This browser offers post-quantum encryption but failed Kinfold's check, so it uses today's encryption. ${F.OLDER_BROWSER}`,
 };
 const PQ_STATUS = { on: 'On', starting: 'Turning on', unsupported: 'Not in this browser', failed: 'Off: failed its check', lost: 'Lost' };
 
@@ -225,16 +224,7 @@ function pqExplain(state) {
  * words as the apps put it, and who has a device that keeps it from being required yet.
  */
 function pqFamily(st) {
-  const { required, waitsFor } = F.postQuantumFamily(st);
-  const who = waitsFor.map(a => (a === me() ? 'you' : nameOf(a))).join(', ');
-  const row = { all: 'Yes', some: 'In some families', none: 'Not yet' }[required];
-  if (required === 'all') return [row, 'Required: every device in your family uses it, and one that can\'t is added only if an admin allows it.'];
-  if (required === 'some') {
-    return [row, 'Required in some of your families, not in all of them.'
-      + (waitsFor.length ? ` Not yet in the others, since some devices can't use it: ${who}. Until they can, what's sent to those families is protected only as well as today's encryption.` : '')];
-  }
-  if (!waitsFor.length) return [row, 'Not required yet. Every device in your family can use it, so an admin\'s phone will require it soon.'];
-  return [row, `Not required yet, since some devices can't use it: ${who}. Until they can, what's sent to your whole family is protected only as well as today's encryption.`];
+  return F.postQuantumFamilyWords(F.postQuantumFamily(st), a => (a === me() ? 'you' : nameOf(a)));
 }
 
 /** What the banner says of an event (family.mjs pqNotices), in a line. */
