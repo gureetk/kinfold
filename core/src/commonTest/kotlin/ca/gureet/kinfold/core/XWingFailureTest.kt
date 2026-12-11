@@ -62,6 +62,18 @@ class XWingFailureTest {
         }
     }
 
+    /** A platform whose X-Wing throws when first asked for, as a probe that fails with an error does: classical too. */
+    @Test
+    fun aPlatformThatThrowsWhenAskedForItsXWingIsClassical() = sync {
+        for (failure in listOf<() -> Throwable>({ IllegalStateException("an exception") }, { AssertionError("an error") })) {
+            val throwing = object : Crypto by crypto {
+                override val xwing: XWing? get() = throw failure()
+            }
+            assertFalse(XWingSelfTest.passes(throwing, known), failure().message)
+            assertFalse(Primitives(throwing).xwingReady(), failure().message)
+        }
+    }
+
     /** What the self-test is for: an X-Wing that follows another version, and one that ignores `info`. */
     @Test
     fun theKnownAnswerMustOpenUnderItsInfoAndNoOther() = sync {

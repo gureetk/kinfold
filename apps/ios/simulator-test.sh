@@ -65,6 +65,13 @@ applog() {
     cat "$container/Library/Application Support/logs/"*.jsonl 2> /dev/null || true
 }
 
+# Where the app's threads are, the main thread first: taken once a wait runs past 20 seconds, and
+# shown if it fails, since iOS may have ended the app by then.
+sample_app() {
+    pid=$(pgrep -n -f 'Kinfold\.app/Kinfold( |$)' || true)
+    if [ -n "$pid" ]; then sample "$pid" 2 -mayDie -file "$work/sample.txt" > /dev/null 2>&1 || true; fi
+}
+
 fail() {
     echo "FAILED: $1" >&2
     echo "The harness's log:" >&2
@@ -80,6 +87,10 @@ fail() {
     # Whether iOS suspended or ended it, and whether it crashed.
     echo "What iOS did with the app:" >&2
     xcrun simctl spawn "$sim" log show --last 10m --style compact --predicate 'process == "runningboardd" AND eventMessage CONTAINS "kinfold"' 2> /dev/null | tail -n 20 >&2 || true
+    if [ -f "$work/sample.txt" ]; then
+        echo "The app's threads, 20 s into the wait:" >&2
+        head -n 250 "$work/sample.txt" >&2
+    fi
     for report in "$HOME"/Library/Logs/DiagnosticReports/Kinfold*; do
         if [ -f "$report" ]; then
             echo "$report:" >&2
@@ -92,9 +103,11 @@ fail() {
 # Waits up to $3 seconds for $4 (default 1) lines matching $2 in the log $1 (journal or applog).
 await() {
     waited=0
+    rm -f "$work/sample.txt"
     until [ "$($1 | grep -c -E "$2")" -ge "${4:-1}" ]; do
         waited=$((waited + 2))
         [ "$waited" -gt "$3" ] && fail "nothing in $3 s matching $2"
+        [ "$waited" = 20 ] && sample_app
         sleep 2
     done
     echo "Seen after $waited s: $2"
