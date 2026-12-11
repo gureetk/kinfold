@@ -2,6 +2,7 @@
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
 import org.jetbrains.kotlin.gradle.plugin.mpp.apple.XCFramework
 import org.jetbrains.kotlin.gradle.plugin.mpp.apple.XCFrameworkConfig
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 import org.jetbrains.kotlin.gradle.targets.native.tasks.KotlinNativeSimulatorTest
 import java.util.Base64
 
@@ -129,6 +130,15 @@ tasks.withType<Test>().configureEach {
     // Without them those tests are skipped.
     for (name in listOf("kinfold.server", "kinfold.setup", "kinfold.setup.spare", "kinfold.cacert", "kinfold.bin", "kinfold.data", "kinfold.restore", "kinfold.web")) {
         providers.gradleProperty(name).orNull?.let { systemProperty(name, it) }
+    }
+}
+
+// A failing test prints its whole message and stack, causes included, so that CI's log says what
+// failed and where without the reports.
+tasks.withType<AbstractTestTask>().configureEach {
+    testLogging {
+        events("failed")
+        exceptionFormat = TestExceptionFormat.FULL
     }
 }
 

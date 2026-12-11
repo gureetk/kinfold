@@ -8,6 +8,7 @@ import CoreLocation
 import Foundation
 import KinfoldCore
 import Network
+import os
 import Security
 import SwiftUI
 import UIKit
@@ -428,7 +429,9 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
      *
      * It all runs as a background task: with sharing stopped, nothing else keeps the app running
      * once the person leaves it, and iOS would suspend it with the account gone from the server
-     * and the phone half erased.
+     * and the phone half erased. The task ends once the erase has, and the erase keeps the main
+     * thread free, so that if iOS runs out of time first, the task's end still reaches it and iOS
+     * suspends the app, to finish later, rather than ending it.
      */
     func deleteAccount(done: @escaping (String?) -> Void) {
         let wasSharing = sharingOn
@@ -440,23 +443,28 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
         task = UIApplication.shared.beginBackgroundTask(withName: "delete account", expirationHandler: finish)
         stopSharing(told: false)
         app.deleteAccount { [weak self] error in
-            defer { finish() }
-            guard let self else { return }
+            guard let self else { return finish() }
             if let error {
                 if wasSharing, self.family?.circleId != nil { self.startSharing(why: "account not deleted") }
-                return done(error)
+                done(error)
+                return finish()
             }
-            self.erase()
-            done(nil)
+            self.erase {
+                done(nil)
+                finish()
+            }
         }
     }
 
     /**
      * Erases everything Kinfold keeps on this phone, once the account is gone: what the app does,
      * its notifications, its keys in the Keychain, its files in its own container and the app
-     * group's, and its settings. Then a new core on the empty files, for the start screens.
+     * group's, and its settings. Then a new core on the empty files, for the start screens, and
+     * [then]. The Keychain and the files go on another thread, each step timed in the system's
+     * log (never a name or a path inside the containers), since removing files can take a while.
      */
-    private func erase() {
+    private func erase(then: @escaping () -> Void) {
+        let started = Date()
         app.log(event: "account", keys: ["state"], values: ["erasing"])
         app.close()
         locator.stop()
@@ -471,25 +479,49 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
         center.removeAllPendingNotificationRequests()
         center.removeAllDeliveredNotifications()
         center.setBadgeCount(0)
+        DispatchQueue.global(qos: .userInitiated).async { [log] in
+            Self.eraseStored(log)
+            DispatchQueue.main.async { self.erased(started, then) }
+        }
+    }
+
+    /** The Keychain items, files, log and settings that [erase] removes, off the main thread. */
+    private static func eraseStored(_ log: EventLog) {
+        let trace = Logger(subsystem: "ca.gureet.kinfold", category: "erase")
+        var step = Date()
+        func took(_ what: String, _ items: Int = 0) {
+            trace.log("erase: \(what, privacy: .public), \(items) items, \(Int(-step.timeIntervalSinceNow * 1000)) ms")
+            step = Date()
+        }
         // Every item of this app's, in each access group it has: the files' key and the identity key's vault.
         for kind in [kSecClassGenericPassword, kSecClassInternetPassword, kSecClassKey, kSecClassCertificate, kSecClassIdentity] {
             SecItemDelete([kSecClass as String: kind] as CFDictionary)
         }
+        took("keychain")
         let fm = FileManager.default
-        var dirs = [.applicationSupportDirectory, .cachesDirectory, .documentDirectory].map { fm.urls(for: $0, in: .userDomainMask)[0] }
-        dirs.append(fm.temporaryDirectory)
+        var dirs = [("support", fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]),
+                    ("caches", fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]),
+                    ("documents", fm.urls(for: .documentDirectory, in: .userDomainMask)[0]),
+                    ("tmp", fm.temporaryDirectory)]
         if let group = fm.containerURL(forSecurityApplicationGroupIdentifier: Shared.group) {
-            dirs += [group.appendingPathComponent("Library/Application Support"), group.appendingPathComponent("Library/Caches")]
+            dirs += [("group support", group.appendingPathComponent("Library/Application Support")), ("group caches", group.appendingPathComponent("Library/Caches"))]
         }
-        for dir in dirs {
-            for item in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [] {
+        for (name, dir) in dirs {
+            let items = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+            for item in items {
                 try? fm.removeItem(at: item)
             }
+            took(name, items.count)
         }
         log.erase()
-        defaults.removePersistentDomain(forName: Shared.group)
+        took("log")
+        Shared.defaults.removePersistentDomain(forName: Shared.group)
         if let id = Bundle.main.bundleIdentifier { UserDefaults.standard.removePersistentDomain(forName: id) }
+        took("settings")
+    }
 
+    /** The end of [erase], back on the main thread: a new core on the empty files. */
+    private func erased(_ started: Date, _ then: () -> Void) {
         deadlineKeys = nil
         family = nil
         streamUp = false
@@ -508,8 +540,10 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
         let sealer = KeychainSealer()
         app = IosApp(dir: Shared.storageDirectory.path, sealer: sealer, vault: EnclaveVault.forThisDevice, ios: self, hooks: self)
         driving.start(app)
-        let left = (try? fm.contentsOfDirectory(atPath: Shared.storageDirectory.path))?.count ?? 0
-        app.log(event: "account", keys: ["state", "files_left", "keychain"], values: ["erased", KotlinInt(value: Int32(left)), KotlinInt(value: sealer.failure)])
+        let left = (try? FileManager.default.contentsOfDirectory(atPath: Shared.storageDirectory.path))?.count ?? 0
+        app.log(event: "account", keys: ["state", "files_left", "keychain", "took_ms"],
+                values: ["erased", KotlinInt(value: Int32(left)), KotlinInt(value: sealer.failure), KotlinLong(value: Int64(-started.timeIntervalSinceNow * 1000))])
+        then()
     }
 
     // ---- IosPlatform ----
