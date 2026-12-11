@@ -51,6 +51,8 @@ interface Crypto {
     /**
      * X-Wing, for suite 0x0002 (§3.1), or null on a platform that has none. A device there is
      * classical: it publishes no X-Wing key, so every wrap to it and from it is suite 0x0001 (§4.4, §4.6).
+     * A platform that offers it has not yet passed the self-test of §4.4 ([XWingSelfTest]), which
+     * comes before a device trusts it.
      */
     val xwing: XWing? get() = null
 }
@@ -60,12 +62,22 @@ interface Crypto {
  * AES-256-GCM: suite 0x0002 (§3.1). One message, empty `aad`, as for suite 0x0001.
  */
 interface XWing {
-    /** The X-Wing key with this 32-byte seed; its public key is 1,216 bytes. */
-    suspend fun key(seed: ByteArray): HpkeKey
+    /** A new key from the platform's randomness. */
+    suspend fun generate(): XWingKeyPair
+
+    /**
+     * The X-Wing key with this 32-byte seed, whose 1,216-byte public key is [publicKey]. Not
+     * every platform can work out the public key from the seed (Tink can't), so the device keeps
+     * both. A platform that can may refuse a public key that isn't the seed's.
+     */
+    suspend fun key(seed: ByteArray, publicKey: ByteArray): HpkeKey
 
     /** A seal to a 1,216-byte public key with fresh randomness: `enc` is 1,120 bytes. */
     suspend fun seal(publicKey: ByteArray, info: ByteArray, plaintext: ByteArray): HpkeSealed
 }
+
+/** An X-Wing key as a device keeps it: the 32-byte seed, which is the private key, and the 1,216-byte public key. */
+class XWingKeyPair(val seed: ByteArray, val publicKey: ByteArray)
 
 /** An Ed25519 key that signs; its private half may never leave the platform. */
 interface SigningKey {
@@ -107,13 +119,14 @@ class DeviceKey(val x25519: HpkeKey, val xwing: HpkeKey? = null) {
     companion object {
         /**
          * The keys a device keeps for one bundle: its 32-byte X25519 private key and, for a bundle
-         * with an X-Wing key, the 32-byte X-Wing seed after it. On a platform without X-Wing the
-         * seed opens nothing.
+         * with an X-Wing key, the 32-byte X-Wing seed after it, whose public key is [pqPub]. On a
+         * platform without X-Wing the seed opens nothing.
          */
-        suspend fun of(crypto: Crypto, private: ByteArray): DeviceKey {
+        suspend fun of(crypto: Crypto, private: ByteArray, pqPub: ByteArray = ByteArray(0)): DeviceKey {
             require(private.size == 32 || private.size == 64) { "an X25519 key, then perhaps an X-Wing seed" }
+            require((private.size == 64) == pqPub.isNotEmpty()) { "an X-Wing seed and its public key go together" }
             val x = crypto.x25519(private.copyOf(32))
-            val pq = if (private.size == 64) crypto.xwing?.key(private.copyOfRange(32, 64)) else null
+            val pq = if (private.size == 64) crypto.xwing?.key(private.copyOfRange(32, 64), pqPub) else null
             return DeviceKey(x, pq)
         }
     }

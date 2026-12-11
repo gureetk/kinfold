@@ -93,7 +93,7 @@ class IdentitiesTest {
                     assertContentEquals(dek.hex("pub"), key.publicKey)
                     val pqPub = dek.hex("pq_pub")
                     assertEquals(Bytes.of(dek.hex("key_id")), Ids.key(p, key.publicKey, pqPub))
-                    crypto.xwing?.let { x -> if (pqPub.isNotEmpty()) assertContentEquals(pqPub, x.key(dek.hex("pq_seed")).publicKey, label) }
+                    crypto.xwing?.let { x -> if (pqPub.isNotEmpty()) assertContentEquals(pqPub, x.key(dek.hex("pq_seed"), pqPub).publicKey, label) }
                     val bundle = KeyBundle.parse(bytes)
                     assertContentEquals(bytes, bundle.encode())
                     assertTrue(bundle.isValidFor(p, Bytes.of(dsk.publicKey), account), label)

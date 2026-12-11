@@ -42,7 +42,19 @@ fun JsonObject.int(key: String): Int = get(key).asInt
 fun JsonObject.list(key: String): List<JsonObject> = getAsJsonArray(key).map { it.asJsonObject }
 
 /** The keys a device keeps for one of the vectors' `deks`: its X25519 key and, for a post-quantum bundle, its X-Wing seed. */
-suspend fun deviceKey(crypto: Crypto, dek: JsonObject): DeviceKey = DeviceKey.of(crypto, dek.hex("sk") + dek.hex("pq_seed"))
+suspend fun deviceKey(crypto: Crypto, dek: JsonObject): DeviceKey = DeviceKey.of(crypto, dek.hex("sk") + dek.hex("pq_seed"), dek.hex("pq_pub"))
+
+/** A vector's `keys` entry, key ID to private key: the X-Wing public key of a 64-byte one is in `identities`. */
+suspend fun deviceKey(crypto: Crypto, keyId: String, private: ByteArray): DeviceKey =
+    DeviceKey.of(crypto, private, if (private.size == 64) pqPubs.getValue(keyId) else ByteArray(0))
+
+/** Every X-Wing public key in `identities`, by its bundle's key ID. */
+private val pqPubs: Map<String, ByteArray> by lazy {
+    Vectors.group("identities").entrySet()
+        .flatMap { (_, person) -> person.asJsonObject.getAsJsonObject("devices").entrySet().flatMap { it.value.asJsonObject.list("deks") } }
+        .filter { it.str("pq_pub").isNotEmpty() }
+        .associate { it.str("key_id") to it.hex("pq_pub") }
+}
 
 /** A vector's JSON as a [Json] value; every number in the vectors' payloads is a whole number. */
 fun jsonOf(v: JsonElement): Json = when (v) {

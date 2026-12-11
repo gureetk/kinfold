@@ -525,7 +525,7 @@ class EnvelopeTest {
         Envelopes.open(p, raw, state, Bytes.of(me), keys(keys), record, now)
 
     private suspend fun keys(o: JsonObject): Map<Bytes, DeviceKey> =
-        o.entrySet().associate { (kid, sk) -> Bytes.of(hexBytes(kid)) to DeviceKey.of(crypto, hexBytes(sk.asString)) }
+        o.entrySet().associate { (kid, sk) -> Bytes.of(hexBytes(kid)) to deviceKey(crypto, kid, hexBytes(sk.asString)) }
 
     /** The main log through [seq], with every epoch secret: the receiver's log in these vectors. */
     private suspend fun stateAt(seq: Int): CircleState =
