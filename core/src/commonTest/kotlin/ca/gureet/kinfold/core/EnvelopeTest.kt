@@ -338,35 +338,34 @@ class EnvelopeTest {
         val hour = 3_600_000UL
         val at = checkNotNull(b.pqAt)
         val before = checkNotNull(b.pqSeq) - 1
-        val ttl = 3600L
-        val life = day + ttl.toULong() * 1000UL
-        val judges = mapOf<String, (ULong, ULong?, ULong?, Long) -> Reason?>(
-            "receiver" to { sentAt, since, wall, ttlS -> Envelopes.suiteRefusal(x1, a, b, sentAt, before, since, null, wall, ttlS) },
-            "sender" to { sentAt, since, wall, ttlS -> Envelopes.suiteRefusal(x1, b, a, sentAt, before, null, since, wall, ttlS) },
+        val judges = mapOf<String, (ULong, ULong?, ULong?) -> Reason?>(
+            "receiver" to { sentAt, since, wall -> Envelopes.suiteRefusal(x1, a, b, sentAt, before, since, null, wall) },
+            "sender" to { sentAt, since, wall -> Envelopes.suiteRefusal(x1, b, a, sentAt, before, null, since, wall) },
         )
         for ((who, judge) in judges) {
-            assertNull(judge(at + day - 1UL, null, at + day * 40UL, ttl), "$who: no record, the log's day alone")
-            assertEquals(Reason.DOWNGRADED, judge(at + day - hour, at - hour, at + day, ttl), "$who: a record an hour before pq_at ends the day an hour sooner")
-            assertNull(judge(at + day - hour - 1UL, at - hour, at + day, ttl), "$who: and not a millisecond before that")
-            assertEquals(Reason.DOWNGRADED, judge(at + day, at + hour, at + day, ttl), "$who: a record after pq_at doesn't lengthen the day")
-            // A sender held back and given a signed old time keeps sent_at inside the day; the wall clock ends it.
-            assertNull(judge(at + hour, at, at + life, ttl), "$who: an old sent_at, a day and the lifetime after the record")
-            assertEquals(Reason.DOWNGRADED, judge(at + hour, at, at + life + 1UL, ttl), "$who: a millisecond later by the wall clock")
-            assertNull(judge(at + hour, at, at + life + 1UL, ttl + 1), "$who: a longer-lived envelope has its own lifetime")
-            assertNull(judge(at + hour, at, null, ttl), "$who: with no wall clock only sent_at is judged")
-            assertNull(judge(at + hour, null, at + day * 40UL, ttl), "$who: with no record the wall clock ends nothing")
+            assertNull(judge(at + day - 1UL, null, at + day * 40UL), "$who: no record, the log's day alone")
+            // The wall clock a day after the record, where its own test hasn't ended the day yet.
+            assertEquals(Reason.DOWNGRADED, judge(at + day - hour, at - hour, at - hour + day), "$who: a record an hour before pq_at ends the day an hour sooner")
+            assertNull(judge(at + day - hour - 1UL, at - hour, at - hour + day), "$who: and not a millisecond before that")
+            assertEquals(Reason.DOWNGRADED, judge(at + day, at + hour, at + day), "$who: a record after pq_at doesn't lengthen the day")
+            // A sender held back and given a signed old time keeps sent_at inside the day; the wall clock ends it,
+            // a day after the record, however long the envelope says it lives.
+            assertNull(judge(at + hour, at, at + day), "$who: an old sent_at, a day after the record")
+            assertEquals(Reason.DOWNGRADED, judge(at + hour, at, at + day + 1UL), "$who: a millisecond later by the wall clock")
+            assertNull(judge(at + hour, at, null), "$who: with no wall clock only sent_at is judged")
+            assertNull(judge(at + hour, null, at + day * 40UL), "$who: with no record the wall clock ends nothing")
             // An entry dated a week ahead of the time this device saw it: the day began when it saw it.
-            assertEquals(Reason.DOWNGRADED, judge(at - day * 6UL, at - day * 7UL, at - day * 6UL, ttl), "$who: an entry dated ahead doesn't put the day off")
-            assertNull(judge(at - day * 6UL - 1UL, at - day * 7UL, at - day * 6UL, ttl), "$who: nor does it cut the day short")
+            assertEquals(Reason.DOWNGRADED, judge(at - day * 6UL, at - day * 7UL, at - day * 6UL), "$who: an entry dated ahead doesn't put the day off")
+            assertNull(judge(at - day * 6UL - 1UL, at - day * 7UL, at - day * 6UL), "$who: nor does it cut the day short")
             // A record later than the wall clock: the clock was set back since, and the day counts from the clock.
-            assertEquals(Reason.DOWNGRADED, judge(at - hour, at + day * 5UL, at - day - hour, ttl), "$who: a record ahead of the wall clock counts from the clock")
-            assertNull(judge(at - hour - 1UL, at + day * 5UL, at - day - hour, ttl), "$who: and no sooner")
+            assertEquals(Reason.DOWNGRADED, judge(at - hour, at + day * 5UL, at - day - hour), "$who: a record ahead of the wall clock counts from the clock")
+            assertNull(judge(at - hour - 1UL, at + day * 5UL, at - day - hour), "$who: and no sooner")
             // A sent_at from before the day began is within it, whatever the record.
-            assertNull(judge(0UL, at - hour, at, ttl), "$who: a sent_at of zero")
+            assertNull(judge(0UL, at - hour, at), "$who: a sent_at of zero")
         }
-        assertNull(Envelopes.suiteRefusal(x1, a, b, at + hour, before, at, 0UL, at + hour, ttl), "only the device that lacked X-Wing at the head is judged by its record")
-        assertNull(Envelopes.suiteRefusal(x2, a, b, at, checkNotNull(b.pqSeq), 0UL, 0UL, at + day * 40UL, 0), "X-Wing on a head with both keys, whatever the records")
-        assertEquals(Reason.BAD_WRAPS, Envelopes.suiteRefusal(x2, a, b, at, before, at, at, at, ttl), "X-Wing on a head before the key, whatever the records")
+        assertNull(Envelopes.suiteRefusal(x1, a, b, at + hour, before, at, 0UL, at + hour), "only the device that lacked X-Wing at the head is judged by its record")
+        assertNull(Envelopes.suiteRefusal(x2, a, b, at, checkNotNull(b.pqSeq), 0UL, 0UL, at + day * 40UL), "X-Wing on a head with both keys, whatever the records")
+        assertEquals(Reason.BAD_WRAPS, Envelopes.suiteRefusal(x2, a, b, at, before, at, at, at), "X-Wing on a head before the key, whatever the records")
 
         // A record belongs to one pq_seq: a device added again has another, and its old record isn't its own.
         fun own(seq: Long) = Envelopes.OwnClock(mapOf(b.id to Envelopes.PqRecord(seq, 5UL)), at)
@@ -395,7 +394,7 @@ class EnvelopeTest {
         assertTrue(checkNotNull(me.pqSeq) > head && checkNotNull(sender.pqSeq) > head && mine < theirs, "both lacked X-Wing at the head; the receiver's day is the earlier")
         val day = Envelopes.PQ_GRACE_MS
         val sentAt = env.header.sentAt
-        val life = day + env.header.ttlS.toULong() * 1000UL
+        assertTrue(env.header.ttlS > 0, "the envelope lives a while; its lifetime gives no more of the day")
         fun record(d: Device, at: ULong, seq: Long = checkNotNull(d.pqSeq)) = d.id to Envelopes.PqRecord(seq, at)
         suspend fun open(wall: ULong?, vararg records: Pair<Bytes, Envelopes.PqRecord>): Reason? {
             val own = wall?.let { Envelopes.OwnClock(mapOf(*records), it) }
@@ -404,9 +403,9 @@ class EnvelopeTest {
         }
         assertNull(open(null), "by the log alone")
         assertNull(open(sentAt), "a wall clock and no records")
-        assertNull(open(mine + life, record(sender, theirs), record(me, mine)), "records at the log's times, within the lifetime by the wall clock")
-        assertEquals(Reason.DOWNGRADED, open(theirs + life + 1UL, record(sender, theirs)), "past a day and the lifetime after the sender's record")
-        assertEquals(Reason.DOWNGRADED, open(mine + life + 1UL, record(me, mine)), "the same after its own record")
+        assertNull(open(mine + day, record(sender, theirs), record(me, mine)), "records at the log's times, a day after the earlier by the wall clock")
+        assertEquals(Reason.DOWNGRADED, open(theirs + day + 1UL, record(sender, theirs)), "past a day after the sender's record")
+        assertEquals(Reason.DOWNGRADED, open(mine + day + 1UL, record(me, mine)), "the same after its own record")
         assertEquals(Reason.DOWNGRADED, open(sentAt, record(me, mine - 1UL)), "its own record a millisecond before pq_at ends its day")
         assertEquals(Reason.DOWNGRADED, open(sentAt, record(sender, sentAt - day)), "the sender's record a day before sent_at ends the sender's day")
         assertNull(open(sentAt + day * 40UL, record(sender, 0UL, seq = 3)), "a record for the entry that first added the sender isn't for this one")

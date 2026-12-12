@@ -677,21 +677,21 @@ for t in QE["server_rejects"]:
 # devices. `a` had its X-Wing key first; `b` is judged on the head just before its own.
 qa, *_, qb = sorted((d for d in st.receiving_devices() if d.pq), key=lambda d: d.pq_seq)
 X1, X2, DAY_MS, HOUR_MS = idn.SUITE, idn.SUITE_XWING, ev.PQ_GRACE_MS, 3_600_000
-q_before, q_at, q_ttl = qb.pq_seq - 1, qb.pq_at, 3600
-q_life = DAY_MS + q_ttl * 1000
-for who, judge in (("receiver", lambda sent, since, wall, ttl=q_ttl:
-                    ev.suite_refusal(X1, qa, qb, sent, q_before, since, None, wall, ttl)),
-                   ("sender", lambda sent, since, wall, ttl=q_ttl:
-                    ev.suite_refusal(X1, qb, qa, sent, q_before, None, since, wall, ttl))):
+q_before, q_at = qb.pq_seq - 1, qb.pq_at
+for who, judge in (("receiver", lambda sent, since, wall:
+                    ev.suite_refusal(X1, qa, qb, sent, q_before, since, None, wall)),
+                   ("sender", lambda sent, since, wall:
+                    ev.suite_refusal(X1, qb, qa, sent, q_before, None, since, wall))):
     for name, got, want in [
             ("none kept", judge(q_at + DAY_MS - 1, None, q_at + 40 * DAY_MS), None),
-            ("an hour before pq_at", judge(q_at + DAY_MS - HOUR_MS, q_at - HOUR_MS, q_at + DAY_MS), "downgraded"),
-            ("a millisecond inside that", judge(q_at + DAY_MS - HOUR_MS - 1, q_at - HOUR_MS, q_at + DAY_MS), None),
+            # A wall clock a day after the record, where its own test hasn't ended the day yet.
+            ("an hour before pq_at", judge(q_at + DAY_MS - HOUR_MS, q_at - HOUR_MS, q_at - HOUR_MS + DAY_MS), "downgraded"),
+            ("a millisecond inside that", judge(q_at + DAY_MS - HOUR_MS - 1, q_at - HOUR_MS, q_at - HOUR_MS + DAY_MS), None),
             ("after pq_at", judge(q_at + DAY_MS, q_at + HOUR_MS, q_at + DAY_MS), "downgraded"),
-            # A sender held back and given a signed old time keeps sent_at inside the day; the wall clock ends it.
-            ("old sent_at, within the lifetime", judge(q_at + HOUR_MS, q_at, q_at + q_life), None),
-            ("old sent_at, past the lifetime", judge(q_at + HOUR_MS, q_at, q_at + q_life + 1), "downgraded"),
-            ("a longer lifetime", judge(q_at + HOUR_MS, q_at, q_at + q_life + 1, q_ttl + 1), None),
+            # A sender held back and given a signed old time keeps sent_at inside the day; the wall clock
+            # ends it a day after the record, however long the envelope lives.
+            ("old sent_at, within the day", judge(q_at + HOUR_MS, q_at, q_at + DAY_MS), None),
+            ("old sent_at, past the day", judge(q_at + HOUR_MS, q_at, q_at + DAY_MS + 1), "downgraded"),
             ("no wall clock", judge(q_at + HOUR_MS, q_at, None), None),
             ("no record", judge(q_at + HOUR_MS, None, q_at + 40 * DAY_MS), None),
             # An entry dated a week ahead of the time this device saw it: the day began when it saw it.
@@ -704,10 +704,10 @@ for who, judge in (("receiver", lambda sent, since, wall, ttl=q_ttl:
              None)]:
         check("pq", f"own record, {who}: {name}", got == want)
 check("pq", "own record: only for the device that lacked X-Wing at the head",
-      ev.suite_refusal(X1, qa, qb, q_at + HOUR_MS, q_before, q_at, 0, q_at + HOUR_MS, q_ttl) is None)
+      ev.suite_refusal(X1, qa, qb, q_at + HOUR_MS, q_before, q_at, 0, q_at + HOUR_MS) is None)
 check("pq", "own record: X-Wing whatever the records",
-      ev.suite_refusal(X2, qa, qb, q_at, qb.pq_seq, 0, 0, q_at + 40 * DAY_MS, 0) is None
-      and ev.suite_refusal(X2, qa, qb, q_at, q_before, q_at, q_at, q_at, q_ttl) == "bad_wraps")
+      ev.suite_refusal(X2, qa, qb, q_at, qb.pq_seq, 0, 0, q_at + 40 * DAY_MS) is None
+      and ev.suite_refusal(X2, qa, qb, q_at, q_before, q_at, q_at, q_at) == "bad_wraps")
 # A record belongs to one pq_seq: a device added again has another, and its old record isn't its own.
 check("pq", "own record: one pq_seq", ev.pq_record({qb.device_id: (qb.pq_seq, 5)}, qb) == 5
       and ev.pq_record({qb.device_id: (qb.pq_seq - 1, 5)}, qb) is None
@@ -718,7 +718,6 @@ t = next(x for x in QE["server_rejects"] if x["name"] == "two_days_last_ms")
 state, q_me = q_state(t["log_seq"]), hx(t["receiver_device_id"])
 q_env = ev.parse_envelope(hx(t["copy"]))
 q_sender, q_mine = state.device(q_env["sender"]), state.device(q_me)
-q_life = DAY_MS + q_env["ttl_s"] * 1000
 
 
 def q_receive(records=None, wall_now=None):
@@ -734,9 +733,11 @@ check("pq", "own record: the vector's two devices", q_mine.pq_at < q_sender.pq_a
       and min(q_mine.pq_seq, q_sender.pq_seq) > state.hashes.index(q_env["log_head"]))
 for name, got, want in [
         ("by the log alone", q_receive(), "opened"),
-        ("within the lifetime", q_receive({**q_theirs, **q_own}, q_mine.pq_at + q_life), "opened"),
-        ("past the lifetime after the sender's record", q_receive(q_theirs, q_sender.pq_at + q_life + 1), "downgraded"),
-        ("past the lifetime after its own record", q_receive(q_own, q_mine.pq_at + q_life + 1), "downgraded"),
+        ("within the day", q_receive({**q_theirs, **q_own}, q_mine.pq_at + DAY_MS), "opened"),
+        ("past the day after the sender's record", q_receive(q_theirs, q_sender.pq_at + DAY_MS + 1), "downgraded"),
+        ("past the day after its own record", q_receive(q_own, q_mine.pq_at + DAY_MS + 1), "downgraded"),
+        # The vector's envelope lives an hour; a day after the record, that hour gives nothing more.
+        ("not a day and its lifetime", q_receive(q_own, q_mine.pq_at + DAY_MS + q_env["ttl_s"] * 1000), "downgraded"),
         ("its own record a millisecond early", q_receive({q_me: (q_mine.pq_seq, q_mine.pq_at - 1)}, q_env["sent_at"]),
          "downgraded"),
         ("the sender's record a day before sent_at",
