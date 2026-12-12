@@ -41,10 +41,11 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      # Node runs the web map's device code as the browser in WebMapServerTest.
+      # Node runs the web map's device code as the browser in WebMapServerTest. Node 26.10 or
+      # later has X-Wing, so that browser links with an X-Wing key, as Chrome and Edge 155 do.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22"
+          node-version: "26"
 
       # Gradle's downloads, kept from run to run so that a run asks Maven Central for nothing when
       # all of them were kept (.github/bin/gradle): it turns busy runners away. Gradle checks every

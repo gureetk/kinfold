@@ -104,7 +104,8 @@ class WebMapServerTest {
         val webId = Bytes.of(Base64Url.decode(opened.string("device")!!)!!)
         assertEquals(b64(a.keys.accountId), opened.string("account"))
         assertEquals(listOf(b64(home)), (opened["circles"] as Json.Arr).items.map { (it as Json.Str).value }, "Home only")
-        assertNotNull(a.state(home)!!.device(webId))
+        // Its X-Wing key, where its Node has X-Wing, is the one the phone put in the log (§4.4).
+        assertEquals(opened.string("pq"), b64(assertNotNull(a.state(home)!!.device(webId)).bundle!!.pqPub))
         assertNull(a.state(other)!!.device(webId))
         browser.expect("stream")
 
@@ -131,11 +132,13 @@ class WebMapServerTest {
         // A new key (§4.5), the one entry a browser writes in a family besides its own removal.
         val before = assertNotNull(a.state(home)!!.device(webId)).keyId
         browser.command("renew")
-        val key = browser.expect("renewed").string("key")
+        val renewal = browser.expect("renewed")
         a.sync(home)
         val renewed = assertNotNull(a.state(home)!!.device(webId))
         assertNotEquals(before, renewed.keyId)
-        assertEquals(key, b64(renewed.bundle!!.dekPub), "the phone checked the browser's UPDATE_KEY and took its key")
+        assertEquals(renewal.string("key"), b64(renewed.bundle!!.dekPub), "the phone checked the browser's UPDATE_KEY and took its key")
+        assertEquals(renewal.string("pq"), b64(renewed.bundle.pqPub))
+        assertEquals(opened.string("pq") != "", renewed.bundle.pq, "a browser with X-Wing keeps it")
         a.send(home, Payloads.loc(a.clock.now(), 492_830_000, -1_231_210_000, 8))
         val second = browser.expect("delivery")["payload"] as Json.Obj
         assertEquals(492_830_000L, second.long("lat"), "sealed to the new key")

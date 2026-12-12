@@ -2,10 +2,21 @@
 
 // Checks what device.mjs keeps after the browser leaves, and how it judges 30 days unused: by the
 // server's clock, whatever the computer's says, and keeping nothing once it has forgotten.
-// Run: node device_test.mjs (internal/webmap runs it when node is found).
+// Then how it keeps post-quantum encryption (§4.4): it gains X-Wing at once, never drops it,
+// keeps the X-Wing seed sealed, publishes a key only once the record that keeps it has read back
+// and opened a round trip, and opens a suite 0x0002 wrap with the key it kept, also in a store
+// that, as IndexedDB in Chromium did, loses a record holding an X-Wing CryptoKey. Then that a
+// save that fails publishes nothing, and that linking that can't save says so and keeps nothing.
+// Run: node device_test.mjs (internal/webmap runs it when node is found). Opening a real X-Wing
+// wrap needs Node 26.10 or later; an older Node skips that part, unless KINFOLD_REQUIRE_XWING=1.
 
-import { Api, TrustedClock, WebDevice, IDLE_LIMIT } from './device.mjs';
+import {
+  Api, TrustedClock, WebDevice, Linking, NotSavedError, IDLE_LIMIT, RENEW_EVERY, BUNDLE_LIFE, FEATURES, LINK_LIFE,
+  postQuantumState, holdsLostDevice, dropStrayProbe, KEEP_RETIRED,
+} from './device.mjs';
 import { MemoryStore } from './store.mjs';
+import * as K from './kinfold.mjs';
+import * as PQ from './pq.mjs';
 
 let failed = 0;
 const check = (what, ok) => { if (!ok) { failed++; console.error('FAIL', what); } };
@@ -18,7 +29,7 @@ async function device(usedAt, serverNow) {
   const store = new MemoryStore();
   const clock = new TrustedClock(usedAt);
   const api = new Api('/api', { fetch: async () => { throw new Error('no network here'); }, clock });
-  const rec = { deviceId: new Uint8Array(16), accountId: new Uint8Array(16), usedAt, serverTime: usedAt };
+  const rec = { deviceId: new Uint8Array(16), accountId: new Uint8Array(16), deks: [], usedAt, serverTime: usedAt };
   await store.put('device', rec);
   await store.put('circle:01', { id: new Uint8Array(16).fill(1), removed: false });
   await store.put('family', { names: { a: 'Ann' } });
@@ -63,6 +74,750 @@ async function device(usedAt, serverNow) {
   await d.flush();
   await new Promise(r => setTimeout(r, 2100));
   check('and stays empty', (await store.keys()).length === 0);
+}
+
+// ---- post-quantum encryption ----
+
+const REAL = K.xwingAvailable();
+/** The stand-in seeds xwingKey made, by hex: only these open, as only a real seed would. */
+const standInSeeds = new Set();
+
+/**
+ * A new X-Wing key as pq.mjs makes one, its seed sealed: the platform's when it has X-Wing, else a
+ * stand-in whose public half is only well-formed and whose sealed seed is random bytes.
+ */
+async function xwingKey(sealingKey, deviceId, dekPub) {
+  if (REAL) return PQ.newXWingKey(sealingKey, deviceId, dekPub);
+  sealingKey ??= await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['wrapKey', 'unwrapKey']);
+  const sealed = K.randomBytes(48);
+  standInSeeds.add(K.toHex(sealed));
+  return { pub: K.concat(new Uint8Array(1184), (await K.generateDecryptionKey()).pub), nonce: K.randomBytes(12), sealed, sealingKey };
+}
+
+/** Opens a stand-in seed, if it is one xwingKey made and has its sealing key. */
+async function openStandIn(sealingKey, kept) {
+  if (!sealingKey || !standInSeeds.has(K.toHex(kept?.sealed ?? new Uint8Array(0)))) throw new Error('doesn\'t open');
+  return { key: { standIn: true } };
+}
+
+/**
+ * X-Wing as a browser has it: status is 'ready', 'unsupported' or 'failed'; makes keys only when
+ * ready and makeKeys. Sealed seeds open as pq.mjs opens them, or as stand-ins without X-Wing.
+ */
+function xwing(status, makeKeys = true) {
+  return {
+    xwingStatus: async () => status,
+    newXWingKey: async (...a) => (status === 'ready' && makeKeys ? xwingKey(...a) : null),
+    openXWingKey: REAL ? PQ.openXWingKey : openStandIn,
+    keptXWingKey: REAL ? PQ.keptXWingKey : (...a) => openStandIn(...a).catch(() => null),
+  };
+}
+
+/** Whether v holds a private X-Wing key anywhere: a CryptoKey, or the stand-in for one that a test shim makes. */
+function holdsXWingKey(v, seen = new Set()) {
+  if (v === null || typeof v !== 'object' || seen.has(v) || ArrayBuffer.isView(v)) return false;
+  seen.add(v);
+  if (v.algorithm?.name === K.XWING && v.type === 'private') return true;
+  return (v instanceof Map ? [...v.values()] : Object.values(v)).some(x => holdsXWingKey(x, seen));
+}
+
+/** IndexedDB as Chromium 158 keeps a record: one that holds a private X-Wing key reads back as null. */
+class ChromiumStore extends MemoryStore {
+  async put(key, value) { await super.put(key, holdsXWingKey(value) ? null : value); }
+}
+
+/** A store that reads back every sealed X-Wing seed with a byte changed: a browser that can't keep its key. */
+class GarblingStore extends MemoryStore {
+  async get(key) {
+    const v = await super.get(key);
+    for (const k of v?.deks ?? []) if (k.pq) k.pq.sealed[0] ^= 1;
+    return v;
+  }
+}
+
+/** A store whose next save of the device record fails, as when the disk is full. */
+class FailingStore extends MemoryStore {
+  async put(key, value) {
+    if (key === 'device' && this.fail) {
+      this.fail = false;
+      throw new Error('QuotaExceededError');
+    }
+    await super.put(key, value);
+  }
+}
+
+/** A linked browser in no family yet, with a bundle from NOW, with an X-Wing key or without, loaded with xw. */
+async function linked(pq, { store = new MemoryStore(), xw = xwing('ready') } = {}) {
+  const clock = new TrustedClock(NOW);
+  clock.observe(NOW + 60_000);
+  const api = new Api('/api', { fetch: async () => { throw new Error('no network here'); }, clock });
+  const accountId = K.randomBytes(16);
+  const dsk = await K.generateSigningKey();
+  const dek = await K.generateDecryptionKey();
+  const deviceId = await K.deviceIdOf(dsk.pub);
+  const pqKey = pq ? await xwingKey(null, deviceId, dek.pub) : null;
+  const bundle = await K.buildKeyBundle(dsk, {
+    account_id: accountId, dek_pub: dek.pub, pq_pub: pqKey?.pub ?? new Uint8Array(0),
+    not_before: BigInt(NOW), not_after: BigInt(NOW + BUNDLE_LIFE), features: FEATURES,
+  });
+  const rec = {
+    deviceId, accountId, dsk, bundle, notBefore: NOW, usedAt: NOW, serverTime: NOW, sealingKey: pqKey?.sealingKey ?? null,
+    deks: [{
+      keyId: K.toHex(await K.keyIdOf(dek.pub, pqKey?.pub)), key: dek.key, pub: dek.pub, retiredAt: null,
+      pq: pqKey ? { pub: pqKey.pub, nonce: pqKey.nonce, sealed: pqKey.sealed } : null,
+    }],
+  };
+  await store.put('device', rec);
+  return { d: await WebDevice.load(api, store, xw), store, clock };
+}
+
+const bundleOf = d => K.parseKeyBundle(d.rec.bundle);
+
+// A classical browser stays classical, and says why.
+{
+  const { d } = await linked(false);
+  d.xwing = xwing('unsupported');
+  check('no X-Wing: nothing renewed', await d.renewKey() === false && !K.hasPq(bundleOf(d)));
+  check('no X-Wing: unsupported', d.postQuantum === 'unsupported');
+  d.xwing = xwing('failed');
+  check('failed check: still nothing', await d.renewKey() === false && d.postQuantum === 'failed');
+  d.xwing = xwing('ready', false);
+  check('ready but no key passes: failed, and nothing renewed', await d.renewKey() === false && d.postQuantum === 'failed');
+}
+
+// A browser that gains X-Wing replaces its bundle at once, long before it is due, keeps the
+// new key's X-Wing half beside its X25519 half, and from then on is 'on'.
+{
+  const { d, store } = await linked(false);
+  let changes = 0;
+  d.listeners.onChange = () => { changes++; };
+  d.xwing = xwing('ready');
+  check('gains X-Wing at once', await d.renewKey() === true);
+  const b = bundleOf(d);
+  const k = d.rec.deks.at(-1);
+  check('the bundle has an X-Wing key', K.hasPq(b) && K.bytesEqual(b.pq_pub, k.pq.pub));
+  check('the key ID covers both halves', k.keyId === K.toHex(await K.keyIdOf(b.dek_pub, b.pq_pub)) && k.keyId !== d.rec.deks[0].keyId);
+  check('the old key is retired, not dropped', d.rec.deks.length === 2 && d.rec.deks[0].retiredAt !== null);
+  check('on', d.postQuantum === 'on' && changes === 1);
+  check('the bundle is valid', await K.keyBundleValidFor(b, d.rec.dsk.pub, d.accountId));
+  const saved = await store.get('device');
+  check('it is saved', K.bytesEqual(saved.bundle, d.rec.bundle) && K.bytesEqual(saved.deks.at(-1).pq.pub, k.pq.pub));
+  check('not again until it is due', await d.renewKey() === false && bundleOf(d).not_before === b.not_before);
+  check('the keys carry the X-Wing half', d.keys().get(k.keyId).pq !== undefined && d.keys().get(d.rec.deks[0].keyId).pq === undefined);
+}
+
+// Once a bundle had an X-Wing key, every later one has one: a browser whose X-Wing fails, or
+// can't make a key, publishes nothing, however due, and says it lost post-quantum encryption.
+{
+  const { d, clock } = await linked(true);
+  const before = d.rec.bundle;
+  d.xwing = xwing('ready');
+  check('due with X-Wing: renews with X-Wing', await d.renewKey(true) === true && K.hasPq(bundleOf(d)) && d.postQuantum === 'on');
+  const kept = d.rec.bundle;
+  check('the new bundle replaced the first', !K.bytesEqual(kept, before));
+  d.xwing = xwing('failed');
+  check('X-Wing fails: nothing renewed', await d.renewKey(true) === false && K.bytesEqual(d.rec.bundle, kept));
+  check('lost', d.postQuantum === 'lost');
+  d.xwing = xwing('unsupported');
+  clock.observe(NOW + RENEW_EVERY + DAY);
+  check('X-Wing gone, and due: still nothing', await d.renewKey() === false && K.bytesEqual(d.rec.bundle, kept) && d.postQuantum === 'lost');
+  d.xwing = xwing('ready', false);
+  check('X-Wing can\'t make a key: nothing', await d.renewKey() === false && K.bytesEqual(d.rec.bundle, kept) && d.postQuantum === 'lost');
+  d.xwing = xwing('ready');
+  check('X-Wing back: renews, and on again', await d.renewKey() === true && K.hasPq(bundleOf(d)) && d.postQuantum === 'on');
+}
+
+// The record never holds an X-Wing CryptoKey: each key's seed is sealed under the record's
+// sealing key, retired ones too, and each opens again when the record is loaded.
+{
+  const { d, store } = await linked(true);
+  check('a key that opens when the record loads', d.keys().get(d.rec.deks[0].keyId).pq !== undefined);
+  check('renews', await d.renewKey(true) === true);
+  const saved = await store.get('device');
+  check('the record holds sealed seeds, no X-Wing key', !holdsXWingKey(saved) && saved.sealingKey
+    && saved.deks.length === 2 && saved.deks.every(k => k.pq.nonce.length === 12 && k.pq.sealed.length === 48 && !('key' in k.pq)));
+  const again = await WebDevice.load(d.api, store, d.xwing);
+  check('after a reload, the retired X-Wing key opens as well as the current one',
+    saved.deks.every(k => again.keys().get(k.keyId).pq !== undefined));
+  // A current X-Wing key that didn't open when the record loaded is replaced at once.
+  again.pqKeys.clear();
+  check('a current key that didn\'t open: renewed at once', await again.renewKey() === true && again.postQuantum === 'on'
+    && again.keys().get(again.rec.deks.at(-1).keyId).pq !== undefined);
+}
+
+// §4.4: a key is published only if the record that keeps it reads back and opens a round trip.
+// A browser that can't keep it makes no X-Wing key and says its check failed; one that had a key
+// renews nothing and says it lost post-quantum encryption.
+{
+  const store = new GarblingStore();
+  const { d, clock } = await linked(false, { store });
+  check('a store that can\'t keep the key: no X-Wing key, and failed', await d.renewKey() === false && !K.hasPq(bundleOf(d)) && d.postQuantum === 'failed');
+  check('nothing is left behind but the record', (await store.keys()).join() === 'device' && !(await store.get('device')).sealingKey);
+  clock.observe(NOW + RENEW_EVERY + DAY);
+  check('due: renewed without one', await d.renewKey() === true && !K.hasPq(bundleOf(d)) && d.postQuantum === 'failed');
+  const had = await linked(true, { store: new GarblingStore() });
+  const before = had.d.rec.bundle;
+  check('a key it can\'t keep after one it had: nothing renewed, and lost',
+    await had.d.renewKey(true) === false && K.bytesEqual(had.d.rec.bundle, before) && had.d.postQuantum === 'lost');
+}
+
+// A save that fails leaves the record as it was, so the next round publishes only a key the store
+// holds: the UPDATE_KEY entries it appends carry the bundle that was saved.
+{
+  const store = new FailingStore();
+  const { d, clock } = await linked(false, { store, xw: xwing('unsupported') });
+  const keyId = K.fromHex(d.rec.deks[0].keyId);
+  const self = { device_id: d.deviceId, key_id: keyId };
+  d.circles.set('c', { id: K.randomBytes(16), removed: false, state: { members: new Map([['a', { devices: new Map([[K.toHex(d.deviceId), self]]) }]]) } });
+  const published = [];
+  d.append = async () => { published.push({ bundle: d.rec.bundle, saved: (await store.get('device')).bundle }); };
+  clock.observe(NOW + RENEW_EVERY + DAY);
+  const before = d.rec.bundle;
+  store.fail = true;
+  let threw = false;
+  try { await d.renewKey(); } catch { threw = true; }
+  check('a save that fails: the round fails, and the record is as it was', threw && K.bytesEqual(d.rec.bundle, before) && d.rec.deks.length === 1);
+  check('a save that fails: nothing published', published.length === 0);
+  check('the next round renews and publishes what it saved', await d.renewKey() === true && published.length === 1
+    && K.bytesEqual(published[0].bundle, published[0].saved) && !K.bytesEqual(published[0].bundle, before));
+}
+
+// The in-use time is saved under the queue: while a renewal is saving its new record, saving the
+// in-use time waits for it, and doesn't write the record being replaced over it.
+{
+  class SlowStore extends MemoryStore {
+    async put(key, value) {
+      if (key === 'device' && this.gate) {
+        this.waiting = true;
+        await this.gate;
+      }
+      await super.put(key, value);
+    }
+  }
+  const store = new SlowStore();
+  const { d, clock } = await linked(false, { store, xw: xwing('unsupported') });
+  clock.observe(NOW + RENEW_EVERY + DAY);
+  let open;
+  store.gate = new Promise(r => { open = r; });
+  const renewing = d.renewKey();
+  while (!store.waiting) await new Promise(r => setTimeout(r, 1));
+  const touching = d.touch();
+  open();
+  await Promise.all([renewing, touching]);
+  const saved = await store.get('device');
+  check('saving the in-use time keeps the renewed record', K.bytesEqual(saved.bundle, d.rec.bundle) && saved.deks.length === 2
+    && saved.usedAt === d.rec.usedAt && saved.usedAt > NOW);
+}
+
+// A browser whose device record can't be read back, with what it kept beside it, holds a lost
+// device; the page offers to start again, which clears the store.
+{
+  const store = new MemoryStore();
+  check('an empty store: no lost device', !await holdsLostDevice(store));
+  await store.put('device', null);
+  await store.put('circle:01', { id: new Uint8Array(16).fill(1), secrets: new Map([[0, K.randomBytes(32)]]) });
+  await store.put('family', { names: { a: 'Ann' } });
+  const api = new Api('/api', { fetch: async () => { throw new Error('no network here'); } });
+  check('a record that reads back as nothing: a lost device', await WebDevice.load(api, store) === null && await holdsLostDevice(store));
+  check('a device it can read: not lost', !await holdsLostDevice((await linked(false)).store));
+}
+
+// A probe record left by a page that closed while it linked is no device and no sign of one: the
+// store reads as empty, and the page deletes the record when it starts.
+{
+  const store = new MemoryStore();
+  await store.put('probe', { deviceId: K.randomBytes(16) });
+  check('a stray probe alone: not a lost device', !await holdsLostDevice(store));
+  await store.put('family', { names: { a: 'Ann' } });
+  check('a probe and something else, no device: lost', await holdsLostDevice(store));
+  await dropStrayProbe(store);
+  check('the page deletes the probe and nothing else', (await store.keys()).join() === 'family');
+  const stuck = new class extends MemoryStore { async delete() { throw new Error('blocked'); } }();
+  await stuck.put('probe', {});
+  let threw = false;
+  try { await dropStrayProbe(stuck); } catch { threw = true; }
+  check('a delete that fails doesn\'t stop the page', !threw && !await holdsLostDevice(stuck));
+}
+
+// ---- what the page says: 'on' only once the logs have the key, and the browser's own clock ----
+
+/** A hand-made log state for a family that holds d's device as it was published: with `key`, its current one or an older one, and its X-Wing half or not. */
+async function logOf(d, { key = 'current', xwing: withPq = true, pqSeq = 5n, pqAt = NOW } = {}) {
+  const b = bundleOf(d);
+  const pqPub = withPq ? b.pq_pub : new Uint8Array(0);
+  const rec = {
+    device_id: d.deviceId, kind: K.KIND.WEB, dek_pub: b.dek_pub, pq_pub: pqPub,
+    key_id: key === 'current' ? await K.keyIdOf(b.dek_pub, pqPub) : K.randomBytes(8),
+    pq_seq: K.hasPq({ pq_pub: pqPub }) ? pqSeq : null, pq_at: K.hasPq({ pq_pub: pqPub }) ? BigInt(pqAt) : null,
+  };
+  return { members: new Map([['a', { account_id: d.accountId, devices: new Map([[K.toHex(d.deviceId), rec]]) }]]), head: K.randomBytes(32), seq: 9n };
+}
+
+/** A family the device is in, its log as logOf says. */
+async function inFamily(d, how) {
+  const c = { id: K.randomBytes(16), removed: false, state: await logOf(d, how), pqSince: null };
+  d.circles.set(K.toHex(c.id), c);
+  return c;
+}
+
+// A browser says 'on' only once every family's verified log holds its current X-Wing key. One whose
+// UPDATE_KEY the server refuses says 'starting', and after a day by its own clock, that the server
+// may be refusing it; once the log has the key, 'on'.
+{
+  const { d } = await linked(false);
+  d.xwing = xwing('ready');
+  const wall = { now: 1_800_000_000_000 };
+  d.wallNow = () => wall.now;
+  const c = await inFamily(d, { key: 'old', xwing: false });
+  let refuse = true;
+  d.append = async family => {
+    if (refuse) throw new Error('unavailable');
+    family.state = await logOf(d);   // the server took it, and the log the browser syncs holds it
+  };
+  let threw = false;
+  try { await d.renewKey(); } catch { threw = true; }
+  check('a server that refuses the key: the round fails', threw && K.hasPq(bundleOf(d)));
+  check('the bundle has the key, the log doesn\'t: starting, not on', d.postQuantum === 'starting' && !d.postQuantumStalled);
+  wall.now += DAY - 1;
+  check('just under a day: not stalled', !d.postQuantumStalled);
+  wall.now += 1;
+  check('a day by the browser\'s own clock: stalled', d.postQuantumStalled);
+  threw = false;
+  try { await d.renewKey(); } catch { threw = true; }
+  check('six hours later it still fails, and still says so', threw && d.postQuantum === 'starting' && d.postQuantumStalled);
+  check('the time it began waiting is kept with the record, though the round failed', (await d.store.get('device')).pqWaitingSince !== undefined);
+  refuse = false;
+  check('the server takes it: renewKey publishes', await d.renewKey() === false && c.state.members.get('a').devices.size === 1);
+  check('and now it is on', d.postQuantum === 'on' && !d.postQuantumStalled && d.rec.pqWaitingSince === undefined);
+}
+
+// With two families, one holding the key is not enough; a log that catches up changes the page at once.
+{
+  const { d } = await linked(true);
+  d.xwing = xwing('ready');
+  d.append = async () => {};
+  const first = await inFamily(d), second = await inFamily(d, { key: 'old', xwing: false });
+  await d.renewKey();
+  check('one family has the key, the other has an older one: starting', d.postQuantum === 'starting');
+  second.state = await logOf(d);
+  d.refreshPostQuantum();
+  check('the second log catches up: on', d.postQuantum === 'on');
+  second.state = await logOf(d, { key: 'current', xwing: false });
+  d.refreshPostQuantum();
+  check('a log that holds the key without its X-Wing half: starting', d.postQuantum === 'starting');
+  first.removed = true;
+  second.removed = true;
+  d.refreshPostQuantum();
+  check('in no family: the browser\'s own bundle decides', d.postQuantum === 'on');
+}
+
+// A lost browser says lost, however the logs stand; one without X-Wing says what it is.
+{
+  const { d } = await linked(true);
+  await inFamily(d, { key: 'old', xwing: false });
+  d.append = async () => {};
+  d.xwing = xwing('failed');
+  await d.renewKey(true);
+  check('lost whatever the logs hold', d.postQuantum === 'lost' && !d.postQuantumStalled);
+  const plain = await linked(false);
+  plain.d.xwing = xwing('unsupported');
+  await inFamily(plain.d, { xwing: false });
+  await plain.d.renewKey();
+  check('no X-Wing: unsupported, never stalled', plain.d.postQuantum === 'unsupported' && !plain.d.postQuantumStalled);
+}
+// One family that refuses the key doesn't keep it from the others, and a waiting time ahead of the
+// browser's own clock, as after the clock was set back, starts again from now.
+{
+  const { d } = await linked(false);
+  d.xwing = xwing('ready');
+  const wall = { now: 1_800_000_000_000 };
+  d.wallNow = () => wall.now;
+  const first = await inFamily(d, { key: 'old', xwing: false }), second = await inFamily(d, { key: 'old', xwing: false });
+  const tried = [];
+  d.append = async family => {
+    tried.push(family);
+    if (family === first) throw new Error('unavailable');
+    family.state = await logOf(d);
+  };
+  let threw = false;
+  try { await d.renewKey(); } catch { threw = true; }
+  check('one family refuses: the round fails, and the other family still gets the key',
+    threw && tried.length === 2 && K.hasPq(second.state.members.get('a').devices.get(K.toHex(d.deviceId))));
+  check('and the page says starting', d.postQuantum === 'starting');
+  d.rec.pqWaitingSince = wall.now + 10 * DAY;
+  d.refreshPostQuantum();
+  check('a waiting time ahead of the clock starts again from now', d.rec.pqWaitingSince === wall.now);
+}
+
+// A browser that made an X-Wing key no log took, and then lost X-Wing, publishes nothing (§4.4):
+// senders would seal to a key it can't use. The classical key the log still holds is kept for as
+// long as the log holds it, and for KEEP_RETIRED after (§4.5).
+{
+  const { d, clock } = await linked(false);
+  const c = await inFamily(d);
+  const old = d.rec.deks[0].keyId;
+  d.xwing = xwing('ready');
+  const published = [];
+  let refuse = true;
+  d.append = async (_, type) => {
+    if (refuse) throw new Error('unavailable');
+    published.push(type);
+  };
+  let threw = false;
+  try { await d.renewKey(); } catch { threw = true; }
+  check('made an X-Wing key the server refused', threw && K.hasPq(bundleOf(d)) && published.length === 0);
+  refuse = false;
+  d.xwing = xwing('failed');
+  await d.renewKey();
+  check('lost X-Wing: the X-Wing key no log took is not published', d.postQuantum === 'lost' && published.length === 0);
+  d.pqKeys.clear();
+  d.xwing = xwing('ready');
+  clock.observe(NOW + KEEP_RETIRED + RENEW_EVERY);
+  await d.renewKey().catch(() => {});
+  check('long after it retired, the key the log holds is kept', d.rec.deks.some(k => k.keyId === old));
+  c.state = await logOf(d);
+  await d.renewKey().catch(() => {});
+  clock.observe(NOW + 2 * KEEP_RETIRED + 2 * RENEW_EVERY);
+  await d.renewKey().catch(() => {});
+  check('once no log holds it, it goes after KEEP_RETIRED', !d.rec.deks.some(k => k.keyId === old));
+}
+check('state: has the key, logs don\'t: starting', postQuantumState(true, 'ready', false, false) === 'starting');
+check('state: lost wins over the logs', postQuantumState(true, 'ready', true, false) === 'lost');
+
+// The browser's own clock for its day of grace (§7.6): noted once for the entry that gave it an
+// X-Wing key, kept with the family's record, and used for the receiver's half of the day.
+{
+  const { d, store } = await linked(true);
+  const wall = { now: 1_800_000_000_000 };
+  d.wallNow = () => wall.now;
+  const c = await inFamily(d, { pqSeq: 5n, pqAt: NOW });
+  check('before it is noted: nothing', d.pqSinceOf(c) === null);
+  check('noted at the first sight', d.notePq(c) === true && c.pqSince.seq === 5 && c.pqSince.at === wall.now && d.pqSinceOf(c) === wall.now);
+  const first = wall.now;
+  wall.now += 3 * DAY;
+  check('not again for the same entry: the earlier time stands', d.notePq(c) === false && d.pqSinceOf(c) === first);
+  c.state = await logOf(d, { pqSeq: 8n, pqAt: NOW });
+  check('a time for another entry is not this one\'s', d.pqSinceOf(c) === null && d.notePq(c) === true && d.pqSinceOf(c) === wall.now);
+  c.state = await logOf(d, { xwing: false });
+  check('no X-Wing key in the log: nothing to note', d.pqSinceOf(c) === null && d.notePq(c) === false);
+
+  // A sync with nothing new still notes it, and saves it with the family's record: a record from
+  // before this time was kept has none.
+  const g = await inFamily(d, { pqSeq: 2n, pqAt: NOW });
+  d.api.token = 'session';
+  d.api.tokenEnds = NOW + 30 * DAY;
+  d.api.call = async () => ({ status: 200, headers: new Map([['Kinfold-Seq', String(g.state.seq)], ['Kinfold-Head', K.b64uEncode(g.state.head)]]), bytes: new Uint8Array(0) });
+  wall.now += DAY;
+  check('a sync with no new entries', await d.sync(g) === false);
+  check('it noted the time, and saved it', g.pqSince.seq === 2 && g.pqSince.at === wall.now
+    && (await store.get('circle:' + K.toHex(g.id))).pqSince.at === wall.now);
+  wall.now += DAY;
+  await d.sync(g);
+  check('a later sync leaves it', (await store.get('circle:' + K.toHex(g.id))).pqSince.at === wall.now - DAY);
+}
+
+// An envelope without X-Wing, sent when the receiver's own X-Wing key had been in its log for under a
+// day by the server's dating but for over a day by its own clock, is refused as `downgraded` and
+// names its sender; without that time it is opened. The refusal carries who sent it, and nothing else.
+{
+  const SENT = NOW - 8 * 3_600_000;
+  /** One delivery: the browser, in a family with a phone whose log head lacks the browser's X-Wing key, receives an X25519 body. */
+  async function delivery(pqSince) {
+    const { d } = await linked(true);
+    const b = bundleOf(d);
+    const phoneDsk = await K.generateSigningKey(), phoneDek = await K.generateDecryptionKey();
+    const phoneId = await K.deviceIdOf(phoneDsk.pub);
+    const phoneAccount = K.randomBytes(16);
+    const sentAt = SENT;
+    const phone = {
+      device_id: phoneId, dsk_pub: phoneDsk.pub, kind: K.KIND.PHONE, dek_pub: phoneDek.pub, pq_pub: new Uint8Array(1216),
+      key_id: await K.keyIdOf(phoneDek.pub, new Uint8Array(1216)), pq_seq: 1n, pq_at: BigInt(NOW - 40 * DAY),
+    };
+    const c = await inFamily(d, { pqSeq: 5n, pqAt: NOW - 20 * 3_600_000 });   // the browser's key entered the log 20 hours ago
+    c.state.members.set('p', { account_id: phoneAccount, devices: new Map([[K.toHex(phoneId), phone]]) });
+    const head = K.randomBytes(32);
+    c.state.circle_id = c.id;
+    c.state.hashes = new Map([[K.toHex(head), 4n]]);   // the head the phone signed holds its key, not the browser's
+    if (pqSince !== undefined) c.pqSince = { seq: 5, at: pqSince };
+    const header = {
+      kind: 1, circle_id: c.id, sender_device_id: phoneId, seq: 1n, sent_at: BigInt(sentAt), ttl_s: 3600, log_head: head,
+    };
+    const me = { device_id: d.deviceId, key_id: K.fromHex(d.rec.deks.at(-1).keyId), dek_pub: b.dek_pub, pq_pub: b.pq_pub, suite: K.SUITE };
+    const { upload } = await K.sealEnvelope({
+      header, recipients: [me], payload: enc.encode(JSON.stringify({ t: 'hb', ts: sentAt, flags: ['sharing'] })), signer: phoneDsk, senderPq: false,
+    });
+    const got = { delivered: [], refused: [] };
+    d.listeners.onDelivery = x => got.delivered.push(x);
+    d.listeners.onRefused = x => got.refused.push(x);
+    await d.receiveNow(K.concat(K.u64(BigInt(NOW)), K.copyFor(upload, d.deviceId)));
+    await d.flush();
+    return { got, phone, phoneAccount, sentAt };
+  }
+  const enc = new TextEncoder();
+
+  const open = await delivery(undefined);
+  check('X25519 within a day of the key, no time of its own kept: opened', open.got.delivered.length === 1 && open.got.refused.length === 0);
+  const early = await delivery(SENT - DAY);   // its own clock saw the key a day before sent_at
+  check('its own clock says the day is over: refused as downgraded', early.got.delivered.length === 0 && early.got.refused.length === 1
+    && early.got.refused[0].error === 'downgraded' && early.got.refused[0].what === 'envelope');
+  const r = early.got.refused[0];
+  check('the refusal names the sender', K.bytesEqual(r.sender.accountId, early.phoneAccount) && K.bytesEqual(r.sender.deviceId, early.phone.device_id)
+    && r.sender.kind === K.KIND.PHONE);
+  check('and carries no more than who and which family', Object.keys(r).sort().join() === 'circleId,error,sender,what'
+    && Object.keys(r.sender).sort().join() === 'accountId,deviceId,kind');
+  const later = await delivery(NOW + 5 * DAY);   // an own time later than the log's doesn't stretch the day
+  check('a later own time doesn\'t stretch the day', later.got.delivered.length === 1);
+  const justIn = await delivery(SENT - DAY + 1);
+  check('an own time a millisecond short of the day: opened', justIn.got.delivered.length === 1);
+}
+
+// ---- linking ----
+
+/**
+ * A browser linking in direction 2 (§10.2, §10.3) with a stand-in for the server's link slots and
+ * for the phone, which answers the request with the browser's certificate and one family's
+ * secret: suite 0x0002 when the request has an X-Wing key and this Node has X-Wing, or suiteOf.
+ */
+async function linking(store, xw, suiteOf = null) {
+  const ik = await K.generateSigningKey();
+  const accountId = await K.accountIdOf(ik.pub);
+  const phoneDsk = await K.generateSigningKey();
+  const phoneCert = await K.buildDeviceCert(ik, { account_id: accountId, device_kind: K.KIND.PHONE, issued_at: BigInt(NOW), dsk_pub: phoneDsk.pub });
+  const secret = K.randomBytes(16);
+  const linkId = await K.linkId(secret);
+  const clock = new TrustedClock(NOW);
+  clock.observe(NOW);
+  const api = new Api('/api', { fetch: async () => { throw new Error('no network here'); }, clock });
+  const l = new Linking(api, store, { serverUrl: 'https://kinfold.example', serverKey: K.randomBytes(32), secret, linkId, expiresAt: NOW + LINK_LIFE, code: '' });
+  l.account = { account_id: accountId, ik_pub: ik.pub };
+  l.xwing = xw;
+  l.phoneId = await K.deviceIdOf(phoneDsk.pub);
+  const respond = async () => {
+    const b = K.parseKeyBundle(l.rec.bundle);
+    const cert = await K.buildDeviceCert(ik, { account_id: accountId, device_kind: K.KIND.WEB, issued_at: BigInt(NOW), dsk_pub: l.dsk.pub });
+    const payload = new TextEncoder().encode(JSON.stringify({
+      confirm: K.b64uEncode(await K.linkConfirm(secret)), cert: K.b64uEncode(cert),
+      circles: [{ id: K.b64uEncode(K.randomBytes(16)), epochs: [K.b64uEncode(K.randomBytes(32))] }],
+    }));
+    const suite = suiteOf ?? (REAL && K.hasPq(b) ? K.SUITE_XWING : K.SUITE);
+    return K.sealLinkResponse({
+      lid: linkId, senderCert: phoneCert, senderSigner: phoneDsk, newDeviceId: l.rec.deviceId, newDekPub: b.dek_pub, newPqPub: b.pq_pub, suite, payload,
+    });
+  };
+  api.call = async (method, path) => {
+    if (method === 'PUT') return { status: 204, bytes: new Uint8Array(0) };
+    if (path.includes('/nonce')) return { status: 200, bytes: await K.sealLinkMessage(secret, K.LINK_NONCE, K.randomBytes(32)) };
+    if (path.includes('/response')) return { status: 200, bytes: await respond() };
+    throw new Error('unexpected ' + path);
+  };
+  return l;
+}
+
+/** What finish() gives: the device, or the error it threw. */
+const finishing = l => l.finish().catch(e => e);
+
+// A browser with X-Wing links with an X-Wing key that it kept, and opens the phone's response with
+// it; its record holds no X-Wing CryptoKey, so a store like Chromium's keeps it.
+{
+  const store = REAL ? new ChromiumStore() : new MemoryStore();
+  const l = await linking(store, REAL ? PQ : xwing('ready'));
+  check('linking: six digits', /^\d{6}$/.test(await l.request('Kitchen laptop')));
+  check('linking: the request has an X-Wing key', K.hasPq(K.parseKeyBundle(l.rec.bundle)));
+  check('linking: nothing kept before the phone answers', (await store.keys()).length === 0);
+  const d = await finishing(l);
+  check('linking: the device', d instanceof WebDevice && d.keys().get(d.rec.deks[0].keyId).pq !== undefined && d.activeCircles !== undefined);
+  check('linking: its record holds no X-Wing key', !holdsXWingKey(await store.get('device')) && (await store.keys('circle:')).length === 1);
+}
+
+// One that can't keep the key links without one, as a classical browser.
+{
+  const l = await linking(new GarblingStore(), xwing('ready'));
+  await l.request('Kitchen laptop');
+  check('linking, a store that can\'t keep the key: no X-Wing key', !K.hasPq(K.parseKeyBundle(l.rec.bundle)) && !l.rec.sealingKey);
+  check('linking, a store that can\'t keep the key: linked, classical', await finishing(l) instanceof WebDevice);
+}
+
+// Once the phone's response checks out, a browser that can't keep what it was given says so, and
+// keeps nothing of it, neither its keys nor the family's secrets: the phone wasn't late.
+for (const [what, store] of [['a save that fails', Object.assign(new FailingStore(), { fail: true })],
+  ['a record that reads back as nothing', new class extends MemoryStore { async put(k, v) { await super.put(k, k === 'device' ? null : v); } }()]]) {
+  const l = await linking(store, xwing('ready'));
+  await l.request('Kitchen laptop');
+  const e = await finishing(l);
+  check(`linking, ${what}: not saved`, e instanceof NotSavedError);
+  check(`linking, ${what}: nothing kept`, (await store.keys()).length === 0);
+}
+
+// §10.3: a response in suite 0x0001 to a request with an X-Wing key means the phone lost X-Wing, if its
+// log says it had a key. The record keeps who answered until the first sync, which looks in the log.
+{
+  const l = await linking(new MemoryStore(), xwing('ready'), K.SUITE);
+  await l.request('Kitchen laptop');
+  const d = await finishing(l);
+  check('linked in suite 0x0001 with an X-Wing request: the record names the phone', d instanceof WebDevice && d.rec.linkedBy === K.toHex(l.phoneId));
+  const c = await linking(new MemoryStore(), xwing('unsupported'), K.SUITE);
+  await c.request('Kitchen laptop');
+  const k = await finishing(c);
+  check('a request without an X-Wing key: nothing to tell', k instanceof WebDevice && k.rec.linkedBy === undefined);
+  if (REAL) {
+    const x = await linking(new MemoryStore(), PQ);
+    await x.request('Kitchen laptop');
+    const w = await finishing(x);
+    check('linked in suite 0x0002: nothing to tell', w instanceof WebDevice && w.rec.linkedBy === undefined);
+  }
+}
+
+// After the first sync a browser told only by its record looks in the verified logs for the phone: it had
+// an X-Wing key when it added this browser (its pq_seq at or before this browser's own, which is its ADD_DEVICE's
+// seq) or it didn't. It tells once, and the record forgets the phone either way.
+{
+  const phoneIn = (c, pqSeq) => {
+    const id = K.randomBytes(16);
+    c.state.members.set('p', { account_id: K.randomBytes(16), devices: new Map([[K.toHex(id), {
+      device_id: id, kind: K.KIND.PHONE, pq_pub: pqSeq === null ? new Uint8Array(0) : new Uint8Array(1216),
+      pq_seq: pqSeq, pq_at: pqSeq === null ? null : BigInt(NOW),
+    }]]) });
+    return id;
+  };
+  const told = [];
+  const browser = async (...phones) => {
+    const { d } = await linked(true);
+    const cs = [];
+    for (const pqSeq of phones) {
+      const c = await inFamily(d, { pqSeq: 5n });
+      cs.push([c, phoneIn(c, pqSeq)]);
+    }
+    d.rec.linkedBy = K.toHex(cs[0]?.[1] ?? K.randomBytes(16));
+    told.length = 0;
+    d.listeners.onLinkedClassical = r => told.push(r);
+    return { d, cs };
+  };
+  for (const [what, seq, tells] of [['before this browser', 3n, true], ['at this browser\'s own seq', 5n, true],
+    ['after this browser was added', 6n, false], ['never', null, false]]) {
+    const { d, cs } = await browser(seq);
+    d.checkLinkedSuite();
+    check(`a phone whose X-Wing key came ${what}: ${tells ? 'told' : 'not told'}`, told.length === (tells ? 1 : 0));
+    if (tells) check('it names the family, the phone and its kind', K.bytesEqual(told[0].circleId, cs[0][0].id) && K.bytesEqual(told[0].sender.deviceId, cs[0][1])
+      && told[0].sender.kind === K.KIND.PHONE && told[0].sender.accountId.length === 16);
+    check(`${what}: the record forgets the phone`, d.rec.linkedBy === undefined);
+    d.rec.linkedBy = K.toHex(cs[0][1]);
+    d.checkLinkedSuite();
+    check(`${what}: asked again, the record decides`, told.length === (tells ? 2 : 0));
+  }
+  {
+    const { d } = await browser(3n);
+    d.rec.linkedBy = K.toHex(K.randomBytes(16));
+    d.checkLinkedSuite();
+    check('a phone no log holds: not told, and forgotten', told.length === 0 && d.rec.linkedBy === undefined);
+  }
+  {
+    const { d } = await browser(3n, 3n);
+    d.checkLinkedSuite();
+    check('two families that hold it: told once', told.length === 1);
+  }
+  {
+    const { d } = await browser(3n);
+    delete d.rec.linkedBy;
+    d.checkLinkedSuite();
+    check('a browser the phone linked in suite 0x0002: nothing asked', told.length === 0);
+  }
+  {
+    const { d, cs } = await browser(3n);
+    cs[0][0].removed = true;
+    d.checkLinkedSuite();
+    check('a family this browser left isn\'t asked', told.length === 0);
+  }
+  // open() asks once its sync is done and saves the record without the phone; a sync that fails asks nothing,
+  // so the next open() does.
+  {
+    const { d } = await browser(3n);
+    d.checkServer = async () => {};
+    d.login = async () => {};
+    d.catchUp = async () => { throw new Error('offline'); };
+    let threw = false;
+    try { await d.open(); } catch { threw = true; }
+    check('a sync that fails: not asked yet', threw && told.length === 0 && d.rec.linkedBy !== undefined);
+    d.catchUp = async () => {};
+    check('the next open() tells', await d.open() === true && told.length === 1);
+    check('and its record keeps nothing of it', (await d.store.get('device')).linkedBy === undefined);
+    await d.open();
+    check('and not a second time', told.length === 1);
+  }
+}
+
+check('state: lost first', postQuantumState(true, 'ready', true) === 'lost' && postQuantumState(false, 'unsupported', true) === 'lost');
+check('state: on with a key', postQuantumState(true, 'ready', false) === 'on');
+check('state: starting', postQuantumState(false, 'ready', false) === 'starting');
+check('state: as the browser is', postQuantumState(false, 'unsupported', false) === 'unsupported' && postQuantumState(false, 'failed', false) === 'failed');
+
+if (process.env.KINFOLD_REQUIRE_XWING === '1') check('this Node has X-Wing (KINFOLD_REQUIRE_XWING=1)', K.xwingAvailable());
+
+// With the platform's X-Wing: a suite 0x0002 wrap to this browser opens with the key it kept,
+// after a reload too, and a suite 0x0001 wrap still opens with the X25519 half.
+if (K.xwingAvailable()) {
+  // In a store that, as IndexedDB in Chromium did, loses a record holding an X-Wing CryptoKey.
+  const lost = new ChromiumStore();
+  await lost.put('device', { pq: (await K.generateXWingKey()).key });
+  check('the store loses a record holding an X-Wing CryptoKey, as Chromium did', await lost.get('device') === null);
+  const { d, store } = await linked(false, { store: new ChromiumStore(), xw: PQ });
+  check('gains real X-Wing', await d.renewKey() === true && d.postQuantum === 'on');
+  check('its record reads back', !!await store.get('device'));
+  const b = bundleOf(d);
+  const me = { device_id: d.deviceId, key_id: await K.keyIdOf(b.dek_pub, b.pq_pub), dek_pub: b.dek_pub, pq_pub: b.pq_pub };
+  // sealWraps passes the recipient, openWrap the wrap: either way the same info.
+  const info = async x => K.concat(x.recipient_device_id ?? x.device_id, x.key_id, K.u16(x.suite));
+  for (const suite of [K.SUITE_XWING, K.SUITE]) {
+    const secret = K.randomBytes(32);
+    const wraps = await K.sealWraps([{ ...me, suite }], secret, info);
+    const again = await WebDevice.load(d.api, store);
+    for (const [what, dev] of [['', d], [' after a reload', again]]) {
+      const opened = await K.openWrap(wraps, d.deviceId, dev.keys(), info);
+      check(`suite ${suite} opens${what}`, opened.secret && K.bytesEqual(opened.secret, secret));
+    }
+  }
+
+  // What it sends: each wrap's suite follows from its own bundle and the recipient's, as the log
+  // has them (§4.6), and the X-Wing phone opens its wrap with its X-Wing key.
+  for (const browserPq of [true, false]) {
+    const { d: browser } = await linked(browserPq);
+    const phone = async pq => {
+      const dek = await K.generateDecryptionKey();
+      const x = pq ? await K.generateXWingKey() : null;
+      const pqPub = x?.pub ?? new Uint8Array(0);
+      return {
+        dek, x, rec: {
+          device_id: K.randomBytes(16), kind: K.KIND.PHONE, dek_pub: dek.pub, pq_pub: pqPub,
+          key_id: await K.keyIdOf(dek.pub, pqPub), pq_seq: pq ? 0n : null, pq_at: pq ? BigInt(NOW) : null,
+        },
+      };
+    };
+    const newer = await phone(true), older = await phone(false);
+    const b = bundleOf(browser);
+    const self = {
+      device_id: browser.deviceId, kind: K.KIND.WEB, dek_pub: b.dek_pub, pq_pub: b.pq_pub,
+      key_id: await K.keyIdOf(b.dek_pub, b.pq_pub), pq_seq: K.hasPq(b) ? 0n : null, pq_at: K.hasPq(b) ? BigInt(NOW) : null,
+    };
+    const member = (devs) => ({ account_id: K.randomBytes(16), devices: new Map(devs.map(x => [K.toHex(x.device_id), x])) });
+    const state = { members: new Map([['a', member([self])], ['b', member([newer.rec, older.rec])]]), head: K.randomBytes(32) };
+    const c = { id: K.randomBytes(16), state, seq: 0 };
+    let upload = null;
+    browser.api.token = 'session';
+    browser.api.tokenEnds = NOW + 30 * DAY;
+    browser.api.call = async (method, path, { body }) => { upload = body; };
+    await browser.send(c, { t: 'refresh_req', epochs: [0] });
+    const { v, bodies } = K.splitUpload(upload);
+    const suiteOf = x => v.recipients.find(r => K.bytesEqual(r.device_id, x.rec.device_id)).suite;
+    const what = browserPq ? 'an X-Wing browser' : 'a classical browser';
+    check(`${what} sends X-Wing only where both have it`,
+      suiteOf(newer) === (browserPq ? K.SUITE_XWING : K.SUITE) && suiteOf(older) === K.SUITE && v.recipients.length === 2);
+    const i = v.recipients.findIndex(r => K.bytesEqual(r.device_id, newer.rec.device_id));
+    const r = v.recipients[i];
+    const info = await K.envelopeWrapInfo(v.header, r.device_id, r.key_id, r.suite);
+    const secret = await K.openBody(r.suite, bodies[i], { key: newer.dek.key, pub: newer.dek.pub, pq: { key: newer.x.key } }, info);
+    check(`${what}: the X-Wing phone opens its wrap`, secret?.length === 32);
+  }
+} else {
+  console.log('device_test: this Node has no X-Wing, so no X-Wing wrap was opened');
 }
 
 if (failed) process.exit(1);

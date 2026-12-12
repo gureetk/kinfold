@@ -1885,16 +1885,17 @@ async function envelopeSteps1to10(ctx, raw) {
   const sender = findDevice(ctx.state, v.sender_device_id);                                                           // 5
   if (!sender || !isReceivingKind(sender.device.kind)) return { error: 'sender_not_active' };
   if (!await verify(sender.device.dsk_pub, 'envelope', v.signed, v.sig)) return { error: 'bad_signature' };           // 6
-  if (!ctx.state.hashes.has(toHex(v.log_head))) return { error: 'unknown_log_head' };                                 // 7
+  // From here on the signature has verified, so every refusal names the sender (§7.6).
+  if (!ctx.state.hashes.has(toHex(v.log_head))) return { error: 'unknown_log_head', sender };                         // 7
   const now = BigInt(ctx.now ?? Date.now());                                                                          // 8
-  if (now - v.sent_at > MAX_ENVELOPE_AGE_MS) return { error: 'expired' };
-  if (v.sent_at - now > MAX_CLOCK_AHEAD_MS) return { error: 'bad_time' };
+  if (now - v.sent_at > MAX_ENVELOPE_AGE_MS) return { error: 'expired', sender };
+  if (v.sent_at - now > MAX_CLOCK_AHEAD_MS) return { error: 'bad_time', sender };
   const replayKey = `${toHex(v.sender_device_id)}:${v.seq}`;                                                          // 9
-  if (ctx.replay.has(replayKey)) return { error: 'replay', v, replayKey };
+  if (ctx.replay.has(replayKey)) return { error: 'replay', v, replayKey, sender };
   // 10: the count comes from the length, so the list is built only once it is known to be short
-  if (v.recipientCount < 1 || v.recipientCount > MAX_RECIPIENTS) return { error: 'bad_wraps' };
+  if (v.recipientCount < 1 || v.recipientCount > MAX_RECIPIENTS) return { error: 'bad_wraps', sender };
   const rs = v.recipients;
-  if (!rs.every((x, i) => i === 0 || compareBytes(rs[i - 1].device_id, x.device_id) < 0)) return { error: 'bad_wraps' };
+  if (!rs.every((x, i) => i === 0 || compareBytes(rs[i - 1].device_id, x.device_id) < 0)) return { error: 'bad_wraps', sender };
   return { v, replayKey, sender };
 }
 
@@ -1968,13 +1969,15 @@ async function openWrapBody(v, ctx, sender) {
  * receiver's clock), deviceId, keys: Map keyIdHex -> {key, pub}, replay: Map from newReplayRecord(),
  * and for step 11's day, all optional: pqRecords (the receiver's own records, see pqRecord), pqSince (its
  * record for its own device alone, where it keeps no others) and wallNow (its own wall clock, ms) }.
- * Returns { ok: true, payload, payloadBytes, padded, envelope }, { ok: false, error }, or
- * { ok: false, held: true } for a payload that must wait for this client's private state.
- * Steps 5 and 7's "fetch new log entries first" is the caller's job.
+ * Returns { ok: true, payload, payloadBytes, padded, envelope }, { ok: false, error, sender }, or
+ * { ok: false, held: true } for a payload that must wait for this client's private state. A refusal
+ * from step 7 on carries the sender, { member, device } from the receiver's log, since the signature
+ * has verified (§7.6); an earlier one carries none. Steps 5 and 7's "fetch new log entries first" is
+ * the caller's job.
  */
 export async function receiveEnvelope(ctx, raw) {
-  const fail = error => ({ ok: false, error });
   const pre = await envelopeSteps1to10(ctx, raw);
+  const fail = error => ({ ok: false, error, ...(pre.sender ? { sender: pre.sender } : {}) });
   if (pre.error) return fail(pre.error);
   const { v, replayKey, sender } = pre;
   const opened = await openWrapBody(v, ctx, sender);                                          // 11
@@ -2424,7 +2427,9 @@ export function parseLinkResponse(bytes) {
  * The new device's checks on a LinkResponse (§10.3). `me` = { dsk_pub, device_kind, dek: {key, pub, pq?} },
  * dek.pq = {key} when its request's bundle had an X-Wing key;
  * `expected` = { account_id, ik_pub } from the code (direction 1) or the offer (direction 2).
- * Returns { ok, failures: [...], payload, cert }.
+ * Returns { ok, failures: [...], payload, cert, suite, sender }: the suite the response came in and the
+ * device ID of the existing device that sent it, which the new device checks in the log if the
+ * request's bundle had an X-Wing key and the suite is 0x0001 (§10.3).
  */
 export async function openLinkResponse(bytes, secret, me, expected) {
   const failures = [];
@@ -2457,7 +2462,7 @@ export async function openLinkResponse(bytes, secret, me, expected) {
     if (!(x instanceof ParseError)) throw x;
     failures.push('payload field: ' + x.message);
   }
-  return { ok: failures.length === 0, failures, payload, cert, plaintext: pt };
+  return { ok: failures.length === 0, failures, payload, cert, plaintext: pt, suite: v.suite, sender: await deviceIdOf(v.sender_cert.dsk_pub) };
 }
 
 function parsePayloadObject(bytes) {
