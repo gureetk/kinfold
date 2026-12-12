@@ -1907,17 +1907,20 @@ async function envelopeSteps1to10(ctx, raw) {
  *
  * receiverSince and senderSince, optional, are the receiver's own records for the two devices: when,
  * by its own wall clock (ms), the entry at that device's pq_seq first stood in its verified log, or
- * null where it holds none for that pq_seq. wallNow, optional, is that wall clock now (ms), and ttlS
- * the envelope's ttl_s. Without a wall clock, as in the vectors, only the log's times are judged.
+ * null where it holds none for that pq_seq. wallNow, optional, is that wall clock now (ms). Without a
+ * wall clock, as in the vectors, only the log's times are judged. The envelope's ttl_s plays no part:
+ * a server can sign a sender it holds back an old time, which keeps sent_at inside the day, and a
+ * lifetime added to the wall clock's day would then have the receiver open what that sender seals
+ * for as long as its envelopes say they live.
  */
-export function suiteRefusal(suite, sender, receiver, sentAt, headSeq, receiverSince = null, senderSince = null, wallNow = null, ttlS = 0) {
+export function suiteRefusal(suite, sender, receiver, sentAt, headSeq, receiverSince = null, senderSince = null, wallNow = null) {
   if (!hasPq(sender) || !hasPq(receiver)) return suite === SUITE_XWING ? 'bad_wraps' : null;
   const late = [[sender, senderSince], [receiver, receiverSince]].filter(([d]) => d.pq_seq > headSeq);   // no X-Wing key yet at that head
   // Both keys were in the log the sender signed: X-Wing, with no grace.
   if (!late.length) return suite === SUITE_XWING ? null : 'downgraded';
   if (suite === SUITE_XWING) return 'bad_wraps';
   const ms = x => (x === null || x === undefined ? null : typeof x === 'bigint' ? x : BigInt(Math.trunc(x)));
-  const now = ms(wallNow), life = PQ_GRACE_MS + BigInt(ttlS) * 1000n;
+  const now = ms(wallNow);
   for (const [d, since] of late) {
     let record = ms(since);
     if (record !== null && now !== null && record > now) record = now;   // the clock was set back since: count from it
@@ -1925,9 +1928,8 @@ export function suiteRefusal(suite, sender, receiver, sentAt, headSeq, receiverS
     // sent_at before it is within the day.
     const start = record !== null && record < d.pq_at ? record : d.pq_at;
     if (sentAt - start >= PQ_GRACE_MS) return 'downgraded';
-    // And by this device's own clock, whatever sent_at says: an honest server stores no such body
-    // once its log holds the entry, and keeps an upload no longer than ttl_s.
-    if (record !== null && now !== null && now - record > life) return 'downgraded';
+    // And a day after this device first saw the entry, by its own clock, whatever sent_at and ttl_s say.
+    if (record !== null && now !== null && now - record > PQ_GRACE_MS) return 'downgraded';
   }
   return null;
 }
@@ -1952,7 +1954,7 @@ async function openWrapBody(v, ctx, sender) {
   if (!BODY_LEN.has(x.suite)) return { error: 'bad_wrap' };   // not 0x0001 or 0x0002 (§7.6 step 11)
   const me = findDevice(ctx.state, ctx.deviceId)?.device;
   const why = suiteRefusal(x.suite, sender.device, me, v.sent_at, ctx.state.hashes.get(toHex(v.log_head)),
-    pqRecord(ctx.pqRecords, me) ?? ctx.pqSince, pqRecord(ctx.pqRecords, sender.device), ctx.wallNow, v.ttl_s);
+    pqRecord(ctx.pqRecords, me) ?? ctx.pqSince, pqRecord(ctx.pqRecords, sender.device), ctx.wallNow);
   if (why) return { error: why };
   const body = v.rest;
   if (body.length !== BODY_LEN.get(x.suite) || !bytesEqual(await wrapBodyHash(body), x.body_hash)) return { error: 'bad_wrap_body' };

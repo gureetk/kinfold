@@ -29,7 +29,8 @@ import kotlin.test.assertTrue
  * has published its X-Wing key, which everyone else's log holds, but the server keeps telling B
  * that it failed, so B goes on sealing suite 0x0001 on the head it knows. The server also signs B
  * the same old time at every login, so that B's `sent_at` never leaves the day after its key
- * entered the log. The receiver ends that day by its own wall clock, which the server doesn't set.
+ * entered the log. The receiver ends that day by its own wall clock, which the server doesn't set,
+ * a day after it first saw the key, however long B's envelopes say they live.
  */
 class HeldBackSenderTest {
     private val p = Primitives(platformCrypto())
@@ -39,7 +40,9 @@ class HeldBackSenderTest {
     private val wall = { System.currentTimeMillis() + ahead }
 
     private val day = Envelopes.PQ_GRACE_MS.toLong()
-    private val ttlS = 3_600L
+
+    /** The longest an envelope may live (§7.1), as for the identity key B sends its own phones: no more of the day for it. */
+    private val ttlS = 2_592_000L
     private val minute = 60_000L
 
     /** An X-Wing public key from the vectors: nothing here is sealed to it. */
@@ -132,15 +135,15 @@ class HeldBackSenderTest {
         assertEquals(1, t.saw.delivered.size)
         assertTrue(t.saw.refused.isEmpty(), t.saw.refused.toString())
 
-        // A day and almost the envelope's lifetime later by A's own clock, with the same old sent_at:
-        // an honest server could still be delivering what it stored before its log held B's key.
-        ahead = day + ttlS * 1000 - minute
+        // Almost a day later by A's own clock, with the same old sent_at: still the grace.
+        ahead = day - minute
         t.a.receive(fromB(t, known, 2UL, old))
         assertEquals(2, t.saw.delivered.size, t.saw.refused.toString())
 
-        // Past that, nothing an honest server stored is still on its way: refused, naming B, though
-        // sent_at is a minute after pq_at and trusted time never moved.
-        ahead = day + ttlS * 1000 + minute
+        // Past the day by A's own clock: refused, naming B, though sent_at is a minute after pq_at,
+        // trusted time never moved, and the envelope says it lives 30 days. Counting its lifetime
+        // would have let the server's old time keep B's envelopes coming for a month.
+        ahead = day + minute
         t.a.receive(fromB(t, known, 3UL, old))
         assertEquals(2, t.saw.delivered.size)
         assertEquals(listOf(Reason.DOWNGRADED), t.saw.refused)
@@ -169,8 +172,8 @@ class HeldBackSenderTest {
         val lowered = stored(t).getValue(t.b.deviceId).second
         assertTrue(lowered in (noted - hour - minute)..(noted - hour + minute), "lowered to the clock: $noted, $lowered")
 
-        // The day ends a day and the lifetime after the lowered record, an hour before the first one would have ended it.
-        ahead = -hour + day + ttlS * 1000 + minute
+        // The day ends a day after the lowered record, an hour before the first one would have ended it.
+        ahead = -hour + day + minute
         t.a.receive(fromB(t, known, 2UL, old))
         assertEquals(listOf(Reason.DOWNGRADED), t.saw.refused)
         assertEquals(lowered, stored(t).getValue(t.b.deviceId).second, "and stays where it was lowered to")

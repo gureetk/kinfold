@@ -1812,22 +1812,22 @@ await attempt('pq own records', async () => {
   const pqs = K.receivingDevices(st).filter(d => K.hasPq(d)).sort((x, y) => (x.pq_seq < y.pq_seq ? -1 : 1));
   const [a, b] = [pqs[0], pqs[pqs.length - 1]];
   const day = K.PQ_GRACE_MS, hour = 3_600_000n, before = b.pq_seq - 1n, at = b.pq_at;
-  const ttl = 3600, life = day + BigInt(ttl) * 1000n;
   // The record is for b, the device that lacked X-Wing at the head, as the receiver and as the sender.
   const judges = {
-    receiver: (sentAt, since, wall, ttlS = ttl) => K.suiteRefusal(K.SUITE, a, b, sentAt, before, since, null, wall, ttlS),
-    sender: (sentAt, since, wall, ttlS = ttl) => K.suiteRefusal(K.SUITE, b, a, sentAt, before, null, since, wall, ttlS),
+    receiver: (sentAt, since, wall) => K.suiteRefusal(K.SUITE, a, b, sentAt, before, since, null, wall),
+    sender: (sentAt, since, wall) => K.suiteRefusal(K.SUITE, b, a, sentAt, before, null, since, wall),
   };
   for (const [who, judge] of Object.entries(judges)) {
     const T = text => `own record, ${who}: ${text}`;
     checkEq(T('none kept: the log\'s day alone, whatever the wall clock'), judge(at + day - 1n, null, at + 40n * day), null);
-    checkEq(T('one an hour before pq_at ends the day an hour sooner'), judge(at + day - hour, at - hour, at + day), 'downgraded');
-    checkEq(T('and not a millisecond before that'), judge(at + day - hour - 1n, at - hour, at + day), null);
+    // The wall clock a day after the record, where its own test hasn't ended the day yet.
+    checkEq(T('one an hour before pq_at ends the day an hour sooner'), judge(at + day - hour, at - hour, at - hour + day), 'downgraded');
+    checkEq(T('and not a millisecond before that'), judge(at + day - hour - 1n, at - hour, at - hour + day), null);
     checkEq(T('one after pq_at does not lengthen the day'), judge(at + day, at + hour, at + day), 'downgraded');
-    // A sender held back and given a signed old time keeps sent_at inside the day; the wall clock ends it.
-    checkEq(T('an old sent_at, a day and the lifetime after the record: allowed'), judge(at + hour, at, at + life), null);
-    checkEq(T('a millisecond later by the wall clock: downgraded'), judge(at + hour, at, at + life + 1n), 'downgraded');
-    checkEq(T('a longer-lived envelope has its own lifetime'), judge(at + hour, at, at + life + 1n, ttl + 1), null);
+    // A sender held back and given a signed old time keeps sent_at inside the day; the wall clock ends it
+    // a day after the record, however long the envelope lives.
+    checkEq(T('an old sent_at, a day after the record: allowed'), judge(at + hour, at, at + day), null);
+    checkEq(T('a millisecond later by the wall clock: downgraded'), judge(at + hour, at, at + day + 1n), 'downgraded');
     checkEq(T('with no wall clock only sent_at is judged'), judge(at + hour, at, null), null);
     checkEq(T('with no record the wall clock ends nothing'), judge(at + hour, null, at + 40n * day), null);
     // An entry dated a week ahead of the time this device saw it: the day began when it saw it.
@@ -1836,12 +1836,12 @@ await attempt('pq own records', async () => {
     // A record later than the wall clock: the clock was set back since, and the day counts from the clock.
     checkEq(T('one ahead of the wall clock counts from the clock'), judge(at - hour, at + 5n * day, at - day - hour), 'downgraded');
     checkEq(T('and no sooner'), judge(at - hour - 1n, at + 5n * day, at - day - hour), null);
-    checkEq(T('times as numbers'), judge(at + hour, Number(at), Number(at + life + 1n)), 'downgraded');
+    checkEq(T('times as numbers'), judge(at + hour, Number(at), Number(at + day + 1n)), 'downgraded');
   }
   checkEq('own record: only the device that lacked X-Wing at the head is judged by its record',
-    K.suiteRefusal(K.SUITE, a, b, at + hour, before, at, 0n, at + hour, ttl), null);
-  checkEq('own record: X-Wing on a head with both keys, whatever the records', K.suiteRefusal(K.SUITE_XWING, a, b, at, b.pq_seq, 0n, 0n, at + 40n * day, 0), null);
-  checkEq('own record: X-Wing on a head before the key is bad_wraps, whatever the records', K.suiteRefusal(K.SUITE_XWING, a, b, at, before, at, at, at, ttl), 'bad_wraps');
+    K.suiteRefusal(K.SUITE, a, b, at + hour, before, at, 0n, at + hour), null);
+  checkEq('own record: X-Wing on a head with both keys, whatever the records', K.suiteRefusal(K.SUITE_XWING, a, b, at, b.pq_seq, 0n, 0n, at + 40n * day), null);
+  checkEq('own record: X-Wing on a head before the key is bad_wraps, whatever the records', K.suiteRefusal(K.SUITE_XWING, a, b, at, before, at, at, at), 'bad_wraps');
   // A record belongs to one pq_seq: a device added again has another, and its old record isn't its own.
   const kept = (seq, t) => new Map([[toHex(b.device_id), { seq, at: t }]]);
   checkEq('pqRecord: the record for the device\'s pq_seq', K.pqRecord(kept(Number(b.pq_seq), 5), b), 5);
@@ -1866,14 +1866,16 @@ await attempt('pq own records', async () => {
     const res = await K.receiveEnvelope(ctx, X(ev.copy));
     return res.ok ? 'opened' : res.error;
   };
-  const lifeMs = day + BigInt(env.ttl_s) * 1000n;
   checkEq('receiveEnvelope: opened by the log alone', await receive(), 'opened');
-  checkEq('receiveEnvelope: records at the log\'s times, within the lifetime by the wall clock',
-    await receive([[sender, sender.pq_seq, sender.pq_at], [me, me.pq_seq, me.pq_at]], me.pq_at + lifeMs), 'opened');
-  checkEq('receiveEnvelope: a millisecond past a day and the lifetime after the sender\'s record',
-    await receive([[sender, sender.pq_seq, sender.pq_at]], sender.pq_at + lifeMs + 1n), 'downgraded');
+  checkEq('receiveEnvelope: records at the log\'s times, a day after the earlier by the wall clock',
+    await receive([[sender, sender.pq_seq, sender.pq_at], [me, me.pq_seq, me.pq_at]], me.pq_at + day), 'opened');
+  checkEq('receiveEnvelope: a millisecond past a day after the sender\'s record',
+    await receive([[sender, sender.pq_seq, sender.pq_at]], sender.pq_at + day + 1n), 'downgraded');
   checkEq('receiveEnvelope: the same after its own record',
-    await receive([[me, me.pq_seq, me.pq_at]], me.pq_at + lifeMs + 1n), 'downgraded');
+    await receive([[me, me.pq_seq, me.pq_at]], me.pq_at + day + 1n), 'downgraded');
+  // The vector's envelope lives an hour; a day after the record, that hour gives nothing more.
+  checkEq('receiveEnvelope: not a day and the envelope\'s lifetime',
+    await receive([[me, me.pq_seq, me.pq_at]], me.pq_at + day + BigInt(env.ttl_s) * 1000n), 'downgraded');
   checkEq('receiveEnvelope: its own record a millisecond before pq_at ends its day',
     await receive([[me, me.pq_seq, me.pq_at - 1n]], env.sent_at), 'downgraded');
   checkEq('receiveEnvelope: the sender\'s record a day before sent_at ends the sender\'s day',

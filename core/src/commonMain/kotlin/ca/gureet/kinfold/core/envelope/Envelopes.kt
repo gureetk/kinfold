@@ -82,10 +82,11 @@ object Envelopes {
      *
      * [receiverSince] and [senderSince] are this device's own records for the two: when, by its own
      * wall clock, the entry that gave the device its X-Wing key first stood in this device's
-     * verified log, or null where it holds none for that entry. [wallNow] is that wall clock now,
-     * and [ttlS] the envelope's `ttl_s`. `sent_at` and `pq_at` are trusted times, which a server
-     * moves; the records and the wall clock it can't, so they are what keeps it from stretching the
-     * day. Without them only the log's times are judged, as the vectors do.
+     * verified log, or null where it holds none for that entry. [wallNow] is that wall clock now.
+     * `sent_at` and `pq_at` are times a server moves, the first by any time it signs; the records
+     * and the wall clock it can't, so they are what keeps it from stretching the day, whatever it
+     * signs and however long an envelope says it lives. Without them only the log's times are
+     * judged, as the vectors do.
      */
     fun suiteRefusal(
         suite: Int,
@@ -96,7 +97,6 @@ object Envelopes {
         receiverSince: ULong? = null,
         senderSince: ULong? = null,
         wallNow: ULong? = null,
-        ttlS: Long = 0,
     ): Reason? {
         if (!sender.pq || receiver?.pq != true) return if (suite == Protocol.SUITE_XWING) Reason.BAD_WRAPS else null
         // Both are in the log with X-Wing keys, so both know the entry that gave them one.
@@ -104,8 +104,8 @@ object Envelopes {
         val receiverLate = checkNotNull(receiver.pqSeq) > headSeq
         if (!senderLate && !receiverLate) return if (suite == Protocol.SUITE_XWING) null else Reason.DOWNGRADED
         if (suite == Protocol.SUITE_XWING) return Reason.BAD_WRAPS
-        val late = senderLate && dayOver(sentAt, checkNotNull(sender.pqAt), senderSince, wallNow, ttlS) ||
-            receiverLate && dayOver(sentAt, checkNotNull(receiver.pqAt), receiverSince, wallNow, ttlS)
+        val late = senderLate && dayOver(sentAt, checkNotNull(sender.pqAt), senderSince, wallNow) ||
+            receiverLate && dayOver(sentAt, checkNotNull(receiver.pqAt), receiverSince, wallNow)
         return if (late) Reason.DOWNGRADED else null
     }
 
@@ -113,16 +113,19 @@ object Envelopes {
      * Whether the day of a device whose X-Wing key entered the log at [pqAt] is over for an
      * envelope sent at [sentAt] (§7.6): `sent_at` is a day or more after the earlier of [pqAt] and
      * this device's own record [since], or this device's wall clock [wallNow] is more than a day
-     * plus the envelope's lifetime after the record. Written without negative differences:
-     * `sent_at` is the sender's to choose (Appendix C), and one before the day began is within it.
+     * after the record. The envelope's lifetime plays no part: a server can sign a sender it holds
+     * back an old time, which keeps `sent_at` inside the day, and a lifetime added to the wall
+     * clock's day would then have this device open what that sender seals for as long as its
+     * envelopes say they live. Written without negative differences: `sent_at` is the sender's to
+     * choose (Appendix C), and one before the day began is within it.
      */
-    private fun dayOver(sentAt: ULong, pqAt: ULong, since: ULong?, wallNow: ULong?, ttlS: Long): Boolean {
+    private fun dayOver(sentAt: ULong, pqAt: ULong, since: ULong?, wallNow: ULong?): Boolean {
         // A record later than the clock means the clock was set back since: the day counts from the clock.
         val record = if (since != null && wallNow != null && since > wallNow) wallNow else since
         val from = if (record != null && record < pqAt) record else pqAt
         if (sentAt >= from && sentAt - from >= PQ_GRACE_MS) return true
-        // An honest server stores no such body once its log holds the entry, and keeps an upload no longer than ttl_s.
-        return record != null && wallNow != null && wallNow - record > PQ_GRACE_MS + ttlS.toULong() * 1000UL
+        // A day after this device first saw the entry, by its own clock, whatever sent_at and ttl_s say.
+        return record != null && wallNow != null && wallNow - record > PQ_GRACE_MS
     }
 
     /**
@@ -177,7 +180,7 @@ object Envelopes {
         // The suite the sender signed for this device must be the one the log allowed at the head it signed (§4.6, §7.6).
         val headSeq = checkNotNull(state.seqOf(env.header.logHead)) // step 7 found it
         val receiver = state.device(me)
-        suiteRefusal(mine.suite, sender, receiver, env.header.sentAt, headSeq, own?.since(receiver), own?.since(sender), own?.now, env.header.ttlS)
+        suiteRefusal(mine.suite, sender, receiver, env.header.sentAt, headSeq, own?.since(receiver), own?.since(sender), own?.now)
             ?.let { return refused(it) }
         val body = env.rest
         // A body that isn't the one the sender hashed is the server's or the network's doing (§7.6).

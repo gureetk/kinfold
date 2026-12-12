@@ -777,8 +777,9 @@ class Client private constructor(
      * first stood in this device's verified log of [v]'s circle: one record for each device with
      * an X-Wing key, for the entry at its `pq_seq` (§7.6). A sender whose head lacked a key may
      * still seal suite 0x0001 for a day after that entry, and both of the times the log and the
-     * envelope give for that day are trusted times, which a server moves; the records and the wall
-     * clock are what it can't move (see [Envelopes.suiteRefusal]). Kept on the device only.
+     * envelope give for that day are times a server moves by signing; the records and the wall
+     * clock are what it can't move, and they end the day a day after the record, whatever those
+     * times say (see [Envelopes.suiteRefusal]). Kept on the device only.
      *
      * A record ahead of the wall clock is lowered to it: the clock was set back since. One that
      * another process of this device noted past this process's log stands, so that a process with

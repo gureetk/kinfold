@@ -188,7 +188,7 @@ def _common_checks(raw: bytes, state, now: int, seen) -> dict:
 
 
 def suite_refusal(suite: int, sender, receiver, sent_at: int, head_seq: int,
-                  receiver_since=None, sender_since=None, wall_now=None, ttl_s: int = 0):
+                  receiver_since=None, sender_since=None, wall_now=None):
     """The suite the log allows for one receiver's body, as that receiver judges it (7.6): None,
     "bad_wraps" or "downgraded". sender and receiver are Devices in its current log; head_seq is
     the seq of the envelope's log_head in that log, the log as the sender saw it. suite is one
@@ -196,8 +196,11 @@ def suite_refusal(suite: int, sender, receiver, sent_at: int, head_seq: int,
 
     receiver_since and sender_since are the receiver's own records for the two devices: when, by
     its own wall clock (ms), the entry at that device's pq_seq first stood in its verified log, or
-    None where it holds none for that pq_seq. wall_now is that wall clock now and ttl_s the
-    envelope's; without a wall clock, as in the vectors, only the log's times are judged."""
+    None where it holds none for that pq_seq. wall_now is that wall clock now; without a wall
+    clock, as in the vectors, only the log's times are judged. The envelope's ttl_s plays no part:
+    a server can sign a sender it holds back an old time, which keeps sent_at inside the day, and a
+    lifetime added to the wall clock's day would then have the receiver open what that sender seals
+    for as long as its envelopes say they live."""
     both = sender.pq and receiver is not None and receiver.pq
     if not both:
         return "bad_wraps" if suite == SUITE_XWING else None
@@ -216,9 +219,9 @@ def suite_refusal(suite: int, sender, receiver, sent_at: int, head_seq: int,
         start = d.pq_at if record is None else min(d.pq_at, record)
         if sent_at - start >= PQ_GRACE_MS:
             return "downgraded"
-        # And by this device's own clock, whatever sent_at says: an honest server stores no such
-        # body once its log holds the entry, and keeps an upload no longer than ttl_s.
-        if record is not None and wall_now is not None and wall_now - record > PQ_GRACE_MS + ttl_s * 1000:
+        # And a day after this device first saw the entry, by its own clock, whatever sent_at and
+        # ttl_s say.
+        if record is not None and wall_now is not None and wall_now - record > PQ_GRACE_MS:
             return "downgraded"
     return None
 
@@ -241,7 +244,7 @@ def open_wrap_body(env: dict, state, me: bytes, my_keys: dict, records=None, wal
         return None, "bad_wrap"                   # not 0x0001 or 0x0002 (7.6 step 11)
     sender, receiver = env["sender_device"], state.device(me)
     why = suite_refusal(suite, sender, receiver, env["sent_at"], state.hashes.index(env["log_head"]),
-                        pq_record(records, receiver), pq_record(records, sender), wall_now, env["ttl_s"])
+                        pq_record(records, receiver), pq_record(records, sender), wall_now)
     if why:
         return None, why
     body = env["rest"]

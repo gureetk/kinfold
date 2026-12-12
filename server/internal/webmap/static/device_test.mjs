@@ -615,12 +615,13 @@ check('state: lost wins over the logs', postQuantumState(true, 'ready', true, fa
     check(`${late}: and refused from its end`, past.downgraded);
 
     // The server signs the sender an old time at every login, so that its sent_at never leaves the
-    // day. The browser's own clock ends the day all the same: a day after its record, and ttl_s more
-    // for an upload an honest server took at the day's last moment.
+    // day. The browser's own clock ends the day all the same, a day after its record, and adds
+    // nothing for ttl_s: counted that way, a lifetime would be the server's to stretch.
     const held = { late, record: KEY_AT, sentAt: KEY_AT + HOUR };
-    check(`${late}: sent_at held inside the day, a day and ttl_s on by its own clock: opened`,
-      (await delivery({ ...held, wall: KEY_AT + DAY + HOUR })).opened);
-    check(`${late}: and a millisecond later, refused as downgraded`, (await delivery({ ...held, wall: KEY_AT + DAY + HOUR + 1 })).downgraded);
+    check(`${late}: sent_at held inside the day, a day on by its own clock: opened`,
+      (await delivery({ ...held, wall: KEY_AT + DAY })).opened);
+    check(`${late}: and a millisecond later, refused as downgraded`, (await delivery({ ...held, wall: KEY_AT + DAY + 1 })).downgraded);
+    check(`${late}: the envelope's ttl_s gives no more of the day`, (await delivery({ ...held, wall: KEY_AT + DAY + HOUR })).downgraded);
     check(`${late}: and a month later`, (await delivery({ ...held, wall: KEY_AT + 30 * DAY })).downgraded);
     // A record ahead of the clock means the clock was set back since: the day counts from the clock.
     check(`${late}: a record ahead of the clock is lowered to it`, (await delivery({ late, record: SENT + 5 * DAY, wall: SENT })).opened);
