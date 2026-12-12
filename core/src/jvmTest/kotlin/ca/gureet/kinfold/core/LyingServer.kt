@@ -103,6 +103,12 @@ internal class LyingServer(private val p: Primitives, private val key: SigningKe
     /** How much further ahead its unsigned times are than its signed ones, as from someone who can answer for it without its key. */
     var unsignedSkew = 0L
 
+    /**
+     * Entries that reach the log just ahead of the next one a client posts, as from another
+     * member's device. That post is refused as a conflict (API.md §8), and the client reads them.
+     */
+    val first = ArrayList<ByteArray>()
+
     /** Serves the log from the top whatever is asked, and reports one entry more than it has. */
     var teasing = false
     var logGets = 0
@@ -133,6 +139,12 @@ internal class LyingServer(private val p: Primitives, private val key: SigningKe
                 entries.add(body)
                 circle = LogEntry.circleId(p, body)
                 json("circle_id" to str(circle!!.toByteArray()))
+            }
+            path.endsWith("/log") && request.method == "POST" && first.isNotEmpty() -> {
+                entries.addAll(first)
+                first.clear()
+                val told = linkedMapOf("error" to Json.Str("conflict"), "seq" to Json.Num(entries.size - 1L), "head" to str(LogEntry.hash(p, entries.last()).toByteArray()))
+                HttpResponse(409, mapOf("Kinfold-Time" to now.toString()), Json.Obj(told).encode())
             }
             path.endsWith("/log") && request.method == "POST" -> {
                 entries.add(body)
@@ -187,14 +199,19 @@ internal class Two(
 
 /**
  * With [teenForMs], B is invited as a teen whose settings end that soon, and admitted after they
- * have. With [wall], A's wall clock is the test's to set, as its person could.
+ * have. With [wall], A's wall clock is the test's to set, as its person could. With [monotonic],
+ * so is the clock A counts elapsed time by, to let time pass without waiting.
  */
-internal suspend fun two(p: Primitives, teenForMs: Long? = null, wall: (() -> Long)? = null): Two {
+internal suspend fun two(p: Primitives, teenForMs: Long? = null, wall: (() -> Long)? = null, monotonic: (() -> Long)? = null): Two {
     val key = p.crypto.ed25519(p.random(32))
     val serverKey = Bytes.of(key.publicKey)
     val server = LyingServer(p, key)
     val storage = MemoryStorage()
-    val clock = if (wall == null) TrustedClock() else TrustedClock(wall = wall)
+    val clock = when {
+        monotonic != null -> TrustedClock(monotonic = monotonic, wall = wall ?: System::currentTimeMillis)
+        wall != null -> TrustedClock(wall = wall)
+        else -> TrustedClock()
+    }
     val a = Client.adopt(p, server, storage, clock, TEST_URL, serverKey, DeviceKeys.create(p, DeviceKind.PHONE, clock.now()))
     val saw = Seen()
     a.listener = saw
@@ -212,7 +229,8 @@ internal suspend fun two(p: Primitives, teenForMs: Long? = null, wall: (() -> Lo
     server.joinRequest = Joining.request(p, pending.invite.secret, b.cert, b.chain, b.bundle, commit, consent, "B")
     if (teenForMs != null) delay(teenForMs + 200)
     assertEquals(b.deviceId, assertNotNull(a.admit(pending)).deviceId)
-    assertEquals(1L, a.state(circle)!!.seq)
+    // A phone with an X-Wing key makes its new family require post-quantum encryption, and rekeys (§16.7).
+    assertEquals(if (a.keys.bundle.pq) 3L else 1L, a.state(circle)!!.seq)
     return Two(server, serverKey, storage, a, saw, circle, b)
 }
 

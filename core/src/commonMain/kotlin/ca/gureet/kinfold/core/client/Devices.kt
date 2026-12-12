@@ -219,8 +219,9 @@ private suspend fun Client.waitLinkSlot(offer: LinkOffer, slot: String): ByteArr
  * taken out again, since it would never get its keys.
  *
  * [PostQuantumRequiredException], before the passcode, when the device can't use post-quantum
- * encryption ([LinkAsk.postQuantum]) and a family requires it, or every device in it can
- * ([olderNeedsAdmin], §16.7). With [allowOlder], once an admin has been told what it means and
+ * encryption ([LinkAsk.postQuantum]) and a family requires it, or every device in it can and no
+ * day for older devices is under way ([olderNeedsAdmin], §16.7); each `ADD_DEVICE` asks again,
+ * on the state it builds on. With [allowOlder], once an admin has been told what it means and
  * agreed, those families stop requiring it first, if they do; but only once the `ADD_DEVICE` is
  * known to pass each log's rules without it, and if the device isn't added after all, they
  * require it again at once.
@@ -236,9 +237,13 @@ suspend fun Client.confirmLink(ask: LinkAsk, allowOlder: Boolean = false) {
     if (keys.bundle.pq && ask.request.bundle.pq && !p.xwingReady()) throw PostQuantumLostException(PostQuantumLostException.LINKING)
     // Before the passcode: a device a family can't take now needn't ask for it.
     if (!ask.postQuantum) {
-        val guarded = linkTargets(ask).mapNotNull { state(it) }.filter { olderNeedsAdmin(it) }
-        val admin = guarded.all { it.members[keys.accountId]?.admin == true }
-        if (guarded.isNotEmpty() && !(allowOlder && admin)) throw PostQuantumRequiredException(admin, guarded.any { requiresPostQuantum(it) })
+        // For each family that takes such a device only with an admin's yes: whether this person is
+        // an admin of it, and whether it requires post-quantum encryption.
+        val guarded = linkTargets(ask).mapNotNull { id ->
+            lock.withLock { liveState(id)?.takeIf { olderNeedsAdmin(id, it) }?.let { (it.members[keys.accountId]?.admin == true) to requiresPostQuantum(it) } }
+        }
+        val admin = guarded.all { it.first }
+        if (guarded.isNotEmpty() && !(allowOlder && admin)) throw PostQuantumRequiredException(admin, guarded.any { it.second })
     }
     withIdentityKey(IdentityUse.ADD_DEVICE) { seed, ik -> confirmLink(ask, seed, ik, allowOlder) }
 }
@@ -329,7 +334,7 @@ private suspend fun Client.appendDevice(circleId: Bytes, cert: DeviceCert, bundl
         appendEntry(circleId) { st, _ ->
             if (st.device(id) != null) throw AlreadyDone()
             val admin = st.members[keys.accountId]?.admin == true
-            if (!bundle.pq && (requiresPostQuantum(st) || olderNeedsAdmin(st) && !(allowOlder && admin))) throw PostQuantumRequiredException(admin, requiresPostQuantum(st))
+            if (!bundle.pq && (requiresPostQuantum(st) || olderNeedsAdmin(circleId, st) && !(allowOlder && admin))) throw PostQuantumRequiredException(admin, requiresPostQuantum(st))
             addDeviceEntry(st, cert, bundle)
         }
     } catch (_: AlreadyDone) {
@@ -619,8 +624,9 @@ class Recovered(val client: Client, val circles: List<Bytes>, val missed: List<B
  * recovery device isn't in, which the kit can't open. [PostQuantumRequiredException], before
  * anything changes, when this phone can't use post-quantum encryption and a family requires it,
  * or every device in it can ([olderNeedsAdmin]): a recovery device may not change a circle's
- * options (§6.3), so a kit can't let it in. [listener] hears the new client from its start, and
- * [adopted] has it just before then, so that whatever the listener calls can find it.
+ * options (§6.3), so a kit can't let it in. During a day an admin opened for older devices
+ * (§16.7) it can, as anyone in the family can then. [listener] hears the new client from its
+ * start, and [adopted] has it just before then, so that whatever the listener calls can find it.
  */
 suspend fun Client.Companion.recover(
     p: Primitives,
@@ -892,7 +898,7 @@ private class RecoverySteps(
                 var now = read.state
                 val entries = ArrayList(read.entries)
                 if (now.device(keys.deviceId) == null) {
-                    if (olderNeedsAdmin(now) && !keys.bundle.pq) throw PostQuantumRequiredException(canAllow = false, required = requiresPostQuantum(now))
+                    if (!keys.bundle.pq && olderNeedsAdmin(now, entries)) throw PostQuantumRequiredException(canAllow = false, required = requiresPostQuantum(now))
                     val raw = entry(now, EntryType.ADD_DEVICE, Body.AddDevice(keys.cert, keys.bundle).encode())
                     now = post(now, raw)
                     entries.add(raw)
@@ -909,12 +915,19 @@ private class RecoverySteps(
 
     /**
      * Refuses a phone without an X-Wing key where the circle requires them, or where every device
-     * has one ([olderNeedsAdmin], §16.7): only an admin's phone or tablet can let one in.
+     * has one and no day for older devices is under way ([olderNeedsAdmin], §16.7): only an
+     * admin's phone or tablet can let one in, or open that day.
      */
     suspend fun checkOlder() {
-        val st = log()?.state ?: return
-        if (st.device(recoveryId)?.accountId == keys.accountId && olderNeedsAdmin(st)) throw PostQuantumRequiredException(canAllow = false, required = requiresPostQuantum(st))
+        val read = log() ?: return
+        val st = read.state
+        if (st.device(recoveryId)?.accountId == keys.accountId && olderNeedsAdmin(st, read.entries)) {
+            throw PostQuantumRequiredException(canAllow = false, required = requiresPostQuantum(st))
+        }
     }
+
+    /** [olderNeedsAdmin] for [st] and [entries], its log, by the clocks of a phone being recovered ([recoveryDayClocks]). */
+    private fun olderNeedsAdmin(st: CircleState, entries: List<ByteArray>): Boolean = olderNeedsAdmin(st, entries, recoveryDayClocks(clock, entries))
 
     /** The circle's whole log, verified; null when the server won't show it to the recovery device. */
     private suspend fun log(): Verified? {

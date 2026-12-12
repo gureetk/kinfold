@@ -81,7 +81,7 @@ class PostQuantumLostException(message: String = RENEWING) : ClientException(mes
 /**
  * The device being added has no X-Wing key, and the family requires post-quantum encryption
  * (PROTOCOL.md §16.7, option bit 3), or every device in it uses it, which the apps treat alike
- * ([olderNeedsAdmin]). [required] says which: true under bit 3. [canAllow] when this device's
+ * unless a day for older devices is under way ([olderNeedsAdmin]). [required] says which: true under bit 3. [canAllow] when this device's
  * person is an admin, who may let it in: the app says what that means and, only if they agree,
  * tries again allowing older devices, which under bit 3 stops requiring it for the whole family,
  * with an alert to everyone. Nobody else can.

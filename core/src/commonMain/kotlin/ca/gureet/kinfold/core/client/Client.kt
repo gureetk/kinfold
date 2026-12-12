@@ -237,7 +237,8 @@ interface ClientListener {
      * This phone stopped [circleId] requiring post-quantum encryption to let in a device that can't
      * use it, the device wasn't added after all, and this phone can't make the family require it
      * again: it can no longer use X-Wing itself, so it couldn't write the epoch that follows
-     * ([requireAgain], PROTOCOL.md §16.7). Another admin's phone can; the app tells the person.
+     * ([requireAgain], PROTOCOL.md §16.7). The day for older devices that its entry opened runs
+     * on, and another admin can end it; the app tells the person.
      */
     suspend fun notRequiredAgain(circleId: Bytes) {}
 
@@ -391,6 +392,13 @@ class Client private constructor(
 
         /** By device, when the entry that gave it its X-Wing key first stood in this log, by this device's own clock (§7.6); see [notePq]. */
         var pqSince: Map<Bytes, Envelopes.PqRecord> = emptyMap()
+
+        /** When the entry that opened a day for older devices first stood in this log, by this device's own clock (§16.7); see [noteDay]. */
+        var daySeen: DaySeen? = null
+
+        /** How far [noteDay] has read the log, and the entry it found opening a day there, if any. */
+        var dayReadTo = -2L
+        var dayOpenedAt: Long? = null
     }
 
     /** Entry [seq] of a circle's log, whose hash is [head]. */
@@ -725,6 +733,7 @@ class Client private constructor(
                 writeTop(v.id, top)
             }
             notePq(v)
+            noteDay(v)
         }
         val top = v.top
         val cur = v.staged?.state ?: v.state
@@ -822,6 +831,69 @@ class Client private constructor(
             out
         }
     }.getOrNull()
+
+    /**
+     * Notes the time, by this device's own wall clock, at which the `SET_OPTIONS` that opened a
+     * day for older devices (§16.7) first stood in this device's verified log of [v]'s circle.
+     * The day ends a day after that entry's `created_at` by the highest time (§8.4), which a
+     * server can't lower but can keep from running, by signing each new process of the device a
+     * time already past; the record and the wall clock it can't touch, and the day ends by them
+     * too ([olderDevicesUntil]). Kept on the device only, by the rules of [notePq]: a record ahead
+     * of the wall clock is lowered to it, and one that another process of this device noted past
+     * this process's log stands. A record is for one entry, by its `seq`, so one left from an
+     * earlier day counts for nothing and is replaced when the next day opens. Under [lock].
+     */
+    private fun noteDay(v: CircleView) {
+        if (v.dayReadTo != v.state.seq) {
+            v.dayOpenedAt = if (requiresPostQuantum(v.state)) null else postQuantumCleared(v.entries)?.seq
+            v.dayReadTo = v.state.seq
+        }
+        val opened = v.dayOpenedAt ?: return
+        val wall = clock.wallNow()
+        // Nothing to note and nothing to lower. A record past this log is another process's, and stands.
+        if (v.daySeen?.let { (it.seq == opened || it.seq > v.state.seq) && it.at <= wall } == true) return
+        var kept = v.daySeen
+        storage.update(Names.olderDay(v.id)) { stored ->
+            val had = stored?.let { decodeDaySeen(it) }
+            val next = when {
+                // What a process holding more of the log noted is for an entry this one can't judge, and stays.
+                had != null && had.seq > v.state.seq -> if (had.at > wall) DaySeen(had.seq, wall) else had
+                // Another process may have noted it first: the earlier time stands.
+                had != null && had.seq == opened && had.at <= wall -> had
+                else -> DaySeen(opened, wall)
+            }
+            kept = next
+            if (had != null && had.seq == next.seq && had.at == next.at) null else encodeDaySeen(next)
+        }
+        v.daySeen = kept
+    }
+
+    private fun encodeDaySeen(record: DaySeen): ByteArray = encode {
+        u8(DAY_SEEN_VERSION)
+        u64(record.seq.toULong())
+        u64(record.at)
+    }
+
+    /** The record [encodeDaySeen] wrote; none from anything else, which only makes [noteDay] note it again. */
+    private fun decodeDaySeen(raw: ByteArray): DaySeen? = attempt {
+        readAll(raw) {
+            require(u8() == DAY_SEEN_VERSION)
+            DaySeen(u64().toLong(), u64())
+        }
+    }.getOrNull()
+
+    /**
+     * What this device judges [circleId]'s day for older devices by (§16.7), read afresh at each
+     * call: its highest time, whether that is running on a time signed since this process
+     * started, its wall clock, and its own record for the entry that opened the day, noted here
+     * if it wasn't yet. For a caller holding [lock], as inside an append, which judges by the
+     * state it builds on.
+     */
+    internal fun dayClocks(circleId: Bytes): DayClocks {
+        val v = views[circleId]
+        if (v != null) noteDay(v)
+        return DayClocks(clock.highest(), clock.hasSigned, clock.wallNow(), v?.daySeen)
+    }
 
     /** This device's own records and wall clock for [v]'s circle, for §7.6 step 11. Under [lock]. */
     private fun ownClock(v: CircleView): Envelopes.OwnClock {
@@ -958,6 +1030,9 @@ class Client private constructor(
 
     /** [circleId]'s verified state itself, not a copy, for a caller holding [lock]; null if the device isn't a member. */
     internal fun liveState(circleId: Bytes): CircleState? = views[circleId]?.state
+
+    /** The raw entries of [circleId]'s verified log, from `GENESIS`, for a caller holding [lock]; empty if the device isn't a member. */
+    internal fun liveEntries(circleId: Bytes): List<ByteArray> = views[circleId]?.entries ?: emptyList()
 
     /** The epoch secrets this device holds for [circleId], for a caller holding [lock]. */
     internal fun liveSecrets(circleId: Bytes): Map<Long, ByteArray> = views[circleId]?.secrets ?: emptyMap()
@@ -1868,6 +1943,7 @@ class Client private constructor(
             storage.read(Names.forked(id))?.let { f -> attempt { readAll(f) { Fork(Bytes.of(bytes(16)), Bytes.of(bytes(32))) } }.getOrNull() }?.let { v.fork = it }
             v.branched = storage.read(Names.branched(id)) != null
             v.pqSince = storage.read(Names.pqSince(id))?.let { decodePqSince(it) } ?: emptyMap()
+            v.daySeen = storage.read(Names.olderDay(id))?.let { decodeDaySeen(it) }
             storage.read(Names.letThrough(id))?.let { raw ->
                 for (i in 0 until raw.size / 32) v.letThrough.add(Bytes.of(raw.copyOfRange(i * 32, i * 32 + 32)))
             }
@@ -1976,6 +2052,7 @@ class Client private constructor(
 
         /** The stored form of a circle's own records (§7.6): this byte, then a device ID, a `seq` and a time for each. */
         private const val PQ_SINCE_VERSION = 1
+        private const val DAY_SEEN_VERSION = 1
         private const val PQ_SINCE_RECORD = 32
         private const val APPEND_TRIES = 3
 
@@ -2174,7 +2251,7 @@ internal object Names {
 
     /** Everything kept for one circle, which goes when the device forgets it. */
     fun ofCircle(id: Bytes): List<String> =
-        listOf(log(id), logTop(id), forked(id), branched(id), letThrough(id), secrets(id), replay(id), objects(id), objectState(id), pqSince(id))
+        listOf(log(id), logTop(id), forked(id), branched(id), letThrough(id), secrets(id), replay(id), objects(id), objectState(id), pqSince(id), olderDay(id))
 
     /** The seq and hash of the highest entry of a circle's log this device has verified (§6.7). */
     fun logTop(circleId: Bytes): String = "logtop-" + circleId.hex
@@ -2194,6 +2271,12 @@ internal object Names {
 
     /** The `seq` of the entry that gave this device its X-Wing key in a circle, and when by its own clock it first verified it (§7.6). */
     fun pqSince(circleId: Bytes): String = "pqsince-" + circleId.hex
+
+    /**
+     * The `seq` of the entry that opened a circle's day for older devices, and when by its own
+     * clock this device first verified it (§16.7): `u8 version ‖ u64 seq ‖ u64 at` ([Client.dayClocks]).
+     */
+    fun olderDay(circleId: Bytes): String = "olderday-" + circleId.hex
 
     /**
      * Present while the device's X-Wing key is missing from a circle's log after a round of publishing:

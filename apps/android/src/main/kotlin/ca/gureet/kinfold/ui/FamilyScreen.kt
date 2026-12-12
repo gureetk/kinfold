@@ -268,7 +268,27 @@ fun FamilyScreen(
                 color = if (pq == PostQuantum.LOST) MaterialTheme.colorScheme.error else Color.Unspecified,
             )
         }
-        Text(PostQuantumWords.family(family), style = MaterialTheme.typography.bodySmall)
+        Text(PostQuantumWords.family(family, family.olderDevicesUntil?.let { until(it) }), style = MaterialTheme.typography.bodySmall)
+        // §16.7: so that someone who isn't an admin can add a device that can't use it.
+        if (admin && family.requiresPostQuantum) {
+            OutlinedButton(
+                enabled = !busy,
+                onClick = {
+                    confirm = Confirm(PostQuantumWords.LET_IN_TITLE, PostQuantumWords.LET_IN_TEXT, PostQuantumWords.LET_IN_ACTION, "letting older devices in") {
+                        Kinfold.family.letOlderDevicesIn()
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(PostQuantumWords.LET_IN) }
+        }
+        // §16.7: an admin may end that day early, once every device can use it again.
+        if (family.canRequireNow) {
+            OutlinedButton(
+                enabled = !busy,
+                onClick = { act("requiring post-quantum encryption") { Kinfold.family.requirePostQuantumNow() } },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(PostQuantumWords.REQUIRE_NOW) }
+        }
 
         HorizontalDivider()
         Text("Recovery kit", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)

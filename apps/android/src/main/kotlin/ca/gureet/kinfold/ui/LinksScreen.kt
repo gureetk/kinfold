@@ -44,6 +44,8 @@ import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 
 /** How long a link can last: a day at most (API.md §11). */
 private val DURATIONS = listOf(
@@ -206,11 +208,24 @@ private fun LinkCard(link: SharedLink, nowMs: Long, onShare: () -> Unit, onEnd: 
     }
 }
 
-/** "6:30 PM" today, "tomorrow, 6:30 PM" after. */
-private fun until(ms: Long): String {
-    val zone = ZoneId.systemDefault()
+/**
+ * "6:30 PM" today, "tomorrow, 6:30 PM" tomorrow, and for a later day its date as the phone writes
+ * it, such as "Dec 9, 2026, 6:30 PM": "tomorrow" only for tomorrow. Also for the end of the day
+ * that older devices are let in (§16.7), which is a day away, or more if the clocks differ.
+ */
+internal fun until(
+    ms: Long,
+    zone: ZoneId = ZoneId.systemDefault(),
+    today: LocalDate = LocalDate.now(zone),
+    timeOfDay: (Long) -> String = Kinfold::timeOfDay,
+): String {
     val day = Instant.ofEpochMilli(ms).atZone(zone).toLocalDate()
-    return if (day == LocalDate.now(zone)) Kinfold.timeOfDay(ms) else "tomorrow, " + Kinfold.timeOfDay(ms)
+    val time = timeOfDay(ms)
+    return when (day) {
+        today -> time
+        today.plusDays(1) -> "tomorrow, $time"
+        else -> day.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)) + ", " + time
+    }
 }
 
 private fun share(context: Context, link: SharedLink) {

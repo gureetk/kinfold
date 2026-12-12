@@ -549,8 +549,30 @@ struct FamilyView: View {
                         .foregroundStyle(pq == PostQuantum.lost ? Color.red : Color.secondary)
                 }
                 if let state {
-                    Text(PostQuantumWords.shared.family(f: state))
+                    Text(PostQuantumWords.shared.family(
+                        f: state,
+                        openUntil: state.olderDevicesUntil.map { LinksView.until($0.int64Value) }
+                    ))
                         .font(.caption)
+                }
+                // §16.7: so that someone who isn't an admin can add a device that can't use it.
+                if admin && state?.requiresPostQuantum == true {
+                    Button(PostQuantumWords.shared.LET_IN) {
+                        confirm = FamilyConfirm(
+                            title: PostQuantumWords.shared.LET_IN_TITLE,
+                            text: PostQuantumWords.shared.LET_IN_TEXT,
+                            action: PostQuantumWords.shared.LET_IN_ACTION,
+                            run: { model.app.letOlderDevicesIn(done: $0) }
+                        )
+                    }
+                    .disabled(busy)
+                }
+                // §16.7: an admin may end that day early, once every device can use it again.
+                if state?.canRequireNow == true {
+                    Button(PostQuantumWords.shared.REQUIRE_NOW) {
+                        go { model.app.requirePostQuantumNow(done: $0) }
+                    }
+                    .disabled(busy)
                 }
             } header: {
                 Text(PostQuantumWords.shared.TITLE)

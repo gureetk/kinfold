@@ -415,8 +415,9 @@ function newCircle(id, secrets = new Map()) {
   return {
     id, state: K.emptyState(), secrets, objects: new Map(), objectsCursor: null, seq: 0, held: [], heldObjects: [],
     removed: false, askedAt: 0,
-    // { seq, at }: when, by this browser's own clock, its X-Wing key first entered its verified log of the family (§7.6).
-    pqSince: null,
+    // Device ID hex -> { seq, at }: when, by this browser's own clock, the entry that first gave each
+    // device an X-Wing key first stood in its verified log of the family (§7.6).
+    pqRecords: new Map(),
   };
 }
 
@@ -651,25 +652,39 @@ export class WebDevice {
   wallNow() { return Date.now(); }
 
   /**
-   * Notes the time, by this browser's own clock, at which its X-Wing key first entered c's verified
-   * log, once for each entry that gave it one (§7.6). A sender whose head lacked the key may still
-   * seal suite 0x0001 to this browser for a day after that entry's created_at, which is the trusted
-   * time of the device that wrote it, and a server can push trusted time forward; the day runs from
-   * the earlier of the two, so the server can't stretch it. The caller saves c. True if it noted one.
+   * Notes the time, by this browser's own clock, at which each device's first X-Wing entry first stood
+   * in c's verified log: one record for each device with an X-Wing key, for the entry at its pq_seq
+   * (§7.6). A sender whose head lacked a key may still seal suite 0x0001 for a day after that entry,
+   * and both of the times the log and the envelope give for that day are trusted times, which a server
+   * moves: forward with any answer, and back by signing a time. The records and this clock are what
+   * it can't move, and the day ends by them too (K.suiteRefusal).
+   *
+   * A record ahead of the clock is lowered to it: the clock was set back since. One for a device that
+   * the log no longer shows with that entry is dropped. A family's record from before the others were
+   * kept holds this browser's own alone, as pqSince, which is carried over. The caller saves c. True
+   * if anything changed.
    */
   notePq(c) {
-    const mine = K.findDevice(c.state, this.deviceId)?.device;
-    if (!K.hasPq(mine)) return false;
-    const seq = Number(mine.pq_seq);
-    if (c.pqSince?.seq === seq) return false;
-    c.pqSince = { seq, at: this.wallNow() };
-    return true;
-  }
-
-  /** The time notePq kept for c, if it is for the entry that gave this browser its current X-Wing key. */
-  pqSinceOf(c) {
-    const mine = K.findDevice(c.state, this.deviceId)?.device;
-    return K.hasPq(mine) && c.pqSince?.seq === Number(mine.pq_seq) ? c.pqSince.at : null;
+    const wall = this.wallNow();
+    const had = c.pqRecords instanceof Map ? c.pqRecords : new Map();
+    let changed = had !== c.pqRecords;
+    if (c.pqSince) {
+      if (!had.has(hex(this.deviceId))) had.set(hex(this.deviceId), c.pqSince);
+      changed = true;
+    }
+    delete c.pqSince;
+    const next = new Map();
+    for (const d of K.activeDevices(c.state)) {
+      if (!K.hasPq(d)) continue;
+      const id = hex(d.device_id), seq = Number(d.pq_seq), kept = had.get(id);
+      if (kept?.seq === seq && kept.at <= wall) next.set(id, kept);
+      else {
+        next.set(id, { seq, at: wall });
+        changed = true;
+      }
+    }
+    c.pqRecords = next;
+    return changed || next.size !== had.size;
   }
 
   /** §5.6: the secret of a new epoch, from this device's wrap in the entry that started it. */
@@ -760,8 +775,11 @@ export class WebDevice {
     const raw = record.slice(8);
     const c = this.circles.get(hex(raw.slice(4, 20)));
     if (!c || c.removed) return;
+    // The records as they stand by the clock now, for step 11's day (§7.6).
+    if (this.notePq(c)) await this.saveCircle(c);
     const ctx = {
-      state: c.state, now: this.api.clock.now(), deviceId: this.deviceId, keys: this.keys(), replay: this.replay, pqSince: this.pqSinceOf(c),
+      state: c.state, now: this.api.clock.now(), deviceId: this.deviceId, keys: this.keys(), replay: this.replay,
+      pqRecords: c.pqRecords, wallNow: this.wallNow(),
     };
     const r = await K.receiveEnvelope(ctx, raw);
     if (r.held) {

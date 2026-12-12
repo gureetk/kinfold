@@ -278,5 +278,26 @@ const ctx = (me, st = state(), now = NOW) => ({ state: st, me: toHex(me), now })
     { ...m, devices: new Map([...m.devices, ['kit', { device_id: id(99), kind: 5, bundle: null, pq_pub: null }]]) }])) }]).waitsFor.length === 0);
 }
 
+// The words about it (§16.7): true with or without a day for older devices, which this browser can't see.
+{
+  const name = a => (a === 'me' ? 'you' : 'Sam');
+  const none = F.postQuantumFamilyWords({ required: 'none', waitsFor: [] }, name);
+  check('every device can use it: the row says not yet', none[0] === 'Not yet');
+  check('every device can use it: soon, unless a day was given', none[1].includes('will require it soon') && none[1].includes('If an admin let older devices in, it waits until a day after that'));
+  const waits = F.postQuantumFamilyWords({ required: 'none', waitsFor: ['me', 'sam'] }, name);
+  check('names those whose devices keep it from being required', waits[1].includes('you, Sam'));
+  check('with one such device the family is as strong as today\'s encryption', waits[1].includes('what your family shares is only as strong as today\'s encryption'));
+  check('anyone can add another while one stays', waits[1].includes('anyone in your family can add another device that can\'t use it'));
+  check('it never promises the family will require it soon with one in', !waits[1].includes('soon'));
+  check('required in all: yes', F.postQuantumFamilyWords({ required: 'all', waitsFor: [] }, name)[0] === 'Yes');
+  check('required in some: says so', F.postQuantumFamilyWords({ required: 'some', waitsFor: [] }, name)[1].startsWith('Required in some'));
+  const some = F.postQuantumFamilyWords({ required: 'some', waitsFor: ['sam'] }, name)[1];
+  check('required in some: who keeps the others from it, and what that costs them', some.includes('Not yet in the others') && some.includes('Sam') && some.includes('only as strong as today\'s encryption'));
+  // How an older browser gets in: for a day, which an admin can end sooner and such a device makes longer.
+  const DAY_WORDS = 'for a day, unless an admin requires it again sooner, and for as long as such a device stays';
+  check('an older browser: a day, less if an admin ends it, and as long as such a device stays', F.OLDER_BROWSER.includes(DAY_WORDS));
+  check('an older browser: not just a day, nor at least a day', !F.OLDER_BROWSER.replace(DAY_WORDS, '').includes('for a day') && !F.OLDER_BROWSER.includes('at least a day'));
+}
+
 if (failed) process.exit(1);
 console.log('family.mjs: ok');

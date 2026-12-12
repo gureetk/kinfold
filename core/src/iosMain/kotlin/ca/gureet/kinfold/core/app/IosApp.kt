@@ -718,6 +718,12 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
     fun allowWebDevices(allow: Boolean, done: (String?) -> Unit) =
         act(if (allow) "allowing web browsers" else "stopping web browsers", done) { family.allowWebDevices(allow) }
 
+    /** Lets anyone in the family add a device that can't use post-quantum encryption, for the day of §16.7; admins only, after [PostQuantumWords.LET_IN_TEXT]. */
+    fun letOlderDevicesIn(done: (String?) -> Unit) = act("letting older devices in", done) { family.letOlderDevicesIn() }
+
+    /** Ends that day at once: the family requires post-quantum encryption again (§16.7); admins only, while [FamilyState.canRequireNow]. */
+    fun requirePostQuantumNow(done: (String?) -> Unit) = act("requiring post-quantum encryption", done) { family.requirePostQuantumNow() }
+
     // ---- Home Assistant (PROTOCOL.md §8.2) ----
 
     /** Lets people in the family add Home Assistant, or stops new ones (§16.7); admins only, once everyone's devices know installs. */
