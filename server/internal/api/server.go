@@ -245,6 +245,7 @@ type request struct {
 	// set by session()
 	sess store.Session
 	dev  store.Device
+	out  bool // the device was removed from its circles and is in none (removedOut)
 	// what happens once the transaction commits (see update)
 	later []func()
 }
@@ -331,6 +332,7 @@ var (
 	errForbidden    = &apiError{status: http.StatusForbidden, code: "forbidden", msg: "this device or account may not make this call"}
 	errGone         = &apiError{status: http.StatusGone, code: "gone", msg: "it has ended"}
 	errDeviceIdle   = &apiError{status: http.StatusUnauthorized, code: "device_idle", msg: "this web browser wasn't used for 31 days, so it was deregistered"}
+	errRemovedOut   = &apiError{status: http.StatusForbidden, code: "forbidden", msg: "this device was removed from its circles: it may only read its removal and deregister itself"}
 )
 
 func badRequest(msg string) *apiError {
@@ -481,8 +483,22 @@ func allowed(kind uint8, who int) bool {
 
 func hashToken(token []byte) []byte { h := sha256.Sum256(token); return h[:] }
 
-// session authenticates the call and checks the kind of device it comes from.
+// session authenticates the call and checks the kind of device it comes from. It refuses a
+// device that was removed from its circles (removedOut) with 403: the few calls such a
+// device may make use sessionOrRemoved.
 func (s *Server) session(q *request, tx store.Tx, who int) error {
+	if err := s.sessionOrRemoved(q, tx, who); err != nil {
+		return err
+	}
+	if q.out {
+		return errRemovedOut
+	}
+	return nil
+}
+
+// sessionOrRemoved is session for the calls a removed device may still make (API.md §5):
+// reading its removal, logging out and deregistering itself. q.out says whether it is one.
+func (s *Server) sessionOrRemoved(q *request, tx store.Tx, who int) error {
 	auth := q.r.Header.Get("Authorization")
 	if !strings.HasPrefix(auth, "Bearer ") {
 		return errUnauthorized
@@ -502,8 +518,47 @@ func (s *Server) session(q *request, tx store.Tx, who int) error {
 	if !allowed(dev.Kind, who) {
 		return errForbidden
 	}
-	q.sess, q.dev = sess, dev
+	out, err := removedOut(tx, dev)
+	if err != nil {
+		return err
+	}
+	q.sess, q.dev, q.out = sess, dev, out
 	return nil
+}
+
+// removedOut says whether a device has been removed from its circles: a REMOVE_DEVICE took
+// it out of one while its account stayed (store.Device.Removed), and it is an active device
+// of none. Its key still logs in, so the server holds it to checking its removal and
+// deregistering itself: a lost phone that its owner has removed must not go on acting for
+// the account (PROTOCOL.md §15). A device whose account left a circle, or was removed from
+// it, is not one of these: that account goes on, and may found or join another circle.
+func removedOut(tx store.Tx, dev store.Device) (bool, error) {
+	if !dev.Removed {
+		return false, nil
+	}
+	circles, err := tx.CirclesOf(dev.Account)
+	if err != nil {
+		return false, err
+	}
+	for _, c := range circles {
+		if activeIn(c.State, dev) != nil {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// signedIn refuses a call that has no good session before its body is read and before
+// anything waits for the writer. The server has one writer, which every upload, append and
+// login waits for, and anyone can send a made-up token: such a call must cost a read and no
+// more. The transaction that does the work checks the session again, with what it guards.
+func (s *Server) signedIn(q *request, who int) error {
+	return s.cfg.Store.View(func(tx store.Tx) error { return s.session(q, tx, who) })
+}
+
+// signedInOrRemoved is signedIn for the calls a removed device may still make.
+func (s *Server) signedInOrRemoved(q *request, who int) error {
+	return s.cfg.Store.View(func(tx store.Tx) error { return s.sessionOrRemoved(q, tx, who) })
 }
 
 // random returns n random bytes.
@@ -521,6 +576,7 @@ func (s *Server) random(n int) []byte {
 type Limits struct {
 	ChallengesPerDevice  int `json:"challenges_per_device,omitempty"`  // a minute
 	ChallengesPerAddress int `json:"challenges_per_address,omitempty"` // a minute
+	AccountsPerAddress   int `json:"accounts_per_address,omitempty"`   // account registrations an hour, refused ones too, per address
 	AppendsPerDevice     int `json:"appends_per_device,omitempty"`     // an hour
 	AppendsPerCircle     int `json:"appends_per_circle,omitempty"`     // a day
 	EnvelopesPerMinute   int `json:"envelopes_per_minute,omitempty"`   // per device
@@ -551,6 +607,7 @@ func (l Limits) withDefaults() Limits {
 	}
 	def(&l.ChallengesPerDevice, 10)
 	def(&l.ChallengesPerAddress, 60)
+	def(&l.AccountsPerAddress, 30)
 	def(&l.AppendsPerDevice, 30)
 	def(&l.AppendsPerCircle, 500)
 	def(&l.EnvelopesPerMinute, 20)

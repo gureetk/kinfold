@@ -387,12 +387,16 @@ func TestMainLogThroughTheAPI(t *testing.T) {
 	if len(addressed) == 0 {
 		t.Fatal("no valid envelope at entry 20")
 	}
-	// Every device finds exactly what was addressed to it; a removed one finds nothing.
+	// Every device finds exactly what was addressed to it; the removed one may not ask.
 	for id, d := range devs {
 		if !identity.Receiving(d.kind) || d.label == "sam/phone" || d.label == "riley/phone" || d.label == "jordan/phone2" {
 			continue
 		}
 		rec := e.do(call{method: "GET", path: "/v1/inbox", token: e.login(d)})
+		if d.label == "jordan/tablet" { // removed at entry 7, and in no other circle
+			expect(t, rec, http.StatusForbidden, "forbidden")
+			continue
+		}
 		expect(t, rec, http.StatusOK, "")
 		fs, _ := wire.Frames(rec.Body.Bytes(), 256, 1<<20)
 		if len(fs) != addressed[id] {
@@ -544,7 +548,8 @@ func TestRemovedDeviceReadsItsRemoval(t *testing.T) {
 	if rec.Code != http.StatusOK || rec.Body.Len() != 0 {
 		t.Fatal("nothing after the removal")
 	}
-	expect(t, e.do(call{method: "GET", path: "/v1/circles/" + b64(cid) + "/head", token: tok}), http.StatusNotFound, "not_found")
+	// That is all it reads: it is in no circle now.
+	expect(t, e.do(call{method: "GET", path: "/v1/circles/" + b64(cid) + "/head", token: tok}), http.StatusForbidden, "forbidden")
 	e.clk.Advance(api.RemovedReadLife)
 	tok = e.login(tablet)
 	expect(t, e.do(call{method: "GET", path: "/v1/circles/" + b64(cid) + "/log", token: tok}), http.StatusNotFound, "not_found")

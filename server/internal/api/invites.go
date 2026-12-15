@@ -41,6 +41,9 @@ func (s *Server) createInvite(q *request) error {
 		ExpiresAt uint64 `json:"expires_at"`
 		RegToken  bool   `json:"reg_token"`
 	}
+	if err := s.signedIn(q, phone); err != nil {
+		return err
+	}
 	if err := q.json(&in); err != nil {
 		return err
 	}
@@ -123,6 +126,9 @@ func (s *Server) createInvite(q *request) error {
 func (s *Server) postJoinRequest(q *request) error {
 	id, err := q.pathID("invite_id")
 	if err != nil {
+		return err
+	}
+	if err := s.signedIn(q, phone); err != nil {
 		return err
 	}
 	raw, err := q.body(maxJoin)
@@ -215,6 +221,9 @@ func (s *Server) putJoinResult(q *request) error {
 	if err != nil {
 		return err
 	}
+	if err := s.signedIn(q, phone); err != nil {
+		return err
+	}
 	raw, err := q.body(maxJoin)
 	if err != nil {
 		return err
@@ -297,6 +306,9 @@ func (s *Server) deleteInvite(q *request) error {
 	if err != nil {
 		return err
 	}
+	if err := s.signedIn(q, phone); err != nil {
+		return err
+	}
 	err = s.cfg.Store.Update(func(tx store.Tx) error {
 		if err := s.session(q, tx, phone); err != nil {
 			return err
@@ -312,7 +324,7 @@ func (s *Server) deleteInvite(q *request) error {
 			if err != nil {
 				return errForbidden
 			}
-			if m := c.State.Member(q.dev.Account); m == nil || !m.Admin || c.State.Device(q.dev.ID) == nil {
+			if m := c.State.Member(q.dev.Account); m == nil || !m.Admin || activeIn(c.State, q.dev) == nil {
 				return errForbidden
 			}
 		}

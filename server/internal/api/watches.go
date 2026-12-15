@@ -36,6 +36,9 @@ func (s *Server) putWatch(q *request) error {
 	if err != nil {
 		return err
 	}
+	if err := s.signedIn(q, phone); err != nil {
+		return err
+	}
 	raw, err := q.body(watch.GrantLen)
 	if err != nil {
 		return err
@@ -165,6 +168,12 @@ func (s *Server) deleteWatch(q *request) error {
 		if issued, err = strconv.ParseUint(v, 10, 64); err != nil || watcher == nil {
 			return badRequest("bad issued_at")
 		}
+		// No grant the server takes is dated further ahead than that (PROTOCOL.md §14.1).
+		// Past it the ending would refuse every grant until the date named, and nobody
+		// could undo it: an ending never moves back.
+		if issued > q.now+watch.SkewMS {
+			return badRequest("issued_at is more than 10 minutes ahead of the server's clock")
+		}
 		named = true
 	}
 	// ending is when the watched account's ending counts from: every grant issued then or
@@ -178,6 +187,9 @@ func (s *Server) deleteWatch(q *request) error {
 			from = issued
 		}
 		return max(from, w.IssuedAt, w.RevokedAt)
+	}
+	if err := s.signedIn(q, phone); err != nil {
+		return err
 	}
 	err = s.update(q, func(tx store.Tx) error {
 		if err := s.session(q, tx, phone); err != nil {
@@ -224,7 +236,7 @@ func (s *Server) deleteWatch(q *request) error {
 		if err != nil {
 			return err
 		}
-		return s.tellWatchEnded(q, tx, w, "deleted")
+		return s.tellWatchEnded(q, tx, c.State, w, "deleted")
 	})
 	if err != nil {
 		return err
@@ -244,10 +256,10 @@ func dropWatch(tx store.Tx, w store.Watch, now uint64) error {
 	return tx.DeleteWatch(w.Circle, w.Device, w.Watcher)
 }
 
-// tellWatchEnded sends watch_ended to the watcher's phones and tablets once the transaction
-// has committed.
-func (s *Server) tellWatchEnded(q *request, tx store.Tx, w store.Watch, reason string) error {
-	devs, err := phonesOf(tx, w.Watcher)
+// tellWatchEnded sends watch_ended to the watcher's phones and tablets in the watch's circle,
+// whose state is st, once the transaction has committed.
+func (s *Server) tellWatchEnded(q *request, tx store.Tx, st *memberlog.State, w store.Watch, reason string) error {
+	devs, err := watcherPhones(tx, st, w)
 	if err != nil {
 		return err
 	}
@@ -264,6 +276,14 @@ func watchEnded(w store.Watch, reason string) map[string]any {
 func phonesOf(tx store.Tx, account []byte) ([]store.Device, error) {
 	devs, err := tx.DevicesOf(account)
 	return slices.DeleteFunc(devs, func(d store.Device) bool { return !allowed(d.Kind, phone) }), err
+}
+
+// watcherPhones lists the watcher's phones and tablets that are in the watch's circle, whose
+// state is st: the devices that hear about the watch. One the circle took out stays
+// registered, and hears nothing more of the family.
+func watcherPhones(tx store.Tx, st *memberlog.State, w store.Watch) ([]store.Device, error) {
+	devs, err := phonesOf(tx, w.Watcher)
+	return slices.DeleteFunc(devs, func(d store.Device) bool { return activeIn(st, d) == nil }), err
 }
 
 // endWatches ends the watches an append has made invalid (PROTOCOL.md §14.1): those on a
@@ -284,7 +304,7 @@ func (s *Server) endWatches(q *request, tx store.Tx, circle []byte, ns *memberlo
 			return err
 		}
 		if gone && member {
-			if err := s.tellWatchEnded(q, tx, w, "device_removed"); err != nil {
+			if err := s.tellWatchEnded(q, tx, ns, w, "device_removed"); err != nil {
 				return err
 			}
 		}
@@ -305,6 +325,22 @@ func (s *Server) CheckSilences() error {
 		if err != nil {
 			return err
 		}
+		// A circle's state, read when a watch in it has something to send.
+		states := map[string]*memberlog.State{}
+		stateOf := func(circle []byte) (*memberlog.State, error) {
+			if st := states[string(circle)]; st != nil {
+				return st, nil
+			}
+			st := memberlog.New() // a circle that has gone has nobody to tell
+			c, err := tx.Circle(circle)
+			if err == nil {
+				st = c.State
+			} else if !errors.Is(err, store.ErrNotFound) {
+				return nil, err
+			}
+			states[string(circle)] = st
+			return st, nil
+		}
 		told := map[string]bool{}
 		for _, w := range ws {
 			switch {
@@ -314,7 +350,11 @@ func (s *Server) CheckSilences() error {
 				if err := dropWatch(tx, w, now); err != nil {
 					return err
 				}
-				if err := s.tellWatchEnded(q, tx, w, "expired"); err != nil {
+				st, err := stateOf(w.Circle)
+				if err != nil {
+					return err
+				}
+				if err := s.tellWatchEnded(q, tx, st, w, "expired"); err != nil {
 					return err
 				}
 				continue
@@ -324,9 +364,15 @@ func (s *Server) CheckSilences() error {
 				// A device on its stream needs no wake-up; others get a location push where
 				// they can take one, otherwise a background one.
 				w.WokeAt = now
-				j, err := s.preparePush(tx, w.Device, push.Wake, nil, push.Location, push.Background, now)
+				st, err := stateOf(w.Circle)
 				if err != nil {
 					return err
+				}
+				var j *pushJob
+				if d := st.Device(w.Device); d != nil {
+					if j, err = s.preparePush(tx, w.Device, d.Account, push.Wake, nil, push.Location, push.Background, now); err != nil {
+						return err
+					}
 				}
 				// It comes out of the device's budget of location pushes, but is never
 				// refused: it is what keeps a silence alert from going off by mistake.
@@ -339,7 +385,13 @@ func (s *Server) CheckSilences() error {
 			default:
 				told[string(w.Watcher)] = true
 				w.Alerted = true
-				devs, err := phonesOf(tx, w.Watcher)
+				// Only to the watcher's phones that are in the watch's circle: a phone the
+				// family took out mustn't learn who went quiet, and when.
+				st, err := stateOf(w.Circle)
+				if err != nil {
+					return err
+				}
+				devs, err := watcherPhones(tx, st, w)
 				if err != nil {
 					return err
 				}
@@ -350,7 +402,7 @@ func (s *Server) CheckSilences() error {
 				body := push.SilenceBody(w.Circle, w.Device, last)
 				var jobs []*pushJob
 				for _, d := range devs {
-					j, err := s.preparePush(tx, d.ID, push.Silence, body, push.Alert, push.Alert, now)
+					j, err := s.preparePush(tx, d.ID, d.Account, push.Silence, body, push.Alert, push.Alert, now)
 					if err != nil {
 						return err
 					}

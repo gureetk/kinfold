@@ -15,14 +15,44 @@ import (
 	"github.com/gureetk/kinfold/server/internal/wire"
 )
 
+// activeIn returns the log's record of dev if dev is an active device of the circle: the log
+// names it, under the account it is registered to. A device ID belongs to one account
+// (API.md §5). The log says what a device may do in a circle and the registration says who
+// logs in as it, so a device that the two give to different accounts is no device of the
+// circle: whoever registered it is not whom the family's log admitted.
+func activeIn(st *memberlog.State, dev store.Device) *memberlog.Device {
+	if d := st.Device(dev.ID); d != nil && bytes.Equal(d.Account, dev.Account) {
+		return d
+	}
+	return nil
+}
+
 // activeCircle returns the circle if the session's device is an active device of it at the
 // server's current head (API.md §1). Everyone else gets the 404 of a circle that doesn't exist.
 func (s *Server) activeCircle(q *request, tx store.Tx, id []byte) (store.Circle, error) {
 	c, err := tx.Circle(id)
-	if errors.Is(err, store.ErrNotFound) || (err == nil && c.State.Device(q.dev.ID) == nil) {
+	if errors.Is(err, store.ErrNotFound) || (err == nil && activeIn(c.State, q.dev) == nil) {
 		return store.Circle{}, errNotFound
 	}
 	return c, err
+}
+
+// namedElsewhere says whether some circle's log names the device under an account other than
+// the given one. While it does, the ID is that account's, registered or not: nobody else
+// can take the ID of a device the server has cut off and be let in as the log names it, nor
+// keep its own account from putting it back (API.md §5). It reads every circle, which a
+// registration can afford and nothing more frequent should.
+func namedElsewhere(tx store.Tx, device, account []byte) (bool, error) {
+	circles, err := tx.Circles()
+	if err != nil {
+		return false, err
+	}
+	for _, c := range circles {
+		if d := c.State.Device(device); d != nil && !bytes.Equal(d.Account, account) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func headOf(st *memberlog.State) map[string]any {
@@ -70,6 +100,9 @@ func (s *Server) keptAppend(q *request, circle []byte) {
 
 // createCircle is POST /v1/circles: a GENESIS entry.
 func (s *Server) createCircle(q *request) error {
+	if err := s.signedIn(q, phone); err != nil {
+		return err
+	}
 	raw, err := q.body(memberlog.MaxEntry)
 	if err != nil {
 		return err
@@ -124,6 +157,9 @@ func (s *Server) createCircle(q *request) error {
 		}
 		cid = ns.CircleID
 		q.afterCommit(func() { s.tellLog(cid, nil, ns) })
+		if err := addedBack(tx, nil, ns); err != nil {
+			return err
+		}
 		return tx.CreateCircle(store.Circle{ID: cid, State: ns, CreatedAt: q.now}, raw)
 	})
 	if err != nil {
@@ -177,7 +213,7 @@ func (s *Server) readLog(q *request) error {
 	var seq int64
 	var head []byte
 	err = s.cfg.Store.View(func(tx store.Tx) error {
-		if err := s.session(q, tx, anyDevice); err != nil {
+		if err := s.sessionOrRemoved(q, tx, anyDevice); err != nil {
 			return err
 		}
 		c, err := tx.Circle(id)
@@ -187,9 +223,11 @@ func (s *Server) readLog(q *request) error {
 			return err
 		}
 		seq, head = c.State.Seq, c.State.Head
-		if c.State.Device(q.dev.ID) == nil {
+		if activeIn(c.State, q.dev) == nil {
+			// The removal is for the account the device was removed from, not for whoever
+			// has registered its ID since.
 			rm, err := tx.Removal(id, q.dev.ID)
-			if err != nil || q.now >= rm.At+RemovedReadLife {
+			if err != nil || q.now >= rm.At+RemovedReadLife || !bytes.Equal(rm.Account, q.dev.Account) {
 				return errNotFound
 			}
 			// Show the log as it stood after the entry that removed this device.
@@ -226,6 +264,9 @@ func (s *Server) repairEntry(q *request) error { return s.append(q, true) }
 func (s *Server) append(q *request, repairPath bool) error {
 	id, err := q.pathID("id")
 	if err != nil {
+		return err
+	}
+	if err := s.signedIn(q, anyDevice); err != nil {
 		return err
 	}
 	raw, err := q.body(memberlog.MaxEntry)
@@ -319,15 +360,24 @@ func (s *Server) append(q *request, repairPath bool) error {
 // devices keep read access to their removal only, watches on them end, and a spent invite
 // takes no more requests.
 func (s *Server) afterAppend(q *request, tx store.Tx, circle []byte, old, ns *memberlog.State, e *memberlog.Entry) error {
+	if err := addedBack(tx, old, ns); err != nil {
+		return err
+	}
 	for _, m := range old.Members {
 		for _, d := range m.Devices {
 			if ns.Device(d.ID) == nil {
-				if err := tx.PutRemoval(store.Removal{Circle: circle, Device: d.ID, Seq: ns.Seq, At: q.now}); err != nil {
+				if err := tx.PutRemoval(store.Removal{Circle: circle, Device: d.ID, Account: d.Account, Seq: ns.Seq, At: q.now}); err != nil {
 					return err
 				}
 				// What it wrote last is cleared in 30 days, unless a phone writes it again.
 				if err := tx.OrphanObjects(circle, d.ID, q.now); err != nil {
 					return err
+				}
+				// Its account stays: the device went alone, by REMOVE_DEVICE.
+				if ns.Member(d.Account) != nil {
+					if err := s.removedAlone(q, tx, d); err != nil {
+						return err
+					}
 				}
 			}
 		}
@@ -373,6 +423,57 @@ func (s *Server) afterAppend(q *request, tx store.Tx, circle []byte, old, ns *me
 	return s.revokeInviteTokens(tx, inv.ID)
 }
 
+// removedAlone marks a registered device that a REMOVE_DEVICE has taken out of a circle. If
+// that leaves it in no circle, it is held from then on to reading its removal and
+// deregistering itself (removedOut), so its stream ends once the removed event has gone
+// out, and its push registration goes: nothing is left that the server would send it.
+// The mark stays until a log adds the device again (addedBack).
+func (s *Server) removedAlone(q *request, tx store.Tx, d *memberlog.Device) error {
+	dev, err := tx.Device(d.ID)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && !bytes.Equal(dev.Account, d.Account)) {
+		return nil // not registered, or not as the log's device
+	} else if err != nil {
+		return err
+	}
+	dev.Removed = true
+	if err := tx.PutDevice(dev); err != nil {
+		return err
+	}
+	out, err := removedOut(tx, dev)
+	if err != nil || !out {
+		return err
+	}
+	q.afterCommit(func() { s.endStream(dev.ID, nil) })
+	return tx.DeletePush(dev.ID)
+}
+
+// addedBack takes the mark of removedAlone off each device that ns has and old, the state
+// before it, didn't: its account has put it in a circle again, which only the account's own
+// keys can do.
+func addedBack(tx store.Tx, old, ns *memberlog.State) error {
+	for _, m := range ns.Members {
+		for _, d := range m.Devices {
+			if old != nil && old.Device(d.ID) != nil {
+				continue
+			}
+			dev, err := tx.Device(d.ID)
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			} else if err != nil {
+				return err
+			}
+			if !dev.Removed || !bytes.Equal(dev.Account, d.Account) {
+				continue
+			}
+			dev.Removed = false
+			if err := tx.PutDevice(dev); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (s *Server) revokeInviteTokens(tx store.Tx, invite []byte) error {
 	toks, err := tx.Tokens()
 	if err != nil {
@@ -397,7 +498,7 @@ func activeCircles(tx store.Tx, dev store.Device) ([][]byte, error) {
 	}
 	var out [][]byte
 	for _, c := range circles {
-		if d := c.State.Device(dev.ID); d != nil && (identity.Receiving(d.Kind) || identity.Presence(d.Kind)) {
+		if d := activeIn(c.State, dev); d != nil && (identity.Receiving(d.Kind) || identity.Presence(d.Kind)) {
 			out = append(out, c.ID)
 		}
 	}

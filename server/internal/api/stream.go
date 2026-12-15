@@ -232,11 +232,18 @@ func (s *Server) tellRecords(devices [][]byte) {
 }
 
 // tellLog sends a log frame to every active device of the circle after an append, and a
-// removed event to each device the entry removed (API.md §6).
+// removed event to each device the entry removed (API.md §6). A stream counts as a device's
+// only if it is registered under the account the log gives the device.
 func (s *Server) tellLog(circle []byte, old, ns *memberlog.State) {
+	streamOf := func(m *memberlog.Member, id string) *stream {
+		if st := s.streams.of([]byte(id)); st != nil && bytes.Equal(st.dev.Account, m.Account) {
+			return st
+		}
+		return nil
+	}
 	for _, m := range ns.Members {
 		for id := range m.Devices {
-			if st := s.streams.of([]byte(id)); st != nil {
+			if st := streamOf(m, id); st != nil {
 				st.log(circle, ns.Seq, ns.Head)
 			}
 		}
@@ -249,7 +256,7 @@ func (s *Server) tellLog(circle []byte, old, ns *memberlog.State) {
 			if ns.Device([]byte(id)) != nil {
 				continue
 			}
-			if st := s.streams.of([]byte(id)); st != nil {
+			if st := streamOf(m, id); st != nil {
 				st.event(map[string]any{"type": "removed", "circle_id": b64(circle), "seq": ns.Seq})
 			}
 		}
@@ -495,7 +502,11 @@ func (s *Server) streamPost(upgrade *http.Request, wake byte, raw []byte) (int, 
 	case len(raw) < 36:
 		err = refused("malformed", nil)
 	default:
-		receivedAt, err = s.storeEnvelope(q, raw[4:20], wakes[wake], raw) // the circle ID follows version, suite and kind
+		// The session in a read first, as for the upload call: a stream outlives its
+		// session by up to a minute.
+		if err = s.signedIn(q, receiving); err == nil {
+			receivedAt, err = s.storeEnvelope(q, raw[4:20], wakes[wake], raw) // the circle ID follows version, suite and kind
+		}
 	}
 	if err != nil {
 		e, body := errorBody(err)

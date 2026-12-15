@@ -69,6 +69,7 @@ import (
 	"github.com/gureetk/kinfold/server/internal/api"
 	"github.com/gureetk/kinfold/server/internal/apns"
 	"github.com/gureetk/kinfold/server/internal/clock"
+	"github.com/gureetk/kinfold/server/internal/httplog"
 	"github.com/gureetk/kinfold/server/internal/qr"
 	"github.com/gureetk/kinfold/server/internal/store"
 	"github.com/gureetk/kinfold/server/internal/store/sqlstore"
@@ -186,10 +187,7 @@ func serve(args []string) error {
 	handler := api.New(api.Config{URL: *url, Key: key, Clock: clk, Store: st, Tiles: library, Search: *search, DataDir: *data, Limits: limits,
 		Push: api.PushConfig{Relay: *relay, Hosts: hosts, HostsOnly: *pushHostsOnly, VAPID: vapid, Apple: apple}, TrustedProxies: proxies})
 
-	srv := &http.Server{Addr: *listen, Handler: handler,
-		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second,
-		IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 16 << 10,
-		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13}}
+	srv := apiServer(*listen, handler)
 	adminSrv := &http.Server{Handler: (&admin.Admin{Store: st, Clock: clk, Key: key, URL: *url, Notify: handler.Notice,
 		Tiles: library, API: handler, DataDir: *data}).Handler(), ReadHeaderTimeout: 10 * time.Second}
 
@@ -483,11 +481,34 @@ func restore(args []string) error {
 	}
 	fmt.Printf("Restored into %s. The server starts in repair mode until %v, so phones can post again what the backup lacks.\n",
 		*data, when(float64(until)))
+	fmt.Print(restoredWarning)
 	return nil
 }
 
+// apiServer serves the API. With a certificate it takes TLS 1.3 only. Its own error log is
+// quiet: a failed TLS handshake would leave the client's address there.
+func apiServer(listen string, h http.Handler) *http.Server {
+	return &http.Server{Addr: listen, Handler: h,
+		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second,
+		IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 16 << 10,
+		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13}, ErrorLog: httplog.Quiet()}
+}
+
+// restoredWarning is what restore says once it has finished: a backup is the server as it
+// was, so what ended after it was made is in force again, and only the operator can know
+// what that was.
+const restoredWarning = `
+Every device has to log in again: the backup's sessions were ended.
+A backup is the server as it was when it was made. What ended after that is in force again:
+devices and accounts that were removed, registration tokens that were used or revoked, and
+invites and share links that were ended, until they run out. Remove again what you removed
+since: "kinfold device remove ID", "kinfold account remove ID", "kinfold token revoke ID".
+`
+
 // repairFrom opens a restored database, which brings it to this server's schema, and starts
-// repair mode in it, from now until the given time.
+// repair mode in it, from now until the given time. It ends every login the backup holds:
+// a session that was ended since the backup was made, by a logout or with its device, would
+// otherwise be good again, and so would an unanswered login challenge.
 func repairFrom(path string, from, until uint64) error {
 	st, err := sqlstore.Open(path)
 	if err != nil {
@@ -499,7 +520,10 @@ func repairFrom(path string, from, until uint64) error {
 			return err
 		}
 		s.RepairFrom, s.RepairUntil = from, until
-		return tx.PutSettings(s)
+		if err := tx.PutSettings(s); err != nil {
+			return err
+		}
+		return tx.EndLogins()
 	})
 	if cerr := st.Close(); err == nil {
 		err = cerr

@@ -348,6 +348,49 @@ func TestUpgradeRecordsEnvelopeAccounts(t *testing.T) {
 	}
 }
 
+// Version 14 gives each removal the account its device is registered under, and marks the
+// devices a circle took out while their account stayed in it: not one whose account left with
+// it, and not one that was registered again after the removal.
+func TestUpgradeMarksRemovedDevices(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "kinfold.db")
+	db, err := sql.Open("sqlite3", "file:"+path)
+	mustDo(t, err)
+	for v := 1; v <= 13; v++ {
+		script, err := os.ReadFile(fmt.Sprintf("schema/%d.sql", v))
+		mustDo(t, err)
+		_, err = db.Exec(string(script))
+		mustDo(t, err)
+	}
+	device := `INSERT INTO devices (id, account, kind, dsk, cert, created_at, last_seen_at) VALUES `
+	for _, q := range []string{`PRAGMA user_version = 13`,
+		`INSERT INTO circles (id, seq, head, created_at) VALUES (x'c1', 0, x'00', 1)`,
+		`INSERT INTO members (account, circle) VALUES (x'a1', x'c1')`,
+		device + `(x'd1', x'a1', 1, x'01', x'01', 10, 10)`, // taken out alone
+		device + `(x'd2', x'a2', 1, x'02', x'02', 10, 10)`, // its account left with it
+		device + `(x'd3', x'a1', 1, x'03', x'03', 60, 60)`, // taken out, then registered again
+		device + `(x'd4', x'a1', 1, x'04', x'04', 10, 10)`, // never taken out
+		`INSERT INTO removals (circle, device, seq, at) VALUES (x'c1', x'd1', 3, 50), (x'c1', x'd2', 4, 50), (x'c1', x'd3', 5, 50),
+			(x'c1', x'd9', 6, 50)`} { // d9 isn't registered any more
+		_, err = db.Exec(q)
+		mustDo(t, err)
+	}
+	db.Close()
+	s := open(t, path)
+	mustDo(t, s.View(func(tx store.Tx) error {
+		for id, want := range map[byte]bool{0xd1: true, 0xd2: false, 0xd3: false, 0xd4: false} {
+			if d, err := tx.Device([]byte{id}); err != nil || d.Removed != want {
+				t.Errorf("device %x: removed %v, want %v (%v)", id, d.Removed, want, err)
+			}
+		}
+		for id, want := range map[byte][]byte{0xd1: {0xa1}, 0xd2: {0xa2}, 0xd3: {0xa1}, 0xd9: nil} {
+			if r, err := tx.Removal([]byte{0xc1}, []byte{id}); err != nil || !bytes.Equal(r.Account, want) || r.Seq == 0 {
+				t.Errorf("the removal of %x: %+v %v, want account %x", id, r, err, want)
+			}
+		}
+		return nil
+	}))
+}
+
 // A database from a newer server is refused, not changed.
 func TestNewerSchema(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "kinfold.db")

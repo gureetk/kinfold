@@ -103,7 +103,9 @@ chmod +x "$work/restore.sh"
 # Every test logs in from this one address, nearly a hundred times in half a minute, which is far
 # more than the devices behind one address ever do: the limit on login challenges per address
 # (API.md §3) is raised so that the tests don't run into it. The limit per device ID stays.
+# Every test's accounts register from it too, so the limit on registrations per address is raised.
 "$work/kinfold" limits set challenges_per_address 1000 --data "$work/data" > /dev/null
+"$work/kinfold" limits set accounts_per_address 1000 --data "$work/data" > /dev/null
 if [ -n "${KINFOLD_TEST_REGION:-}" ]; then
     "$work/kinfold" region add test "$KINFOLD_TEST_REGION" --name "Test region" --data "$work/data" > /dev/null
 fi

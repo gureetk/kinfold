@@ -134,7 +134,7 @@ func records(t *testing.T, s store.Store) {
 	acc := store.Account{ID: id(1), IK: id(2), Chain: []byte("chain"), CreatedAt: 5, Nickname: "the Singhs"}
 	rec := store.Device{ID: id(3), Account: id(1), Kind: 4, DSK: id(5), Cert: []byte("cert"), CreatedAt: 6, LastSeenAt: 7,
 		Nickname: "kitchen display"}
-	phone := store.Device{ID: id(4), Account: id(1), Kind: 1, DSK: id(6), Cert: []byte("cert"), Bundle: []byte("bundle")}
+	phone := store.Device{ID: id(4), Account: id(1), Kind: 1, DSK: id(6), Cert: []byte("cert"), Bundle: []byte("bundle"), Removed: true}
 	update(t, s, func(tx store.Tx) error {
 		must(t, tx.PutSettings(store.Settings{MemberTokens: true, RepairUntil: 1 << 50, RepairFrom: 1 << 49, LastBackupAt: 77, WebTileRanges: true,
 			Limits: `{"search_per_minute":5}`}))
@@ -208,6 +208,27 @@ func records(t *testing.T, s store.Store) {
 			if _, err := tx.Session(id(n)); (err == nil) != want {
 				t.Errorf("session %d: %v", n, err)
 			}
+		}
+		return nil
+	})
+	// Ending the logins takes every session and every challenge, and nothing else.
+	update(t, s, func(tx store.Tx) error {
+		must(t, tx.PutChallenge(store.Challenge{Challenge: id(14), Device: id(4), ExpiresAt: 60}))
+		must(t, tx.PutSession(store.Session{Hash: id(15), Device: id(4), ExpiresAt: 100}))
+		must(t, tx.EndLogins())
+		return nil
+	})
+	view(t, s, func(tx store.Tx) error {
+		for _, n := range []byte{13, 15} {
+			if _, err := tx.Session(id(n)); !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("session %d after the logins ended: %v", n, err)
+			}
+		}
+		if _, err := tx.Challenge(id(14)); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("a challenge after the logins ended: %v", err)
+		}
+		if d, err := tx.Device(id(4)); err != nil || !reflect.DeepEqual(d, phone) {
+			t.Errorf("the device after the logins ended: %+v %v", d, err)
 		}
 		return nil
 	})
@@ -298,11 +319,15 @@ func circles(t *testing.T, s store.Store) {
 		}
 		return nil
 	})
-	rm := store.Removal{Circle: cid, Device: id(5), Seq: 7, At: 1007}
-	update(t, s, func(tx store.Tx) error { return tx.PutRemoval(rm) })
+	rm := store.Removal{Circle: cid, Device: id(5), Account: id(1), Seq: 7, At: 1007}
+	unowned := store.Removal{Circle: cid, Device: id(7), Seq: 8, At: 1008} // the store doesn't know whose it was
+	update(t, s, func(tx store.Tx) error { return errors.Join(tx.PutRemoval(rm), tx.PutRemoval(unowned)) })
 	view(t, s, func(tx store.Tx) error {
 		if r, err := tx.Removal(cid, id(5)); err != nil || !reflect.DeepEqual(r, rm) {
 			t.Errorf("removal: %+v %v", r, err)
+		}
+		if r, err := tx.Removal(cid, id(7)); err != nil || !reflect.DeepEqual(r, unowned) || r.Account != nil {
+			t.Errorf("a removal without an account: %+v %v", r, err)
 		}
 		if _, err := tx.Removal(cid, id(6)); !errors.Is(err, store.ErrNotFound) {
 			t.Errorf("a missing removal: %v", err)

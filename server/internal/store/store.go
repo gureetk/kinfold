@@ -73,6 +73,10 @@ type Device struct {
 	CreatedAt  uint64
 	LastSeenAt uint64
 	Nickname   string // a label only the operator sees (API.md §16)
+	// Removed: a circle's log took the device out while its account stayed (REMOVE_DEVICE),
+	// and none has added it since. While it is an active device of no circle, it may only
+	// read its removal and deregister itself (API.md §5).
+	Removed bool
 }
 
 // Challenge is a login challenge (§13.2), used once.
@@ -101,8 +105,11 @@ type Circle struct {
 type Removal struct {
 	Circle []byte
 	Device []byte
-	Seq    int64  // the entry that removed it
-	At     uint64 // when it was appended
+	// Account is the account the log gave the device: the removal is read only from a
+	// registration under it (API.md §5). Nil if the store doesn't know, and then nobody reads it.
+	Account []byte
+	Seq     int64  // the entry that removed it
+	At      uint64 // when it was appended
 }
 
 // Envelope is a stored envelope with its delivery details.
@@ -235,6 +242,9 @@ type Tx interface {
 	Session(hash []byte) (Session, error)
 	DeleteSession(hash []byte) error
 	DeleteSessionsOf(device []byte) error
+	// EndLogins deletes every session and every login challenge, so that every device logs
+	// in again: what a restore does (API.md §16).
+	EndLogins() error
 
 	// CreateCircle stores a circle and its GENESIS entry.
 	CreateCircle(c Circle, genesis []byte) error

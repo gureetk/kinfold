@@ -32,7 +32,7 @@ func TestShares(t *testing.T) {
 	id, update := tv.Hex(sl["link_id"]), tv.Hex(tv.Obj(sl["update"])["message"])
 	expires := tv.Num(tv.Obj(sl["update"])["expires_at"])
 	l.clk.Set(expires - 3_600_000)
-	jordan, tablet, alex := byLabel(l.devs, "jordan/phone"), byLabel(l.devs, "jordan/tablet"), byLabel(l.devs, "alex/phone")
+	jordan, phone2, alex := byLabel(l.devs, "jordan/phone"), byLabel(l.devs, "jordan/phone2"), byLabel(l.devs, "alex/phone")
 	tok := l.login(jordan)
 	path := "/v1/shares/" + b64(id)
 	create := func(id []byte, expires uint64, tok []byte) *httptest.ResponseRecorder {
@@ -54,7 +54,7 @@ func TestShares(t *testing.T) {
 	expect(t, latest("0"), http.StatusNoContent, "")
 
 	// Only the device that made the link posts to it, and only well-formed updates.
-	expect(t, post(update, l.login(tablet)), http.StatusForbidden, "forbidden")
+	expect(t, post(update, l.login(phone2)), http.StatusForbidden, "forbidden")
 	expect(t, post(shareUpdate(id, 1, expires-1), tok), http.StatusUnprocessableEntity, "malformed")
 	expect(t, post(shareUpdate(bytes.Repeat([]byte{1}, 16), 1, expires), tok), http.StatusUnprocessableEntity, "malformed")
 	expect(t, post(make([]byte, 2049), tok), http.StatusRequestEntityTooLarge, "too_large")
@@ -211,5 +211,45 @@ func TestViewerScript(t *testing.T) {
 		if out, err := exec.Command(node, "--check", mod).CombinedOutput(); err != nil {
 			t.Fatalf("%s: %v\n%s", name, err, out)
 		}
+	}
+}
+
+// A share link ends with the device that made it: when the device takes itself off the
+// server, when the operator removes it, and when its account is deleted (API.md §5, §11).
+// Nobody would be left who may end the link, and it would go on serving the last position it
+// was given. A viewer who is waiting hears at once.
+func TestAShareLinkEndsWithItsDevice(t *testing.T) {
+	for _, how := range []string{"the device deregisters itself", "the operator removes it", "its account is deleted"} {
+		l := newLive(t, generous, api.StreamTimes{})
+		sam := byLabel(l.devs, "sam/phone") // in no circle, so its account can be deleted
+		tok := l.login(sam)
+		id, expires := bytes.Repeat([]byte{0x51}, 16), l.clk.Now()+3_600_000
+		path := "/v1/shares/" + b64(id)
+		expect(t, l.json("POST", "/v1/shares", map[string]any{"link_id": b64(id), "expires_at": expires}, tok), http.StatusCreated, "")
+		update := shareUpdate(id, 1, expires)
+		expect(t, l.octets("POST", path+"/updates", update, tok), http.StatusNoContent, "")
+		if rec := l.do(call{method: "GET", path: path + "/latest?after=0"}); rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), update) {
+			t.Fatalf("%s: the link serves %d before", how, rec.Code)
+		}
+		waiting := make(chan *httptest.ResponseRecorder)
+		go func() { waiting <- l.do(call{method: "GET", path: path + "/latest?after=1&wait=10"}) }()
+		time.Sleep(100 * time.Millisecond)
+		switch how {
+		case "the device deregisters itself":
+			expect(t, l.do(call{method: "DELETE", path: "/v1/devices/" + b64(sam.id), token: tok}), http.StatusNoContent, "")
+		case "the operator removes it":
+			if err := l.srv.RemoveDevice(sam.id); err != nil {
+				t.Fatal(err)
+			}
+		case "its account is deleted":
+			expect(t, l.do(call{method: "DELETE", path: "/v1/accounts/me", token: tok}), http.StatusNoContent, "")
+		}
+		select {
+		case rec := <-waiting:
+			expect(t, rec, http.StatusGone, "gone")
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: the waiting viewer wasn't told", how)
+		}
+		expect(t, l.do(call{method: "GET", path: path + "/latest?after=0"}), http.StatusGone, "gone")
 	}
 }

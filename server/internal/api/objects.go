@@ -39,6 +39,9 @@ func (s *Server) writeObject(q *request, repairPath bool) error {
 	if err != nil {
 		return err
 	}
+	if err := s.signedIn(q, phone); err != nil {
+		return err
+	}
 	raw, err := q.body(object.MaxLen)
 	if err != nil {
 		return err

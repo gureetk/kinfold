@@ -8,11 +8,15 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -42,7 +46,12 @@ func backupOf(t *testing.T) (file string, serverKey []byte) {
 	serverKey = bytes.Repeat([]byte{7}, 32)
 	os.WriteFile(filepath.Join(src, "server.key"), serverKey, 0o600)
 	os.WriteFile(filepath.Join(src, "vapid.key"), bytes.Repeat([]byte{8}, 32), 0o600)
-	st.Update(func(tx store.Tx) error { return tx.PutAccount(store.Account{ID: []byte("acc"), IK: []byte("ik")}) })
+	st.Update(func(tx store.Tx) error {
+		// A session and a login challenge that are good when the backup is made.
+		return errors.Join(tx.PutAccount(store.Account{ID: []byte("acc"), IK: []byte("ik")}),
+			tx.PutSession(store.Session{Hash: []byte("session"), Device: []byte("dev"), ExpiresAt: 1 << 60}),
+			tx.PutChallenge(store.Challenge{Challenge: []byte("challenge"), Device: []byte("dev"), ExpiresAt: 1 << 60}))
+	})
 	file = filepath.Join(t.TempDir(), "backup.tar")
 	body, _ := json.Marshal(map[string]string{"file": file})
 	rec := httptest.NewRecorder()
@@ -54,15 +63,39 @@ func backupOf(t *testing.T) (file string, serverKey []byte) {
 	return file, serverKey
 }
 
+// printed runs fn and answers what it wrote to the standard output.
+func printed(t *testing.T, fn func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stdout
+	os.Stdout = w
+	fn()
+	os.Stdout = old
+	w.Close()
+	out, _ := io.ReadAll(r)
+	return string(out)
+}
+
 // A backup restored into a directory brings back the database and the keys, with repair mode
-// on; restore refuses while a server runs there, and an archive that isn't a backup changes
-// nothing.
+// on and without the backup's logins: a session that was ended after the backup was made
+// would be good again. It says that the rest of what ended since is back. Restore refuses
+// while a server runs there, and an archive that isn't a backup changes nothing.
 func TestRestore(t *testing.T) {
 	file, serverKey := backupOf(t)
 	dst := t.TempDir()
 	os.WriteFile(filepath.Join(dst, "server.key"), bytes.Repeat([]byte{1}, 32), 0o600) // another server's
-	if err := restore([]string{file, "--data", dst}); err != nil {
+	var err error
+	said := printed(t, func() { err = restore([]string{file, "--data", dst}) })
+	if err != nil {
 		t.Fatal(err)
+	}
+	for _, want := range []string{"Every device has to log in again", "in force again", "kinfold device remove ID", "kinfold token revoke ID"} {
+		if !strings.Contains(said, want) {
+			t.Errorf("restore doesn't say %q:\n%s", want, said)
+		}
 	}
 	if k, _ := os.ReadFile(filepath.Join(dst, "server.key")); !bytes.Equal(k, serverKey) {
 		t.Fatal("the server key isn't the backup's")
@@ -77,6 +110,12 @@ func TestRestore(t *testing.T) {
 		}
 		if s, _ := tx.Settings(); s.RepairUntil <= (clock.System{}).Now() {
 			t.Errorf("repair mode isn't on: %+v", s)
+		}
+		if _, err := tx.Session([]byte("session")); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("the backup's session is still good: %v", err)
+		}
+		if _, err := tx.Challenge([]byte("challenge")); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("the backup's login challenge is still good: %v", err)
 		}
 		return nil
 	})
@@ -248,5 +287,25 @@ func TestConsoleBase(t *testing.T) {
 		if got, err := consoleBase(bad); err == nil {
 			t.Errorf("%s: %q accepted", bad, got)
 		}
+	}
+}
+
+// The API's server takes TLS 1.3 only, and keeps net/http's own error lines, which name the
+// client's address, out of the log.
+func TestTheAPIServerIsQuiet(t *testing.T) {
+	srv := apiServer("127.0.0.1:0", http.NotFoundHandler())
+	if srv.TLSConfig.MinVersion != tls.VersionTLS13 {
+		t.Errorf("the API takes TLS %#x and up", srv.TLSConfig.MinVersion)
+	}
+	if srv.ErrorLog == nil {
+		t.Fatal("the API's server writes its errors to the standard logger")
+	}
+	var out bytes.Buffer
+	old := log.Writer()
+	log.SetOutput(&out)
+	defer log.SetOutput(old)
+	srv.ErrorLog.Print("http: TLS handshake error from 192.0.2.1:50000: EOF")
+	if out.Len() != 0 {
+		t.Errorf("a failed handshake was logged: %s", out.String())
 	}
 }

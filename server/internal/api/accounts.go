@@ -179,8 +179,16 @@ func alreadyRegistered() *apiError {
 	return &apiError{status: http.StatusConflict, code: "already_registered", msg: "already registered"}
 }
 
+// errBadToken refuses a registration token that is unknown, spent or expired.
+var errBadToken = &apiError{status: http.StatusForbidden, code: "bad_token", msg: "unknown, spent or expired registration token"}
+
 // register is POST /v1/accounts: frames DeviceCert, identity chain, KeyBundle, token.
 func (s *Server) register(q *request) error {
+	// Anyone can call this, and each call costs signature checks: every attempt counts
+	// against its address, refused or not, as link mailboxes without a session do.
+	if ok, wait := s.limiter.allow("register/address/"+s.clientAddress(q.r), s.limits().AccountsPerAddress, hour, q.now); !ok {
+		return rateLimited(wait)
+	}
 	b, err := q.body(maxRegister)
 	if err != nil {
 		return err
@@ -203,16 +211,28 @@ func (s *Server) register(q *request) error {
 	if !ok || !bu.ValidFor(cert.DSK, cert.AccountID) || !bu.CurrentAt(q.now) {
 		return refused("bad_bundle", nil)
 	}
-	err = s.cfg.Store.Update(func(tx store.Tx) error {
+	// A made-up token is refused in a read, without the write lock that every upload, append
+	// and login waits for.
+	goodToken := func(tx store.Tx) (store.Token, error) {
 		tok, err := tx.Token(hashToken(fs[3]))
-		if err != nil || tok.Spent || q.now >= tok.ExpiresAt {
-			return &apiError{status: http.StatusForbidden, code: "bad_token", msg: "unknown, spent or expired registration token"}
+		if errors.Is(err, store.ErrNotFound) || (err == nil && (tok.Spent || q.now >= tok.ExpiresAt)) {
+			return tok, errBadToken
+		}
+		return tok, err
+	}
+	if err := s.cfg.Store.View(func(tx store.Tx) error { _, err := goodToken(tx); return err }); err != nil {
+		return err
+	}
+	err = s.cfg.Store.Update(func(tx store.Tx) error {
+		tok, err := goodToken(tx)
+		if err != nil {
+			return err
 		}
 		if _, err := tx.Account(cert.AccountID); err == nil {
 			return alreadyRegistered()
 		}
-		if _, err := tx.Device(cert.DeviceID()); err == nil {
-			return alreadyRegistered()
+		if err := deviceFree(tx, cert.DeviceID(), cert.AccountID); err != nil {
+			return err
 		}
 		tok.Spent = true
 		if err := tx.PutToken(tok); err != nil {
@@ -233,6 +253,9 @@ func (s *Server) register(q *request) error {
 
 // deleteAccount is DELETE /v1/accounts/me.
 func (s *Server) deleteAccount(q *request) error {
+	if err := s.signedIn(q, phone); err != nil {
+		return err
+	}
 	err := s.update(q, func(tx store.Tx) error {
 		if err := s.session(q, tx, phone); err != nil {
 			return err
@@ -271,8 +294,9 @@ func (s *Server) forgetAccount(q *request, tx store.Tx, account []byte) error {
 }
 
 // RemoveDevice is the operator's removal of a device (API.md §16). Its sessions, push
-// registration and stream end at once; the circles' logs don't change. It is
-// store.ErrNotFound for a device the server doesn't know.
+// registration, stream and share links end at once; the circles' logs don't change, and
+// while one names it, only its own account can register it again. It is store.ErrNotFound
+// for a device the server doesn't know.
 func (s *Server) RemoveDevice(id []byte) error {
 	q := &request{now: s.cfg.Clock.Now()}
 	return s.update(q, func(tx store.Tx) error {
@@ -295,7 +319,9 @@ func (s *Server) RemoveAccount(id []byte) error {
 	})
 }
 
-// forgetDevice deregisters a device and ends its sessions, and its stream with them.
+// forgetDevice deregisters a device and ends its sessions, and its stream with them, and the
+// share links it made: nobody would be left who may end those, and each would go on serving
+// the last position it was given until it ran out.
 func (s *Server) forgetDevice(q *request, tx store.Tx, id []byte) error {
 	if err := tx.DeleteSessionsOf(id); err != nil {
 		return err
@@ -303,12 +329,46 @@ func (s *Server) forgetDevice(q *request, tx store.Tx, id []byte) error {
 	if err := tx.DeletePush(id); err != nil {
 		return err
 	}
+	shares, err := tx.SharesOf(id)
+	if err != nil {
+		return err
+	}
+	for _, sh := range shares {
+		if sh.Ended {
+			continue
+		}
+		if err := tx.PutShare(endedShare(sh)); err != nil {
+			return err
+		}
+		link := sh.ID
+		q.afterCommit(func() { s.waits.wake("share/" + string(link)) }) // waiting viewers learn it has ended
+	}
 	q.afterCommit(func() { s.endStream(id, nil) })
 	return tx.DeleteDevice(id)
 }
 
+// deviceFree refuses, as already registered, a device ID that can't be registered under the
+// account: one the server holds, or one that a circle's log names under another account. The
+// two answer alike, so the call doesn't tell which.
+func deviceFree(tx store.Tx, device, account []byte) error {
+	if _, err := tx.Device(device); err == nil {
+		return alreadyRegistered()
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	if taken, err := namedElsewhere(tx, device, account); err != nil {
+		return err
+	} else if taken {
+		return alreadyRegistered()
+	}
+	return nil
+}
+
 // rotateIdentity is POST /v1/accounts/me/identity: an IdentityLink.
 func (s *Server) rotateIdentity(q *request) error {
+	if err := s.signedIn(q, phone); err != nil {
+		return err
+	}
 	link, err := q.body(maxIdentity)
 	if err != nil {
 		return err
@@ -359,6 +419,9 @@ func (s *Server) listDevices(q *request) error {
 
 // addDevice is POST /v1/devices: frames DeviceCert and KeyBundle (none for a recovery device).
 func (s *Server) addDevice(q *request) error {
+	if err := s.signedIn(q, phoneOrKit); err != nil {
+		return err
+	}
 	b, err := q.body(maxDeviceBody)
 	if err != nil {
 		return err
@@ -419,6 +482,11 @@ func (s *Server) addDevice(q *request) error {
 		if len(devs) >= 8 || (cert.Kind == identity.Recovery && recovery > 0) {
 			return refused("too_many_devices", nil)
 		}
+		// Last, since it reads every circle: the ID of a device that a circle's log gives
+		// to another account.
+		if err := deviceFree(tx, cert.DeviceID(), acc.ID); err != nil {
+			return err
+		}
 		return tx.PutDevice(store.Device{ID: cert.DeviceID(), Account: acc.ID, Kind: cert.Kind, DSK: cert.DSK,
 			Cert: fs[0], Bundle: bundle, CreatedAt: q.now})
 	})
@@ -435,12 +503,20 @@ func (s *Server) deleteDevice(q *request) error {
 	if err != nil {
 		return err
 	}
+	if err := s.signedInOrRemoved(q, anyDevice); err != nil {
+		return err
+	}
 	err = s.update(q, func(tx store.Tx) error {
-		if err := s.session(q, tx, anyDevice); err != nil {
+		if err := s.sessionOrRemoved(q, tx, anyDevice); err != nil {
 			return err
 		}
+		// A phone or tablet deregisters any device of its account; every other device, only
+		// itself. That holds for a recovery device too: nobody uses a kit to take devices
+		// off the server, and whoever found one could otherwise take every phone of the
+		// account off it, with nothing in any log to tell the family. And a device removed
+		// from its circles deregisters itself and no other.
 		self := bytes.Equal(id, q.dev.ID)
-		if !self && !allowed(q.dev.Kind, phoneOrKit) {
+		if !self && (q.out || !allowed(q.dev.Kind, phone)) {
 			return errForbidden
 		}
 		d, err := tx.Device(id)
@@ -499,6 +575,8 @@ func (s *Server) challenge(q *request) error {
 	// The address first: a key the caller picks is made only for calls the address allows.
 	// The count per device ID is per address too, since anyone who was ever in a circle
 	// knows its devices' IDs: from another address they can't use up a device's logins.
+	// Each challenge is a row the writer stores, which is one reason an IPv6 address counts
+	// by its /48 (addressKey): the /64s of one network mustn't multiply the limit.
 	addr := s.clientAddress(q.r)
 	if ok, wait := s.limiter.allow("challenge/address/"+addr, l.ChallengesPerAddress, minute, q.now); !ok {
 		return rateLimited(wait)
@@ -586,8 +664,11 @@ func (s *Server) login(q *request) error {
 var errChallengeSpent = errors.New("challenge failed")
 
 func (s *Server) logout(q *request) error {
+	if err := s.signedInOrRemoved(q, anyDevice); err != nil {
+		return err
+	}
 	err := s.update(q, func(tx store.Tx) error {
-		if err := s.session(q, tx, anyDevice); err != nil {
+		if err := s.sessionOrRemoved(q, tx, anyDevice); err != nil {
 			return err
 		}
 		q.afterCommit(func() { s.endStream(q.dev.ID, q.sess.Hash) })

@@ -495,3 +495,32 @@ func TestACheckReportsOneSilenceToAnAccount(t *testing.T) {
 		t.Errorf("%d alerts once all three were reported", n)
 	}
 }
+
+// The watched account can't date an ending further ahead than a grant may be dated, 10
+// minutes past the server's clock (API.md §8). Past that the ending would refuse every grant
+// until the date named, with nobody able to take it back: a phone whose clock once ran a
+// year ahead would keep that guardian out for a year.
+func TestAWatchEndingCantBeDatedAhead(t *testing.T) {
+	l := newLive(t, generous, api.StreamTimes{})
+	jordan, maya := byLabel(l.devs, "jordan/phone"), byLabel(l.devs, "maya/phone")
+	start := l.clk.Now()
+	if r := l.putWatch(jordan, maya, grant(maya, l.cid, jordan.account, 60, start, start+35*1440*minute)); r.code != http.StatusNoContent {
+		t.Fatalf("register: %d", r.code)
+	}
+	end := func(issuedAt uint64) *httptest.ResponseRecorder {
+		return l.do(call{method: "DELETE", token: l.login(maya), path: "/v1/circles/" + b64(l.cid) + "/watches/" + b64(maya.id) +
+			"?watcher=" + b64(jordan.account) + "&issued_at=" + strconv.FormatUint(issuedAt, 10)})
+	}
+	for _, ahead := range []uint64{start + 10*minute + 1, start + 365*1440*minute, 1<<64 - 1} {
+		expect(t, end(ahead), http.StatusBadRequest, "bad_request")
+	}
+	if ws := l.watches(jordan); len(ws) != 1 {
+		t.Fatalf("a refused ending left %d watches", len(ws))
+	}
+	// At the bound it is taken, and a grant issued after it registers once the clock is there.
+	expect(t, end(start+10*minute), http.StatusNoContent, "")
+	l.clk.Set(start + 11*minute)
+	if r := l.putWatch(jordan, maya, grant(maya, l.cid, jordan.account, 60, start+10*minute+1, start+35*1440*minute)); r.code != http.StatusNoContent {
+		t.Errorf("a grant issued after the ending: %d %s", r.code, r.body)
+	}
+}

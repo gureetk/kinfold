@@ -114,7 +114,9 @@ docker compose run --rm --no-deps kinfold restore /var/backups/kinfold/kinfold.t
 docker compose start kinfold
 ```
 
-The server then runs in repair mode for up to three days, so the phones can send again what the backup lacked. The family doesn't need to do anything.
+The server then runs in repair mode for up to three days, so the phones can send again what the backup lacked. The family doesn't need to do anything: every device logs in again by itself, since a restore ends the sessions the backup held.
+
+A backup is the server as it was when you made it, so a restore also brings back what ended afterwards: a device or an account you removed, a registration token that was used or revoked, and invites and share links that were ended, until they run out. If you removed a lost phone on Monday and restore Sunday night's backup on Tuesday, that phone is let in again until you remove it again. So after a restore, repeat what you removed since the backup (`kinfold device remove`, `kinfold account remove`, `kinfold token revoke`). `kinfold restore` prints this reminder when it finishes.
 
 ## iPhones and notifications
 
