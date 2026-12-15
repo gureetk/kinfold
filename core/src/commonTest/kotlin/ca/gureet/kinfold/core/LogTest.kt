@@ -45,7 +45,7 @@ class LogTest {
     @Test
     fun cases() = sync {
         val cases = v.list("cases")
-        assertEquals(214, cases.size)
+        assertEquals(215, cases.size)
         var checked = 0
         for (c in cases) {
             val keys = secrets.toMutableMap()
@@ -62,7 +62,7 @@ class LogTest {
                 checked++
             }
         }
-        assertEquals(336, checked)
+        assertEquals(338, checked)
     }
 
     @Test
@@ -81,7 +81,7 @@ class LogTest {
         assertTrue(client.options and Options.PQ_ONLY != 0L, "the log ends locked to X-Wing")
         assertTrue(client.receivingDevices().all { it.pq && it.pqSeq != null && it.pqAt != null }, "every receiving device has an X-Wing key")
         val cases = pq.list("cases")
-        assertEquals(24, cases.size)
+        assertEquals(36, cases.size)
         for (c in cases) {
             var cClient = replay(c.int("base_seq"), pqSecrets, pqEntries)
             var cServer = replay(c.int("base_seq"), null, pqEntries)

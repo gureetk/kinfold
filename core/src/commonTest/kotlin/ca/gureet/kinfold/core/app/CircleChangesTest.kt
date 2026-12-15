@@ -14,6 +14,7 @@ import ca.gureet.kinfold.core.log.MemberLog
 import ca.gureet.kinfold.core.log.Options
 import ca.gureet.kinfold.core.log.Outcome
 import ca.gureet.kinfold.core.log.PolicyChange
+import ca.gureet.kinfold.core.log.Result
 import ca.gureet.kinfold.core.platformCrypto
 import ca.gureet.kinfold.core.str
 import ca.gureet.kinfold.core.sync
@@ -21,6 +22,7 @@ import ca.gureet.kinfold.core.wire.Bytes
 import ca.gureet.kinfold.core.wire.hexBytes
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 /**
@@ -160,6 +162,39 @@ class CircleChangesTest {
             case("accepted_recovery_kit_used"),
         )
         assertEquals(listOf(listOf(CircleChange.DeviceRemoved(jordan, DeviceKind.RECOVERY, jordan))), case("accepted_remove_recovery_device"))
+    }
+
+    /**
+     * A recovery device may add a device and write nothing else (§6.3), so its removal of a phone
+     * breaks the log and tells nothing. Were such an entry ever applied, what it tells would name
+     * the kit first (§6.8): here the removal is told as if the rules had let it through, with the
+     * state the new phone's own removal of that phone leaves.
+     */
+    @Test
+    fun whateverAKitWroteNamesTheKit() = sync {
+        val refused = v.list("cases").single { it.str("name") == "fatal_recovery_removes_phone" }
+        val used = v.list("cases").single { it.str("name") == "accepted_recovery_kit_used" }
+        assertEquals(refused.int("base_seq"), used.int("base_seq"))
+        val (added, byKit) = refused.list("entries").map { it.hex("raw") }
+        val byPhone = used.list("entries").last().hex("raw")
+        assertEquals(added.toList(), used.list("entries").first().hex("raw").toList(), "both cases add the phone with the kit")
+        val keys = secrets.toMutableMap()
+        used.optObject("new_epoch_secrets")?.entrySet()?.forEach { keys[it.key.toLong()] = hexBytes(it.value.asString) }
+
+        val before = (MemberLog.apply(p, states[refused.int("base_seq")], added, keys) as Outcome.Applied).state
+        assertEquals(DeviceKind.RECOVERY, before.device(LogEntry.parse(byKit).header.author)?.kind)
+        assertEquals(Reason.KIND_NOT_ALLOWED, assertIs<Outcome.Fatal>(MemberLog.apply(p, before, byKit, keys)).reason)
+
+        val after = (MemberLog.apply(p, before, byPhone, keys) as Outcome.Applied).state
+        assertEquals(
+            listOf(CircleChange.KitUsed(jordan), CircleChange.DeviceRemoved(jordan, DeviceKind.PHONE, jordan)),
+            CircleChanges.of(p, before, Outcome.Applied(after, Result.ACCEPTED, null), byKit, emptySet(), keys),
+        )
+        // An entry of the kit's that changed nothing else still names it.
+        assertEquals(
+            listOf<CircleChange>(CircleChange.KitUsed(jordan)),
+            CircleChanges.of(p, before, Outcome.Applied(before, Result.ACCEPTED, null), byKit, emptySet(), keys),
+        )
     }
 
     @Test

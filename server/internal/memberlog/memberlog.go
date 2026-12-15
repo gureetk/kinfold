@@ -305,12 +305,6 @@ func (s *State) Admins() int {
 	return n
 }
 
-// authorPQ reports whether a log entry's author counts as having an X-Wing key (§4.6): its
-// bundle has one, or it has no bundle (a recovery device) and option bit 3 is set.
-func (s *State) authorPQ(d *Device) bool {
-	return d.PQ() || (d.Bundle.Raw == nil && s.Options&OptPQOnly != 0)
-}
-
 // anyClassical reports whether an active device has a bundle without an X-Wing key.
 func (s *State) anyClassical() bool {
 	for _, m := range s.Members {
@@ -336,7 +330,7 @@ func (s *State) wrapsCover(ws []Wrap, devs []*Device, author *Device) bool {
 	for _, d := range devs {
 		want[string(d.ID)] = d
 	}
-	senderPQ := s.authorPQ(author)
+	senderPQ := author.PQ() // a phone or tablet: no other kind writes wraps (§6.3)
 	for i, w := range ws {
 		if i > 0 && bytes.Compare(ws[i-1].DeviceID, w.DeviceID) >= 0 {
 			return false
@@ -373,20 +367,14 @@ func (s *State) advance(fresh bool) {
 }
 
 // kindMayAuthor is the table of §6.3: what a device may write depends on its kind.
-func kindMayAuthor(s *State, t uint8, b body, author []byte, kind uint8, authorAcc []byte) bool {
+func kindMayAuthor(t uint8, b body, author []byte, kind uint8) bool {
 	switch kind {
 	case identity.Phone, identity.Tablet:
 		return true
 	case identity.Web, identity.HomeAssistant:
 		return t == UpdateKey || (t == RemoveDevice && bytes.Equal(b.target, author))
 	case identity.Recovery:
-		if t == AddDevice {
-			return true
-		}
-		if t == RemoveDevice {
-			d := s.Device(b.target)
-			return d != nil && bytes.Equal(d.Account, authorAcc)
-		}
+		return t == AddDevice // all a recovery kit does: it removes nothing, itself included
 	}
 	return false
 }
@@ -452,7 +440,7 @@ func Apply(s0 *State, raw []byte) (*State, *Entry, error) {
 	if !kcrypto.Verify(authorKey, "log-entry", raw[:len(raw)-64], e.Sig) { // step 7
 		return nil, nil, fatal("bad_signature")
 	}
-	if !kindMayAuthor(s0, e.Type, b, e.Author, authorKind, authorAcc) { // step 8
+	if !kindMayAuthor(e.Type, b, e.Author, authorKind) { // step 8
 		return nil, nil, fatal("kind_not_allowed")
 	}
 

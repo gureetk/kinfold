@@ -342,12 +342,11 @@ func activeDevices(s *memberlog.State) []*memberlog.Device {
 	return out
 }
 
-// pqOf is whether the device with this ID counts as having an X-Wing key when it writes a log
-// entry (§4.6): its bundle has one, or it has none (a recovery device) and bit 3 is set. A
-// device the state doesn't know has none.
+// pqOf is whether the device with this ID has an X-Wing key in its bundle, which decides the
+// suite of the wraps it writes (§4.6). A device the state doesn't know has none.
 func pqOf(s *memberlog.State, id []byte) bool {
 	d := s.Device(id)
-	return d != nil && (d.PQ() || (d.Bundle.Raw == nil && s.Options&memberlog.OptPQOnly != 0))
+	return d != nil && d.PQ()
 }
 
 func bodyLen(suite uint16) int {

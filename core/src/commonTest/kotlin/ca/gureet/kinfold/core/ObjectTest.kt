@@ -99,7 +99,7 @@ class ObjectTest {
     @Test
     fun invalid() = sync {
         val cases = so.list("invalid")
-        assertEquals(23, cases.size)
+        assertEquals(24, cases.size)
         val st = state()
         for (t in cases) {
             val name = t.str("name")

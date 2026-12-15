@@ -135,7 +135,7 @@ class EpochWrapsTest {
             val seq = e.int("seq")
             val raw = e.hex("raw")
             val before = MemberLog.replay(p, pqEntries.take(seq).map { it.hex("raw") }, pqSecrets).first
-            val authorPq = before.authorPq(checkNotNull(before.device(LogEntry.parse(raw).header.author)))
+            val authorPq = checkNotNull(before.device(LogEntry.parse(raw).header.author)).pq
             for (w in wrapsOf(raw)) {
                 val receiver = checkNotNull(before.device(w.recipient))
                 assertEquals(Protocol.wrapSuite(authorPq, receiver.pq), w.suite, "entry $seq, device ${w.recipient.hex}: the suite")

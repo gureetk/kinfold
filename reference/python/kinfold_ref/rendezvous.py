@@ -7,6 +7,7 @@ from .crypto import (SUITE, SUITE_XWING, VERSION, XWING_ENC_LEN, H, aead_open, a
                      hpke_seal, kdf, sign, verify, xwing_open)
 from .crypto import xwing_seal as fresh_xwing_seal
 from .encoding import DecodeError, Reader, b64u, pad, u8, u16, u64, unb64u, unpad, utf8, vec16, vec32
+from .envelope import EnvelopeError, no_repeated_keys, parse_payload
 from .identity import (HOME_ASSISTANT, PHONE, TABLET, WEB, bundle_current, bundle_ok, cert_wellformed, chain_proves,
                        device_id, parse_chain, read_bundle, read_cert)
 from .log import read_terms, terms_commit
@@ -293,7 +294,7 @@ def open_link_response(secret, expected_ik_pub, msg, my_sk, my_dsk_pub, my_kind,
     if pt is None:
         raise RendezvousError("bad_ciphertext")
     try:
-        obj = json.loads(pt.decode("utf-8"))
+        obj = json.loads(pt.decode("utf-8"), object_pairs_hook=no_repeated_keys)      # no key twice (10.3)
         if obj.get("confirm") != b64u(link_confirm(secret)):
             raise RendezvousError("bad_confirm")
         mine = read_cert(Reader(unb64u(obj["cert"])))
@@ -365,4 +366,8 @@ def open_share_update(secret, msg) -> dict:
     p = unpad(padded)
     if p is None:
         raise RendezvousError("bad_padding")
-    return dict(seq=seq, expires_at=exp, payload=json.loads(p.decode("utf-8")))
+    try:
+        payload = parse_payload(p)                # a `loc` (8.2), so every rule of 8.1 holds for it
+    except EnvelopeError:
+        raise RendezvousError("bad_payload")
+    return dict(seq=seq, expires_at=exp, payload=payload)

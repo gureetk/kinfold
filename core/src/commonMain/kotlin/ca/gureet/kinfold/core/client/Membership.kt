@@ -62,7 +62,7 @@ internal object EpochWraps {
      */
     suspend fun seal(p: Primitives, state: CircleState, header: EntryHeader, devices: List<Device>, secret: ByteArray): List<Wrap> {
         val author = state.device(header.author) ?: throw ClientException("the author isn't a device of the circle")
-        val senderPq = state.authorPq(author)
+        val senderPq = author.pq
         return devices.sortedBy { it.id }.map { d ->
             val bundle = d.bundle ?: throw ClientException("a receiving device has no key bundle")
             val keyId = d.keyId ?: bundle.keyId(p)

@@ -103,12 +103,6 @@ class CircleState {
     /** Active devices of kinds 1–4, by device ID. */
     fun receivingDevices(): List<Device> = activeDevices().filter { it.kind.receives }
 
-    /**
-     * Whether a log entry's author counts as having an X-Wing key (§4.6): its bundle has one, or it
-     * has no bundle (a recovery device) and option bit 3 is set.
-     */
-    fun authorPq(d: Device): Boolean = d.pq || (d.bundle == null && options and Options.PQ_ONLY != 0L)
-
     /** Admins' account IDs, ascending. */
     fun admins(): List<Bytes> = members.values.filter { it.admin }.map { it.accountId }.sorted()
 
