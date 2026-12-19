@@ -85,12 +85,13 @@ func TestAFailedHandshakeLogsNothing(t *testing.T) {
 }
 
 // A handler that panics is still reported, by its stack alone: not the client's address, and
-// not the value it panicked with. Over HTTP/2 too, which a server with TLS speaks and whose
+// not the value it panicked with, whose second line the standard logger would put above the
+// stack. Over HTTP/2 too, which a server with TLS speaks and whose
 // line for it starts with another word.
 func TestAPanicKeepsItsStack(t *testing.T) {
 	for _, h2 := range []bool{false, true} {
 		out := capture(t)
-		srv := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("secret-value") }))
+		srv := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("secret-value\nits second line") }))
 		srv.Config.ErrorLog = httplog.Quiet()
 		srv.EnableHTTP2 = h2
 		if h2 {
@@ -111,7 +112,7 @@ func TestAPanicKeepsItsStack(t *testing.T) {
 		if !strings.Contains(got, "a handler panicked") || !strings.Contains(got, "httplog_test") {
 			t.Errorf("HTTP/2 %v: the panic isn't reported with its stack:\n%s", h2, got)
 		}
-		if strings.Contains(got, "127.0.0.1") || strings.Contains(got, "secret-value") {
+		if strings.Contains(got, "127.0.0.1") || strings.Contains(got, "secret-value") || strings.Contains(got, "second line") {
 			t.Errorf("HTTP/2 %v: the report names the address or the value:\n%s", h2, got)
 		}
 	}

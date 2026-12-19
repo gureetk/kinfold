@@ -10,6 +10,7 @@
 package sqlstore
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"embed"
@@ -356,19 +357,24 @@ func (t *tx) DeleteAccount(id []byte) error {
 	return err
 }
 
-const deviceCols = `id, account, kind, dsk, cert, bundle, created_at, last_seen_at, nickname, removed`
+const deviceCols = `id, account, kind, dsk, cert, bundle, created_at, last_seen_at, nickname, removed_in`
 
 func scanDevice(row interface{ Scan(...any) error }) (store.Device, error) {
 	var v store.Device
 	var created, seen int64
-	err := row.Scan(&v.ID, &v.Account, &v.Kind, &v.DSK, &v.Cert, &v.Bundle, &created, &seen, &v.Nickname, &v.Removed)
+	var removedIn []byte // circle IDs, 16 bytes each, one after another
+	err := row.Scan(&v.ID, &v.Account, &v.Kind, &v.DSK, &v.Cert, &v.Bundle, &created, &seen, &v.Nickname, &removedIn)
 	v.CreatedAt, v.LastSeenAt, v.Bundle = uint64(created), uint64(seen), nilIfEmpty(v.Bundle)
+	for ; len(removedIn) >= 16; removedIn = removedIn[16:] {
+		v.RemovedIn = append(v.RemovedIn, removedIn[:16])
+	}
 	return v, notFound(err)
 }
 
 func (t *tx) PutDevice(v store.Device) error {
 	_, err := t.q.Exec(`INSERT OR REPLACE INTO devices (`+deviceCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		v.ID, v.Account, v.Kind, v.DSK, v.Cert, nilIfEmpty(v.Bundle), i64(v.CreatedAt), i64(v.LastSeenAt), v.Nickname, v.Removed)
+		v.ID, v.Account, v.Kind, v.DSK, v.Cert, nilIfEmpty(v.Bundle), i64(v.CreatedAt), i64(v.LastSeenAt), v.Nickname,
+		nilIfEmpty(bytes.Join(v.RemovedIn, nil)))
 	return err
 }
 

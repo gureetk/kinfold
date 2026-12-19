@@ -316,7 +316,7 @@ func (s *Server) preparePush(tx store.Tx, device, account []byte, ptype uint8, b
 		return nil, nil // the operator has switched that route off since
 	}
 	dev, err := tx.Device(device)
-	if errors.Is(err, store.ErrNotFound) || (err == nil && (dev.Removed || !bytes.Equal(dev.Account, account))) {
+	if errors.Is(err, store.ErrNotFound) || (err == nil && (dev.Removed() || !bytes.Equal(dev.Account, account))) {
 		return nil, nil
 	} else if err != nil {
 		return nil, err

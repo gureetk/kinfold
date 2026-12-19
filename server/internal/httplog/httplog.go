@@ -25,9 +25,15 @@ type quiet struct{}
 var panics = [][]byte{[]byte("http: panic serving"), []byte("http2: panic serving")}
 
 func (quiet) Write(p []byte) (int, error) {
-	first, stack, _ := bytes.Cut(p, []byte("\n"))
+	first, _, _ := bytes.Cut(p, []byte("\n"))
 	switch {
 	case bytes.HasPrefix(first, panics[0]) || bytes.HasPrefix(first, panics[1]):
+		// The stack starts at the last line that begins "goroutine ". What stands before
+		// it is the value, which may run over several lines.
+		var stack []byte
+		if i := bytes.LastIndex(p, []byte("\ngoroutine ")); i >= 0 {
+			stack = p[i+1:]
+		}
 		slog.Error("a handler panicked", "stack", string(stack))
 	case bytes.HasPrefix(first, []byte("http: Accept error")):
 		slog.Error("accepting connections failed", "err", string(first))

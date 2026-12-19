@@ -8,9 +8,9 @@
 ALTER TABLE removals ADD COLUMN account BLOB;
 UPDATE removals SET account = (SELECT d.account FROM devices d WHERE d.id = removals.device);
 
--- A device that another device of its account takes out of a circle (REMOVE_DEVICE) is
--- marked until one adds it to a circle again, and until then it may only read its removal
--- and deregister itself. A removal recorded before this version doesn't say who wrote its
--- entry, so it marks nothing: such a device stays as it was until a phone of its account
--- deregisters it.
-ALTER TABLE devices ADD COLUMN removed INTEGER NOT NULL DEFAULT 0;
+-- A device that another device of its account takes out of a circle (REMOVE_DEVICE) is held
+-- to reading its removal and deregistering itself until one adds it to that circle again.
+-- removed_in lists those circles: their IDs, 16 bytes each, one after another. A removal
+-- recorded before this version doesn't say who wrote its entry, so it lists nothing: such a
+-- device stays as it was until a phone of its account deregisters it.
+ALTER TABLE devices ADD COLUMN removed_in BLOB;

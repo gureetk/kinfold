@@ -546,7 +546,7 @@ func (s *Server) sessionLive(st *stream) bool {
 		if _, err := tx.Session(st.session); errors.Is(err, store.ErrNotFound) {
 			live = false
 		}
-		if dev, err := tx.Device(st.dev.ID); err == nil && dev.Removed {
+		if dev, err := tx.Device(st.dev.ID); err == nil && dev.Removed() {
 			live = false
 		}
 		return nil
