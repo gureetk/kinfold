@@ -129,6 +129,7 @@ func TestObjectsThroughTheAPI(t *testing.T) {
 	later := mkObject(alexTablet, cid, objectID(1), 6, st, 300)
 	expect(t, e.octets("PUT", objPath(cid, objectID(1))+"/repair", later, mt), http.StatusNotFound, "not_found")
 	e.admin("POST", "/repair", `{"hours": 1}`)
+	mt = e.login(maya) // repair mode begins with every login ended
 	expect(t, e.octets("PUT", objPath(cid, objectID(1)), mkObject(maya, cid, objectID(1), 2, st, 300), mt),
 		http.StatusServiceUnavailable, "repair_mode")
 	if got := answer(t, e.octets("PUT", objPath(cid, objectID(1))+"/repair", later, mt), http.StatusOK, ""); got["rev"] != float64(6) {

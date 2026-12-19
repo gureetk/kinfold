@@ -23,22 +23,6 @@ func (s *Server) clientAddress(r *http.Request) string {
 	return addressKey(forwardedClient(peer.Addr(), r.Header.Values("X-Forwarded-For"), s.cfg.TrustedProxies))
 }
 
-// clientSite is clientAddress with an IPv6 address counted by its /48, the block a site is
-// usually given: for a limit that many /64s from one network mustn't multiply.
-func (s *Server) clientSite(r *http.Request) string {
-	peer, err := netip.ParseAddrPort(r.RemoteAddr)
-	if err != nil {
-		return s.clientAddress(r)
-	}
-	a := forwardedClient(peer.Addr(), r.Header.Values("X-Forwarded-For"), s.cfg.TrustedProxies)
-	if a.Is6() {
-		if p, err := a.Prefix(48); err == nil {
-			return p.String()
-		}
-	}
-	return addressKey(a)
-}
-
 // forwardedClient is the client behind a connection from peer. A proxy appends the address
 // it was asked by to X-Forwarded-For, so the list is read from the right, through the
 // trusted proxies, and the first address that isn't one is the client. Whatever stands to
@@ -94,10 +78,12 @@ func isTrusted(a netip.Addr, trusted []netip.Prefix) bool {
 }
 
 // addressKey is what an address counts as: an IPv4 address alone, an IPv6 address by its
-// /64, which one machine or one home can hold whole and so walk through address by address.
+// /48, the block a site is usually given. One machine can hold a /64 whole and walk through
+// it address by address, and one network holds thousands of /64s, which mustn't each get a
+// limit of their own.
 func addressKey(a netip.Addr) string {
 	if a.Is6() {
-		p, err := a.Prefix(64)
+		p, err := a.Prefix(48)
 		if err == nil {
 			return p.String()
 		}

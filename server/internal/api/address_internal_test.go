@@ -46,9 +46,10 @@ func TestForwardedClient(t *testing.T) {
 func TestAddressKey(t *testing.T) {
 	for addr, want := range map[string]string{
 		"198.51.100.7":     "198.51.100.7",
-		"2001:db8::1":      "2001:db8::/64",
-		"2001:db8::ffff:1": "2001:db8::/64",
-		"2001:db8:0:1::1":  "2001:db8:0:1::/64",
+		"2001:db8::1":      "2001:db8::/48",
+		"2001:db8::ffff:1": "2001:db8::/48",
+		"2001:db8:0:1::1":  "2001:db8::/48",
+		"2001:db8:1::1":    "2001:db8:1::/48",
 	} {
 		if got := addressKey(netip.MustParseAddr(addr)); got != want {
 			t.Errorf("%s counts as %s, want %s", addr, got, want)
@@ -61,9 +62,9 @@ func TestAddressKey(t *testing.T) {
 func TestClientAddress(t *testing.T) {
 	s := &Server{cfg: Config{TrustedProxies: proxies}}
 	for remote, want := range map[string]string{
-		"127.0.0.1:1234":          "2001:db8:1::/64",
+		"127.0.0.1:1234":          "2001:db8:1::/48",
 		"192.0.2.1:1234":          "192.0.2.1",
-		"[2001:db8::1%eth0]:1234": "2001:db8::/64",
+		"[2001:db8::1%eth0]:1234": "2001:db8::/48",
 		"[::ffff:192.0.2.1]:1234": "192.0.2.1",
 		"host:1234":               "host",
 		"pipe":                    "pipe",

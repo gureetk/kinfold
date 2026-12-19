@@ -41,6 +41,9 @@ func (s *Server) createInvite(q *request) error {
 		ExpiresAt uint64 `json:"expires_at"`
 		RegToken  bool   `json:"reg_token"`
 	}
+	if err := s.signedIn(q, phone); err != nil {
+		return err
+	}
 	if err := q.json(&in); err != nil {
 		return err
 	}
@@ -125,6 +128,9 @@ func (s *Server) postJoinRequest(q *request) error {
 	if err != nil {
 		return err
 	}
+	if err := s.signedIn(q, phone); err != nil {
+		return err
+	}
 	raw, err := q.body(maxJoin)
 	if err != nil {
 		return err
@@ -155,12 +161,18 @@ func (s *Server) postJoinRequest(q *request) error {
 		if !slices.ContainsFunc(inv.Askers, func(d []byte) bool { return bytes.Equal(d, q.dev.ID) }) {
 			inv.Askers = append(slices.Clone(inv.Askers), q.dev.ID)
 		}
-		// The inviter's phones and tablets hear of it on their streams.
+		// The inviter's phones and tablets in the circle hear of it on their streams.
 		devs, err := tx.DevicesOf(inv.Account)
 		if err != nil {
 			return err
 		}
-		devs = slices.DeleteFunc(devs, func(d store.Device) bool { return !allowed(d.Kind, phone) })
+		if c, err := tx.Circle(inv.Circle); errors.Is(err, store.ErrNotFound) {
+			devs = nil
+		} else if err != nil {
+			return err
+		} else {
+			devs = slices.DeleteFunc(devs, func(d store.Device) bool { return !allowed(d.Kind, phone) || activeIn(c.State, d) == nil })
+		}
 		q.afterCommit(func() { s.tellDevices(devs, map[string]any{"type": "join_request", "invite_id": b64(id)}) })
 		return tx.PutInvite(inv)
 	})
@@ -171,7 +183,9 @@ func (s *Server) postJoinRequest(q *request) error {
 	return nil
 }
 
-// inviterInvite finds an invite that the session's account made.
+// inviterInvite finds an invite that the session's account made, for one of its devices in
+// the circle the invite is to: a phone the circle has taken out answers nobody who asks to
+// join it.
 func (s *Server) inviterInvite(q *request, tx store.Tx, id []byte) (store.Invite, error) {
 	if err := s.session(q, tx, phone); err != nil {
 		return store.Invite{}, err
@@ -187,6 +201,11 @@ func (s *Server) inviterInvite(q *request, tx store.Tx, id []byte) (store.Invite
 	}
 	if inviteEnded(inv, q.now) {
 		return inv, errGone
+	}
+	if c, err := tx.Circle(inv.Circle); errors.Is(err, store.ErrNotFound) || (err == nil && activeIn(c.State, q.dev) == nil) {
+		return inv, errForbidden
+	} else if err != nil {
+		return inv, err
 	}
 	return inv, nil
 }
@@ -213,6 +232,9 @@ func (s *Server) joinRequests(q *request) error {
 func (s *Server) putJoinResult(q *request) error {
 	id, err := q.pathID("invite_id")
 	if err != nil {
+		return err
+	}
+	if err := s.signedIn(q, phone); err != nil {
 		return err
 	}
 	raw, err := q.body(maxJoin)
@@ -291,10 +313,13 @@ func (s *Server) joinResult(q *request) error {
 }
 
 // deleteInvite is DELETE /v1/invites/{invite_id}: the inviter's account, or any admin of
-// the circle.
+// the circle, from a device the circle has.
 func (s *Server) deleteInvite(q *request) error {
 	id, err := q.pathID("invite_id")
 	if err != nil {
+		return err
+	}
+	if err := s.signedIn(q, phone); err != nil {
 		return err
 	}
 	err = s.cfg.Store.Update(func(tx store.Tx) error {
@@ -307,12 +332,17 @@ func (s *Server) deleteInvite(q *request) error {
 		} else if err != nil {
 			return err
 		}
-		if !bytes.Equal(inv.Account, q.dev.Account) {
+		// From a device the circle has. Ending an invite of the account's own that has
+		// ended already changes nothing, wherever the device stands now.
+		own := bytes.Equal(inv.Account, q.dev.Account)
+		if !own || !inviteEnded(inv, q.now) {
 			c, err := tx.Circle(inv.Circle)
-			if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
 				return errForbidden
+			} else if err != nil {
+				return err
 			}
-			if m := c.State.Member(q.dev.Account); m == nil || !m.Admin || c.State.Device(q.dev.ID) == nil {
+			if m := c.State.Member(q.dev.Account); m == nil || activeIn(c.State, q.dev) == nil || !(own || m.Admin) {
 				return errForbidden
 			}
 		}

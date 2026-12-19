@@ -34,7 +34,7 @@ import (
 var schema embed.FS
 
 // schemaVersion is the version this server's code reads and writes.
-const schemaVersion = 13
+const schemaVersion = 14
 
 // readers is how many connections may read at once.
 const readers = 4
@@ -356,19 +356,19 @@ func (t *tx) DeleteAccount(id []byte) error {
 	return err
 }
 
-const deviceCols = `id, account, kind, dsk, cert, bundle, created_at, last_seen_at, nickname`
+const deviceCols = `id, account, kind, dsk, cert, bundle, created_at, last_seen_at, nickname, removed`
 
 func scanDevice(row interface{ Scan(...any) error }) (store.Device, error) {
 	var v store.Device
 	var created, seen int64
-	err := row.Scan(&v.ID, &v.Account, &v.Kind, &v.DSK, &v.Cert, &v.Bundle, &created, &seen, &v.Nickname)
+	err := row.Scan(&v.ID, &v.Account, &v.Kind, &v.DSK, &v.Cert, &v.Bundle, &created, &seen, &v.Nickname, &v.Removed)
 	v.CreatedAt, v.LastSeenAt, v.Bundle = uint64(created), uint64(seen), nilIfEmpty(v.Bundle)
 	return v, notFound(err)
 }
 
 func (t *tx) PutDevice(v store.Device) error {
-	_, err := t.q.Exec(`INSERT OR REPLACE INTO devices (`+deviceCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		v.ID, v.Account, v.Kind, v.DSK, v.Cert, nilIfEmpty(v.Bundle), i64(v.CreatedAt), i64(v.LastSeenAt), v.Nickname)
+	_, err := t.q.Exec(`INSERT OR REPLACE INTO devices (`+deviceCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		v.ID, v.Account, v.Kind, v.DSK, v.Cert, nilIfEmpty(v.Bundle), i64(v.CreatedAt), i64(v.LastSeenAt), v.Nickname, v.Removed)
 	return err
 }
 
@@ -443,6 +443,14 @@ func (t *tx) DeleteSession(hash []byte) error {
 
 func (t *tx) DeleteSessionsOf(device []byte) error {
 	_, err := t.q.Exec(`DELETE FROM sessions WHERE device = ?`, device)
+	return err
+}
+
+func (t *tx) EndLogins() error {
+	if _, err := t.q.Exec(`DELETE FROM sessions`); err != nil {
+		return err
+	}
+	_, err := t.q.Exec(`DELETE FROM challenges`)
 	return err
 }
 
@@ -659,17 +667,17 @@ func (t *tx) Circles() ([]store.Circle, error) {
 }
 
 func (t *tx) PutRemoval(v store.Removal) error {
-	_, err := t.q.Exec(`INSERT OR REPLACE INTO removals (circle, device, seq, at) VALUES (?, ?, ?, ?)`,
-		v.Circle, v.Device, v.Seq, i64(v.At))
+	_, err := t.q.Exec(`INSERT OR REPLACE INTO removals (circle, device, account, seq, at) VALUES (?, ?, ?, ?, ?)`,
+		v.Circle, v.Device, nilIfEmpty(v.Account), v.Seq, i64(v.At))
 	return err
 }
 
 func (t *tx) Removal(circle, device []byte) (store.Removal, error) {
 	v := store.Removal{}
 	var at int64
-	err := t.q.QueryRow(`SELECT circle, device, seq, at FROM removals WHERE circle = ? AND device = ?`, circle, device).
-		Scan(&v.Circle, &v.Device, &v.Seq, &at)
-	v.At = uint64(at)
+	err := t.q.QueryRow(`SELECT circle, device, account, seq, at FROM removals WHERE circle = ? AND device = ?`, circle, device).
+		Scan(&v.Circle, &v.Device, &v.Account, &v.Seq, &at)
+	v.At, v.Account = uint64(at), nilIfEmpty(v.Account)
 	return v, notFound(err)
 }
 

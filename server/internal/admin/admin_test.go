@@ -97,10 +97,27 @@ func TestAdmin(t *testing.T) {
 		t.Errorf("settings: %v", set)
 	}
 
-	// Repair mode lasts at most 72 hours.
+	// Repair mode lasts at most 72 hours. When it begins every login ends, since the database
+	// is taken to be a backup; making it last longer ends none.
+	session := func(hash string) store.Session {
+		return store.Session{Hash: []byte(hash), Device: []byte("device"), ExpiresAt: clk.Now() + 3_600_000}
+	}
+	has := func(hash string) (ok bool) {
+		st.View(func(tx store.Tx) error { _, err := tx.Session([]byte(hash)); ok = err == nil; return nil })
+		return ok
+	}
+	st.Update(func(tx store.Tx) error { return tx.PutSession(session("before")) })
 	set = obj(call("POST", "/repair", `{"hours": 1000}`, http.StatusOK))
 	if set["repair_until"] != float64(clk.Now()+admin.MaxRepairHours*3_600_000) {
 		t.Errorf("repair: %v", set)
+	}
+	if has("before") {
+		t.Error("a session from before repair mode began is still good")
+	}
+	st.Update(func(tx store.Tx) error { return tx.PutSession(session("during")) })
+	call("POST", "/repair", `{"hours": 2}`, http.StatusOK)
+	if !has("during") {
+		t.Error("making repair mode last longer ended a login")
 	}
 	set = obj(call("DELETE", "/repair", ``, http.StatusOK))
 	if set["repair_until"] != float64(0) {

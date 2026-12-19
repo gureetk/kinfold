@@ -51,6 +51,7 @@ import (
 	"time"
 
 	"github.com/gureetk/kinfold/server/internal/console"
+	"github.com/gureetk/kinfold/server/internal/httplog"
 	"github.com/gureetk/kinfold/server/internal/webmap"
 )
 
@@ -88,7 +89,7 @@ func run(args []string) error {
 	c := console.New(console.Config{Admin: admin, Hosts: hosts, BackupDir: *backups})
 	// Backups and map files are copied while the request waits, so writing may take minutes.
 	srv := &http.Server{Addr: *listen, Handler: c.Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
-		WriteTimeout: 10 * time.Minute, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 16 << 10}
+		WriteTimeout: 10 * time.Minute, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 16 << 10, ErrorLog: httplog.Quiet()}
 	l, err := net.Listen("tcp", *listen)
 	if err != nil {
 		return err
@@ -219,9 +220,10 @@ func mapHosts(listen string, extra []string) ([]string, error) {
 }
 
 // mapServer serves the web map. With a certificate it takes TLS 1.3 only. The stream is
-// long-lived; it clears these deadlines when it takes over the connection.
+// long-lived; it clears these deadlines when it takes over the connection. Its own error log
+// is quiet: a failed TLS handshake would leave the browser's address there.
 func mapServer(listen string, h http.Handler) *http.Server {
 	return &http.Server{Addr: listen, Handler: h, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
 		WriteTimeout: 2 * time.Minute, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 16 << 10,
-		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13}}
+		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13}, ErrorLog: httplog.Quiet()}
 }

@@ -15,7 +15,7 @@ import (
 
 // The per-address limits of API.md §3 behind a proxy, on login challenges: the client's
 // address comes from X-Forwarded-For only on connections from the proxy the operator named,
-// read from the right, and an IPv6 client counts by its /64.
+// read from the right, and an IPv6 client counts by its /48.
 func TestLimitsPerAddress(t *testing.T) {
 	e := newEnv(t, api.Limits{ChallengesPerDevice: 1 << 20, ChallengesPerAddress: 2}, func(c *api.Config) {
 		c.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}
@@ -52,9 +52,9 @@ func TestLimitsPerAddress(t *testing.T) {
 	ok("127.0.0.1:2005", "")
 	refused("127.0.0.1:2006", "")
 
-	// An IPv6 /64 is one client, through the proxy or not.
+	// An IPv6 /48 is one client, through the proxy or not: its /64s don't each get the limit.
 	ok("127.0.0.1:2007", "2001:db8::1")
-	ok("127.0.0.1:2008", "2001:db8::2")
-	refused("[2001:db8::3]:3000", "")
-	ok("127.0.0.1:2009", "2001:db8:0:1::1")
+	ok("127.0.0.1:2008", "2001:db8:0:1::2")
+	refused("[2001:db8:0:2::3]:3000", "")
+	ok("127.0.0.1:2009", "2001:db8:1::1")
 }

@@ -39,6 +39,9 @@ func (s *Server) writeObject(q *request, repairPath bool) error {
 	if err != nil {
 		return err
 	}
+	if err := s.signedIn(q, phone); err != nil {
+		return err
+	}
 	raw, err := q.body(object.MaxLen)
 	if err != nil {
 		return err
@@ -129,7 +132,8 @@ func (s *Server) writeObject(q *request, repairPath bool) error {
 				if bytes.Equal(d.ID, q.dev.ID) {
 					continue
 				}
-				if st := s.streams.of(d.ID); st != nil {
+				// Only as the device the log names: a stream under another account isn't it.
+				if st := s.streams.of(d.ID); st != nil && bytes.Equal(st.dev.Account, d.Account) {
 					st.event(ev)
 				}
 			}

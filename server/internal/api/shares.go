@@ -39,6 +39,9 @@ func (s *Server) createShare(q *request) error {
 		LinkID    b64    `json:"link_id"`
 		ExpiresAt uint64 `json:"expires_at"`
 	}
+	if err := s.signedIn(q, phone); err != nil {
+		return err
+	}
 	if err := q.json(&in); err != nil {
 		return err
 	}
@@ -104,6 +107,9 @@ func shareLive(tx store.Tx, id []byte, now uint64) (store.Share, error) {
 func (s *Server) postShareUpdate(q *request) error {
 	id, err := q.pathID("link_id")
 	if err != nil {
+		return err
+	}
+	if err := s.signedIn(q, phone); err != nil {
 		return err
 	}
 	raw, err := q.body(maxShareUpdate)
@@ -185,10 +191,20 @@ func (s *Server) getShare(q *request) error {
 	return nil
 }
 
+// endedShare is a share link ended: its update goes, and the rest stays until it would have
+// expired, to answer 410.
+func endedShare(sh store.Share) store.Share {
+	sh.Ended, sh.Update = true, nil
+	return sh
+}
+
 // deleteShare is DELETE /v1/shares/{link_id}: the link ends at once, and its update goes.
 func (s *Server) deleteShare(q *request) error {
 	id, err := q.pathID("link_id")
 	if err != nil {
+		return err
+	}
+	if err := s.signedIn(q, phone); err != nil {
 		return err
 	}
 	err = s.cfg.Store.Update(func(tx store.Tx) error {
@@ -196,8 +212,7 @@ func (s *Server) deleteShare(q *request) error {
 		if err != nil {
 			return err
 		}
-		sh.Ended, sh.Update = true, nil
-		return tx.PutShare(sh)
+		return tx.PutShare(endedShare(sh))
 	})
 	if err != nil {
 		return err

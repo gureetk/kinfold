@@ -162,7 +162,7 @@ func (s *Server) createLink(q *request) error {
 	} else {
 		// Without a session, every attempt counts against its address, refused or not. The
 		// whole server is bounded by the mailboxes open at once, below (API.md §3).
-		if ok, wait := s.limiter.allow("link/address/"+s.clientSite(q.r), l.LinksPerAddress, hour, q.now); !ok {
+		if ok, wait := s.limiter.allow("link/address/"+s.clientAddress(q.r), l.LinksPerAddress, hour, q.now); !ok {
 			return rateLimited(wait)
 		}
 		var st store.Settings

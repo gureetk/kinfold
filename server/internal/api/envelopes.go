@@ -10,6 +10,7 @@ import (
 	"strconv"
 
 	"github.com/gureetk/kinfold/server/internal/envelope"
+	"github.com/gureetk/kinfold/server/internal/memberlog"
 	"github.com/gureetk/kinfold/server/internal/push"
 	"github.com/gureetk/kinfold/server/internal/store"
 	"github.com/gureetk/kinfold/server/internal/wire"
@@ -50,8 +51,9 @@ func (s *seen) Digest(sender []byte, seq uint64) ([32]byte, bool) {
 // wakeRecipients prepares the pushes Kinfold-Wake asks for (API.md §7, §12): a records push
 // when the delivery record fits in one, otherwise a wake push, for each recipient that has no
 // stream open. Each record carries that recipient's copy of the upload, env, which passed
-// envelope.Check. Wake-ups have their own limits, which refuse the upload past them.
-func (s *Server) wakeRecipients(q *request, tx store.Tx, wake string, env *envelope.Envelope) ([]*pushJob, error) {
+// envelope.Check against st, the circle's state. Wake-ups have their own limits, which refuse
+// the upload past them.
+func (s *Server) wakeRecipients(q *request, tx store.Tx, st *memberlog.State, wake string, env *envelope.Envelope) ([]*pushJob, error) {
 	recipients := env.RecipientIDs()
 	if wake == "" {
 		return nil, nil
@@ -81,7 +83,11 @@ func (s *Server) wakeRecipients(q *request, tx store.Tx, wake string, env *envel
 			c := wire.Concat(env.Raw[:env.End], env.Body(i))
 			ptype, body = push.Records, push.RecordsBody([][]byte{push.Record(q.now, c)})
 		}
-		j, err := s.preparePush(tx, r, ptype, body, delivery, push.Alert, q.now)
+		d := st.Device(r)
+		if d == nil {
+			continue
+		}
+		j, err := s.preparePush(tx, r, d.Account, ptype, body, delivery, push.Alert, q.now)
 		if err != nil {
 			return nil, err
 		}
@@ -119,6 +125,9 @@ func (s *Server) postEnvelope(q *request) error {
 	wake := q.r.Header.Get("Kinfold-Wake")
 	if wake != "" && wake != "notify" && wake != "locate" {
 		return badRequest("Kinfold-Wake is notify or locate")
+	}
+	if err := s.signedIn(q, receiving); err != nil {
+		return err
 	}
 	raw, err := q.body(envelope.MaxUpload)
 	if err != nil {
@@ -196,7 +205,7 @@ func (s *Server) storeEnvelope(q *request, id []byte, wake string, raw []byte) (
 		}
 		receivedAt = q.now
 		recipients := env.RecipientIDs()
-		jobs, err := s.wakeRecipients(q, tx, wake, env)
+		jobs, err := s.wakeRecipients(q, tx, c.State, wake, env)
 		if err != nil {
 			return err
 		}

@@ -218,6 +218,16 @@ func (t *tx) DeleteSessionsOf(device []byte) error {
 	return nil
 }
 
+func (t *tx) EndLogins() error {
+	for k := range t.s.sessions {
+		del(t, t.s.sessions, k)
+	}
+	for k := range t.s.challenges {
+		del(t, t.s.challenges, k)
+	}
+	return nil
+}
+
 // ---- circles ----
 
 func (t *tx) CreateCircle(c store.Circle, genesis []byte) error {
