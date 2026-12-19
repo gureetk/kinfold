@@ -73,9 +73,9 @@ type Device struct {
 	CreatedAt  uint64
 	LastSeenAt uint64
 	Nickname   string // a label only the operator sees (API.md §16)
-	// Removed: a circle's log took the device out while its account stayed (REMOVE_DEVICE),
-	// and none has added it since. While it is an active device of no circle, it may only
-	// read its removal and deregister itself (API.md §5).
+	// Removed: another device of its account took the device out of a circle
+	// (REMOVE_DEVICE), and none has added it to one since. Until then it may only read its
+	// removal and deregister itself (API.md §5).
 	Removed bool
 }
 

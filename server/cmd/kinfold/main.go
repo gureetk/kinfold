@@ -501,8 +501,10 @@ const restoredWarning = `
 Every device has to log in again: the backup's sessions were ended.
 A backup is the server as it was when it was made. What ended after that is in force again:
 devices and accounts that were removed, registration tokens that were used or revoked, and
-invites and share links that were ended, until they run out. Remove again what you removed
-since: "kinfold device remove ID", "kinfold account remove ID", "kinfold token revoke ID".
+invites, share links and silence alerts that were ended, until they run out. Remove again
+what you removed since: "kinfold device remove ID", "kinfold account remove ID", "kinfold
+token revoke ID". Someone who turned their silence alerts off since has to do it again, on
+their phone: no command does it for them.
 `
 
 // repairFrom opens a restored database, which brings it to this server's schema, and starts

@@ -85,21 +85,48 @@ func TestAFailedHandshakeLogsNothing(t *testing.T) {
 }
 
 // A handler that panics is still reported, by its stack alone: not the client's address, and
-// not the value it panicked with.
+// not the value it panicked with. Over HTTP/2 too, which a server with TLS speaks and whose
+// line for it starts with another word.
 func TestAPanicKeepsItsStack(t *testing.T) {
+	for _, h2 := range []bool{false, true} {
+		out := capture(t)
+		srv := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("secret-value") }))
+		srv.Config.ErrorLog = httplog.Quiet()
+		srv.EnableHTTP2 = h2
+		if h2 {
+			srv.StartTLS()
+		} else {
+			srv.Start()
+		}
+		proto := 0
+		if res, err := srv.Client().Get(srv.URL); err == nil {
+			proto = res.ProtoMajor
+			res.Body.Close()
+		}
+		srv.Close()
+		got := out.String()
+		if h2 && proto != 0 && proto != 2 {
+			t.Errorf("the call went over HTTP/%d, not HTTP/2", proto)
+		}
+		if !strings.Contains(got, "a handler panicked") || !strings.Contains(got, "httplog_test") {
+			t.Errorf("HTTP/2 %v: the panic isn't reported with its stack:\n%s", h2, got)
+		}
+		if strings.Contains(got, "127.0.0.1") || strings.Contains(got, "secret-value") {
+			t.Errorf("HTTP/2 %v: the report names the address or the value:\n%s", h2, got)
+		}
+	}
+}
+
+// A server that can accept nobody says so: that line names no client.
+func TestAFailureToAcceptIsKept(t *testing.T) {
 	out := capture(t)
-	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("secret-value") }))
-	srv.Config.ErrorLog = httplog.Quiet()
-	srv.Start()
-	if res, err := http.Get(srv.URL); err == nil {
-		res.Body.Close()
-	}
-	srv.Close()
+	httplog.Quiet().Printf("http: Accept error: %v; retrying in %v", "accept tcp [::]:443: accept4: too many open files", "5ms")
+	httplog.Quiet().Printf("http: TLS handshake error from %s: %v", "192.0.2.7:4711", "EOF")
 	got := out.String()
-	if !strings.Contains(got, "a handler panicked") || !strings.Contains(got, "httplog_test") {
-		t.Errorf("the panic isn't reported with its stack:\n%s", got)
+	if !strings.Contains(got, "too many open files") {
+		t.Errorf("the failure to accept isn't reported:\n%s", got)
 	}
-	if strings.Contains(got, "127.0.0.1") || strings.Contains(got, "secret-value") {
-		t.Errorf("the report names the address or the value:\n%s", got)
+	if strings.Contains(got, "192.0.2.7") {
+		t.Errorf("the log names a client:\n%s", got)
 	}
 }

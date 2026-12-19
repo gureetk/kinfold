@@ -363,7 +363,9 @@ func (a *Admin) patchLimits(r *http.Request) (int, any, error) {
 
 // startRepair switches repair mode on after a restore (API.md §6); it ends by itself
 // after at most 72 hours. Started again while it is on, it lasts longer but keeps when it
-// began, which bounds the entries it takes.
+// began, which bounds the entries it takes. When it begins, every login ends, as kinfold
+// restore ends them: the database is taken to be a backup, in which a session that was
+// ended since it was made would be good again.
 func (a *Admin) startRepair(r *http.Request) (int, any, error) {
 	var in struct {
 		Hours uint64 `json:"hours"`
@@ -383,6 +385,9 @@ func (a *Admin) startRepair(r *http.Request) (int, any, error) {
 		now := a.Clock.Now()
 		if now >= st.RepairUntil {
 			st.RepairFrom = now
+			if err := tx.EndLogins(); err != nil {
+				return err
+			}
 		}
 		st.RepairUntil = now + in.Hours*hour
 		return tx.PutSettings(st)

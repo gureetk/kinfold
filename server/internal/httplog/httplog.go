@@ -10,17 +10,27 @@ import (
 )
 
 // Quiet returns the error log for an http.Server. net/http writes there what no handler
-// answers for: a TLS handshake that failed, a handler that panicked. Each of those lines
-// names the client's address, which a Kinfold server never logs (API.md §2), and a port scan
-// leaves one per connection. So a line is dropped, except that a panic keeps its stack: what
-// went wrong in the server's own code, without the address or the value it panicked with.
+// answers for: a TLS handshake that failed, a handler that panicked. Most of those lines
+// name the client's address, which a Kinfold server never logs (API.md §2), and a port scan
+// leaves one per connection. So a line is dropped, with two exceptions. A panic keeps its
+// stack: what went wrong in the server's own code, without the address or the value it
+// panicked with. And a failure to accept connections is kept whole: it names the server's
+// own address and why it takes nobody, such as too many open files.
 func Quiet() *log.Logger { return log.New(quiet{}, "", 0) }
 
 type quiet struct{}
 
+// panics are the first words of net/http's line for a handler that panicked, over HTTP/1
+// and over HTTP/2. The rest of that line is the client's address and the value.
+var panics = [][]byte{[]byte("http: panic serving"), []byte("http2: panic serving")}
+
 func (quiet) Write(p []byte) (int, error) {
-	if first, stack, ok := bytes.Cut(p, []byte("\n")); ok && bytes.HasPrefix(first, []byte("http: panic serving")) {
+	first, stack, _ := bytes.Cut(p, []byte("\n"))
+	switch {
+	case bytes.HasPrefix(first, panics[0]) || bytes.HasPrefix(first, panics[1]):
 		slog.Error("a handler panicked", "stack", string(stack))
+	case bytes.HasPrefix(first, []byte("http: Accept error")):
+		slog.Error("accepting connections failed", "err", string(first))
 	}
 	return len(p), nil
 }

@@ -298,8 +298,9 @@ type pushJob struct {
 // preparePush builds, signs and seals a push for a device without a stream that has a
 // registration and a current encryption key; nil otherwise. account is the account the
 // caller knows the device by, a circle's log or the server's own list: a registration under
-// another account gets nothing. It runs inside the transaction that warrants it. A location
-// delivery falls back to fallback where the registration can't take one.
+// another account gets nothing, and neither does a device its account has removed. It runs
+// inside the transaction that warrants it. A location delivery falls back to fallback where
+// the registration can't take one.
 func (s *Server) preparePush(tx store.Tx, device, account []byte, ptype uint8, body []byte, delivery, fallback uint8, now uint64) (*pushJob, error) {
 	if s.streams.of(device) != nil {
 		return nil, nil
@@ -315,7 +316,7 @@ func (s *Server) preparePush(tx store.Tx, device, account []byte, ptype uint8, b
 		return nil, nil // the operator has switched that route off since
 	}
 	dev, err := tx.Device(device)
-	if errors.Is(err, store.ErrNotFound) || (err == nil && !bytes.Equal(dev.Account, account)) {
+	if errors.Is(err, store.ErrNotFound) || (err == nil && (dev.Removed || !bytes.Equal(dev.Account, account))) {
 		return nil, nil
 	} else if err != nil {
 		return nil, err

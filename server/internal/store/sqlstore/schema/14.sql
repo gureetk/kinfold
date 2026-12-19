@@ -8,14 +8,9 @@
 ALTER TABLE removals ADD COLUMN account BLOB;
 UPDATE removals SET account = (SELECT d.account FROM devices d WHERE d.id = removals.device);
 
--- A device that a circle's log took out while its account stayed (REMOVE_DEVICE) is marked
--- until a log adds it again, and while it is in no circle it may only read its removal and
--- deregister itself. Removals recorded before this version don't say which entry made them,
--- so a device is marked where its account is still a member of the circle that removed it
--- (it went alone) and it hasn't been registered again since. One that was added again without
--- being registered again is marked too: that matters only once it is in no circle, and ends
--- when its account adds it to one or registers it again.
+-- A device that another device of its account takes out of a circle (REMOVE_DEVICE) is
+-- marked until one adds it to a circle again, and until then it may only read its removal
+-- and deregister itself. A removal recorded before this version doesn't say who wrote its
+-- entry, so it marks nothing: such a device stays as it was until a phone of its account
+-- deregisters it.
 ALTER TABLE devices ADD COLUMN removed INTEGER NOT NULL DEFAULT 0;
-UPDATE devices SET removed = 1 WHERE EXISTS (
-	SELECT 1 FROM removals r JOIN members m ON m.circle = r.circle AND m.account = devices.account
-	WHERE r.device = devices.id AND r.at >= devices.created_at);

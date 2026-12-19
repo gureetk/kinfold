@@ -245,7 +245,7 @@ type request struct {
 	// set by session()
 	sess store.Session
 	dev  store.Device
-	out  bool // the device was removed from its circles and is in none (removedOut)
+	out  bool // the device's account has removed it (store.Device.Removed)
 	// what happens once the transaction commits (see update)
 	later []func()
 }
@@ -332,7 +332,7 @@ var (
 	errForbidden    = &apiError{status: http.StatusForbidden, code: "forbidden", msg: "this device or account may not make this call"}
 	errGone         = &apiError{status: http.StatusGone, code: "gone", msg: "it has ended"}
 	errDeviceIdle   = &apiError{status: http.StatusUnauthorized, code: "device_idle", msg: "this web browser wasn't used for 31 days, so it was deregistered"}
-	errRemovedOut   = &apiError{status: http.StatusForbidden, code: "forbidden", msg: "this device was removed from its circles: it may only read its removal and deregister itself"}
+	errRemovedOut   = &apiError{status: http.StatusForbidden, code: "forbidden", msg: "this device's account has removed it: it may only read its removal and deregister itself"}
 )
 
 func badRequest(msg string) *apiError {
@@ -484,8 +484,17 @@ func allowed(kind uint8, who int) bool {
 func hashToken(token []byte) []byte { h := sha256.Sum256(token); return h[:] }
 
 // session authenticates the call and checks the kind of device it comes from. It refuses a
-// device that was removed from its circles (removedOut) with 403: the few calls such a
-// device may make use sessionOrRemoved.
+// device that its account has removed (store.Device.Removed) with 403: the few calls such
+// a device may make use sessionOrRemoved.
+//
+// A device is one of these from the entry in which another device of its account takes it
+// out of a circle, until one adds it to a circle again. Its key still logs in, so the
+// server holds it to reading its removal and deregistering itself: a lost phone that its
+// owner has removed must not go on acting for the account (PROTOCOL.md §15), in a circle
+// it is still in either. Only the account's own devices do this to one another. A device
+// that an admin of another account takes out, or whose account leaves a circle or is
+// removed from it, goes on: the circle has no say over the account, which may found or
+// join another.
 func (s *Server) session(q *request, tx store.Tx, who int) error {
 	if err := s.sessionOrRemoved(q, tx, who); err != nil {
 		return err
@@ -518,34 +527,8 @@ func (s *Server) sessionOrRemoved(q *request, tx store.Tx, who int) error {
 	if !allowed(dev.Kind, who) {
 		return errForbidden
 	}
-	out, err := removedOut(tx, dev)
-	if err != nil {
-		return err
-	}
-	q.sess, q.dev, q.out = sess, dev, out
+	q.sess, q.dev, q.out = sess, dev, dev.Removed
 	return nil
-}
-
-// removedOut says whether a device has been removed from its circles: a REMOVE_DEVICE took
-// it out of one while its account stayed (store.Device.Removed), and it is an active device
-// of none. Its key still logs in, so the server holds it to checking its removal and
-// deregistering itself: a lost phone that its owner has removed must not go on acting for
-// the account (PROTOCOL.md §15). A device whose account left a circle, or was removed from
-// it, is not one of these: that account goes on, and may found or join another circle.
-func removedOut(tx store.Tx, dev store.Device) (bool, error) {
-	if !dev.Removed {
-		return false, nil
-	}
-	circles, err := tx.CirclesOf(dev.Account)
-	if err != nil {
-		return false, err
-	}
-	for _, c := range circles {
-		if activeIn(c.State, dev) != nil {
-			return false, nil
-		}
-	}
-	return true, nil
 }
 
 // signedIn refuses a call that has no good session before its body is read and before

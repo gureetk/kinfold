@@ -572,6 +572,9 @@ func TestRepairMode(t *testing.T) {
 	if disc := decode(t, e.do(call{method: "GET", path: "/.well-known/kinfold"})); disc["repair"] != true {
 		t.Error("discovery doesn't report repair mode")
 	}
+	// The database is taken to be a backup, so every login it held has ended.
+	expect(t, e.octets("POST", "/v1/circles/"+b64(cid)+"/log", raw14, tok), http.StatusUnauthorized, "unauthorized")
+	tok = e.login(maya)
 	expect(t, e.octets("POST", "/v1/circles/"+b64(cid)+"/log", raw14, tok), http.StatusServiceUnavailable, "repair_mode")
 	for i := 14; i <= 20; i++ { // Maya's phone re-posts what Jordan's and Alex's devices wrote, a month on
 		rec := e.octets("POST", "/v1/circles/"+b64(cid)+"/log/repair", tv.Hex(tv.Obj(entries[i])["raw"]), tok)

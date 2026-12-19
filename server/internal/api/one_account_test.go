@@ -239,7 +239,14 @@ func TestCircleEndpointsWantTheLogsAccount(t *testing.T) {
 	if len(records) != 0 {
 		t.Errorf("the stream delivered %d records", len(records))
 	}
-	conn.Close(websocket.StatusNormalClosure, "")
+	// Nor does it hear that the family's stored objects changed, as Alex's phone does.
+	inFamily, _, _ := l.open(alex, "")
+	expect(t, l.octets("PUT", objPath(l.cid, objectID(1)), mkObject(maya, l.cid, objectID(1), 1, st, 300), l.login(maya)), http.StatusOK, "")
+	if ev := awaitEvent(t, inFamily); ev["type"] != "objects" {
+		t.Errorf("Alex's phone heard %v, not of the objects", ev)
+	}
+	inFamily.Close(websocket.StatusNormalClosure, "")
+	nothingMore(t, conn)
 	// With no stream, an upload that wakes its recipients would push it the record.
 	wake := circleEnvelope(9001)
 	expect(t, l.do(call{method: "POST", path: circle + "/envelopes", body: wake, ctype: "application/octet-stream", token: l.login(maya),
