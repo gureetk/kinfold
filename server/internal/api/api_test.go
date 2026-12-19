@@ -550,10 +550,9 @@ func TestRemovedDeviceReadsItsRemoval(t *testing.T) {
 	}
 	// That is all it reads: it is in no circle now.
 	expect(t, e.do(call{method: "GET", path: "/v1/circles/" + b64(cid) + "/head", token: tok}), http.StatusForbidden, "forbidden")
-	// After 30 days it has nothing left to read, and gets the 403 of its other calls.
 	e.clk.Advance(api.RemovedReadLife)
 	tok = e.login(tablet)
-	expect(t, e.do(call{method: "GET", path: "/v1/circles/" + b64(cid) + "/log", token: tok}), http.StatusForbidden, "forbidden")
+	expect(t, e.do(call{method: "GET", path: "/v1/circles/" + b64(cid) + "/log", token: tok}), http.StatusNotFound, "not_found")
 }
 
 // In repair mode the normal path refuses appends and the repair path takes the entry that

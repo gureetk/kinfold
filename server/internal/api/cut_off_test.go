@@ -215,7 +215,7 @@ func TestARemovedDeviceIsOutOfEveryCircle(t *testing.T) {
 	if rec.Code != http.StatusOK || rec.Header().Get("Kinfold-Seq") != "22" {
 		t.Errorf("its removal: %d, seq %q", rec.Code, rec.Header().Get("Kinfold-Seq"))
 	}
-	expect(t, l.do(call{method: "GET", path: own + "/log", token: ttok}), http.StatusForbidden, "forbidden")
+	expect(t, l.do(call{method: "GET", path: own + "/log", token: ttok}), http.StatusNotFound, "not_found")
 
 	// A family of its founding doesn't bring it back, whoever posts it: here another phone,
 	// to a server in repair mode, which takes back a family it lost from any phone.
@@ -426,34 +426,85 @@ func TestRepairedFamiliesInAnyOrderLeaveTheSameDevicesRemoved(t *testing.T) {
 	expect(t, l.do(call{method: "GET", path: "/v1/devices", token: l.login(tablet)}), http.StatusOK, "")
 }
 
-// A removal and the entry that adds the device again, posted to a restored server, leave
-// the device as it was, also when the phone that wrote both isn't registered there: a
-// backup doesn't hold a phone that was registered after it was made.
-func TestARemovalAndItsUndoingByAPhoneTheBackupLacks(t *testing.T) {
+// Whoever adds a removed device again speaks for its account only as a device the server
+// holds for it. In repair mode anyone in the family posts an entry, whoever wrote it, and the
+// log may still name a phone that was taken off the server because it was lost: what that one
+// writes brings nothing back. A phone the server holds then does, by removing the device and
+// adding it once more.
+func TestOnlyADeviceTheServerHoldsBringsARemovedOneBack(t *testing.T) {
 	l := newLive(t, generous, api.StreamTimes{})
 	phone, maya := byLabel(l.devs, "jordan/phone"), byLabel(l.devs, "maya/phone")
 	now := l.clk.Now()
 	tok := l.login(phone)
-	tablet, newer := newDeviceOf(t, phone, identity.Tablet, "jordan/tablet-2", now), newDeviceOf(t, phone, identity.Phone, "jordan/newer", now)
-	for _, d := range []*device{tablet, newer} {
+	tablet, gone := newDeviceOf(t, phone, identity.Tablet, "jordan/tablet-2", now), newDeviceOf(t, phone, identity.Phone, "jordan/gone", now)
+	for _, d := range []*device{tablet, gone} {
 		expect(t, l.octets("POST", "/v1/devices", frames(d.cert, d.bundle), tok), http.StatusCreated, "")
 		if code := l.appendAs(phone, memberlog.AddDevice, wire.Concat(d.cert, d.bundle)); code != http.StatusCreated {
 			t.Fatalf("adding %s to the family: %d", d.label, code)
 		}
 	}
-	// The newer phone is in the log, and not on the server.
-	expect(t, l.do(call{method: "DELETE", path: "/v1/devices/" + b64(newer.id), token: tok}), http.StatusNoContent, "")
-	l.admin("POST", "/repair", `{"hours": 1}`)
-	post := func(typ uint8, body []byte) {
-		t.Helper()
-		st := l.state()
-		raw := signedEntry(newer, typ, l.cid, uint64(st.Seq+1), st.Head, now, st.Epoch, body)
-		expect(t, l.octets("POST", "/v1/circles/"+b64(l.cid)+"/log/repair", raw, l.login(maya)), http.StatusCreated, "")
+	if code := l.appendAs(phone, memberlog.RemoveDevice, freshRemoval(l.state(), tablet)); code != http.StatusCreated {
+		t.Fatalf("removing the tablet: %d", code)
 	}
-	post(memberlog.RemoveDevice, freshRemoval(l.state(), tablet))
+	// The other phone is in the log, and not on the server.
+	expect(t, l.do(call{method: "DELETE", path: "/v1/devices/" + b64(gone.id), token: tok}), http.StatusNoContent, "")
+	l.admin("POST", "/repair", `{"hours": 1}`)
+	st := l.state()
+	add := signedEntry(gone, memberlog.AddDevice, l.cid, uint64(st.Seq+1), st.Head, now, st.Epoch, wire.Concat(tablet.cert, tablet.bundle))
+	expect(t, l.octets("POST", "/v1/circles/"+b64(l.cid)+"/log/repair", add, l.login(maya)), http.StatusCreated, "")
+	if l.state().Device(tablet.id) == nil {
+		t.Fatal("the entry didn't add the tablet")
+	}
 	expect(t, l.do(call{method: "GET", path: "/v1/devices", token: l.login(tablet)}), http.StatusForbidden, "forbidden")
-	post(memberlog.AddDevice, wire.Concat(tablet.cert, tablet.bundle))
+	l.admin("DELETE", "/repair", ``)
+	if code := l.appendAs(phone, memberlog.RemoveDevice, freshRemoval(l.state(), tablet)); code != http.StatusCreated {
+		t.Fatalf("removing the tablet once more: %d", code)
+	}
+	if code := l.appendAs(phone, memberlog.AddDevice, wire.Concat(tablet.cert, tablet.bundle)); code != http.StatusCreated {
+		t.Fatalf("adding the tablet once more: %d", code)
+	}
 	expect(t, l.do(call{method: "GET", path: "/v1/devices", token: l.login(tablet)}), http.StatusOK, "")
+}
+
+// An account that has left the family it removed a device from can't add it there again. Its
+// adding the device to another family then brings it back: nothing else could, short of
+// registering it again.
+func TestARemovedDeviceComesBackElsewhereOnceItsAccountHasLeft(t *testing.T) {
+	l := newLive(t, generous, api.StreamTimes{})
+	alex, tablet := byLabel(l.devs, "alex/phone"), byLabel(l.devs, "alex/tablet")
+	now := l.clk.Now()
+	tok := l.login(alex)
+	// A family of Alex's own, with the tablet in it too.
+	genesis := founding(alex, now)
+	expect(t, l.octets("POST", "/v1/circles", genesis, tok), http.StatusCreated, "")
+	own := kcrypto.H("circle-id", genesis)[:16]
+	inOwn := func(typ uint8, body []byte) {
+		t.Helper()
+		st := l.stateOf(own)
+		raw := signedEntry(alex, typ, own, uint64(st.Seq+1), st.Head, now, st.Epoch, body)
+		expect(t, l.octets("POST", "/v1/circles/"+b64(own)+"/log", raw, l.login(alex)), http.StatusCreated, "")
+	}
+	inOwn(memberlog.AddDevice, wire.Concat(tablet.cert, tablet.bundle))
+	devices := func(status int, code string) {
+		t.Helper()
+		expect(t, l.do(call{method: "GET", path: "/v1/devices", token: l.login(tablet)}), status, code)
+	}
+	// Alex takes the tablet out of Jordan's family, and out of Alex's own.
+	if code := l.appendAs(alex, memberlog.RemoveDevice, removal(tablet)); code != http.StatusCreated {
+		t.Fatalf("removing the tablet: %d", code)
+	}
+	inOwn(memberlog.RemoveDevice, freshRemoval(l.stateOf(own), tablet))
+	// Back in Alex's family while Alex is still in Jordan's: not back.
+	inOwn(memberlog.AddDevice, wire.Concat(tablet.cert, tablet.bundle))
+	devices(http.StatusForbidden, "forbidden")
+	// Alex leaves Jordan's family, and adds the tablet to Alex's own once more.
+	if code := l.appendAs(alex, memberlog.RemoveMember, wire.Concat(alex.account, make([]byte, 32), wire.Vec32(nil))); code != http.StatusCreated {
+		t.Fatalf("leaving: %d", code)
+	}
+	devices(http.StatusForbidden, "forbidden")
+	inOwn(memberlog.RemoveDevice, freshRemoval(l.stateOf(own), tablet))
+	inOwn(memberlog.AddDevice, wire.Concat(tablet.cert, tablet.bundle))
+	devices(http.StatusOK, "")
 }
 
 // A removal that reaches the server on the repair path doesn't end the device's stream on the
