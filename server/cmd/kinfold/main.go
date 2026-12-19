@@ -503,8 +503,10 @@ A backup is the server as it was when it was made. What ended after that is in f
 devices and accounts that were removed, registration tokens that were used or revoked, and
 invites, share links and silence alerts that were ended, until they run out. Remove again
 what you removed since: "kinfold device remove ID", "kinfold account remove ID", "kinfold
-token revoke ID". Someone who turned their silence alerts off since has to do it again, on
-their phone: no command does it for them.
+token revoke ID". A lost phone that its owner removed in the app since is out of the family
+again once the phones have sent what the backup lacks, and is still one of the owner's
+devices here: remove it too. Someone who turned their silence alerts off since has to do it
+again, on their phone: no command does it for them.
 `
 
 // repairFrom opens a restored database, which brings it to this server's schema, and starts

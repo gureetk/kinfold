@@ -245,7 +245,7 @@ type request struct {
 	// set by session()
 	sess store.Session
 	dev  store.Device
-	out  bool // the device's account has removed it (store.Device.RemovedIn)
+	out  bool // the device's account has removed it (store.Device.Removed)
 	// what happens once the transaction commits (see update)
 	later []func()
 }
@@ -484,11 +484,11 @@ func allowed(kind uint8, who int) bool {
 func hashToken(token []byte) []byte { h := sha256.Sum256(token); return h[:] }
 
 // session authenticates the call and checks the kind of device it comes from. It refuses a
-// device that its account has removed (store.Device.RemovedIn) with 403: the few calls
-// such a device may make use sessionOrRemoved.
+// device that its account has removed (store.Device.Removed) with 403: the few calls such
+// a device may make use sessionOrRemoved.
 //
 // A device is one of these from the entry in which another device of its account takes it
-// out of a circle, until one adds it to that circle again. Its key still logs in, so the
+// out of a circle, until one adds it to a circle again. Its key still logs in, so the
 // server holds it to reading its removal and deregistering itself: a lost phone that its
 // owner has removed must not go on acting for the account (PROTOCOL.md §15), in a circle
 // it is still in either. Only the account's own devices do this to one another. A device
@@ -527,7 +527,7 @@ func (s *Server) sessionOrRemoved(q *request, tx store.Tx, who int) error {
 	if !allowed(dev.Kind, who) {
 		return errForbidden
 	}
-	q.sess, q.dev, q.out = sess, dev, dev.Removed()
+	q.sess, q.dev, q.out = sess, dev, dev.Removed
 	return nil
 }
 

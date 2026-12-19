@@ -92,7 +92,7 @@ func TestRestore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Every device has to log in again", "in force again", "kinfold device remove ID", "revoke ID", "silence alerts"} {
+	for _, want := range []string{"Every device has to log in again", "in force again", "kinfold device remove ID", "revoke ID", "its owner removed in the app", "silence alerts"} {
 		if !strings.Contains(said, want) {
 			t.Errorf("restore doesn't say %q:\n%s", want, said)
 		}

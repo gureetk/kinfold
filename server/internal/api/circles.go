@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"errors"
 	"net/http"
-	"slices"
 	"strconv"
 
 	"github.com/gureetk/kinfold/server/internal/identity"
@@ -362,9 +361,19 @@ func (s *Server) append(q *request, repairPath bool) error {
 // devices keep read access to their removal only, watches on them end, and a spent invite
 // takes no more requests. repairPath says that the entry is an old one, posted again to a
 // restored server.
+//
+// Such an entry changes no device's standing with its account (removedByAccount,
+// addedBack). The repair path takes it from anyone in the circle, whoever wrote it and
+// whenever, and a server's circles come back in whatever order the phones post them, so
+// what a removal or an add there says about today is anyone's guess: the author may be a
+// phone that was lost since, and the entry that undid it may come later or never. A
+// restored server holds each device as its backup does, as it holds the devices that were
+// deregistered since (API.md §18).
 func (s *Server) afterAppend(q *request, tx store.Tx, circle []byte, old, ns *memberlog.State, e *memberlog.Entry, repairPath bool) error {
-	if err := addedBack(tx, circle, old, ns, e, repairPath); err != nil {
-		return err
+	if !repairPath {
+		if err := addedBack(tx, old, ns, e); err != nil {
+			return err
+		}
 	}
 	author := old.Device(e.Author)
 	for _, m := range old.Members {
@@ -378,8 +387,8 @@ func (s *Server) afterAppend(q *request, tx store.Tx, circle []byte, old, ns *me
 					return err
 				}
 				// Another device of its account took it out: the account has given it up.
-				if e.Type == memberlog.RemoveDevice && author != nil && bytes.Equal(author.Account, d.Account) && !bytes.Equal(author.ID, d.ID) {
-					if err := s.removedByAccount(q, tx, circle, d, repairPath); err != nil {
+				if !repairPath && e.Type == memberlog.RemoveDevice && author != nil && bytes.Equal(author.Account, d.Account) && !bytes.Equal(author.ID, d.ID) {
+					if err := s.removedByAccount(q, tx, d); err != nil {
 						return err
 					}
 				}
@@ -427,70 +436,38 @@ func (s *Server) afterAppend(q *request, tx store.Tx, circle []byte, old, ns *me
 	return s.revokeInviteTokens(tx, inv.ID)
 }
 
-// maxRemovedIn bounds the circles a device is marked as removed in. Its account alone fills
-// the list, by removing the device from circle after circle, and can empty it by
-// registering the device again, so a longer one would keep nobody out who isn't already.
-const maxRemovedIn = 32
-
 // removedByAccount marks a registered device that another device of its account has taken
-// out of the circle. From then on it is held to reading its removal and deregistering
-// itself (session), so its stream ends once the removed event has gone out, and its push
+// out of a circle. From then on it is held to reading its removal and deregistering itself
+// (session), so its stream ends once the removed event has gone out, and its push
 // registration goes: nothing is left that the server would send it. The mark stays until
-// its account adds the device to this circle again (addedBack).
+// its account adds the device to a circle again (addedBack).
 //
 // An admin of another account can take the device out of the circle too, and that doesn't
 // mark it: a circle's admin would otherwise shut a member's phone out of its own account.
 // Nor does a device that takes itself out, which is in its owner's hands.
-//
-// The mark is kept for each circle, so an add in one circle doesn't undo a removal in
-// another, whichever of the two a restored server takes back first: it takes back its
-// circles' lost entries in whatever order the phones post them.
-//
-// On the repair path the entry is an old one, and a later one that the server has also
-// lost may add the device again. The mark alone keeps the device out until then (session,
-// sessionLive, preparePush), and its push registration stays for when it is back.
-func (s *Server) removedByAccount(q *request, tx store.Tx, circle []byte, d *memberlog.Device, repairPath bool) error {
+func (s *Server) removedByAccount(q *request, tx store.Tx, d *memberlog.Device) error {
 	dev, err := tx.Device(d.ID)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && !bytes.Equal(dev.Account, d.Account)) {
 		return nil // not registered, or not as the log's device
 	} else if err != nil {
 		return err
 	}
-	in := func(c []byte) bool { return bytes.Equal(c, circle) }
-	if !slices.ContainsFunc(dev.RemovedIn, in) && len(dev.RemovedIn) < maxRemovedIn {
-		dev.RemovedIn = append(slices.Clone(dev.RemovedIn), circle)
-		if err := tx.PutDevice(dev); err != nil {
-			return err
-		}
-	}
-	if repairPath {
-		return nil
+	dev.Removed = true
+	if err := tx.PutDevice(dev); err != nil {
+		return err
 	}
 	q.afterCommit(func() { s.endStream(dev.ID, nil) })
 	return tx.DeletePush(dev.ID)
 }
 
-// addedBack takes the circle's mark of removedByAccount off each device that e, which made
-// ns of old, adds to the circle, when its author is another device of the same account. An
-// ADD_DEVICE or ADD_RECOVERY is that, and only a device that this circle's log gives the
-// account can write one. So a removed phone that still has its account's keys doesn't
-// bring itself back: not by a GENESIS, which it writes itself, not by an ADD_MEMBER, which
-// another account writes with the consent of the identity key, and not by getting added
-// to some other circle.
-//
-// The author counts only as a device the server holds for the account, and one the account
-// hasn't removed. On the normal path it is the session's device, which is both. On the
-// repair path anyone in the circle posts the entry, and its author could be a device that
-// was deregistered or removed and that the log still names: a lost one, like the device it
-// would bring back. A phone that was registered after the backup was made isn't held
-// either, so what it added again stays removed on the restored server until a phone the
-// server holds removes it and adds it once more: the server can't tell the two apart.
-//
-// On the normal path the add also ends the marks of circles that the account is no longer
-// a member of, or that are gone: nothing else could end those, and the account has just
-// vouched for the device. Not on the repair path, where another circle's entries may come
-// back later than this one though they were written earlier.
-func addedBack(tx store.Tx, circle []byte, old, ns *memberlog.State, e *memberlog.Entry, repairPath bool) error {
+// addedBack takes the mark of removedByAccount off each device that e, which made ns of
+// old, adds to the circle, when its author is another device of the same account: an
+// ADD_DEVICE or ADD_RECOVERY. The author is the session's device, one the account hasn't
+// removed, so the account vouches for the device again. A GENESIS, which the device writes
+// itself, and an ADD_MEMBER, which another account writes with the consent of the identity
+// key, are not that: a removed phone that still has its account's keys doesn't bring
+// itself back.
+func addedBack(tx store.Tx, old, ns *memberlog.State, e *memberlog.Entry) error {
 	author := old.Device(e.Author)
 	if author == nil {
 		return nil
@@ -498,11 +475,6 @@ func addedBack(tx store.Tx, circle []byte, old, ns *memberlog.State, e *memberlo
 	m := ns.Member(author.Account)
 	if m == nil {
 		return nil
-	}
-	if by, err := tx.Device(author.ID); errors.Is(err, store.ErrNotFound) || (err == nil && (by.Removed() || !bytes.Equal(by.Account, author.Account))) {
-		return nil
-	} else if err != nil {
-		return err
 	}
 	for _, d := range m.Devices {
 		if old.Device(d.ID) != nil {
@@ -514,28 +486,10 @@ func addedBack(tx store.Tx, circle []byte, old, ns *memberlog.State, e *memberlo
 		} else if err != nil {
 			return err
 		}
-		if !bytes.Equal(dev.Account, d.Account) || !dev.Removed() {
+		if !dev.Removed || !bytes.Equal(dev.Account, d.Account) {
 			continue
 		}
-		var still [][]byte
-		for _, c := range dev.RemovedIn {
-			if bytes.Equal(c, circle) {
-				continue
-			}
-			if !repairPath {
-				other, err := tx.Circle(c)
-				if errors.Is(err, store.ErrNotFound) || (err == nil && other.State.Member(d.Account) == nil) {
-					continue
-				} else if err != nil {
-					return err
-				}
-			}
-			still = append(still, c)
-		}
-		if len(still) == len(dev.RemovedIn) {
-			continue
-		}
-		dev.RemovedIn = still
+		dev.Removed = false
 		if err := tx.PutDevice(dev); err != nil {
 			return err
 		}

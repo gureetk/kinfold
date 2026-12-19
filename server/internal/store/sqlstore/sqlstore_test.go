@@ -376,8 +376,8 @@ func TestUpgradeKeepsRemovals(t *testing.T) {
 	s := open(t, path)
 	mustDo(t, s.View(func(tx store.Tx) error {
 		for _, id := range []byte{0xd1, 0xd2, 0xd4} {
-			if d, err := tx.Device([]byte{id}); err != nil || d.Removed() {
-				t.Errorf("device %x: removed in %x (%v)", id, d.RemovedIn, err)
+			if d, err := tx.Device([]byte{id}); err != nil || d.Removed {
+				t.Errorf("device %x: removed %v (%v)", id, d.Removed, err)
 			}
 		}
 		for id, want := range map[byte][]byte{0xd1: {0xa1}, 0xd2: {0xa2}, 0xd9: nil} {

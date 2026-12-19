@@ -534,8 +534,9 @@ func (s *Server) waitingRecords(dev store.Device, after uint64) (envs []store.En
 }
 
 // sessionLive says whether the stream's session still stands, for a device that may still
-// hold a stream: one that its account has removed since may not (session). A store that
-// can't answer leaves it open.
+// hold a stream: one that its account has removed since may not (session). The removal
+// closes the stream itself; this catches one that was being opened at that moment. A store
+// that can't answer leaves it open.
 func (s *Server) sessionLive(st *stream) bool {
 	now := s.cfg.Clock.Now()
 	if now >= st.expires {
@@ -546,7 +547,7 @@ func (s *Server) sessionLive(st *stream) bool {
 		if _, err := tx.Session(st.session); errors.Is(err, store.ErrNotFound) {
 			live = false
 		}
-		if dev, err := tx.Device(st.dev.ID); err == nil && dev.Removed() {
+		if dev, err := tx.Device(st.dev.ID); err == nil && dev.Removed {
 			live = false
 		}
 		return nil

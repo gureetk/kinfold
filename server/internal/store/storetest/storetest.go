@@ -134,7 +134,7 @@ func records(t *testing.T, s store.Store) {
 	acc := store.Account{ID: id(1), IK: id(2), Chain: []byte("chain"), CreatedAt: 5, Nickname: "the Singhs"}
 	rec := store.Device{ID: id(3), Account: id(1), Kind: 4, DSK: id(5), Cert: []byte("cert"), CreatedAt: 6, LastSeenAt: 7,
 		Nickname: "kitchen display"}
-	phone := store.Device{ID: id(4), Account: id(1), Kind: 1, DSK: id(6), Cert: []byte("cert"), Bundle: []byte("bundle"), RemovedIn: [][]byte{id(20), id(21)}}
+	phone := store.Device{ID: id(4), Account: id(1), Kind: 1, DSK: id(6), Cert: []byte("cert"), Bundle: []byte("bundle"), Removed: true}
 	update(t, s, func(tx store.Tx) error {
 		must(t, tx.PutSettings(store.Settings{MemberTokens: true, RepairUntil: 1 << 50, RepairFrom: 1 << 49, LastBackupAt: 77, WebTileRanges: true,
 			Limits: `{"search_per_minute":5}`}))

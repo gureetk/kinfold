@@ -73,15 +73,11 @@ type Device struct {
 	CreatedAt  uint64
 	LastSeenAt uint64
 	Nickname   string // a label only the operator sees (API.md §16)
-	// RemovedIn lists the circles that another device of its account took the device out of
-	// (REMOVE_DEVICE) and hasn't added it to again, by their 16-byte IDs. While there is
-	// one, the device may only read its removal and deregister itself (API.md §5).
-	RemovedIn [][]byte
+	// Removed: another device of its account took the device out of a circle
+	// (REMOVE_DEVICE), and none has added it to one since. Until then it may only read its
+	// removal and deregister itself (API.md §5).
+	Removed bool
 }
-
-// Removed says whether the device's account has removed it from a circle and not added it
-// to that circle again.
-func (d Device) Removed() bool { return len(d.RemovedIn) > 0 }
 
 // Challenge is a login challenge (§13.2), used once.
 type Challenge struct {
