@@ -320,11 +320,10 @@ func TestAnInviteIsForTheInvitersPhonesInTheFamily(t *testing.T) {
 	expect(t, l.do(call{method: "DELETE", path: invite, token: ttok}), http.StatusNoContent, "")
 }
 
-// A removal that a restored server takes back on the repair path cuts no device off: anyone
-// in the family posts an entry there, whoever wrote it. The tablet is out of the family again
-// and reads its removal, and is still one of Jordan's devices at the server, push
-// registration and all, as the backup has it.
-func TestARemovalPostedAgainCutsNoDeviceOff(t *testing.T) {
+// A removal that a restored server takes back on the repair path cuts the device off as it
+// did when it was written: the tablet reads its removal and nothing else, and the server
+// forgets where to push.
+func TestARemovalPostedAgainCutsTheDeviceOff(t *testing.T) {
 	relay := newFakeRelay(t)
 	e := newEnv(t, generous, func(c *api.Config) { c.Push.Relay = relay.URL })
 	devs := devices(t)
@@ -342,13 +341,60 @@ func TestARemovalPostedAgainCutsNoDeviceOff(t *testing.T) {
 	if got := rec.Header().Get("Kinfold-Seq"); got != "7" {
 		t.Errorf("the tablet reads the log up to entry %s, want its removal, 7", got)
 	}
-	expect(t, e.do(call{method: "GET", path: "/v1/devices", token: tok}), http.StatusOK, "")
+	expect(t, e.do(call{method: "GET", path: "/v1/devices", token: tok}), http.StatusForbidden, "forbidden")
 	e.st.View(func(tx store.Tx) error {
-		if _, err := tx.Push(tablet.id); err != nil {
-			t.Errorf("the tablet's push registration: %v", err)
+		if _, err := tx.Push(tablet.id); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("the tablet's push registration is still there (%v)", err)
 		}
 		return nil
 	})
+}
+
+// On the repair path anyone in the family posts an entry, whoever wrote it, and the log may
+// still name a phone that was taken off the server because it was lost. A removal that such
+// a one wrote takes the device out of the family, as the log's rules have it, and doesn't
+// cut it off from its account.
+func TestARemovalByAPhoneTheServerDoesntHoldCutsNoDeviceOff(t *testing.T) {
+	l := newLive(t, generous, api.StreamTimes{})
+	phone, maya := byLabel(l.devs, "jordan/phone"), byLabel(l.devs, "maya/phone")
+	now := l.clk.Now()
+	tok := l.login(phone)
+	tablet, gone := newDeviceOf(t, phone, identity.Tablet, "jordan/tablet-2", now), newDeviceOf(t, phone, identity.Phone, "jordan/gone", now)
+	for _, d := range []*device{tablet, gone} {
+		expect(t, l.octets("POST", "/v1/devices", frames(d.cert, d.bundle), tok), http.StatusCreated, "")
+		if code := l.appendAs(phone, memberlog.AddDevice, wire.Concat(d.cert, d.bundle)); code != http.StatusCreated {
+			t.Fatalf("adding %s to the family: %d", d.label, code)
+		}
+	}
+	// The other phone is in the log, and not on the server.
+	expect(t, l.do(call{method: "DELETE", path: "/v1/devices/" + b64(gone.id), token: tok}), http.StatusNoContent, "")
+	l.admin("POST", "/repair", `{"hours": 1}`)
+	st := l.state()
+	remove := signedEntry(gone, memberlog.RemoveDevice, l.cid, uint64(st.Seq+1), st.Head, now, st.Epoch, freshRemoval(st, tablet))
+	expect(t, l.octets("POST", "/v1/circles/"+b64(l.cid)+"/log/repair", remove, l.login(maya)), http.StatusCreated, "")
+	if l.state().Device(tablet.id) != nil {
+		t.Fatal("the entry didn't remove the tablet")
+	}
+	expect(t, l.do(call{method: "GET", path: "/v1/devices", token: l.login(tablet)}), http.StatusOK, "")
+}
+
+// Nor does a removal written by a device that its account has removed, and that another
+// family's log still names.
+func TestARemovalByARemovedDeviceCutsNoDeviceOff(t *testing.T) {
+	l := newLive(t, generous, api.StreamTimes{})
+	tablet, second, appendTo := twoFamilies(t, l)
+	phone := byLabel(l.devs, "jordan/phone")
+	appendTo(l.cid, memberlog.RemoveDevice, func(st *memberlog.State) []byte { return freshRemoval(st, tablet) }, false)
+	l.admin("POST", "/repair", `{"hours": 1}`)
+	// In the second family, where the tablet still is, it takes the phone out.
+	st := l.stateOf(second)
+	remove := signedEntry(tablet, memberlog.RemoveDevice, second, uint64(st.Seq+1), st.Head, l.clk.Now(), st.Epoch, freshRemoval(st, phone))
+	tok := l.login(phone)
+	expect(t, l.octets("POST", "/v1/circles/"+b64(second)+"/log/repair", remove, tok), http.StatusCreated, "")
+	if l.stateOf(second).Device(phone.id) != nil {
+		t.Fatal("the entry didn't remove the phone")
+	}
+	expect(t, l.do(call{method: "GET", path: "/v1/devices", token: tok}), http.StatusOK, "")
 }
 
 // twoFamilies gives Jordan a second family, founded by Jordan's phone, and a tablet that is
