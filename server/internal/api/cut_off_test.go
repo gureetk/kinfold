@@ -357,6 +357,34 @@ func TestARemovalPostedAgainKeepsThePushRegistration(t *testing.T) {
 	}
 }
 
+// Whoever adds a removed device again speaks for its account only as a device the server
+// holds for it. In repair mode anyone in the family posts an entry, whoever wrote it, so one
+// written with a key of the account that isn't registered doesn't bring the device back.
+func TestOnlyARegisteredDeviceBringsARemovedOneBack(t *testing.T) {
+	l := newLive(t, generous, api.StreamTimes{})
+	phone, kit, maya := byLabel(l.devs, "jordan/phone"), byLabel(l.devs, "jordan/recovery"), byLabel(l.devs, "maya/phone")
+	now := l.clk.Now()
+	tok := l.login(phone)
+	tablet := newDeviceOf(t, phone, identity.Tablet, "jordan/lost", now)
+	expect(t, l.octets("POST", "/v1/devices", frames(tablet.cert, tablet.bundle), tok), http.StatusCreated, "")
+	if code := l.appendAs(phone, memberlog.AddDevice, wire.Concat(tablet.cert, tablet.bundle)); code != http.StatusCreated {
+		t.Fatalf("adding the tablet to the family: %d", code)
+	}
+	if code := l.appendAs(phone, memberlog.RemoveDevice, freshRemoval(l.state(), tablet)); code != http.StatusCreated {
+		t.Fatalf("removing the tablet from the family: %d", code)
+	}
+	// The kit stays in the log and is taken off the server.
+	expect(t, l.do(call{method: "DELETE", path: "/v1/devices/" + b64(kit.id), token: tok}), http.StatusNoContent, "")
+	l.admin("POST", "/repair", `{"hours": 1}`)
+	st := l.state()
+	add := signedEntry(kit, memberlog.AddDevice, l.cid, uint64(st.Seq+1), st.Head, now, st.Epoch, wire.Concat(tablet.cert, tablet.bundle))
+	expect(t, l.octets("POST", "/v1/circles/"+b64(l.cid)+"/log/repair", add, l.login(maya)), http.StatusCreated, "")
+	if l.state().Device(tablet.id) == nil {
+		t.Fatal("the entry didn't add the tablet")
+	}
+	expect(t, l.do(call{method: "GET", path: "/v1/devices", token: l.login(tablet)}), http.StatusForbidden, "forbidden")
+}
+
 // A removal that reaches the server on the repair path doesn't end the device's stream on the
 // spot. The stream's own check does, within the minute: the device is out from that entry on.
 func TestAStreamEndsOnceItsDeviceIsRemoved(t *testing.T) {

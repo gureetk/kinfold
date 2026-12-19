@@ -456,6 +456,11 @@ func (s *Server) removedByAccount(q *request, tx store.Tx, d *memberlog.Device, 
 // ADD_DEVICE or ADD_RECOVERY is that. A GENESIS, which the device writes itself, and an
 // ADD_MEMBER, which another account writes with the consent of the identity key, are not:
 // a removed phone that still has its account's keys must not bring itself back.
+//
+// The author counts only as a device the server holds for that account, and one the
+// account hasn't removed. On the normal path it is the session's device, which is both. On
+// the repair path anyone in the circle posts the entry, and its author could be a key
+// that the identity key certified and that was never registered.
 func addedBack(tx store.Tx, old, ns *memberlog.State, e *memberlog.Entry) error {
 	author := ns.Device(e.Author)
 	if author == nil {
@@ -464,6 +469,11 @@ func addedBack(tx store.Tx, old, ns *memberlog.State, e *memberlog.Entry) error 
 	m := ns.Member(author.Account)
 	if m == nil {
 		return nil
+	}
+	if by, err := tx.Device(author.ID); errors.Is(err, store.ErrNotFound) || (err == nil && (by.Removed || !bytes.Equal(by.Account, author.Account))) {
+		return nil
+	} else if err != nil {
+		return err
 	}
 	for _, d := range m.Devices {
 		if old.Device(d.ID) != nil || bytes.Equal(d.ID, author.ID) {
