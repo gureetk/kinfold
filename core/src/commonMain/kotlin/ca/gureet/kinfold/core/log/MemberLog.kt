@@ -121,7 +121,7 @@ object MemberLog {
             author = Author(d.dskPub, d.accountId, d.kind.code)
         }
         if (!p.verify(author.dskPub.toByteArray(), Label.LOG_ENTRY, e.signedPart, e.sig)) fatal(Reason.BAD_SIGNATURE) // step 7
-        if (!kindMayAuthor(st, h, body, author)) fatal(Reason.KIND_NOT_ALLOWED) // step 8
+        if (!kindMayAuthor(h, body, author)) fatal(Reason.KIND_NOT_ALLOWED) // step 8
 
         val s = st.copy() // steps 9 to 11, on a copy
         val seq = h.seq.toLong()
@@ -157,10 +157,10 @@ object MemberLog {
     private class Author(val dskPub: Bytes, val accountId: Bytes, val kindCode: Int)
 
     /** The table of §6.3: what a device may write depends on its kind. */
-    private fun kindMayAuthor(st: CircleState, h: EntryHeader, body: Body, author: Author): Boolean = when (DeviceKind.of(author.kindCode)) {
+    private fun kindMayAuthor(h: EntryHeader, body: Body, author: Author): Boolean = when (DeviceKind.of(author.kindCode)) {
         DeviceKind.PHONE, DeviceKind.TABLET -> true
         DeviceKind.WEB, DeviceKind.HOME_ASSISTANT -> body is Body.UpdateKey || (body is Body.RemoveDevice && body.deviceId == h.author)
-        DeviceKind.RECOVERY -> body is Body.AddDevice || (body is Body.RemoveDevice && st.device(body.deviceId)?.accountId == author.accountId)
+        DeviceKind.RECOVERY -> body is Body.AddDevice // all a recovery kit does: it removes nothing, itself included
         null -> false
     }
 
@@ -487,7 +487,7 @@ object MemberLog {
          */
         fun checkWraps(wraps: List<Wrap>, devices: List<Device>) {
             val expected = devices.associateBy { it.id }
-            val senderPq = s.authorPq(checkNotNull(s.device(h.author)))
+            val senderPq = checkNotNull(s.device(h.author)).pq // a phone or tablet: no other kind writes wraps (§6.3)
             val ids = wraps.map { it.recipient }
             val ascending = ids.zipWithNext().all { (a, b) -> a < b }
             val fits = wraps.all { w ->

@@ -463,9 +463,9 @@ for (const c of L.cases) {
     check(`case ${c.name}: its last entry shows the state it leaves, unless that entry is fatal`, ('state_after' in last) === (last.result !== 'fatal'));
   });
 }
-checkEq('case counts by the outcome of the last entry (spec/vectors/README.md)', caseCounts, { fatal: 110, rejected: 45, accepted: 56, deferred: 3 });
+checkEq('case counts by the outcome of the last entry (spec/vectors/README.md)', caseCounts, { fatal: 112, rejected: 45, accepted: 55, deferred: 3 });
 checkEq('case counts by starting point: empty log, base log, whole log',
-  [caseBases[-1], caseBases[L.base_seq], caseBases[L.final_seq]], [12, 148, 54]);
+  [caseBases[-1], caseBases[L.base_seq], caseBases[L.final_seq]], [12, 148, 55]);
 
 // ---------------------------------------------------------------------------
 // Epoch wraps: every recipient opens its wrap and checks the commitment
@@ -530,7 +530,7 @@ for (const [i, ent] of L.entries.entries()) {
       return X(dev.bundles[idx]);
     };
     const epochWraps = async required => {
-      const senderPq = K.authorPq(st, K.findDevice(st, X(author.device_id)).device);
+      const senderPq = K.hasPq(K.findDevice(st, X(author.device_id)).device);
       return K.sealWraps(
         required.map(d => ({ ...d, suite: K.wrapSuite(senderPq, K.hasPq(d)), ikmE: X(ent.wrap_ikm[toHex(d.device_id)]) })),
         X(ent.new_epoch_secret),
@@ -753,6 +753,13 @@ await attempt('payload limits', async () => {
     !ok('{"t":"x","s":"\\ud800"}') && !ok('{"t":"x","\\udc00":1}') && !ok('{"t":"profile","avatar":"\\ud800"}') && ok('{"t":"x","s":"\\ud83d\\ude00"}'));
   check('NaN and Infinity are not JSON', !ok('{"t":"x","n":NaN}') && !ok('{"t":"x","n":Infinity}'));
   check('the top level must be an object with a string "t"', !ok('[1]') && !ok('"x"') && !ok('{"t":1}') && !ok('{}') && ok('{"t":""}'));
+  check('a key twice in one object is refused: at the top, deeper down, in an array\'s item, with an escape, beyond the BMP, and the empty key',
+    !ok('{"t":"x","a":1,"a":2}') && !ok('{"t":"x","t":"y"}') && !ok('{"t":"x","o":{"a":1,"a":1}}') && !ok('{"t":"x","l":[{"a":1,"a":2}]}')
+    && !ok('{"t":"x","a":1,"\\u0061":2}') && !ok('{"t":"x","\ud83d\ude00":1,"\\ud83d\\ude00":2}') && !ok('{"t":"x","":1,"":2}')
+    && !ok('{"t":"x","a\\"b":1,"a\\u0022b":2}'));
+  check('the same key in different objects is no repeat, nor is a value that reads like a key',
+    ok('{"t":"x","a":{"t":"x","a":1},"b":{"a":2},"l":[{"a":1},{"a":2}]}') && ok('{"t":"x","a":"t","b":["a","a","{\\"a\\":1,\\"a\\":2}"]}')
+    && ok('{"t":"x","a":[[],{}],"b":{},"c":[{},{"a":[]}]}') && ok(' { "t" : "x" , "a" : [ 1 , { "a" : 1 } ] , "b" : 1 } '));
 });
 checkEq('the valid envelopes carry every payload type of §8.2, a type nobody knows and the limits test',
   [...typesSeen].sort(),
@@ -1242,6 +1249,11 @@ await attempt('share_link', async () => {
   checkEq('update rebuilt byte-for-byte',
     toHex(await K.sealShareUpdate(secret, { seq: sl.update.seq, expires_at: sl.update.expires_at }, X(sl.payload_bytes), X(sl.update.nonce))),
     sl.update.message);
+  // Updates a viewer refuses (§12): the reason is the vector's, with a space for its underscore.
+  for (const t of sl.refused) {
+    const why = await K.openShareUpdate(X(t.message), secret).then(() => null, x => x.message);
+    checkEq(`update refused: ${t.name} (${t.description})`, why, t.error.replace(/_/g, ' '));
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -1622,7 +1634,7 @@ for (const [i, ent] of PQL.entries.entries()) {
     const b = K.parseEntryBody(e.type, e.body);
     const st = pqPre[i].client;
     const author = devices.get(ent.author);
-    const senderPq = K.authorPq(st, K.findDevice(st, X(author.device_id)).device);
+    const senderPq = K.hasPq(K.findDevice(st, X(author.device_id)).device);
     const info = w => K.epochWrapInfo(e.circle_id, e.seq, e.prev_hash, e.epoch + 1, w.recipient_device_id ?? w.device_id, w.key_id, w.suite);
     checkEq(`pq entry ${i}: wrap_ikm holds the X25519 wraps`, Object.keys(ent.wrap_ikm).sort(),
       b.wraps.filter(w => w.suite === K.SUITE).map(w => toHex(w.recipient_device_id)));
@@ -1785,14 +1797,14 @@ await attempt('pq own clock', async () => {
 });
 await checkLink('post_quantum.device_link', PQ.device_link, PQL, pqStates);
 // Link responses the new device refuses (§10.3, §3.5): `error` where §10.3 names the reason (a suite it doesn't
-// define is malformed); the others don't open.
+// define is malformed, and so is a plaintext that repeats a key, which opens first); the others don't open.
 for (const t of PQ.device_link_refused) {
   await attempt(`post_quantum.device_link_refused ${t.name}`, async () => {
     const fresh = devices.get(t.new_device);
     const sk = X(t.new_device_dek_sk);
     const who = { account_id: X(t.account_id), ik_pub: X(t.ik_pub) };
-    if (t.error === 'malformed') {
-      check(`link response refused: ${t.name} (${t.description}) is malformed`, throws(() => K.parseLinkResponse(X(t.response))));
+    if (t.error === 'malformed' && throws(() => K.parseLinkResponse(X(t.response)))) {
+      check(`link response refused: ${t.name} (${t.description}) is malformed`, true);
       return;
     }
     const dekPub = await K.x25519PublicFromPrivate(sk.slice(0, 32));
@@ -1802,7 +1814,9 @@ for (const t of PQ.device_link_refused) {
       me.dek.pq = await K.importXWingKey(sk.slice(32));
     }
     const res = await K.openLinkResponse(X(t.response), X(t.secret), me, who);
-    check(`link response refused: ${t.name} (${t.description})`, !res.ok && res.failures.includes('does not decrypt'), res.failures?.join(', '));
+    // Past the framing, `malformed` is a plaintext that opens and isn't the JSON §10.3 asks for.
+    const want = t.error === 'malformed' ? 'payload JSON' : 'does not decrypt';
+    checkEq(`link response refused: ${t.name} (${t.description})`, res.ok ? ['ok'] : res.failures, [want]);
   });
 }
 await attempt('pq own records', async () => {

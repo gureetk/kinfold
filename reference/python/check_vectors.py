@@ -432,6 +432,12 @@ LIMITS = [
     ("the top level must be an object with a string \"t\"",
      not payload_ok("[1]") and not payload_ok('"x"') and not payload_ok('{"t":1}') and not payload_ok("{}")
      and payload_ok('{"t":""}')),
+    ("a key twice in one object is refused, at any depth and however each is written",
+     not payload_ok('{"t":"x","a":1,"a":1}') and not payload_ok('{"t":"x","t":"x"}')
+     and not payload_ok('{"t":"x","v":[{"a":{"b":1,"b":2}}]}') and not payload_ok('{"t":"x","a":1,"\\u0061":2}')
+     and not payload_ok('{"t":"x","\\ud83d\\ude00":1,"\U0001F600":2}') and not payload_ok('{"t":"x","":1,"":2}')),
+    ("the same key in different objects is no repeat",
+     payload_ok('{"t":"x","a":{"t":1,"a":2},"b":[{"a":1},{"a":2}],"c":{"a":{"a":3}}}')),
 ]
 for name, cond in LIMITS:
     check("limits", name, cond)
@@ -574,6 +580,13 @@ check("share", "ids", rv.share_id(s).hex() == SH["link_id"] and rv.share_key(s).
 u = rv.open_share_update(s, hx(SH["update"]["message"]))
 check("share", "update", u["payload"] == SH["update"]["payload"] and u["seq"] == 1
       and json.loads(hx(SH["payload_bytes"])) == SH["update"]["payload"])
+for t in SH["refused"]:
+    try:
+        rv.open_share_update(s, hx(t["message"]))
+        why = None
+    except rv.RendezvousError as e:
+        why = e.reason
+    check("share", "refused: " + t["name"], why == t["error"])
 AU = v["auth"]
 info = idn.parse_server_info(hx(AU["server_info"]))
 check("auth", "server info", info["sig_ok"] and info["server_key"].hex() == AU["server_key"] and info["url"] == AU["server_url"])

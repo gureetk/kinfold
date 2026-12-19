@@ -77,8 +77,8 @@ func runLog(t *testing.T, lg tv.V, tag string) []*memberlog.State {
 func TestMainLogAndCases(t *testing.T) {
 	lg := tv.Obj(tv.Load(t)["log"])
 	states := runLog(t, lg, "")
-	if n := len(tv.Arr(lg["cases"])); n != 214 {
-		t.Errorf("%d cases; PROTOCOL.md §17 promises 214", n)
+	if n := len(tv.Arr(lg["cases"])); n != 215 {
+		t.Errorf("%d cases; PROTOCOL.md §17 promises 215", n)
 	}
 	// Apply never changes the state it is given.
 	if got, want := tv.Normalize(states[13].PublicJSON()), tv.PublicOnly(tv.Obj(tv.Arr(lg["entries"])[13])["state_after"]); !reflect.DeepEqual(got, want) {

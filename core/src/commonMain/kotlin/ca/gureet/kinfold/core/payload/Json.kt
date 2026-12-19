@@ -94,8 +94,8 @@ sealed class Json {
          * Step 14 of §7.6: [bytes] as a payload, that is UTF-8 JSON whose top level is an object
          * with a string `t`, within every limit of §8.1. Null for anything else (`bad_payload`).
          *
-         * A payload that repeats a key within an object is refused, which §8.1 allows. That way
-         * no two readers of one payload can disagree about which value counts.
+         * A payload that repeats a key within an object, at any depth, is refused, as §8.1
+         * requires. That way no two readers of one payload can disagree about which value counts.
          */
         fun parsePayload(bytes: ByteArray): Obj? = parseObject(bytes, Limits.PAYLOAD)?.takeIf { it["t"] is Str }
 

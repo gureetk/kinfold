@@ -150,6 +150,11 @@ internal class CircleAlerts(private val f: Family) {
             } else {
                 alert(AlertKind.DEVICE, ch.account, "${name(ch.account)} made a recovery kit", "If they lose their phone, it can add a new one to their account.")
             }
+            is CircleChange.KitUsed -> if (ch.account == me) {
+                alert(AlertKind.DEVICE, ch.account, "Your recovery kit was used", "A change to the family was made with it. If you didn't do this, someone has your kit: remove the kit in Settings now.")
+            } else {
+                alert(AlertKind.DEVICE, ch.account, "${name(ch.account)}'s recovery kit was used", "A change to the family was made with it. If that surprises you, check with them.")
+            }
             is CircleChange.KeyRotated -> if (ch.account == me) {
                 alert(AlertKind.SAFETY_CODE, ch.account, "Your safety code changed", "Your identity key was replaced from another of your devices. If you didn't do this, tell your family now.")
             } else {

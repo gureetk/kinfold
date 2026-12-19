@@ -398,10 +398,20 @@ def _within_limits(v, depth: int, avatar: bool = False):
     return out
 
 
+def no_repeated_keys(pairs):
+    """An object as json.loads builds it, refusing one that repeats a key (8.1), so that no two readers of
+    one payload can disagree about which value counts. json.loads hands over each key as the string it
+    decodes to, so a key written with a \\u escape repeats its plain form."""
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("a key repeats")
+    return obj
+
+
 def parse_payload(raw: bytes) -> dict:
     """Step 14: UTF-8 JSON, an object with a string "t", within the limits of section 8.1."""
     try:
-        obj = json.loads(raw.decode("utf-8"), parse_constant=_bad_constant)
+        obj = json.loads(raw.decode("utf-8"), parse_constant=_bad_constant, object_pairs_hook=no_repeated_keys)
         if not isinstance(obj, dict) or not isinstance(obj.get("t"), str):
             raise ValueError("not an object with a type")
         return _within_limits(obj, 1)

@@ -341,18 +341,14 @@ class State:
 
 # --- validation (section 6) ---------------------------------------------------------------
 
-def _kind_may_author(st: State, e: Entry, body: dict, kind: int, author_acc: bytes) -> bool:
+def _kind_may_author(e: Entry, body: dict, kind: int) -> bool:
     """The table in section 6.3: what a device may write depends on its kind."""
     if kind in (PHONE, TABLET):
         return True
     if kind in (WEB, HOME_ASSISTANT):
         return e.type == UPDATE_KEY or (e.type == REMOVE_DEVICE and body["target"] == e.author)
     if kind == RECOVERY:
-        if e.type == ADD_DEVICE:
-            return True
-        if e.type == REMOVE_DEVICE:
-            target = st.device(body["target"])
-            return target is not None and target.account_id == author_acc
+        return e.type == ADD_DEVICE               # all a recovery kit does: it removes nothing, itself included
     return False
 
 
@@ -413,7 +409,7 @@ def apply(st: State, raw: bytes, secrets=None):
         author_pub, author_acc, author_kind = dev.dsk_pub, dev.account_id, dev.kind
     if not verify(author_pub, "log-entry", e.tbs, e.sig):                 # step 7
         raise Fatal("bad_signature")
-    if not _kind_may_author(st, e, body, author_kind, author_acc):        # step 8
+    if not _kind_may_author(e, body, author_kind):                        # step 8
         raise Fatal("kind_not_allowed")
 
     s = copy.deepcopy(st)
@@ -453,12 +449,6 @@ def _secret(secrets, epoch):
     return secrets[epoch]
 
 
-def _author_pq(s, author) -> bool:
-    """Whether an entry's author counts as having an X-Wing key (4.6): its bundle has one, or it
-    has no bundle (a recovery device) and the circle requires X-Wing keys."""
-    return author.pq or (author.bundle is None and bool(s.options & OPT_PQ_ONLY))
-
-
 def _check_wraps(s, e, body, devices):
     """Wrap coverage (6.4): exactly one wrap per device in the set, in order, to its current key,
     with the suite 4.6 requires and a body as long as that suite says."""
@@ -467,7 +457,7 @@ def _check_wraps(s, e, body, devices):
     expected = {d.device_id: d for d in devices}
     if not strictly_ascending(ids) or len(ids) != len(expected):
         raise Fatal("bad_wraps")
-    sender_pq = _author_pq(s, s.device(e.author))
+    sender_pq = s.device(e.author).pq             # a phone or tablet: no other kind writes wraps (6.3)
     for rid, kid, suite, wbody in wraps:
         d = expected.get(rid)
         if (d is None or d.bundle.key_id != kid or suite != wrap_suite(sender_pq, d.pq)

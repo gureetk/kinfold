@@ -513,13 +513,6 @@ func (s *state) admins() int {
 	return n
 }
 
-// authorPQ: whether an entry's author counts as having an X-Wing key (§4.6): its bundle has one,
-// or it has no bundle (a recovery device) and the circle requires X-Wing keys.
-func (s *state) authorPQ(author []byte) bool {
-	d := s.device(author)
-	return d.pq() || (d.b.raw == nil && s.options&optPQOnly != 0)
-}
-
 // anyClassical: an active device has a bundle without an X-Wing key.
 func (s *state) anyClassical() bool {
 	for _, m := range s.members {
@@ -626,7 +619,7 @@ func (s *state) wrapsCover(ws []wrap, devs []*device, author []byte) bool {
 	for _, d := range devs {
 		want[string(d.id)] = d
 	}
-	senderPQ := s.authorPQ(author)
+	senderPQ := s.device(author).pq() // a phone or tablet: no other kind writes wraps (§6.3)
 	for i, w := range ws {
 		if i > 0 && bytes.Compare(ws[i-1].id, w.id) >= 0 {
 			return false
@@ -660,20 +653,14 @@ func (s *state) advance(fresh bool) {
 }
 
 // kindMayAuthor is the table in §6.3: what a device may write depends on its kind.
-func kindMayAuthor(s *state, t int, b body, author []byte, kind int, authorAcc []byte) bool {
+func kindMayAuthor(t int, b body, author []byte, kind int) bool {
 	switch kind {
 	case kindPhone, kindTablet:
 		return true
 	case kindWeb, kindHomeAssistant:
 		return t == 6 || (t == 5 && bytes.Equal(b.tgt, author))
 	case kindRecovery:
-		if t == 4 {
-			return true
-		}
-		if t == 5 {
-			d := s.device(b.tgt)
-			return d != nil && bytes.Equal(d.acc, authorAcc)
-		}
+		return t == 4 // all a recovery kit does: it removes nothing, itself included
 	}
 	return false
 }
@@ -745,7 +732,7 @@ func apply(s0 *state, raw []byte) (*state, string) {
 	if !verify(authorKey, "log-entry", raw[:len(raw)-64], sig) {
 		return nil, "bad_signature"
 	}
-	if !kindMayAuthor(s0, t, b, author, authorKind, authorAcc) {
+	if !kindMayAuthor(t, b, author, authorKind) {
 		return nil, "kind_not_allowed"
 	}
 

@@ -229,9 +229,10 @@ class RendezvousTest {
 
     /**
      * Link responses the new device refuses (§10.3, §3.5): one of a suite §3.1 doesn't define is
-     * `malformed`, as §10.3 says; an X-Wing one whose `enc` has an invalid X25519 half, or one sent
-     * to a device whose request offered no X-Wing key, doesn't open. On a platform without X-Wing the
-     * last two fail to open for that reason too, which is still a refusal.
+     * `malformed`, as §10.3 says, and so is one that opens to JSON holding a key twice; an X-Wing
+     * one whose `enc` has an invalid X25519 half, or one sent to a device whose request offered no
+     * X-Wing key, doesn't open. On a platform without X-Wing those two fail to open for that reason
+     * too, which is still a refusal.
      */
     @Test
     fun refusedLinkResponses() = sync {
@@ -239,6 +240,7 @@ class RendezvousTest {
             "unknown_suite" to Failure.MALFORMED,
             "xwing_enc_top_bit" to Failure.BAD_CIPHERTEXT,
             "xwing_to_classical" to Failure.BAD_CIPHERTEXT,
+            "repeated_key" to Failure.MALFORMED,
         )
         val cases = Vectors.group("post_quantum").list("device_link_refused")
         assertEquals(expected.keys, cases.map { it.str("name") }.toSet())
@@ -307,6 +309,13 @@ class RendezvousTest {
         assertEquals(got.payload, Json.parsePayload(v.hex("payload_bytes")))
         val again = ShareLinks.update(p, secret, got.seq, got.expiresAt, v.hex("payload_bytes"), u.hex("nonce"))
         assertContentEquals(u.hex("message"), again, "sealed again from its nonce")
+        // Updates a viewer refuses (§12): one whose payload holds a key twice.
+        val refused = v.list("refused")
+        assertEquals(listOf("repeated_key"), refused.map { it.str("name") })
+        for (t in refused) {
+            val failure = refusal { ShareLinks.open(p, secret, t.hex("message")) }
+            assertEquals(t.str("error"), failure.name.lowercase(), t.str("name"))
+        }
     }
 
     private suspend fun refusal(block: suspend () -> Unit): Failure {

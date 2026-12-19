@@ -170,8 +170,8 @@ class Person:
     def ik_pub(self):
         return ed25519_public(self.ik)
 
-    def add(self, name, kind):
-        self.dev[name] = Device(self, name, kind)
+    def add(self, name, kind, pq=False):
+        self.dev[name] = Device(self, name, kind, pq)
         return self.dev[name]
 
     def rotate(self) -> bytes:
@@ -236,8 +236,7 @@ class LogBuilder:
     def suite(self, author, device):
         """The suite 4.6 requires for an epoch wrap from `author` to `device`, by the builder's log."""
         st = self.state
-        sender_pq = lg._author_pq(st, st.device(author.id))
-        return idn.wrap_suite(sender_pq, st.device(device.id).pq)
+        return idn.wrap_suite(st.device(author.id).pq, st.device(device.id).pq)
 
     def keys(self, device):
         """The keys of `device`'s current bundle in the builder's log, which wrap coverage requires (6.4); a
@@ -1460,10 +1459,18 @@ def c_web_leaves(b):
 
 def c_recovery(b):
     add_device(b, jr, j2, "Jordan lost his phone. A new phone, holding the recovery kit, signs as the recovery "
-                          "device and adds itself")
-    epoch_entry(b, lg.REMOVE_DEVICE, jr, "Still signing as the recovery device, it removes the lost phone. Jordan "
-                "is an admin, so this starts epoch 3", jp.id, [j2, jw, ap, at, mp])
+                          "device and adds itself: that is all a recovery device writes")
+    epoch_entry(b, lg.REMOVE_DEVICE, j2, "Signing as itself, the new phone removes the lost one. Jordan is an "
+                "admin, so this starts epoch 3", jp.id, [j2, jw, ap, at, mp])
     assert b.state.epoch == 3 and not b.state.rekey_pending
+
+
+def c_recovery_removes_phone(b):
+    add_device(b, jr, j2, "A new phone, holding Jordan's recovery kit, signs as the recovery device and adds itself")
+    epoch_entry(b, lg.REMOVE_DEVICE, jr, "Still signing as the recovery device, it removes Jordan's phone and "
+                "starts epoch 3, with a secret that whoever holds the kit chose", jp.id, [j2, jw, ap, at, mp],
+                "fatal", "kind_not_allowed")
+    assert b.state.epoch == 2 and b.state.device(jp.id) is not None
 
 
 def c_recovery_other_account(b):
@@ -1573,7 +1580,9 @@ def kind_case(dev, t):
             ok = dev.kind == idn.RECOVERY
             add_device(b, dev, j2, desc + (": allowed" if ok else ""), *(("accepted", None) if ok else no))
         elif t == lg.REMOVE_DEVICE:
-            pending_removal(b, t, dev, f"{name} of itself by a {kind} device: allowed", dev.id)
+            ok = dev.kind != idn.RECOVERY
+            pending_removal(b, t, dev, f"{name} of itself by a {kind} device" + (": allowed" if ok else ""), dev.id,
+                            *(("accepted", None) if ok else no))
         elif t == lg.UPDATE_KEY:
             if dev.kind == idn.RECOVERY:
                 simple(b, t, dev, idn.make_bundle(dev.dsk, J.acc, x25519_public(rnd("recovery/pretend-dek")), b.clock,
@@ -1604,8 +1613,10 @@ def kind_remove_other(dev):
 
 FINAL_CASES = [
     ("accepted_web_device_removes_itself", "a web device may remove itself", c_web_leaves),
-    ("accepted_recovery_kit_used", "a recovery device adds a phone and removes the lost one", c_recovery),
-    ("fatal_recovery_removes_other_account", "a recovery device acts only on its own account's devices",
+    ("accepted_recovery_kit_used", "a recovery device adds a phone, and that phone removes the lost one", c_recovery),
+    ("fatal_recovery_removes_phone", "a recovery device adds a device and writes nothing else: it can't remove its "
+     "own account's phone, which for an admin's account would start an epoch", c_recovery_removes_phone),
+    ("fatal_recovery_removes_other_account", "a recovery device can't remove a device of another account",
      c_recovery_other_account),
     ("fatal_second_recovery_device", "one recovery device per account", c_second_recovery),
     ("fatal_add_recovery_wrong_kind", "ADD_RECOVERY takes kind 5 only", c_recovery_wrong_kind),
@@ -1795,6 +1806,9 @@ VALID = [
      ('{"t":"test_limits","deep":' + json.dumps(nest(8), separators=(",", ":")) + ',"s":"' + "a" * 4096
       + '","list":' + json.dumps([0] * 256, separators=(",", ":")) + ',"big":9007199254740991,"whole":1.0}').encode(),
      None, BASE, None),
+    ("e8", "the same key in different objects isn't a repeat: in an object and the object around it, in two objects "
+           "side by side, and in the items of an array", jp, ev.CIRCLE, [ap, mp],
+     b'{"t":"test_limits","a":{"t":1,"k":1},"b":{"t":2,"k":2},"list":[{"k":1},{"k":2}]}', None, BASE, None),
     ("f1", "Jordan's location after the whole log: a circle envelope names every receiving device", jp, ev.CIRCLE,
      others(jp), LOC, None, FINAL, None),
     ("f2", "Jordan's browser asks Maya's phone for a live location: a web device may send `sig`", jw, ev.DIRECT, [mp],
@@ -1987,7 +2001,13 @@ for tag, desc, text in [
         ("type", "\"t\" is not a string", '{"t":7}'),
         ("utf8", "bytes that aren't UTF-8", b'{"t":"chat","text":"\xff"}'),
         ("surrogate", "half of a surrogate pair, written as a \\u escape: valid JSON, but not text",
-         '{"t":"chat","id":"AAAAAAAAAAA","text":"\\ud83c"}')]:
+         '{"t":"chat","id":"AAAAAAAAAAA","text":"\\ud83c"}'),
+        # A key twice in one object (8.1): one reader would take the first value and another the last.
+        ("repeated_key", "a key twice in the payload object", '{"t":"hb","ts":1,"ts":2}'),
+        ("repeated_type", "`t` twice: the type itself would depend on the reader", '{"t":"hb","t":"loc"}'),
+        ("repeated_nested_key", "a key twice in an object inside the payload", '{"t":"hb","x":{"a":1,"a":2}}'),
+        ("repeated_escaped_key", "a key twice, once with a \\u escape: keys are compared as the strings they stand for",
+         '{"t":"hb","ts":1,"t\\u0073":2}')]:
     bad(f"bad_payload_{tag}", desc, env(f"bl/{tag}", jp, 1, both, text if isinstance(text, bytes) else text.encode())[0],
         ap, "bad_payload")
 
@@ -2260,6 +2280,10 @@ bad_obj("bad_padding_size", "padded correctly, but to 300 bytes, which is no buc
         obj("bs", jp, HOME, 1, pad_override=pad_to(ev.payload_bytes(HOME), 300))[0], "bad_padding")
 bad_obj("bad_payload", "the payload is not a JSON object with \"t\"",
         obj("bj", jp, b"[1,2,3]", 1, oid=place_oid(HOME))[0], "bad_payload")
+bad_obj("bad_payload_repeated_key", "Jordan's place with `name` twice: a device that took the first would show "
+        "another place than one that took the last (8.1)",
+        obj("rk", jp, ev.payload_bytes(HOME)[:-1] + b',"name":"Somewhere else"}', 1, oid=place_oid(HOME))[0],
+        "bad_payload")
 bad_obj("wrong_object", "Maya's place, written at the object ID of Jordan's", obj("wo", mp, PLACE, 1,
                                                                                     oid=place_oid(HOME))[0],
         "wrong_object")
@@ -2550,11 +2574,22 @@ share_payload = {"t": "loc", "ts": T0 + 3 * HOUR, "lat": 436532000, "lon": -7938
 share_nonce = rnd("share/1/nonce/1", 12)
 share_msg = rv.make_share_update(SHARE, 1, T0 + 5 * HOUR, ev.payload_bytes(share_payload), share_nonce)
 assert rv.open_share_update(SHARE, share_msg)["payload"] == share_payload
+# An update is a payload (8.1): one that repeats a key is refused, by the app and by the viewer page alike.
+share_twice = ev.payload_bytes(share_payload)[:-1] + b',"lat":0,"lon":0}'
+share_bad = rv.make_share_update(SHARE, 2, T0 + 5 * HOUR, share_twice, rnd("share/1/nonce/2", 12))
+try:
+    rv.open_share_update(SHARE, share_bad)
+    raise AssertionError("a share update that repeats a key")
+except rv.RendezvousError as e:
+    assert e.reason == "bad_payload"
 share_vec = dict(server_url=SERVER_URL, secret=SHARE.hex(), link_id=rv.share_id(SHARE).hex(),
                  share_key=rv.share_key(SHARE).hex(), payload_bytes=ev.payload_bytes(share_payload).hex(),
                  url=rv.share_url(SERVER_URL, SHARE), update=dict(seq=1, expires_at=T0 + 5 * HOUR,
                                                                    nonce=share_nonce.hex(), payload=share_payload,
-                                                                   message=share_msg.hex()))
+                                                                   message=share_msg.hex()),
+                 refused=[dict(name="repeated_key", description="an update whose payload holds `lat` and `lon` "
+                               "twice: read by their last values it would put Jordan somewhere else",
+                               payload_bytes=share_twice.hex(), message=share_bad.hex(), error="bad_payload")])
 
 # server identity and login
 info = idn.make_server_info(SERVER_SEED, SERVER_URL, T0 - 30 * DAY, T0 + 365 * DAY)
@@ -3002,8 +3037,7 @@ simple(QB, lg.SET_OPTIONS, qtp, u32(lg.OPT_PQ_ONLY), "Theo sets bit 3 again, sin
 epoch_entry(QB, lg.REKEY, qnp, "Nora's phone rekeys (epoch 4)", None, [qnp, qnt, qtp, qlp], tag="/pq")
 simple(QB, lg.ADD_RECOVERY, qnp, qnr.cert, "Nora adds a recovery device, which has no bundle")
 QRECOVERY = QB.fork()
-epoch_entry(QB, lg.REMOVE_DEVICE, qnr, "Nora's recovery device removes her tablet (epoch 5): it has no bundle, but the "
-            "circle requires X-Wing keys, so its wraps are X-Wing", qnt.id, [qnp, qtp, qlp], tag="/pq")
+epoch_entry(QB, lg.REMOVE_DEVICE, qnp, "Nora's phone removes her tablet (epoch 5)", qnt.id, [qnp, qtp, qlp], tag="/pq")
 QFINAL = QB.state.seq
 QEND = QB.fork()                              # the log through entry QFINAL, for the cases built on it
 QLOGS[QFINAL] = (QEND.state, QEND.state.head)
@@ -3107,16 +3141,6 @@ q_case("rekey_unknown_suite", "a wrap of a suite this version doesn't define", Q
                            [(qnp, qnp.keyset(), X2), (qnt, qnt.keyset(), X2), (qtp, qtp.keyset(), X2),
                             (qnw, qnw.keyset(), X1), (qlp, qlp.keyset(0), X1)], author=qtp,
                            hook=lambda ws: [(w[0], w[1], 3, w[3]) if w[0] == qlp.id else w for w in ws]))
-q_case("recovery_classical_under_lock", "a recovery device's wraps while bit 3 is set must be X-Wing", QRECOVERY,
-       lambda b: (lambda hdr_f: b.commit(
-           "Nora's recovery device removes her tablet with X25519 wraps", qnr,
-           lg.build_entry(qnr.dsk, hdr_f[0], qnt.id + lg.epoch_commit(5, rnd("pq/recovery-bad"))
-                          + vec32(idn.make_wraps([(d.id, d.keyset(), X1) for d in (qnp, qtp, qlp)],
-                                                 lambda rid, kid, suite: lg.epoch_wrap_info(
-                                                     hdr_f[1]["circle_id"], hdr_f[1]["seq"], hdr_f[1]["prev_hash"], 5,
-                                                     rid, kid, suite),
-                                                 rnd("pq/recovery-bad"), lambda rid: rnd("pq/recovery-bad/" + rid.hex()),
-                                                 xwing_seal))), "fatal", "bad_wraps"))(b.head(lg.REMOVE_DEVICE, qnr)))
 q_case("malformed_wrap_list", "a wrap list that ends inside a wrap", QOPEN,
        lambda b: (lambda hdr_f: b.commit(
            "Theo's phone rekeys with a wrap list cut short", qtp,
@@ -3131,16 +3155,6 @@ def clear_lock(b, options=0):
     simple(b, lg.SET_OPTIONS, qnp, u32(options), f"Nora clears bit 3{allows}; everyone is told (6.8)")
 
 
-# A recovery author counts as having an X-Wing key only while bit 3 is set (4.6). With it clear, its wraps are
-# X25519, though every device it wraps to has an X-Wing key.
-q_case("recovery_unlocked", "a recovery device's wraps while bit 3 is clear are X25519, to devices with X-Wing keys "
-       "too", QRECOVERY,
-       lambda b: (clear_lock(b), epoch_entry(b, lg.REMOVE_DEVICE, qnr, "Nora's recovery device removes her tablet with "
-                                             "X25519 wraps", qnt.id, [qnp, qtp, qlp], tag="/pq")))
-q_case("recovery_unlocked_xwing", "an X-Wing wrap from a recovery device while bit 3 is clear", QRECOVERY,
-       lambda b: (clear_lock(b), epoch_entry(b, lg.REMOVE_DEVICE, qnr, "Nora's recovery device removes her tablet "
-                                             "with an X-Wing wrap to her phone", qnt.id, [qnp, qtp, qlp], "fatal",
-                                             "bad_wraps", tag="/pq", suites={qnp: X2})))
 q_case("lock_with_recovery", "bit 3 may be set while a recovery device, which has no bundle, is in the circle",
        QRECOVERY,
        lambda b: (clear_lock(b), simple(b, lg.SET_OPTIONS, qtp, u32(lg.OPT_PQ_ONLY), "Theo's phone sets bit 3 again; "
@@ -3182,6 +3196,200 @@ q_case("readded_without_xwing", "Nora's tablet, removed in entry 14, added again
                              bundle=pq_bundle(b, qnt, b"", "pq/readd/dek/0")),
                   simple(b, lg.UPDATE_KEY, qnt, pq_bundle(b, qnt, QREADD_PQ, "pq/readd/dek/1"),
                          "Nora's tablet publishes an X-Wing key")))
+
+# More of the public rules in a circle with X-Wing keys (6.1, 6.3, 6.4, 16.7): what each kind of author may write
+# there, and which reason an entry gets when it breaks two rules at once. The devices below are only in these
+# cases. Each writes an entry or gets a wrap, so they are among the identities.
+QTAB2 = QN.add("tablet2", 2, pq=True)         # a second tablet of Nora's, which renews its X-Wing key twice
+QTAB2.new_key(T0 + 50 * MIN, pq=True)
+QTAB2.new_key(T0 + 70 * MIN, pq=True)
+QWEB2 = QN.add("web2", 3, pq=True)            # a browser with an X-Wing key
+QWEB2.new_key(T0 + 70 * MIN, pq=True)
+QLTAB, QLTAB2 = QL.add("tablet", 2), QL.add("tablet2", 2, pq=True)        # Lena's: without an X-Wing key, and with
+
+
+def q_renew(b):
+    add_device(b, qnp, QTAB2, "Nora adds a second tablet, which has an X-Wing key", bundle=QTAB2.bundles[0])
+    added = b.state.device(QTAB2.id)
+    simple(b, lg.UPDATE_KEY, QTAB2, QTAB2.bundles[1], "The tablet publishes a new X-Wing key")
+    epoch_entry(b, lg.REKEY, qtp, "Theo's phone rekeys (epoch 2), with an X-Wing wrap to the tablet's new key", None,
+                [qnp, qnt, qtp, QTAB2], tag="/pq")
+    simple(b, lg.UPDATE_KEY, QTAB2, QTAB2.bundles[2], "The tablet publishes a third X-Wing key")
+    now = b.state.device(QTAB2.id)
+    assert (now.pq_seq, now.pq_at) == (added.pq_seq, added.pq_at) == (5, T0 + 50 * MIN)
+    assert now.bundle.key_id == QTAB2.keyset(2).key_id != added.bundle.key_id
+
+
+q_case("renew_xwing_key", "a device with an X-Wing key publishes new ones: its pq_seq and pq_at stay those of the "
+       "entry that added it", QLOCKED, q_renew)
+
+
+def q_old_key(b):
+    add_device(b, qnp, QTAB2, "Nora adds a second tablet, which has an X-Wing key", bundle=QTAB2.bundles[0])
+    simple(b, lg.UPDATE_KEY, QTAB2, QTAB2.bundles[1], "The tablet publishes a new X-Wing key")
+    bad_rekey(b, "Theo's phone rekeys with an X-Wing wrap to the key the tablet had before",
+              [(d, b.keys(d), X2) for d in (qnp, qnt, qtp)] + [(QTAB2, QTAB2.keyset(0), X2)], author=qtp)
+
+
+q_case("rekey_old_xwing_key", "a wrap to the X-Wing key a device had before it published a new one", QLOCKED, q_old_key)
+
+
+def q_lock_while_pending(b):
+    clear_lock(b)
+    simple(b, lg.SET_OPTIONS, qtp, u32(lg.OPT_PQ_ONLY), "Theo sets bit 3 again; a rekey is pending")
+    simple(b, lg.SET_OPTIONS, qnp, u32(lg.OPT_PQ_ONLY | lg.OPT_WEB), "Nora allows web devices and keeps bit 3, while "
+           "the rekey is still pending")
+    add_device(b, qnp, QTAB2, "Nora adds a tablet with an X-Wing key while the rekey is pending",
+               bundle=QTAB2.bundles[0])
+    add_device(b, qnp, QOLD, "Nora adds a tablet without an X-Wing key while the rekey is pending", "fatal",
+               "pq_required")
+    simple(b, lg.SET_OPTIONS, qtp, u32(lg.OPT_WEB), "Theo clears bit 3 while the rekey is pending: it stays pending")
+    assert b.state.rekey_pending and not b.state.options & lg.OPT_PQ_ONLY
+    simple(b, lg.SET_OPTIONS, qtp, u32(lg.OPT_PQ_ONLY | lg.OPT_WEB), "Theo sets bit 3 again")
+    epoch_entry(b, lg.REKEY, qnp, "Nora's phone rekeys (epoch 5)", None, [qnp, qnt, qtp, qlp, QTAB2], tag="/pq")
+    assert not b.state.rekey_pending and b.state.options == lg.OPT_PQ_ONLY | lg.OPT_WEB
+
+
+q_case("lock_while_pending", "bit 3 set, kept, cleared and set while a rekey is pending", QRECOVERY,
+       q_lock_while_pending)
+
+
+def q_readded_member(b):
+    epoch_entry(b, lg.REMOVE_MEMBER, qnp, "Nora removes Theo (epoch 5)", QT.acc, [qnp, qnt, qlp], tag="/pq")
+    add_member(b, qnp, qtp, rnd("pq/invite/theo-again", 16), 1, ADULT_TERMS, "Nora adds Theo again, with the phone "
+               "and the bundle he had", bundle=qtp.bundles[0])
+    again = b.state.device(qtp.id)
+    assert (again.pq_seq, again.pq_at) == (b.state.seq, b.clock) and QRECOVERY.state.device(qtp.id).pq_seq == 4
+
+
+q_case("readded_member", "a member removed and added again: his phone's pq_seq and pq_at are the new entry's, not "
+       "those of entry 4, which first added him", QRECOVERY, q_readded_member)
+
+
+def q_web_with_xwing(b):
+    simple(b, lg.SET_OPTIONS, qnp, u32(lg.OPT_PQ_ONLY | lg.OPT_WEB), "Nora allows web devices and keeps bit 3")
+    add_device(b, qnp, QWEB2, "Nora adds a browser that has an X-Wing key", bundle=QWEB2.bundles[0])
+    epoch_entry(b, lg.REKEY, qtp, "Theo's phone rekeys (epoch 2), with an X-Wing wrap to the browser", None,
+                [qnp, qnt, qtp, QWEB2], tag="/pq")
+    simple(b, lg.UPDATE_KEY, QWEB2, pq_bundle(b, QWEB2, b"", "pq/web2/dek"), "The browser publishes a bundle with no "
+           "X-Wing key", "fatal", "bad_bundle")
+    simple(b, lg.UPDATE_KEY, QWEB2, QWEB2.bundles[1], "The browser publishes a new X-Wing key")
+    simple(b, lg.SET_OPTIONS, QWEB2, u32(lg.OPT_WEB), "The browser clears bit 3", "fatal", "kind_not_allowed")
+
+
+q_case("web_with_xwing", "a browser with an X-Wing key while bit 3 is set: it gets an X-Wing wrap and renews its "
+       "key, and can neither drop the key nor clear the bit", QLOCKED, q_web_with_xwing)
+
+
+def q_recovery_adds_locked(b):
+    add_device(b, qnr, QOLD, "Nora's recovery device adds a tablet without an X-Wing key while bit 3 is set", "fatal",
+               "pq_required")
+    add_device(b, qnr, QTAB2, "Nora's recovery device adds a tablet with an X-Wing key", bundle=QTAB2.bundles[0])
+
+
+q_case("recovery_adds_under_lock", "a recovery device adding devices while bit 3 is set: only one with an X-Wing key",
+       QRECOVERY, q_recovery_adds_locked)
+
+
+def q_recovery_adds_unlocked(b):
+    clear_lock(b)
+    add_device(b, qnr, QOLD, "Nora's recovery device adds a tablet without an X-Wing key while bit 3 is clear")
+    simple(b, lg.SET_OPTIONS, qtp, u32(lg.OPT_PQ_ONLY), "Theo sets bit 3 while that tablet is in the circle", "fatal",
+           "bad_options")
+
+
+q_case("recovery_adds_unlocked", "a recovery device adding a device without an X-Wing key while bit 3 is clear, "
+       "after which the bit can't be set", QRECOVERY, q_recovery_adds_unlocked)
+
+
+def q_non_admin_locked(b):
+    simple(b, lg.SET_OPTIONS, qlp, u32(0), "Lena, who isn't an admin, clears bit 3", "fatal", "not_admin")
+    add_device(b, qlp, QLTAB, "Lena adds a tablet without an X-Wing key while bit 3 is set", "fatal", "pq_required")
+    add_device(b, qlp, QLTAB2, "Lena adds a tablet with an X-Wing key while bit 3 is set")
+    simple(b, lg.UPDATE_KEY, QLTAB2, pq_bundle(b, QLTAB2, b"", "pq/lena-tablet2/dek"), "Lena's tablet publishes a "
+           "bundle with no X-Wing key", "fatal", "bad_bundle")
+
+
+q_case("non_admin_under_lock", "what a member who isn't an admin can write while bit 3 is set", QRECOVERY,
+       q_non_admin_locked)
+
+
+def q_non_admin_unlocked(b):
+    clear_lock(b)
+    add_device(b, qlp, QLTAB, "Lena, who isn't an admin, adds a tablet without an X-Wing key once an admin has "
+               "cleared bit 3")
+    simple(b, lg.SET_OPTIONS, qlp, u32(lg.OPT_PQ_ONLY), "Lena sets bit 3", "fatal", "not_admin")
+
+
+q_case("non_admin_unlocked", "what a member who isn't an admin can write while bit 3 is clear", QRECOVERY,
+       q_non_admin_unlocked)
+
+
+def q_lock_with_other_bits(b):
+    no = ("fatal", "bad_options")
+    simple(b, lg.SET_OPTIONS, qnp, u32(lg.OPT_PQ_ONLY | 16), "Nora keeps bit 3 and sets bit 4, which isn't defined",
+           *no)
+    simple(b, lg.SET_OPTIONS, qnp, u32(lg.OPT_PQ_ONLY | lg.OPT_RETIRED_HOME_ASSISTANT), "Nora keeps bit 3 and sets "
+           "bit 1, which is retired", *no)
+    simple(b, lg.SET_OPTIONS, qnp, u32(lg.OPT_PQ_ONLY | 1 << 31), "Nora keeps bit 3 and sets bit 31", *no)
+
+
+q_case("lock_with_other_bits", "bit 3 beside bits that aren't defined", QRECOVERY, q_lock_with_other_bits)
+
+
+# A recovery device adds a device and writes nothing else (6.3): no removal and no rekey, with bit 3 set or clear.
+# Whoever holds a kit takes a device out, or chooses an epoch's secret, only from a device they first add with it,
+# which everyone is told about (6.8).
+def q_recovery_removes_last_phone(b):
+    no = ("fatal", "kind_not_allowed")
+    epoch_entry(b, lg.REMOVE_DEVICE, qnp, "Nora's phone removes her tablet (epoch 5)", qnt.id, [qnp, qtp, qlp],
+                tag="/pq")
+    epoch_entry(b, lg.REMOVE_DEVICE, qnr, "Nora's recovery device removes her phone, the last device of hers that "
+                "receives, and starts epoch 6 with a secret that whoever holds the kit chose", qnp.id, [qtp, qlp], *no,
+                tag="/pq")
+    pending_removal(b, lg.REMOVE_DEVICE, qnr, "Nora's recovery device removes itself", qnr.id, *no)
+    assert b.state.epoch == 5 and b.state.device(qnp.id) is not None and b.state.device(qnr.id) is not None
+
+
+q_case("recovery_removes_last_phone", "a recovery device of an admin's account can't remove that account's only "
+       "phone, nor itself", QRECOVERY, q_recovery_removes_last_phone)
+
+
+def q_recovery_starts_no_epoch(b):
+    no = ("fatal", "kind_not_allowed")
+    clear_lock(b)
+    epoch_entry(b, lg.REMOVE_DEVICE, qnr, "Nora's recovery device removes her tablet, with X25519 wraps, while bit 3 "
+                "is clear", qnt.id, [qnp, qtp, qlp], *no, tag="/pq")
+    simple(b, lg.SET_OPTIONS, qtp, u32(lg.OPT_PQ_ONLY), "Theo sets bit 3: a rekey is pending")
+    epoch_entry(b, lg.REKEY, qtp, "Theo's phone rekeys (epoch 5), with X-Wing wraps", None, [qnp, qnt, qtp, qlp],
+                tag="/pq")
+    epoch_entry(b, lg.REKEY, qnr, "Nora's recovery device rekeys", None, [qnp, qnt, qtp, qlp], *no, tag="/pq")
+    assert b.state.epoch == 5 and b.state.device(qnt.id) is not None
+
+
+q_case("recovery_starts_no_epoch", "a recovery device starts no epoch: not by a removal while bit 3 is clear, and not "
+       "by a rekey once it is set", QRECOVERY, q_recovery_starts_no_epoch)
+
+
+def q_ninth_device(b):
+    for n in range(4, lg.MAX_DEVICES + 1):
+        add_device(b, qnp, Device(QN, f"tablet{n}", 2, pq=True), f"Nora adds device {n} of 8, a tablet with an X-Wing "
+                   "key", quiet=True)
+    add_device(b, qnp, QOLD, "Nora adds a ninth device, which has no X-Wing key, while bit 3 is set", "fatal",
+               "too_many_devices")
+
+
+q_case("ninth_device_without_xwing", "two rules broken at once, a ninth device and one without an X-Wing key while "
+       "bit 3 is set: the limit is checked first", QRECOVERY, q_ninth_device)
+q_case("web_not_allowed_without_xwing", "two rules broken at once, a web device where none is allowed and one "
+       "without an X-Wing key while bit 3 is set: the kind is checked first", QLOCKED,
+       lambda b: add_device(b, qnp, qnw, "Nora adds a browser without an X-Wing key while bit 3 is set and web "
+                            "devices aren't allowed", "fatal", "kind_not_allowed", bundle=qnw.bundles[0]))
+q_case("expired_bundle_without_xwing", "two rules broken at once, a bundle that has run out and one without an X-Wing "
+       "key while bit 3 is set: the bundle is checked first", QLOCKED,
+       lambda b: add_device(b, qnp, QOLD, "Nora adds a tablet whose bundle has run out and has no X-Wing key, while "
+                            "bit 3 is set", "fatal", "bad_bundle",
+                            bundle=idn.make_bundle(QOLD.dsk, QN.acc, QOLD.dek_pub, T0 - 30 * DAY, T0 - 16 * DAY)))
 
 # keys (3.5)
 QK = qnp.pq_pub
@@ -3442,6 +3650,12 @@ q_link_refusal("xwing_to_classical", "Jordan's phone answers his tablet, whose r
                jt, rv.make_link_response(bytes.fromhex(link_t["secret"]), jp.dsk, jp.cert,
                                          Keyset(jt.deks[0][1], PRETEND_PQ), jt.id, link_t["response_payload"].encode(),
                                          None, X2, xwing_seal))
+# A response whose JSON repeats a key is refused as a payload that does is (10.3, 8.1).
+q_link_refusal("repeated_key", "Jordan's phone answers his tablet with a response whose JSON holds `circles` twice",
+               link_t, jp, jt,
+               rv.make_link_response(bytes.fromhex(link_t["secret"]), jp.dsk, jp.cert, jt.keyset(0), jt.id,
+                                     link_t["response_payload"].encode()[:-1] + b',"circles":[]}',
+                                     rnd("link/refused/repeated-key/response-ikm"), X1, xwing_seal), "malformed")
 
 post_quantum = dict(
     xwing_keys=xwing_keys, self_test=self_test,

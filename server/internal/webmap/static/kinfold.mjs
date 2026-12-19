@@ -1063,12 +1063,6 @@ const receivingSetOf = state => receivingDevices(state).map(d => toHex(d.device_
 const countAdmins = state => [...state.members.values()].filter(m => m.admin).length;
 
 /**
- * Whether an entry's author counts as having an X-Wing key (§4.6): its bundle has one, or it has no
- * bundle (a recovery device) and the circle requires X-Wing keys.
- */
-export const authorPq = (state, device) => hasPq(device) || (!device.bundle && !!(state.options & OPTION.PQ_ONLY));
-
-/**
  * §6.4 wrap coverage: ascending, exactly the required devices, each at its current key ID, with the
  * suite §4.6 requires between the author and that device and a body as long as that suite says.
  */
@@ -1182,19 +1176,13 @@ function policyDecision(state, e, authorMember, pt) {
 }
 
 /** The table in §6.3: what a device may write depends on its kind. */
-function kindMayAuthor(state, e, b, kind, authorAccountId) {
+function kindMayAuthor(e, b, kind) {
   if (isPhoneOrTablet(kind)) return true;
   if (kind === KIND.WEB || kind === KIND.HOME_ASSISTANT) {
     return e.type === ENTRY.UPDATE_KEY || (e.type === ENTRY.REMOVE_DEVICE && bytesEqual(b.device_id, e.author));
   }
-  if (kind === KIND.RECOVERY) {
-    if (e.type === ENTRY.ADD_DEVICE) return true;
-    if (e.type === ENTRY.REMOVE_DEVICE) {
-      const f = findDevice(state, b.device_id);
-      return !!f && bytesEqual(f.member.account_id, authorAccountId);
-    }
-  }
-  return false;
+  // All a recovery kit does: it removes nothing, itself included.
+  return kind === KIND.RECOVERY && e.type === ENTRY.ADD_DEVICE;
 }
 
 /**
@@ -1238,19 +1226,19 @@ export async function processEntry(state, raw, opts = {}) {
   }
 
   // 6: author
-  let authorPub, authorKind, authorAccountId, author = null;
+  let authorPub, authorKind, author = null;
   if (e.type === ENTRY.GENESIS) {
     if (!bytesEqual(e.author, await deviceIdOf(b.founder_cert.dsk_pub))) return fatal('bad_author');
-    authorPub = b.founder_cert.dsk_pub; authorKind = b.founder_cert.device_kind; authorAccountId = b.founder_cert.account_id;
+    authorPub = b.founder_cert.dsk_pub; authorKind = b.founder_cert.device_kind;
   } else {
     author = findDevice(state, e.author);
     if (!author) return fatal('author_not_active');
-    authorPub = author.device.dsk_pub; authorKind = author.device.kind; authorAccountId = author.member.account_id;
+    authorPub = author.device.dsk_pub; authorKind = author.device.kind;
   }
 
   // 7: signature; 8: what this kind of device may write
   if (!await verify(authorPub, 'log-entry', e.signed, e.sig)) return fatal('bad_signature');
-  if (!kindMayAuthor(state, e, b, authorKind, authorAccountId)) return fatal('kind_not_allowed');
+  if (!kindMayAuthor(e, b, authorKind)) return fatal('kind_not_allowed');
 
   // §6.5 "Missing secrets": only entries with details need their epoch's secret, and only one
   // that matches the commitment counts. Without it, this entry and every later one are deferred.
@@ -1284,7 +1272,8 @@ export async function processEntry(state, raw, opts = {}) {
   const keyTaken = ikPub => [...state.members.values()].some(m => bytesEqual(m.ik_pub, ikPub));
   // §6.4: while bit 3 is set, a new member or device needs an X-Wing key.
   const pqMissing = bundle => !!(state.options & OPTION.PQ_ONLY) && !hasPq(bundle);
-  const covered = required => wrapsCover(b.wraps, required, authorPq(state, author.device));
+  // The author is a phone or tablet: no other kind writes wraps (§6.3).
+  const covered = required => wrapsCover(b.wraps, required, hasPq(author.device));
   // The first two checks of ADD_DEVICE and ADD_RECOVERY.
   const ownCert = async cert => {
     if (!await deviceCertWellFormed(cert)) return 'bad_cert';
@@ -1743,6 +1732,35 @@ function withinLimits(v, depth, avatar = false) {
   return Object.entries(v).every(([k, x]) => withinLimits(k, depth + 1) && withinLimits(x, depth + 1, depth === 1 && k === 'avatar'));
 }
 
+/**
+ * Whether JSON text holds a key twice in one object, at any depth (§8.1). JSON.parse keeps the last
+ * value and says nothing, so this reads the text itself. `text` has already passed JSON.parse, so it
+ * is well-formed. Keys are compared as the strings they stand for: "\u0074" repeats "t".
+ */
+export function repeatsKey(text) {
+  const open = [];              // one per object or array the scan is inside: an object's keys so far, null for an array
+  let expectKey = false;        // the next string is a key
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"') {
+      let j = i + 1;
+      while (text[j] !== '"') j += text[j] === '\\' ? 2 : 1;
+      if (expectKey) {
+        const key = JSON.parse(text.slice(i, j + 1));
+        const keys = open[open.length - 1];
+        if (keys.has(key)) return true;
+        keys.add(key);
+        expectKey = false;
+      }
+      i = j;
+    } else if (c === '{') { open.push(new Set()); expectKey = true; }
+    else if (c === '[') { open.push(null); expectKey = false; }
+    else if (c === '}' || c === ']') { open.pop(); expectKey = false; }
+    else if (c === ',') expectKey = open[open.length - 1] !== null;
+  }
+  return false;
+}
+
 /** §7.6 step 14: UTF-8 JSON, an object with a string "t", within the limits of §8.1. Null otherwise. */
 export function parsePayloadJSON(bytes) {
   const text = decodeUtf8(bytes);
@@ -1750,6 +1768,7 @@ export function parsePayloadJSON(bytes) {
   let obj;
   try { obj = JSON.parse(text); } catch { return null; }
   if (obj === null || typeof obj !== 'object' || Array.isArray(obj) || typeof obj.t !== 'string') return null;
+  if (repeatsKey(text)) return null;
   return withinLimits(obj, 1) ? obj : null;
 }
 
@@ -2467,12 +2486,13 @@ export async function openLinkResponse(bytes, secret, me, expected) {
   return { ok: failures.length === 0, failures, payload, cert, plaintext: pt, suite: v.suite, sender: await deviceIdOf(v.sender_cert.dsk_pub) };
 }
 
+/** A link response's plaintext (§10.3): UTF-8 JSON, an object, no key twice in an object. Null otherwise. */
 function parsePayloadObject(bytes) {
   const text = decodeUtf8(bytes);
   if (text === null) return null;
   try {
     const o = JSON.parse(text);
-    return o && typeof o === 'object' && !Array.isArray(o) ? o : null;
+    return o && typeof o === 'object' && !Array.isArray(o) && !repeatsKey(text) ? o : null;
   } catch { return null; }
 }
 

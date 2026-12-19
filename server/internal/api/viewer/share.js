@@ -93,8 +93,49 @@ export function unpad(x) {
 }
 
 /**
+ * Whether JSON text holds a key twice in one object, at any depth (PROTOCOL.md §8.1). JSON.parse
+ * keeps the last value and says nothing, so this reads the text, which has already passed
+ * JSON.parse and so is well-formed. Keys are compared as the strings they stand for.
+ */
+export function repeatsKey(text) {
+  const open = []; // one per object or array the scan is inside: an object's keys so far, null for an array
+  let expectKey = false; // the next string is a key
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"') {
+      let j = i + 1;
+      while (text[j] !== '"') {
+        j += text[j] === '\\' ? 2 : 1;
+      }
+      if (expectKey) {
+        const key = JSON.parse(text.slice(i, j + 1));
+        const keys = open[open.length - 1];
+        if (keys.has(key)) {
+          return true;
+        }
+        keys.add(key);
+        expectKey = false;
+      }
+      i = j;
+    } else if (c === '{') {
+      open.push(new Set());
+      expectKey = true;
+    } else if (c === '[') {
+      open.push(null);
+      expectKey = false;
+    } else if (c === '}' || c === ']') {
+      open.pop();
+      expectKey = false;
+    } else if (c === ',') {
+      expectKey = open[open.length - 1] !== null;
+    }
+  }
+  return false;
+}
+
+/**
  * openUpdate reads a ShareUpdate for this link and opens it: {seq, expiresAt, payload}.
- * It throws on anything that isn't one, or doesn't open.
+ * It throws on anything that isn't one, or doesn't open, or whose payload repeats a key.
  */
 export async function openUpdate(key, id, b) {
   if (b.length < 49 || b[0] !== 0 || !equal(b.subarray(1, 17), id)) {
@@ -111,6 +152,9 @@ export async function openUpdate(key, id, b) {
   const plain = await subtle.decrypt({ name: 'AES-GCM', iv: nonce, additionalData: b.subarray(0, 33) }, k, b.subarray(49));
   const text = new TextDecoder('utf-8', { fatal: true }).decode(unpad(new Uint8Array(plain)));
   const payload = JSON.parse(text);
+  if (repeatsKey(text)) {
+    throw new Error('a key repeats');
+  }
   if (payload === null || typeof payload !== 'object' || Array.isArray(payload) || payload.t !== 'loc') {
     throw new Error('not a location');
   }

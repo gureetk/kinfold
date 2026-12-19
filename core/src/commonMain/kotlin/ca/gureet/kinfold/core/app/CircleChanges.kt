@@ -58,6 +58,15 @@ sealed class CircleChange {
     /** A recovery device added to [account]: it can add a device to that account later. */
     data class RecoveryAdded(val account: Bytes, override val by: Bytes) : CircleChange()
 
+    /**
+     * [account]'s recovery device wrote an entry that added no device (§6.8). The rules let it write
+     * nothing else (§6.3), so no log that passes them tells this. It is here so that whatever a
+     * recovery device's entry changed, an alert names the kit.
+     */
+    data class KitUsed(val account: Bytes) : CircleChange() {
+        override val by: Bytes get() = account
+    }
+
     /** [account]'s identity key replaced, so their safety code changed (§4.3, §11). */
     data class KeyRotated(val account: Bytes, val oldKey: Bytes, val newKey: Bytes, override val by: Bytes) : CircleChange()
 
@@ -166,6 +175,11 @@ object CircleChanges {
             val reason = applied.reason ?: Reason.BAD_DETAILS
             val change = refused(p, entry, type, secrets)
             out += CircleChange.Refused(change?.first, change?.second, reason, by)
+        }
+        // §6.8: the alert for an entry a recovery device wrote names the kit, whatever the entry
+        // changed. A device it added says so itself.
+        if (author.kind == DeviceKind.RECOVERY && out.none { it is CircleChange.DeviceAdded && it.byRecovery }) {
+            out.add(0, CircleChange.KitUsed(by))
         }
         return out
     }
