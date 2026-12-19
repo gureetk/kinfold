@@ -3337,8 +3337,9 @@ def q_lock_with_other_bits(b):
 q_case("lock_with_other_bits", "bit 3 beside bits that aren't defined", QRECOVERY, q_lock_with_other_bits)
 
 
-# A recovery device adds a device and writes nothing else (6.3). Whoever holds a kit can't take the account's
-# devices out with it, and so can't choose an epoch's secret, with bit 3 set or clear.
+# A recovery device adds a device and writes nothing else (6.3): no removal and no rekey, with bit 3 set or clear.
+# Whoever holds a kit takes a device out, or chooses an epoch's secret, only from a device they first add with it,
+# which everyone is told about (6.8).
 def q_recovery_removes_last_phone(b):
     no = ("fatal", "kind_not_allowed")
     epoch_entry(b, lg.REMOVE_DEVICE, qnp, "Nora's phone removes her tablet (epoch 5)", qnt.id, [qnp, qtp, qlp],
