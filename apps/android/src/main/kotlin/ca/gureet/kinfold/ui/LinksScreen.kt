@@ -35,6 +35,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.app.FamilyState
+import ca.gureet.kinfold.core.app.LinkEnd
+import ca.gureet.kinfold.core.app.LinkWords
 import ca.gureet.kinfold.core.app.SharedLink
 import ca.gureet.kinfold.core.app.Precision
 import ca.gureet.kinfold.core.client.Shares
@@ -105,6 +107,7 @@ fun LinksScreen(family: FamilyState, onBack: () -> Unit) {
                 color = MaterialTheme.colorScheme.error,
             )
         }
+        for (note in family.linkNotes) Text(note, color = MaterialTheme.colorScheme.error)
         Text("How long it lasts", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
         Column(Modifier.selectableGroup()) {
             for ((ms, label) in DURATIONS) {
@@ -161,9 +164,9 @@ fun LinksScreen(family: FamilyState, onBack: () -> Unit) {
                 Button(onClick = {
                     ending = null
                     scope.launch {
-                        var ended = false
-                        tryHard("ending a share link") { ended = Kinfold.family.endLink(link.linkId) }
-                        if (!ended) Toast.makeText(context, "Couldn't reach your server to end the link. Try again in a moment.", Toast.LENGTH_LONG).show()
+                        var end = LinkEnd.FAILED
+                        tryHard("ending a share link") { end = Kinfold.family.endLink(link.linkId) }
+                        LinkWords.ended(end)?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
                     }
                 }) { Text("End it") }
             },

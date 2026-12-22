@@ -2,6 +2,7 @@
 package ca.gureet.kinfold.core.app
 
 import ca.gureet.kinfold.core.client.Client
+import ca.gureet.kinfold.core.client.Moment
 import ca.gureet.kinfold.core.log.CircleState
 import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.wire.Base64Url

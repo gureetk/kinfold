@@ -153,8 +153,8 @@
 
         private static func endLinks(_ model: Model) {
             for link in model.family?.links ?? [] {
-                model.endLink(link) { ended in
-                    model.app.log(event: "test", keys: ["state", "ended"], values: ["link_ended", KotlinBoolean(value: ended)])
+                model.endLink(link) { end in
+                    model.app.log(event: "test", keys: ["state", "ended"], values: ["link_ended", KotlinBoolean(value: end == .ended)])
                 }
             }
         }

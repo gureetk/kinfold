@@ -3,6 +3,7 @@ package ca.gureet.kinfold.core.app
 
 import ca.gureet.kinfold.core.app.ArrivalChecks.Heard
 import ca.gureet.kinfold.core.app.ArrivalChecks.Where
+import ca.gureet.kinfold.core.client.Moment
 import ca.gureet.kinfold.core.wire.Bytes
 import kotlin.test.Test
 import kotlin.test.assertEquals

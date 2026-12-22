@@ -96,7 +96,7 @@ interface IosSealer {
  * that sharing works while it is locked. A write replaces the file whole, atomically.
  *
  * The files that hold secrets are sealed by [sealer]: the device's keys (`device`), each circle's
- * epoch secrets (`secrets-…`), the keys of the phone's open share links (`shares`), the app's own
+ * epoch secrets (`secrets-…`), the keys of the phone's open share links (`links`, once `shares`), the app's own
  * records (`app-…`), which hold names and the family's latest positions, open invites
  * (`invite-…`), a registration token not yet used (`pending-token`), and the objects being written
  * or held (`objstate-…`). Accepted objects (`objects-…`) are kept as they came, sealed under the
@@ -220,6 +220,7 @@ class FileStorage(private val dir: String, private val sealer: IosSealer, vault:
         private const val LOCK_MODE = 0x180
         private const val DEVICE = "device"
         private const val SERVER = "server"
+        private const val LINKS = "links"
         private const val SHARES = "shares"
         private const val PENDING_TOKEN = "pending-token"
 
@@ -232,6 +233,6 @@ class FileStorage(private val dir: String, private val sealer: IosSealer, vault:
 
         /** The names whose content is secret. */
         fun sealed(name: String): Boolean =
-            name == DEVICE || name == SHARES || name == PENDING_TOKEN || SEALED_PREFIXES.any { name.startsWith(it) }
+            name == DEVICE || name == LINKS || name == SHARES || name == PENDING_TOKEN || SEALED_PREFIXES.any { name.startsWith(it) }
     }
 }

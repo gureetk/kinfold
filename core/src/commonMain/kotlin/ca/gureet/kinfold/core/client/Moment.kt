@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
-package ca.gureet.kinfold.core.app
+package ca.gureet.kinfold.core.client
 
 import ca.gureet.kinfold.core.payload.Json
 import kotlin.math.abs
@@ -18,12 +18,13 @@ import kotlin.math.abs
 internal data class Moment(val at: Long, val wall: Long? = null, val mono: Long? = null) {
     /**
      * How long after [earlier] this is, by the clock that says the longest. The wall clock counts
-     * [WALL_MARGIN_MS] less, for a phone puts that right by minutes now and then.
+     * [wallMargin] less, for a phone puts that right by minutes now and then; none where it is
+     * better to stop too early than too late.
      */
-    fun since(earlier: Moment): Long {
+    fun since(earlier: Moment, wallMargin: Long = WALL_MARGIN_MS): Long {
         var ms = at - earlier.at
         if (mono != null && earlier.mono != null) ms = maxOf(ms, mono - earlier.mono)
-        if (wall != null && earlier.wall != null) ms = maxOf(ms, wall - earlier.wall - WALL_MARGIN_MS)
+        if (wall != null && earlier.wall != null) ms = maxOf(ms, wall - earlier.wall - wallMargin)
         return ms
     }
 
@@ -38,19 +39,19 @@ internal data class Moment(val at: Long, val wall: Long? = null, val mono: Long?
      * from here on with what the other clocks say has passed, and a wall clock that was set back
      * goes on from there too, so that neither loses what was counted before.
      */
-    fun kept(now: Moment): Moment {
-        val passed = now.since(this).coerceAtLeast(0)
+    fun kept(now: Moment, wallMargin: Long = WALL_MARGIN_MS): Moment {
+        val passed = now.since(this, wallMargin).coerceAtLeast(0)
         val setBack = wall != null && now.wall != null && now.wall - wall < passed - WALL_MARGIN_MS
         val w = if (wall == null || setBack) now.wall?.let { it - passed } ?: wall else wall
         val m = mono ?: now.mono?.let { it - passed }
         return if (w == wall && m == mono) this else Moment(at, w, m)
     }
 
-    /** This moment with its trusted time [ms] earlier, as when everything this phone kept moves back with a clock that was ahead ([Mend]). */
+    /** This moment with its trusted time [ms] earlier, as when everything this phone kept moves back with a clock that was ahead. */
     fun back(ms: Long): Moment = if (ms == 0L) this else copy(at = at - ms)
 
     /**
-     * This moment once a signed time has set trusted time back to [now] ([Mend]). Counted from a time
+     * This moment once a signed time has set trusted time back to [now]. Counted from a time
      * that was ahead, what falls due would fall due too early, so the count starts again from now;
      * but only where the wall clock agrees that it is now, or a server that signs old times over and
      * over could start it again without end.
@@ -69,64 +70,5 @@ internal data class Moment(val at: Long, val wall: Long? = null, val mono: Long?
 
         /** By how much a phone's wall clock may be put right without counting as time that passed. */
         const val WALL_MARGIN_MS = 10 * 60_000L
-    }
-}
-
-/**
- * A phone's contact with its server, by its monotonic clock: whether it has been long enough for
- * the phone to have heard what waited for it, so that a guardian's phone that was offline doesn't
- * take its own gap for the teen's (§8.4). Contact is an open stream, or an inbox read to its end.
- * A gap shorter than [GAP_MS] doesn't end it, or a server that closes every stream after a minute
- * would keep the phone from ever judging.
- */
-internal class Contact {
-    /** When this contact began, and the last sign of it; null and 0 before the first. */
-    private var since: Long? = null
-    private var last = 0L
-
-    /** Since when something may wait at the server that this phone hasn't read; null once it has read everything. */
-    private var unread: Long? = null
-
-    /** Whether a stream opened and hasn't been heard to close. One the app stopped itself says nothing. */
-    private var opened = false
-
-    /** The stream opened, or closed or failed to open. */
-    fun stream(open: Boolean, at: Long) {
-        if (open) {
-            reached(at)
-            unread = unread ?: at
-        } else if (opened) {
-            last = at
-        }
-        opened = open
-    }
-
-    /** The phone has read everything the server holds for it. */
-    fun caughtUp(at: Long) {
-        reached(at)
-        unread = null
-    }
-
-    private fun reached(at: Long) {
-        if (since == null || at - last >= GAP_MS) {
-            since = at
-            unread = at
-        }
-        last = at
-    }
-
-    /** Whether the phone has been in contact for [SETTLE_MS] at [at], and still is; [open] says whether it has a stream now. */
-    fun settled(at: Long, open: Boolean): Boolean {
-        if (open && opened) last = at
-        val from = since ?: return false
-        return at - last < GAP_MS && at - from >= SETTLE_MS && (unread?.let { at - it >= SETTLE_MS } ?: true)
-    }
-
-    companion object {
-        /** How long contact must last: what waited comes first, and so does a teen's phone that lost the server at the same time. */
-        const val SETTLE_MS = 2 * 60_000L
-
-        /** A gap this long ends it. */
-        const val GAP_MS = 5 * 60_000L
     }
 }

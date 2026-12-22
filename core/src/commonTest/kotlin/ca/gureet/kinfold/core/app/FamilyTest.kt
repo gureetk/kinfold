@@ -5,6 +5,7 @@ import ca.gureet.kinfold.core.blocking
 import ca.gureet.kinfold.core.client.Client
 import ca.gureet.kinfold.core.client.Delivery
 import ca.gureet.kinfold.core.client.MemoryStorage
+import ca.gureet.kinfold.core.client.Moment
 import ca.gureet.kinfold.core.client.Storage
 import ca.gureet.kinfold.core.client.StreamChange
 import ca.gureet.kinfold.core.identity.DeviceKind

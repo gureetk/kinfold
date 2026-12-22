@@ -261,7 +261,7 @@ class SafetyServerTest {
         assertEquals(null, ac.api.latestShare(link.linkId, third.seq, 0))
 
         // Ended: the viewer is told at once, and the phone forgets the link.
-        assertTrue(a.family.endLink(link.linkId))
+        assertEquals(LinkEnd.ENDED, a.family.endLink(link.linkId))
         assertTrue(a.family.ui.value.links.isEmpty())
         assertEquals(410, assertFailsWith<ApiException> { ac.api.latestShare(link.linkId, 0UL, 0) }.status)
         assertTrue(a.family.setPrecision(Precision.EXACT))

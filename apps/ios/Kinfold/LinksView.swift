@@ -38,6 +38,11 @@ struct LinksView: View {
             } header: {
                 Text("A Link Trusts Your Server")
             }
+            if let notes = state?.linkNotes, !notes.isEmpty {
+                Section {
+                    ForEach(notes, id: \.self) { Text($0).foregroundStyle(.red) }
+                }
+            }
             Section {
                 Picker("How Long It Lasts", selection: $hours) {
                     Text("1 Hour").tag(1)
@@ -108,9 +113,7 @@ struct LinksView: View {
         ) {
             Button("End It", role: .destructive) {
                 if let link = ending {
-                    model.endLink(link) { ended in
-                        if !ended { problem = "Couldn't reach your server to end the link. Try again in a moment." }
-                    }
+                    model.endLink(link) { end in problem = LinkWords.shared.ended(end: end) }
                 }
                 ending = nil
             }

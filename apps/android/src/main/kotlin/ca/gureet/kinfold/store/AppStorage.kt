@@ -14,7 +14,7 @@ import java.io.RandomAccessFile
  * One file per name; a write goes to a new file that replaces the old one once it is on disk.
  *
  * The files that hold secrets are sealed by [sealer]: the device's keys (`device`), each circle's
- * epoch secrets (`secrets-…`), the keys of the phone's open share links (`shares`), the app's own
+ * epoch secrets (`secrets-…`), the keys of the phone's open share links (`links`, once `shares`), the app's own
  * records (`app-…`), which hold names and the family's latest positions, open invites
  * (`invite-…`), a registration token not yet used (`pending-token`), and the objects being written
  * or held (`objstate-…`). Copied off the phone, they are unreadable without the key in this
@@ -88,6 +88,7 @@ class AppStorage(private val dir: File, private val sealer: Sealer, override val
         private val NAME = Regex("[a-z0-9-]{1,80}")
         private const val DEVICE = "device"
         private const val SERVER = "server"
+        private const val LINKS = "links"
         private const val SHARES = "shares"
         private const val PENDING_TOKEN = "pending-token"
 
@@ -99,6 +100,6 @@ class AppStorage(private val dir: File, private val sealer: Sealer, override val
 
         /** The names whose content is secret. */
         fun sealed(name: String): Boolean =
-            name == DEVICE || name == SHARES || name == PENDING_TOKEN || SEALED_PREFIXES.any { name.startsWith(it) }
+            name == DEVICE || name == LINKS || name == SHARES || name == PENDING_TOKEN || SEALED_PREFIXES.any { name.startsWith(it) }
     }
 }
