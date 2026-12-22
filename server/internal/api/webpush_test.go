@@ -28,6 +28,7 @@ import (
 
 	"github.com/gureetk/kinfold/server/internal/api"
 	"github.com/gureetk/kinfold/server/internal/push"
+	"github.com/gureetk/kinfold/server/internal/store"
 	"github.com/gureetk/kinfold/server/internal/wire"
 )
 
@@ -255,6 +256,49 @@ func TestWebPushRebinding(t *testing.T) {
 	}
 	if n := host.conns.Load(); n != 0 {
 		t.Fatalf("%d connections to a private address", n)
+	}
+}
+
+// A device taken off the server, or whose session ended, while its push address was looked up,
+// leaves none behind: the registration is refused, as it would have been a moment later.
+func TestAPushAddressDoesntOutliveItsDevice(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		end  func(l *live, d *device, own, other []byte) // while the address is looked up
+	}{
+		{"the device is taken off", func(l *live, d *device, _, other []byte) {
+			expect(l.t, l.do(call{method: "DELETE", path: "/v1/devices/" + b64(d.id), token: other}), http.StatusNoContent, "")
+		}},
+		{"the session ends", func(l *live, _ *device, own, _ []byte) {
+			expect(l.t, l.do(call{method: "DELETE", path: "/v1/auth/session", token: own}), http.StatusNoContent, "")
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			vapid, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			var meanwhile func()
+			l := newLive(t, generous, api.StreamTimes{}, func(c *api.Config) {
+				c.Push.VAPID = vapid
+				c.Push.Resolve = func(context.Context, string) ([]netip.Addr, error) {
+					meanwhile()
+					return []netip.Addr{netip.MustParseAddr("203.0.113.7")}, nil
+				}
+			})
+			maya := byLabel(l.devs, "maya/phone")
+			own, other := l.login(maya), l.login(maya)
+			meanwhile = func() { c.end(l, maya, own, other) }
+			sub := newSubscription()
+			rec := l.json("PUT", "/v1/push", map[string]any{"kind": "webpush", "endpoint": "https://push.example/maya",
+				"p256dh": b64(sub.key.PublicKey().Bytes()), "auth": b64(sub.auth)}, own)
+			expect(t, rec, http.StatusUnauthorized, "unauthorized")
+			if err := l.st.View(func(tx store.Tx) error {
+				if reg, err := tx.Push(maya.id); !errors.Is(err, store.ErrNotFound) {
+					t.Errorf("the server keeps the push address %q (%v)", reg.Endpoint, err)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 
