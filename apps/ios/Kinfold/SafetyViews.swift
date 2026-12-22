@@ -35,6 +35,8 @@ struct SosView: View {
                         Text(state?.mySosSent == true
                             ? "Your family was told when it started, but this phone has stopped sending to your family, so they don't see where you are now (see the red card on the home screen). Call them."
                             : "Your family hasn't been told: this phone has stopped sending to your family (see the red card on the home screen). Call them.").bold()
+                    } else if state?.postQuantum == PostQuantum.lost {
+                        Text(PostQuantumWords.shared.sos(sent: state?.mySosSent == true)).bold()
                     } else if state?.mySosSent == true {
                         Text("Your family has been told, and sees where you are as you move.")
                     } else {
@@ -387,6 +389,8 @@ struct CheckInView: View {
                                     problem = "Not sent: this phone has stopped sending to your family. Call them."
                                 } else if model.family?.waiting != nil {
                                     problem = WaitWords.shared.NOT_YET
+                                } else if model.family?.postQuantum == PostQuantum.lost {
+                                    problem = PostQuantumWords.shared.NOT_SENT
                                 } else {
                                     problem = "Couldn't reach your server. Try again in a moment."
                                 }
@@ -471,7 +475,7 @@ struct ForkBanner: View {
                 Text(WaitWords.shared.ASK)
             }
         } else if state.postQuantum == PostQuantum.lost {
-            // §4.4: a phone that had post-quantum keys and lost them can't renew its keys.
+            // §4.4: a phone that had post-quantum keys and lost them may send and get nothing until it is removed and added again.
             VStack(alignment: .leading, spacing: 8) {
                 Text("This Phone Can No Longer Use Post-Quantum Encryption").font(.headline)
                 Text(PostQuantumWords.shared.explain(pq: PostQuantum.lost))
@@ -496,6 +500,7 @@ struct SosBanners: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Your SOS Is On").font(.headline)
                     Text(state.stopped ? "Started at \(Shared.timeOfDay(started)). This phone has stopped sending to your family. Tap to reach someone another way."
+                        : state.postQuantum == PostQuantum.lost ? "Started at \(Shared.timeOfDay(started)). \(PostQuantumWords.shared.SOS_BANNER)"
                         : state.mySosSent ? "Started at \(Shared.timeOfDay(started)). Your family has been told. Tap to end it or to call for help." : "Your family hasn't been told yet. Tap to reach someone another way.")
                         .font(.subheadline)
                 }
@@ -697,6 +702,8 @@ struct AskToCheckInSection: View {
                                     said = "Not sent: this phone has stopped sending to your family."
                                 } else if model.family?.waiting != nil {
                                     said = WaitWords.shared.NOT_YET
+                                } else if model.family?.postQuantum == PostQuantum.lost {
+                                    said = PostQuantumWords.shared.NOT_SENT
                                 } else {
                                     said = "Couldn't reach your server. Try again in a moment."
                                 }

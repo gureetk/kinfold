@@ -526,7 +526,8 @@ class Family(internal val host: FamilyHost) {
             outOfFamily(c)
             return
         }
-        if (st.rekeyPending && st.members[c.keys.accountId]?.admin == true) rekeySoon(c, id)
+        // Not from one that has lost post-quantum encryption, which writes no new epoch (§4.4): another admin's does.
+        if (st.rekeyPending && st.members[c.keys.accountId]?.admin == true && c.startsEpochs(st)) rekeySoon(c, id)
         // Every device can use post-quantum encryption: an admin's phone that uses it too makes the
         // family require it (§16.7), unless an admin let older devices in less than a day ago. One
         // that has lost it couldn't write the new epoch that follows.

@@ -248,6 +248,36 @@ const bundleOf = d => K.parseKeyBundle(d.rec.bundle);
     && again.keys().get(again.rec.deks.at(-1).keyId).pq !== undefined);
 }
 
+// §4.4, each time a page loads: the self-test runs before any key opens, and the current X-Wing key
+// has to open a fresh secret. One that doesn't goes on opening what it can, is published nowhere,
+// and is replaced at once.
+{
+  const { d, store } = await linked(true);
+  const steps = [];
+  const watched = (xw) => ({
+    ...xw,
+    xwingStatus: async () => { steps.push('status'); return xw.xwingStatus(); },
+    openXWingKey: async (...a) => { steps.push('open'); return xw.openXWingKey(...a); },
+  });
+  await WebDevice.load(d.api, store, watched(xwing('ready')));
+  check('the self-test comes before the first key opens', steps[0] === 'status' && steps[1] === 'open');
+  const bad = await WebDevice.load(d.api, store, { ...xwing('ready'), keptXWingKey: async () => null });
+  const old = bad.rec.deks[0].keyId;
+  check('a key that fails the round trip still opens what it can', bad.pqUnproven && bad.keys().get(old).pq !== undefined);
+  let published = 0;
+  bad.append = async () => { published++; };
+  await inFamily(bad, { key: 'old' });
+  await bad.renewKey();
+  check('no new key passes either: lost, and nothing published', bad.postQuantum === 'lost' && published === 0);
+  bad.xwing = xwing('ready');
+  check('X-Wing works again: replaced at once, and published', await bad.renewKey() === true && !bad.pqUnproven && published === 1
+    && bad.rec.deks.at(-1).keyId !== old);
+  const classical = await linked(false);
+  steps.length = 0;
+  await WebDevice.load(classical.d.api, classical.store, watched(xwing('ready')));
+  check('a browser without an X-Wing key has nothing to test as it loads', steps.length === 0);
+}
+
 // §4.4: a key is published only if the record that keeps it reads back and opens a round trip.
 // A browser that can't keep it makes no X-Wing key and says its check failed; one that had a key
 // renews nothing and says it lost post-quantum encryption.

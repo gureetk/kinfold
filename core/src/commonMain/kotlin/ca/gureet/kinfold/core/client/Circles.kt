@@ -62,13 +62,14 @@ fun adultTerms(): MemberTerms = MemberTerms(Role.ADULT.code, 0UL, emptyList(), R
 suspend fun Client.createCircle(name: String): Bytes {
     val nameBytes = name.encodeToByteArray()
     require(nameBytes.size in 1..128) { "a circle's name is 1 to 128 bytes" }
+    val mine = lock.withLock { keysToPublish() }
     val secret = p.random(32)
     val header = EntryHeader(
-        Protocol.VERSION, Protocol.SUITE, EntryType.GENESIS.code, Bytes.zero(16), 0UL, Bytes.zero(32), clock.now(), keys.deviceId, 0,
+        Protocol.VERSION, Protocol.SUITE, EntryType.GENESIS.code, Bytes.zero(16), 0UL, Bytes.zero(32), clock.now(), mine.deviceId, 0,
     )
     val details = Details.seal(p, secret, header.encode(), Details.encodeGenesis(name))
-    val body = Body.Genesis(keys.cert, keys.chain, keys.bundle, Details.epochCommit(p, 0, secret), details)
-    val genesis = LogEntry.build(p, keys.signing, header, body.encode())
+    val body = Body.Genesis(mine.cert, mine.chain, mine.bundle, Details.epochCommit(p, 0, secret), details)
+    val genesis = LogEntry.build(p, mine.signing, header, body.encode())
     val circleId = LogEntry.circleId(p, genesis)
     // The secret is kept before the circle exists on the server, so that a crash can't leave a circle nobody can read.
     addCircle(circleId, mapOf(0L to secret))
@@ -290,8 +291,9 @@ suspend fun Client.join(invite: Invite, name: String, timeoutMs: Long = 600_000L
     val circleId = invite.circleId
     val inviteId = invite.inviteId(p)
     val termsCommit = invite.termsCommit(p)
-    val consent = withIdentityKey(IdentityUse.JOIN) { _, ik -> Joining.consent(p, ik, circleId, inviteId, keys.cert, keys.bundle, termsCommit) }
-    val request = Joining.request(p, invite.secret, keys.cert, keys.chain, keys.bundle, termsCommit, consent, name)
+    val mine = lock.withLock { keysToPublish() }
+    val consent = withIdentityKey(IdentityUse.JOIN) { _, ik -> Joining.consent(p, ik, circleId, inviteId, mine.cert, mine.bundle, termsCommit) }
+    val request = Joining.request(p, invite.secret, mine.cert, mine.chain, mine.bundle, termsCommit, consent, name)
     val deadline = monotonicMillis() + timeoutMs
     // Kept from the start, so that the welcome, which can come on the stream at any moment, finds the circle.
     addCircle(circleId)

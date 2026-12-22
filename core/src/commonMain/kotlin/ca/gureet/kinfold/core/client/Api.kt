@@ -55,11 +55,12 @@ open class ClientException(message: String, cause: Throwable? = null) : Exceptio
 class TermsLapsedException : ClientException("the invite's terms no longer hold, so it can't be used: make a new invite")
 
 /**
- * This device's bundle has an X-Wing key, and its platform no longer passes the self-test
+ * A circle's log holds an X-Wing key of this device, and its platform no longer passes the self-test
  * (PROTOCOL.md §4.4), as after a system update. It can make no new bundle, since a device that
  * has had an X-Wing key must keep one, so senders keep sealing to its last bundle: its key stays
  * in use and can't be renewed. Nor does it add a device whose bundle has an X-Wing key, which
- * would get the account's key and the family's secrets without that protection (§10.3). It
+ * would get the account's key and the family's secrets without that protection (§10.3), or start
+ * an epoch, whose secret the others might not be able to open. It
  * should be removed from the family and added again, which every member sees. The message is
  * for its person, in both apps.
  */
@@ -75,6 +76,12 @@ class PostQuantumLostException(message: String = RENEWING) : ClientException(mes
             "This phone can no longer use post-quantum encryption, so it can't add a device that can: your account's key " +
                 "and your family's secrets would reach it without that protection. Add it from another of your phones or tablets. " +
                 "This phone's own key stays in use and can't be renewed, so remove this phone from your family and add it again."
+
+        /** Why it removes nobody else, where that would start an epoch ([removeMember], [removeDevice], [rekey]). */
+        const val NEW_EPOCH =
+            "This phone can no longer use post-quantum encryption, so it can't remove anyone: your family would need a new key, " +
+                "and their phones might not be able to open one from this phone. Do it from another phone or tablet of yours, or ask another admin. " +
+                "If you're the only admin, make someone else one first."
     }
 }
 

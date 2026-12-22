@@ -218,24 +218,23 @@ class KeyRenewalTest {
     /**
      * A record that a crash left between storing a new X-Wing key and reading it back: the next
      * start reads it back before publishing it, and here it doesn't come back, so it is never
-     * published and the phone says it has lost support.
+     * published. No log holds it, so the phone goes on with a key without X-Wing and says why.
      */
     @Test
     fun aKeyACrashLeftUncheckedIsCheckedBeforeItIsPublished() = runBlocking {
         val t = two(p)
-        t.storage.write(Names.DEVICE, t.a.keys.rotated(pq, t.a.clock.now()).encode())
-        val storage = Flaky(t.storage)
-        val a = assertNotNull(Client.load(pq, t.server, storage))
+        val left = t.a.keys.rotated(pq, t.a.clock.now())
+        t.storage.write(Names.DEVICE, left.encode())
+        val a = assertNotNull(Client.load(Primitives(ForgetsOneKey(left.bundle.pqPub.toByteArray())), t.server, t.storage))
         a.listener = t.saw
         a.login()
         assertTrue(a.keys.bundle.pq)
-        val entries = t.server.entries.size
-        storage.failReads = true
-        val r = a.renewKeys()
-        assertEquals(0, r.published)
-        assertEquals(entries, t.server.entries.size, "nothing reached the log")
-        assertEquals(PostQuantum.LOST, a.postQuantum())
-        assertTrue(t.saw.failed.any { it.startsWith("publishing the device's new key") }, t.saw.failed.toString())
+        assertEquals(1, a.renewKeys().published)
+        val inLog = assertNotNull(a.state(t.circle)!!.device(a.keys.deviceId))
+        assertFalse(inLog.pq)
+        assertEquals(a.keys.keyId, inLog.keyId)
+        assertEquals(PostQuantum.FAILED, a.postQuantum())
+        assertTrue(t.saw.failed.any { it.startsWith("using the device's post-quantum key") }, t.saw.failed.toString())
         assertEquals(0, a.renewKeys().published, "nor on a later round")
     }
 
@@ -249,5 +248,56 @@ class KeyRenewalTest {
         a.login()
         assertEquals(1, a.renewKeys().published)
         assertEquals(PostQuantum.ON, a.postQuantum())
+    }
+
+    /**
+     * A phone whose app starts once a day for 60 days, on a server whose signed time stands still
+     * at the first day while its unsigned one is right. The phone counts its key's week, and the 32
+     * days it keeps an old one, by its own clock too, so it renews its key as often as on an
+     * honest server and keeps no more old ones.
+     */
+    @Test
+    fun aServerThatSignsOldTimesDoesntStopTheRenewal() = runBlocking<Unit> {
+        for (honest in listOf(true, false)) {
+            val t = two(p)
+            t.a.login()
+            val first = t.a.keys.keyId
+            var rotations = 0
+            var a = t.a
+            for (day in 1..60) {
+                val on = day * 86_400_000L
+                t.server.skew = if (honest) on else 0L
+                t.server.unsignedSkew = if (honest) 0L else on
+                a = assertNotNull(Client.load(p, t.server, t.storage) { System.currentTimeMillis() + on })
+                a.listener = t.saw
+                a.login()
+                a.sync(t.circle)
+                if (a.renewKeys().rotated) rotations++
+                assertEquals(a.keys.keyId, a.state(t.circle)!!.device(a.keys.deviceId)!!.keyId)
+            }
+            assertEquals(8, rotations, "honest $honest")
+            assertFalse(a.keys.keyId == first || a.keys.retired.any { it.keyId == first }, "the first key is gone")
+            assertTrue(a.keys.retired.size <= 5, "honest $honest: ${a.keys.retired.size} old keys")
+            assertTrue(a.keys.bundle.notBefore <= a.clock.highest(), "a bundle is dated by the signed time all the same")
+        }
+    }
+
+    /** The phone's own clock, set 20 years ahead and back, is no reason to renew a key or to drop an old one. */
+    @Test
+    fun aClockSetFarAheadRenewsAndDropsNothing() = runBlocking<Unit> {
+        val t = two(p)
+        var ahead = 0L
+        val a = assertNotNull(Client.load(p, t.server, t.storage) { System.currentTimeMillis() + ahead })
+        a.listener = t.saw
+        a.login()
+        assertTrue(a.renewKeys(force = true).rotated)
+        val old = a.keys.retired.single().keyId
+        for (set in listOf(years, 0L, years, 0L)) {
+            ahead = set
+            val r = a.renewKeys()
+            assertFalse(r.rotated)
+            assertEquals(0, r.dropped)
+        }
+        assertEquals(old, a.keys.retired.single().keyId)
     }
 }

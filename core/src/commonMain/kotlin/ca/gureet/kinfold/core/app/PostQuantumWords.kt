@@ -57,8 +57,28 @@ object PostQuantumWords {
                 "A system update may fix it. Until then this phone uses today's encryption."
         PostQuantum.LOST ->
             "This phone used post-quantum encryption and no longer can, perhaps since a system update. " +
-                "Its key stays in use and can't be renewed, so remove this phone from your family and add it again from another device."
+                "Until it's put right, your family may get nothing this phone sends, and it may show nothing of theirs: " +
+                "no location, messages or check-ins, and no SOS. If you need them, call them. " +
+                "To put it right, remove this phone from your family and add it again from another of your devices. " +
+                "If it's your only one, leave the family here and join again with a new invite; if you're also the only admin, make someone else an admin first."
     }
+
+    /** Beside something that wasn't sent from a phone that has lost post-quantum encryption: trying again may never help. */
+    const val NOT_SENT = "Not sent: this phone can no longer use post-quantum encryption, so it may not reach your family at all. Call them."
+
+    /**
+     * Beside this phone's own SOS while it has lost post-quantum encryption. That the server has
+     * it ([sent]) doesn't mean the family's phones can open it.
+     */
+    fun sos(sent: Boolean): String =
+        if (sent) {
+            "Your server has your SOS, but this phone can no longer use post-quantum encryption, so your family's phones may not be able to open it. Call them."
+        } else {
+            "Your family hasn't been told: this phone can no longer use post-quantum encryption, so it may not reach them at all. Call them."
+        }
+
+    /** [sos] for the home screen, where a tap opens the ways to reach someone. */
+    const val SOS_BANNER = "Your family may not have been told: this phone can no longer use post-quantum encryption. Tap to reach someone another way."
 
     /** Where [f]'s family stands: see the other [family]. [openUntil] is when its day for older devices ends, in words, while one is open. */
     fun family(f: FamilyState, openUntil: String? = null): String =
