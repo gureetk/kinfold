@@ -2019,22 +2019,25 @@ function leftOut(v, ctx) {
 
 /**
  * §7.6 step 11 on a parsed copy: find this device's recipient, check its suite against the log, check
- * its body against the signed hash, and open it. Returns { secret } or { error }.
+ * its body against the signed hash, and open it. Returns { secret } or { error, against }: against says that
+ * the failure counts against the sender. A `bad_wraps` does, unless both devices have an X-Wing key now: then
+ * one of them was removed and added again since the head, and the sender knew its earlier key. A
+ * `bad_wrap` does, unless this device has no X-Wing key to open the body with, as one that lost it.
  */
 async function openWrapBody(v, ctx, sender) {
   const x = v.recipients.find(r => bytesEqual(r.device_id, ctx.deviceId));
   if (!x) return { error: 'not_a_recipient' };
-  if (!BODY_LEN.has(x.suite)) return { error: 'bad_wrap' };   // not 0x0001 or 0x0002 (§7.6 step 11)
+  if (!BODY_LEN.has(x.suite)) return { error: 'bad_wrap', against: true };   // not 0x0001 or 0x0002 (§7.6 step 11)
   const me = findDevice(ctx.state, ctx.deviceId)?.device;
   const why = suiteRefusal(x.suite, sender.device, me, v.sent_at, ctx.state.hashes.get(toHex(v.log_head)),
     pqRecord(ctx.pqRecords, me) ?? ctx.pqSince, pqRecord(ctx.pqRecords, sender.device), ctx.wallNow);
-  if (why) return { error: why };
+  if (why) return { error: why, against: why === 'bad_wraps' && !(hasPq(sender.device) && me && hasPq(me)) };
   const body = v.rest;
   if (body.length !== BODY_LEN.get(x.suite) || !bytesEqual(await wrapBodyHash(body), x.body_hash)) return { error: 'bad_wrap_body' };
   const k = ctx.keys.get(toHex(x.key_id));
   if (!k) return { error: 'unknown_key' };
   const pt = await openBody(x.suite, body, k, await envelopeWrapInfo(v.header, x.device_id, x.key_id, x.suite));
-  if (!pt || pt.length !== 32) return { error: 'bad_wrap' };
+  if (!pt || pt.length !== 32) return { error: 'bad_wrap', against: x.suite === SUITE || !!k.pq };
   return { secret: pt };
 }
 
@@ -2046,8 +2049,10 @@ async function openWrapBody(v, ctx, sender) {
  * record for its own device alone, where it keeps no others) and wallNow (its own wall clock, ms), and
  * changesSeen (its own records of the changes to the set of receiving devices, see unheard) }.
  * Returns { ok: true, payload, payloadBytes, padded, envelope, downgradedFor, unheard, leftOut },
- * { ok: false, error, sender }, or { ok: false, held: true } for a payload that must wait for this
- * client's private state. The caller tells its person of a sender with unheard changes, whom the server
+ * { ok: false, error, sender, against }, or { ok: false, held: true } for a payload that must wait for this
+ * client's private state. against holds the envelope's seq where the refusal counts against its sender, as
+ * one that is faulty or sends noise: the caller counts those, and tells its person of a device that
+ * keeps producing them. The caller tells its person of a sender with unheard changes, whom the server
  * may be keeping them from, and of one that leaves devices out.
  * downgradedFor lists the other recipients the sender sealed a copy to without post-quantum encryption
  * when it should have used it, which the caller tells its person as it does a 'downgraded' refusal. A refusal
@@ -2057,21 +2062,21 @@ async function openWrapBody(v, ctx, sender) {
  */
 export async function receiveEnvelope(ctx, raw) {
   const pre = await envelopeSteps1to10(ctx, raw);
-  const fail = error => ({ ok: false, error, ...(pre.sender ? { sender: pre.sender } : {}) });
+  const fail = (error, against = false) => ({ ok: false, error, ...(pre.sender ? { sender: pre.sender } : {}), ...(against ? { against: pre.v.seq } : {}) });
   if (pre.error) return fail(pre.error);
   const { v, replayKey, sender } = pre;
   const opened = await openWrapBody(v, ctx, sender);                                          // 11
-  if (opened.error) return fail(opened.error);
+  if (opened.error) return fail(opened.error, opened.against);
   const { key, nonce } = await payloadKeys(opened.secret);
   const padded = await aeadOpen(key, nonce, v.ciphertext, await H('env-aad', v.throughRecipients));   // 12
-  if (!padded) return fail('bad_ciphertext');
+  if (!padded) return fail('bad_ciphertext', true);
   const payloadBytes = unpad(padded);                                                           // 13
-  if (!payloadBytes) return fail('bad_padding');
+  if (!payloadBytes) return fail('bad_padding', true);
   const payload = parsePayloadJSON(payloadBytes);                                               // 14
-  if (!payload) return fail('bad_payload');
+  if (!payload) return fail('bad_payload', true);
   const may = await senderMaySend(payload, v.kind, sender, ctx.state, ctx.deviceId);            // 15
   if (may === 'hold') return { ok: false, held: true };   // neither accepted nor refused: keep it and try again later
-  if (!may) return fail('not_allowed');
+  if (!may) return fail('not_allowed', true);
   ctx.replay.set(replayKey, { sentAt: v.sent_at });
   return { ok: true, payload, payloadBytes, padded, envelope: v, replayKey,
     downgradedFor: downgradedFor(v, ctx, sender), unheard: unheard(v, ctx), leftOut: leftOut(v, ctx) };

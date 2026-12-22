@@ -43,6 +43,8 @@ export function emptyFamily() {
     stopped: {},   // account → { ts, device, family, seq }: when their phone said it stopped sharing (§8.2 `stopped`), until it shares again
     downgradedAt: {},  // family/device → when a `downgraded` refusal from it was last shown, so it is shown once a day
     unheardAt: {},     // family/device → when, by the browser's own clock, it was last shown to have missed a change to the family
+    unreadable: {},    // family/device → seq → when, by the same clock, a message of its failed by its sender's own doing
+    unreadableAt: {},  // family/device → when, by the same clock, that was last shown
     leftOut: [],       // family/device/device → the second was shown to be left out by the first, so it is shown once
     nextEvent: 1,
   };
@@ -146,6 +148,33 @@ export function unheard(f, r, now, wall) {
   return true;
 }
 
+/** How many of one device's messages must fail by its own doing within a day before that is shown. */
+export const UNREADABLE_TIMES = 5;
+
+/**
+ * A device's message failed by its own doing (§7.6): it couldn't be opened, or said what it may not. A
+ * phone with a fault does that, or one with a changed app that means to look alive to the server. One
+ * says little, so an event is added after UNREADABLE_TIMES within a day by the browser's own clock, wall,
+ * each seq counted once however often the server delivers it, and at most once a day for each sender
+ * device in each family; false otherwise. r = { circleId, sender, seq } from the device's onUnreadable, and
+ * now is trusted time.
+ */
+export function unreadable(f, r, now, wall) {
+  const account = hex(r.sender.accountId), device = hex(r.sender.deviceId), family = hex(r.circleId);
+  const key = `${family}/${device}`, seq = String(r.seq);
+  const at = f.unreadableAt ?? (f.unreadableAt = {}), all = f.unreadable ?? (f.unreadable = {});
+  if (at[key] <= wall && wall - at[key] < DAY) return false;
+  const seen = Object.fromEntries(Object.entries(all[key] ?? {}).filter(([, t]) => t <= wall && wall - t < DAY));
+  all[key] = seen;
+  if (seq in seen) return false;
+  seen[seq] = wall;
+  if (Object.keys(seen).length < UNREADABLE_TIMES) return false;
+  delete all[key];
+  tellAgain(at, key, wall);
+  event(f, { ts: now, family, account, k: 'unreadable', device, kind: r.sender.kind });
+  return true;
+}
+
 /**
  * A device sent to everyone in the family but r.devices, though its log had them (§7.2). Adds an event
  * naming it, once for each device left out; false if all were shown. r = { circleId, sender, devices }
@@ -176,7 +205,7 @@ export function linkedClassical(f, r, now) {
 }
 
 /** The events the page's banner keeps in view for a day, because a person who isn't looking at the events tab would miss them. */
-const NOTICE_KINDS = new Set(['downgraded', 'linked_classical', 'unheard', 'left_out']);
+const NOTICE_KINDS = new Set(['downgraded', 'linked_classical', 'unheard', 'left_out', 'unreadable']);
 
 /**
  * The events of those kinds from the last day by trusted time now, newest first: the banner's
@@ -581,6 +610,7 @@ export function prune(f, states, me, now, mine = HISTORY_DAYS) {
   }
   for (const map of [f.seqs, f.profileSeqs ?? {}]) for (const k of Object.keys(map)) if (!devices.has(k)) delete map[k];
   dropStaleDowngrades(f, now);
+  for (const map of [f.unheardAt ?? {}, f.unreadable ?? {}, f.unreadableAt ?? {}]) for (const k of Object.keys(map)) if (!devices.has(k)) delete map[k];
   // A device that left the family has nobody to leave out, and nobody leaves it out.
   if (f.leftOut) {
     f.leftOut = f.leftOut.filter(k => {

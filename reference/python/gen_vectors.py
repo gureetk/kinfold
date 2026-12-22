@@ -1901,7 +1901,8 @@ def bad(name, desc, sealed, receiver, reason, keys=None, at_seq=BASE, server_rea
     assert server(upload, st) == server_reason, (name, server(upload, st))
     invalid_envs.append(dict(name=name, description=desc, log_seq=at_seq, copy=copy.hex(), upload=upload.hex(),
                              receiver=receiver.label, receiver_device_id=receiver.id.hex(), receiver_keys=k,
-                             error=reason, server_error=server_reason))
+                             error=reason, server_error=server_reason,
+                             against_sender=ev.against_sender(copy, st, receiver.id, reason)))
 
 
 def flip(b: bytes, i: int) -> bytes:
@@ -3561,7 +3562,8 @@ def q_record(group, name, desc, copy, upload, receiver, at_seq, error, server_er
     rec = dict(name=name, description=desc, log_seq=at_seq, copy=copy.hex(), upload=upload.hex(),
                receiver=receiver.label, receiver_device_id=receiver.id.hex(), receiver_keys=receiver.all_keys(),
                server_error=server_error)
-    rec.update(dict(error=error) if error else dict(payload=got))
+    rec.update(dict(error=error, against_sender=ev.against_sender(copy, st, receiver.id, error)) if error
+               else dict(payload=got))
     if downgraded_for is not None:
         rec["downgraded_for"] = [x.hex() for x in others]
     group.append(rec)
@@ -3789,6 +3791,13 @@ q_link_refusal("repeated_key", "Jordan's phone answers his tablet with a respons
                rv.make_link_response(bytes.fromhex(link_t["secret"]), jp.dsk, jp.cert, jt.keyset(0), jt.id,
                                      link_t["response_payload"].encode()[:-1] + b',"circles":[]}',
                                      rnd("link/refused/repeated-key/response-ikm"), X1, xwing_seal), "malformed")
+
+# What counts against a sender (7.6): a body it sealed with a suite the log never allowed does, and one between two
+# devices that both have X-Wing now, on a head from before either did, doesn't; nor does a downgrade, or a changed body.
+assert {t["name"] for t in q_invalid if t["against_sender"]} == {
+    "xwing_to_classical", "xwing_enc_low_order", "xwing_enc_top_bit", "xwing_enc_p", "xwing_wrong_info"}
+assert {t["error"] for t in invalid_envs if t["against_sender"]} == {
+    "bad_wrap", "bad_ciphertext", "bad_padding", "bad_payload", "not_allowed"}
 
 post_quantum = dict(
     xwing_keys=xwing_keys, self_test=self_test,

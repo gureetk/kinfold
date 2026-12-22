@@ -234,6 +234,54 @@ class FamilyTest {
         assertTrue(host.lines.none { "Alice" in it }, "the log names nobody")
     }
 
+    /** A device whose messages fail by its own doing (§7.6) is named after five within a day, each counted once, and then once a day. */
+    @Test
+    fun aDeviceThatSendsNoiseIsNamed() = blocking {
+        val host = Host()
+        val shown = ArrayList<Alert>()
+        fun family() = Family(host).also { f -> f.onAlert = { shown.add(it) } }
+        var family = family()
+        val hour = 3_600_000UL
+
+        for (seq in 1UL..4UL) family.unreadable(circle, aliceDevice, seq)
+        repeat(10) { family.unreadable(circle, aliceDevice, 4UL) }
+        family.unreadable(circle, aliceTablet, 5UL)
+        assertEquals(0, shown.size, "four of one device, however often one of them comes, and one of another")
+        // A restart keeps the count.
+        family.flush()
+        host.t += 23UL * hour
+        family = family()
+        family.unreadable(circle, aliceDevice, ULong.MAX_VALUE)
+        assertEquals(AlertKind.UNREADABLE, shown.single().kind)
+        assertEquals("This phone can't read what someone's phone sends", shown[0].title)
+        assertTrue(shown[0].text.startsWith("5 of its messages in the last day were broken, or said what that phone may not say."), shown[0].text)
+
+        for (seq in 10UL..30UL) family.unreadable(circle, aliceDevice, seq)
+        assertEquals(1, shown.size, "once a day")
+        host.t += 24UL * hour
+        for (seq in 31UL..34UL) family.unreadable(circle, aliceDevice, seq)
+        assertEquals(1, shown.size, "and only for five more")
+        // Four that are a day old count no more.
+        host.t += 24UL * hour
+        family.unreadable(circle, aliceDevice, 35UL)
+        assertEquals(1, shown.size)
+        for (seq in 36UL..39UL) family.unreadable(circle, aliceDevice, seq)
+        assertEquals(2, shown.size)
+    }
+
+    /** A server that has served less of the family's log for a day (§6.7): what that means, and who can put it right. */
+    @Test
+    fun aServerWithAnOldLogIsTold() = blocking {
+        val host = Host()
+        val family = Family(host)
+        val shown = ArrayList<Alert>()
+        family.onAlert = { shown.add(it) }
+        family.serverBehind()
+        assertEquals("Your server has an old version of your family", shown.single().title)
+        assertEquals(AlertKind.BEHIND, shown[0].kind)
+        assertTrue("SOS" in shown[0].text && "repair mode" in shown[0].text, shown[0].text)
+    }
+
     /** A device that leaves others out of what it sends (§7.2) is named once for each of them. */
     @Test
     fun aDeviceThatLeavesOthersOutIsNamedOnce() = blocking {

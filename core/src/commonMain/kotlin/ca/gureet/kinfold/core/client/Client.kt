@@ -191,6 +191,14 @@ interface ClientListener {
     suspend fun downgraded(circleId: Bytes, sender: Device, receivers: List<Device>) {}
 
     /**
+     * The envelope from [sender] in [circleId] with this [seq], just [refused], can only have failed
+     * by [sender]'s own doing (PROTOCOL.md §7.6): it is faulty, or sends noise that the server can't
+     * tell from real updates. The app counts them, each `seq` once, and tells its person of a device
+     * that keeps sending them.
+     */
+    suspend fun unreadable(circleId: Bytes, sender: Device, seq: ULong) {}
+
+    /**
      * An envelope from [sender] in [circleId], which this device goes on to deliver, was built on a
      * log from before a change to who receives the circle's envelopes that this device has known for
      * more than a day (PROTOCOL.md §7.6): a server may be keeping it from [sender]. What it sends
@@ -205,6 +213,13 @@ interface ClientListener {
      * follows the protocol takes such an envelope. The app tells its person, naming [sender].
      */
     suspend fun leftOut(circleId: Bytes, sender: Device, devices: List<Device>) {}
+
+    /**
+     * For more than a day, by this device's own clock, the server has served less of [circleId]'s
+     * log than this device has verified, outside repair mode (PROTOCOL.md §6.7). Told once, until a
+     * fetch reaches this device's log again.
+     */
+    suspend fun serverBehind(circleId: Bytes) {}
 
     suspend fun silence(alert: SilenceAlert) {}
 
@@ -682,10 +697,11 @@ class Client private constructor(
                     Caught.UP -> break
                     Caught.MORE -> {}
                     Caught.AHEAD -> {
-                        if (logRepaired) throw ClientException("the server holds less of the circle's log than this device does")
+                        if (logRepaired) serverBehind(circleId)
                         logRepaired = true
                         repairLog(circleId, page)
                     }
+                    Caught.SHORT -> serverBehind(circleId, "the server holds less of the circle's log than this device verified")
                 }
             }
         } finally {
@@ -705,6 +721,7 @@ class Client private constructor(
             // Whoever set the mark, this process or another (an iPhone's extension), the log is whole again.
             v.branched = false
             storage.delete(Names.branched(v.id))
+            if (storage.read(Names.behind(v.id)) != null) storage.delete(Names.behind(v.id))
             pendingReady(v) { it.sentAs in waiting }
             v.state.seq
         }
@@ -737,6 +754,29 @@ class Client private constructor(
         MORE,
         /** Ahead: the server holds less of the log than this device does. */
         AHEAD,
+        /** The same, where the device has lost part of its own copy too, so that it has nothing to put back. */
+        SHORT,
+    }
+
+    /**
+     * The server holds less of [circleId]'s log than this device verified, and the device can't put
+     * it back (§6.7): the fetch fails. The device keeps its log and goes on sending by it. The first
+     * such fetch starts a day, kept in [Names.behind] and counted by this device's own clock, which
+     * no server sets; when it is over, the listener hears of it once ([ClientListener.serverBehind]).
+     * A fetch that reaches this device's log again clears the record.
+     */
+    private suspend fun serverBehind(circleId: Bytes, why: String = "the server holds less of the circle's log than this device does"): Nothing {
+        val tell = lock.withLock { circleId in views && dayUp(Names.behind(circleId), BEHIND_TELL_AFTER_MS) }
+        if (tell) {
+            try {
+                listener.serverBehind(circleId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                listener.failed("telling the person the server holds less of the family's log", e)
+            }
+        }
+        throw ClientException(why)
     }
 
     /**
@@ -831,7 +871,10 @@ class Client private constructor(
                 if (!served) branch(v)
                 refuse("the server's log of the circle has branched from this device's, or reports a head the log it served doesn't have")
             }
-            top != null && top.seq > cur.seq -> refuse("the server holds less of the circle's log than this device verified")
+            top != null && top.seq > cur.seq -> {
+                v.staged = null
+                Caught.SHORT
+            }
             else -> Caught.UP
         }
     }
@@ -1031,7 +1074,7 @@ class Client private constructor(
             }
             v.entries.subList(at.toInt() + 1, v.entries.size).toList()
         }
-        if (!repairing()) throw ClientException("the server holds less of the circle's log than this device does")
+        if (!repairing()) serverBehind(circleId)
         for (raw in missing) {
             val (_, head) = authed { api.repairEntry(circleId, raw) }
             if (head != LogEntry.hash(p, raw)) throw ClientException("the server took an entry back under another head")
@@ -1425,23 +1468,7 @@ class Client private constructor(
                 if (storage.read(Names.PQ_UNPUBLISHED) != null) storage.delete(Names.PQ_UNPUBLISHED)
                 return@withLock false
             }
-            val now = clock.wallNow()
-            var due = false
-            storage.update(Names.PQ_UNPUBLISHED) { stored ->
-                val since = stored?.let { decodeUnpublished(it) }
-                when {
-                    // The first round that ended without the key in a log, or a record that can't be read.
-                    since == null -> encodeUnpublished(now, told = false)
-                    // The device's clock was set back past the start: start again from here.
-                    since.at > now -> encodeUnpublished(now, since.told)
-                    since.told || now - since.at < PUBLISH_TELL_AFTER_MS -> null
-                    else -> {
-                        due = true
-                        encodeUnpublished(since.at, told = true)
-                    }
-                }
-            }
-            due
+            dayUp(Names.PQ_UNPUBLISHED, PUBLISH_TELL_AFTER_MS)
         }
         if (!tell) return
         try {
@@ -1453,14 +1480,40 @@ class Client private constructor(
         }
     }
 
-    private class Unpublished(val at: ULong, val told: Boolean)
+    /**
+     * Whether something that goes on failing has done so for [after] ms by this device's own clock,
+     * and its person hasn't been told; if so, they count as told. The record [name] holds since when,
+     * and that they were told; the first call starts it, and the caller deletes it once it no longer
+     * fails. Under [lock].
+     */
+    private fun dayUp(name: String, after: ULong): Boolean {
+        val now = clock.wallNow()
+        var due = false
+        storage.update(name) { stored ->
+            val since = stored?.let { decodeFailing(it) }
+            when {
+                // The first failure, or a record that can't be read.
+                since == null -> encodeFailing(now, told = false)
+                // The device's clock was set back past the start: start again from here.
+                since.at > now -> encodeFailing(now, since.told)
+                since.told || now - since.at < after -> null
+                else -> {
+                    due = true
+                    encodeFailing(since.at, told = true)
+                }
+            }
+        }
+        return due
+    }
 
-    private fun encodeUnpublished(at: ULong, told: Boolean): ByteArray = encode {
+    private class Failing(val at: ULong, val told: Boolean)
+
+    private fun encodeFailing(at: ULong, told: Boolean): ByteArray = encode {
         u64(at)
         flag(told)
     }
 
-    private fun decodeUnpublished(raw: ByteArray): Unpublished? = attempt { readAll(raw) { Unpublished(u64(), flag()) } }.getOrNull()
+    private fun decodeFailing(raw: ByteArray): Failing? = attempt { readAll(raw) { Failing(u64(), flag()) } }.getOrNull()
 
     /**
      * Keeps this device's key bundle fresh (§4.5), and costs nothing when there's nothing to do:
@@ -1882,6 +1935,9 @@ class Client private constructor(
                 if (receipt.reason == Reason.UNKNOWN_LOG_HEAD) markForked(circleId, h.sender, h.logHead)
                 if (kept?.record?.contentEquals(record) == true) lock.withLock { if (circleId in views) pending.drop(circleId, h.sentAs) }
                 listener.refused(circleId, receipt.reason, receipt.sender)
+                val sender = receipt.sender
+                val seq = receipt.against
+                if (sender != null && seq != null) listener.unreadable(circleId, sender, seq)
             }
             is Receipt.Held -> {} // [open] kept it
             is Receipt.Accepted -> handOver(receipt, record, receivedAt)
@@ -2492,6 +2548,9 @@ class Client private constructor(
         /** How long the X-Wing key may stay out of a circle's log before the person is told (see [watchPublishing]). */
         private const val PUBLISH_TELL_AFTER_MS: ULong = 86_400_000UL
 
+        /** How long the server may serve less of a circle's log than this device verified before the listener hears of it (§6.7). */
+        private const val BEHIND_TELL_AFTER_MS: ULong = 86_400_000UL
+
         /** A ping a minute: well inside the 35 minutes after which the server closes a quiet stream. */
         const val DEFAULT_PING_MS = 60_000L
 
@@ -2751,7 +2810,7 @@ internal object Names {
 
     /** Everything kept for one circle, which goes when the device forgets it: all but its [replay] record ([LEFT]) and its counter ([seq]). */
     fun ofCircle(id: Bytes): List<String> =
-        listOf(log(id), logTop(id), forked(id), branched(id), letThrough(id), secrets(id), pending(id), objects(id), objectState(id), pqSince(id), olderDay(id), changesSeen(id), waiting(id))
+        listOf(log(id), logTop(id), forked(id), branched(id), behind(id), letThrough(id), secrets(id), pending(id), objects(id), objectState(id), pqSince(id), olderDay(id), changesSeen(id), waiting(id))
 
     /** The seq and hash of the highest entry of a circle's log this device has verified (§6.7). */
     fun logTop(circleId: Bytes): String = "logtop-" + circleId.hex
@@ -2764,6 +2823,12 @@ internal object Names {
 
     /** Present while the server's log of the circle has branched from this device's (§6.7). */
     fun branched(circleId: Bytes): String = "branched-" + circleId.hex
+
+    /**
+     * Present while the server serves less of the circle's log than this device verified (§6.7):
+     * `u64 first_fetch_at ‖ flag told`, by the device's own clock.
+     */
+    fun behind(circleId: Bytes): String = "behind-" + circleId.hex
 
     fun secrets(circleId: Bytes): String = "secrets-" + circleId.hex
 

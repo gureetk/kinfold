@@ -230,6 +230,7 @@ function pqFamily(st) {
 /** What the banner says of an event (family.mjs bannerNotices), in a line. */
 function noticeLine(e) {
   if (e.k === 'unheard') return `${eventText(e)}. ${unheardMeans(e)} Your server may be keeping it from that device.`;
+  if (e.k === 'unreadable') return `${eventText(e)}: ${F.UNREADABLE_TIMES} of its messages in a day were broken, or not allowed. It may have a fault, or run a changed app.`;
   if (e.k === 'left_out') return `${eventText(e)}: it sends nothing to ${named(e.misses)}.`;
   if (e.k === 'downgraded') {
     const what = e.to ? `${eventText(e)} to ${receiversOf(e)}, though it should have used it.` : `${eventText(e)}, though it should have used it, so this browser didn't open it.`;
@@ -289,6 +290,11 @@ async function start() {
   device.listeners.onDowngraded = r => told(F.downgraded(family, r, api.clock.now()));
   // One goes by the family as it was before a change this browser has long known (§7.6), or leaves someone out (§7.2).
   device.listeners.onUnheard = r => told(F.unheard(family, r, api.clock.now(), device.wallNow()));
+  // Its messages keep failing by its own doing (§7.6). The count is saved too, or a reload would start it again.
+  device.listeners.onUnreadable = r => {
+    if (F.unreadable(family, r, api.clock.now(), device.wallNow())) told(true);
+    else saveSoon();
+  };
   device.listeners.onLeftOut = r => told(F.leftOut(family, r, api.clock.now()));
   device.listeners.onRefused = r => {
     if (r.error === 'downgraded' && r.sender && r.circleId) device.listeners.onDowngraded(r);
@@ -615,9 +621,9 @@ const DEVICE_WORDS = {
 };
 
 /** A person's device as the apps name it: "Sam's phone", or "Your phone" for this browser's own person, and its name if it has one. */
-function deviceOf(e) {
+function deviceOf(e, mine = 'Your') {
   const named = family.deviceNames[e.device];
-  return `${e.account === me() ? 'Your' : `${nameOf(e.account)}'s`} ${DEVICE_WORDS[e.kind] ?? 'device'}${named ? ` “${named}”` : ''}`;
+  return `${e.account === me() ? mine : `${nameOf(e.account)}'s`} ${DEVICE_WORDS[e.kind] ?? 'device'}${named ? ` “${named}”` : ''}`;
 }
 
 /** The devices a `downgraded` event's sender sealed too weakly for, beside this browser's own copy: "Sam's phone", or how many. */
@@ -639,12 +645,18 @@ function unheardMeans(e) {
   return parts.join(' ') || 'Devices came and went more than a day ago, and it doesn\'t know.';
 }
 
-/** What more an event about a device says, in the apps' words: `downgraded` and `unheard` (PROTOCOL.md §7.6), `left_out` (§7.2) and `linked_classical` (§10.3). */
+/** What more an event about a device says, in the apps' words: `downgraded`, `unheard` and `unreadable` (PROTOCOL.md §7.6), `left_out` (§7.2) and `linked_classical` (§10.3). */
 function eventDetail(e) {
   if (e.k === 'linked_classical') {
     const word = DEVICE_WORDS[e.kind] ?? 'device';
     return `That ${word} can no longer use post-quantum encryption, so your family's secrets came to this browser with today's encryption only, `
       + `which a future quantum computer could open from a recording. That ${word}'s key stays in use and can't be renewed: remove it from your family and add it again.`;
+  }
+  if (e.k === 'unreadable') {
+    const word = DEVICE_WORDS[e.kind] ?? 'device';
+    return `${F.UNREADABLE_TIMES} of its messages in a day were broken, or said what that ${word} may not say. It may have a fault, or run a changed app. `
+      + `Your server can't tell such messages from real ones, so it may not say so if that ${word} goes quiet. `
+      + `Update Kinfold on it, and if it keeps happening, remove that ${word} from your family and add it again.`;
   }
   if (!['downgraded', 'unheard', 'left_out'].includes(e.k)) return null;
   const check = e.account === me()
@@ -666,6 +678,7 @@ function eventDetail(e) {
 function eventText(e) {
   if (e.k === 'downgraded') return `${deviceOf(e)} sent without post-quantum encryption`;
   if (e.k === 'unheard') return `${deviceOf(e)} hasn't heard of a change to your family`;
+  if (e.k === 'unreadable') return `This browser can't read what ${deviceOf(e, 'your')} sends`;
   if (e.k === 'left_out') return `${deviceOf(e)} leaves someone out`;
   if (e.k === 'linked_classical') return `${deviceOf(e)} added this browser without post-quantum encryption`;
   const n = nameOf(e.account);

@@ -286,6 +286,26 @@ def left_out(raw: bytes, state, me: bytes) -> list:
     return [d.device_id for d in state.receiving_devices() if d.device_id not in named | {env["sender"], me}]
 
 
+def against_sender(raw: bytes, state, me: bytes, reason: str) -> bool:
+    """For the copy of an envelope that device `me` refused for `reason` (open_envelope): whether the
+    refusal counts against its sender (7.6), as one that is faulty or sends noise. Everything from the
+    suite at step 11 to the payload at step 15 is among what the sender signed. A changed body, a key
+    this device no longer holds and a downgrade say nothing like that of it, and neither does an X-Wing
+    body between two devices that both have such a key now, on a head from before either did: one of
+    them was removed and added again. A device that can't open an X-Wing body because it has lost
+    X-Wing itself counts nothing either, which its caller sees to."""
+    if reason in ("bad_ciphertext", "bad_padding", "bad_payload", "not_allowed", "bad_wrap"):
+        return True
+    if reason != "bad_wraps":
+        return False
+    env = parse_envelope(raw)
+    if not 1 <= env["recipient_count"] <= MAX_RECIPIENTS \
+            or not strictly_ascending([x[0] for x in read_recipients(env)["recipients"]]):
+        return False                              # step 10, about the whole list, which every server refuses
+    sender, receiver = state.device(env["sender"]), state.device(me)
+    return not (sender.pq and receiver is not None and receiver.pq)
+
+
 def open_wrap_body(env: dict, state, me: bytes, my_keys: dict, records=None, wall_now=None):
     """Step 11 of 7.6 on a parsed copy. Returns (message_secret or None, reason or None).
     records and wall_now are the receiver's own records and wall clock (suite_refusal)."""

@@ -34,6 +34,10 @@ class FamilyEvents(private val family: Family, private val host: FamilyHost, pri
 
     override suspend fun downgraded(circleId: Bytes, sender: Device, receivers: List<Device>) = family.downgraded(circleId, sender, receivers)
 
+    override suspend fun unreadable(circleId: Bytes, sender: Device, seq: ULong) = family.unreadable(circleId, sender, seq)
+
+    override suspend fun serverBehind(circleId: Bytes) = family.serverBehind()
+
     override suspend fun unheard(circleId: Bytes, sender: Device, goes: List<FormerDevice>, misses: List<Device>) =
         family.unheard(circleId, sender, goes, misses)
 

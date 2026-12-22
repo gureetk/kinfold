@@ -25342,7 +25342,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "malformed",
-    "server_error": "malformed"
+    "server_error": "malformed",
+    "against_sender": false
    },
    {
     "name": "malformed_recipients",
@@ -25356,7 +25357,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "malformed",
-    "server_error": "malformed"
+    "server_error": "malformed",
+    "against_sender": false
    },
    {
     "name": "bad_version",
@@ -25370,7 +25372,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "bad_version",
-    "server_error": "bad_version"
+    "server_error": "bad_version",
+    "against_sender": false
    },
    {
     "name": "bad_kind",
@@ -25384,7 +25387,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "bad_kind",
-    "server_error": "bad_kind"
+    "server_error": "bad_kind",
+    "against_sender": false
    },
    {
     "name": "wrong_circle",
@@ -25398,7 +25402,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "wrong_circle",
-    "server_error": "wrong_circle"
+    "server_error": "wrong_circle",
+    "against_sender": false
    },
    {
     "name": "sender_not_active",
@@ -25412,7 +25417,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "sender_not_active",
-    "server_error": "sender_not_active"
+    "server_error": "sender_not_active",
+    "against_sender": false
    },
    {
     "name": "sender_before_log_head",
@@ -25426,7 +25432,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "sender_not_active",
-    "server_error": "sender_not_active"
+    "server_error": "sender_not_active",
+    "against_sender": false
    },
    {
     "name": "bad_signature",
@@ -25440,7 +25447,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "bad_signature",
-    "server_error": "bad_signature"
+    "server_error": "bad_signature",
+    "against_sender": false
    },
    {
     "name": "signature_before_log_head",
@@ -25454,7 +25462,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "bad_signature",
-    "server_error": "bad_signature"
+    "server_error": "bad_signature",
+    "against_sender": false
    },
    {
     "name": "unknown_log_head",
@@ -25468,7 +25477,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "unknown_log_head",
-    "server_error": "unknown_log_head"
+    "server_error": "unknown_log_head",
+    "against_sender": false
    },
    {
     "name": "expired",
@@ -25482,7 +25492,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "expired",
-    "server_error": "expired"
+    "server_error": "expired",
+    "against_sender": false
    },
    {
     "name": "bad_time",
@@ -25496,7 +25507,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "bad_time",
-    "server_error": "bad_time"
+    "server_error": "bad_time",
+    "against_sender": false
    },
    {
     "name": "bad_time_end_of_time",
@@ -25510,7 +25522,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "bad_time",
-    "server_error": "bad_time"
+    "server_error": "bad_time",
+    "against_sender": false
    },
    {
     "name": "bad_wraps",
@@ -25524,7 +25537,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "bad_wraps",
-    "server_error": "bad_wraps"
+    "server_error": "bad_wraps",
+    "against_sender": false
    },
    {
     "name": "bad_wraps_none",
@@ -25538,7 +25552,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "bad_wraps",
-    "server_error": "bad_wraps"
+    "server_error": "bad_wraps",
+    "against_sender": false
    },
    {
     "name": "bad_wraps_256",
@@ -25552,7 +25567,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "bad_wraps",
-    "server_error": "bad_wraps"
+    "server_error": "bad_wraps",
+    "against_sender": false
    },
    {
     "name": "bad_wrap_suite",
@@ -25566,7 +25582,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "bad_wrap",
-    "server_error": "bad_wraps"
+    "server_error": "bad_wraps",
+    "against_sender": true
    },
    {
     "name": "not_a_recipient",
@@ -25580,7 +25597,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "not_a_recipient",
-    "server_error": null
+    "server_error": null,
+    "against_sender": false
    },
    {
     "name": "bad_wrap_body",
@@ -25594,7 +25612,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "bad_wrap_body",
-    "server_error": null
+    "server_error": null,
+    "against_sender": false
    },
    {
     "name": "bad_wrap_body_changed",
@@ -25608,7 +25627,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "bad_wrap_body",
-    "server_error": null
+    "server_error": null,
+    "against_sender": false
    },
    {
     "name": "bad_wrap_body_short",
@@ -25622,7 +25642,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "bad_wrap_body",
-    "server_error": null
+    "server_error": null,
+    "against_sender": false
    },
    {
     "name": "bad_wrap_body_long",
@@ -25636,7 +25657,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "bad_wrap_body",
-    "server_error": null
+    "server_error": null,
+    "against_sender": false
    },
    {
     "name": "bad_wrap_body_missing",
@@ -25650,7 +25672,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "bad_wrap_body",
-    "server_error": null
+    "server_error": null,
+    "against_sender": false
    },
    {
     "name": "bad_wrap_body_before_key",
@@ -25664,7 +25687,8 @@
      "b089e269dca1e433": "efc8fd46cacedd09e8c56f57064f0e4f270c888bca0a0ce3e1fd9a235abfb4fc"
     },
     "error": "bad_wrap_body",
-    "server_error": null
+    "server_error": null,
+    "against_sender": false
    },
    {
     "name": "bad_signature_before_bodies",
@@ -25678,7 +25702,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "bad_signature",
-    "server_error": "bad_signature"
+    "server_error": "bad_signature",
+    "against_sender": false
    },
    {
     "name": "unknown_key",
@@ -25692,7 +25717,8 @@
      "36300b97eed4b768": "4b1e2cc0cb69ae1f6b1cbeb9432f712abca7c95ba87463df460dac601decf118"
     },
     "error": "unknown_key",
-    "server_error": null
+    "server_error": null,
+    "against_sender": false
    },
    {
     "name": "bad_wrap",
@@ -25706,7 +25732,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "bad_wrap",
-    "server_error": null
+    "server_error": null,
+    "against_sender": true
    },
    {
     "name": "bad_ciphertext",
@@ -25720,7 +25747,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "bad_ciphertext",
-    "server_error": null
+    "server_error": null,
+    "against_sender": true
    },
    {
     "name": "bad_padding",
@@ -25734,7 +25762,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "bad_padding",
-    "server_error": null
+    "server_error": null,
+    "against_sender": true
    },
    {
     "name": "bad_padding_size",
@@ -25748,7 +25777,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "bad_padding",
-    "server_error": null
+    "server_error": null,
+    "against_sender": true
    },
    {
     "name": "bad_payload",
@@ -25762,7 +25792,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "bad_payload",
-    "server_error": null
+    "server_error": null,
+    "against_sender": true
    },
    {
     "name": "bad_payload_depth",
@@ -25776,7 +25807,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "bad_payload",
-    "server_error": null
+    "server_error": null,
+    "against_sender": true
    },
    {
     "name": "bad_payload_string",
@@ -25790,7 +25822,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "bad_payload",
-    "server_error": null
+    "server_error": null,
+    "against_sender": true
    },
    {
     "name": "bad_payload_array",
@@ -25804,7 +25837,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "bad_payload",
-    "server_error": null
+    "server_error": null,
+    "against_sender": true
    },
    {
     "name": "bad_payload_fraction",
@@ -25818,7 +25852,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "bad_payload",
-    "server_error": null
+    "server_error": null,
+    "against_sender": true
    },
    {
     "name": "bad_payload_range",
@@ -25832,7 +25867,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "bad_payload",
-    "server_error": null
+    "server_error": null,
+    "against_sender": true
    },
    {
     "name": "bad_payload_type",
@@ -25846,7 +25882,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "bad_payload",
-    "server_error": null
+    "server_error": null,
+    "against_sender": true
    },
    {
     "name": "bad_payload_utf8",
@@ -25860,7 +25897,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "bad_payload",
-    "server_error": null
+    "server_error": null,
+    "against_sender": true
    },
    {
     "name": "bad_payload_surrogate",
@@ -25874,7 +25912,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "bad_payload",
-    "server_error": null
+    "server_error": null,
+    "against_sender": true
    },
    {
     "name": "bad_payload_repeated_key",
@@ -25888,7 +25927,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "bad_payload",
-    "server_error": null
+    "server_error": null,
+    "against_sender": true
    },
    {
     "name": "bad_payload_repeated_type",
@@ -25902,7 +25942,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "bad_payload",
-    "server_error": null
+    "server_error": null,
+    "against_sender": true
    },
    {
     "name": "bad_payload_repeated_nested_key",
@@ -25916,7 +25957,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "bad_payload",
-    "server_error": null
+    "server_error": null,
+    "against_sender": true
    },
    {
     "name": "bad_payload_repeated_escaped_key",
@@ -25930,7 +25972,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "bad_payload",
-    "server_error": null
+    "server_error": null,
+    "against_sender": true
    },
    {
     "name": "not_allowed_web_sends_location",
@@ -25944,7 +25987,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "not_allowed",
-    "server_error": null
+    "server_error": null,
+    "against_sender": true
    },
    {
     "name": "not_allowed_location_in_direct_envelope",
@@ -25959,7 +26003,8 @@
      "36300b97eed4b768": "4b1e2cc0cb69ae1f6b1cbeb9432f712abca7c95ba87463df460dac601decf118"
     },
     "error": "not_allowed",
-    "server_error": null
+    "server_error": null,
+    "against_sender": true
    },
    {
     "name": "not_allowed_signal_in_circle_envelope",
@@ -25974,7 +26019,8 @@
      "36300b97eed4b768": "4b1e2cc0cb69ae1f6b1cbeb9432f712abca7c95ba87463df460dac601decf118"
     },
     "error": "not_allowed",
-    "server_error": null
+    "server_error": null,
+    "against_sender": true
    },
    {
     "name": "not_allowed_pause_request_from_adult",
@@ -25988,7 +26034,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "not_allowed",
-    "server_error": null
+    "server_error": null,
+    "against_sender": true
    },
    {
     "name": "not_allowed_pause_denied_by_non_guardian",
@@ -26003,7 +26050,8 @@
      "36300b97eed4b768": "4b1e2cc0cb69ae1f6b1cbeb9432f712abca7c95ba87463df460dac601decf118"
     },
     "error": "not_allowed",
-    "server_error": null
+    "server_error": null,
+    "against_sender": true
    },
    {
     "name": "not_allowed_pause_denied_for_adult",
@@ -26018,7 +26066,8 @@
      "36300b97eed4b768": "4b1e2cc0cb69ae1f6b1cbeb9432f712abca7c95ba87463df460dac601decf118"
     },
     "error": "not_allowed",
-    "server_error": null
+    "server_error": null,
+    "against_sender": true
    },
    {
     "name": "not_allowed_pause_denied_without_teen",
@@ -26033,7 +26082,8 @@
      "36300b97eed4b768": "4b1e2cc0cb69ae1f6b1cbeb9432f712abca7c95ba87463df460dac601decf118"
     },
     "error": "not_allowed",
-    "server_error": null
+    "server_error": null,
+    "against_sender": true
    },
    {
     "name": "not_allowed_welcome_from_other_account",
@@ -26047,7 +26097,8 @@
      "16b1e9e280961de9": "c6f9b00647ad32908c392ea3e3bb68fda4c3bcd16d9c067b5fae73f2043b3ddb"
     },
     "error": "not_allowed",
-    "server_error": null
+    "server_error": null,
+    "against_sender": true
    },
    {
     "name": "not_allowed_watch_grant_relayed",
@@ -26061,7 +26112,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "not_allowed",
-    "server_error": null
+    "server_error": null,
+    "against_sender": true
    },
    {
     "name": "not_allowed_identity_key_wrong_seed",
@@ -26075,7 +26127,8 @@
      "16b1e9e280961de9": "c6f9b00647ad32908c392ea3e3bb68fda4c3bcd16d9c067b5fae73f2043b3ddb"
     },
     "error": "not_allowed",
-    "server_error": null
+    "server_error": null,
+    "against_sender": true
    },
    {
     "name": "not_allowed_identity_key_other_account",
@@ -26089,7 +26142,8 @@
      "16b1e9e280961de9": "c6f9b00647ad32908c392ea3e3bb68fda4c3bcd16d9c067b5fae73f2043b3ddb"
     },
     "error": "not_allowed",
-    "server_error": null
+    "server_error": null,
+    "against_sender": true
    },
    {
     "name": "not_allowed_place_in_envelope",
@@ -26103,7 +26157,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "not_allowed",
-    "server_error": null
+    "server_error": null,
+    "against_sender": true
    },
    {
     "name": "not_allowed_walk_in_direct_envelope",
@@ -26118,7 +26173,8 @@
      "36300b97eed4b768": "4b1e2cc0cb69ae1f6b1cbeb9432f712abca7c95ba87463df460dac601decf118"
     },
     "error": "not_allowed",
-    "server_error": null
+    "server_error": null,
+    "against_sender": true
    },
    {
     "name": "sender_is_recovery_device",
@@ -26132,7 +26188,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "sender_not_active",
-    "server_error": "sender_not_active"
+    "server_error": "sender_not_active",
+    "against_sender": false
    },
    {
     "name": "sender_is_home_assistant",
@@ -26147,7 +26204,8 @@
      "36300b97eed4b768": "4b1e2cc0cb69ae1f6b1cbeb9432f712abca7c95ba87463df460dac601decf118"
     },
     "error": "sender_not_active",
-    "server_error": "sender_not_active"
+    "server_error": "sender_not_active",
+    "against_sender": false
    },
    {
     "name": "home_assistant_asks_for_secrets",
@@ -26161,7 +26219,8 @@
      "97cedd2c75211a82": "04e9ce019bf28fbf25a76d9bd703275cea1d66759d59f923fc574acffce60621"
     },
     "error": "sender_not_active",
-    "server_error": "sender_not_active"
+    "server_error": "sender_not_active",
+    "against_sender": false
    },
    {
     "name": "presence_device_refuses_welcome",
@@ -26175,7 +26234,8 @@
      "8b6f867bcd5947f1": "02470d267d0b0872386eff4ad0d07c751cf25d10ed407b9aa1ff5f441b99c658"
     },
     "error": "not_allowed",
-    "server_error": null
+    "server_error": null,
+    "against_sender": true
    },
    {
     "name": "presence_device_refuses_unknown_type",
@@ -26189,7 +26249,8 @@
      "8b6f867bcd5947f1": "02470d267d0b0872386eff4ad0d07c751cf25d10ed407b9aa1ff5f441b99c658"
     },
     "error": "not_allowed",
-    "server_error": null
+    "server_error": null,
+    "against_sender": true
    },
    {
     "name": "presence_from_web",
@@ -26203,7 +26264,8 @@
      "8b6f867bcd5947f1": "02470d267d0b0872386eff4ad0d07c751cf25d10ed407b9aa1ff5f441b99c658"
     },
     "error": "not_allowed",
-    "server_error": "bad_wraps"
+    "server_error": "bad_wraps",
+    "against_sender": true
    },
    {
     "name": "presence_bad_state",
@@ -26217,7 +26279,8 @@
      "8b6f867bcd5947f1": "02470d267d0b0872386eff4ad0d07c751cf25d10ed407b9aa1ff5f441b99c658"
     },
     "error": "not_allowed",
-    "server_error": null
+    "server_error": null,
+    "against_sender": true
    },
    {
     "name": "presence_home_without_time",
@@ -26231,7 +26294,8 @@
      "8b6f867bcd5947f1": "02470d267d0b0872386eff4ad0d07c751cf25d10ed407b9aa1ff5f441b99c658"
     },
     "error": "not_allowed",
-    "server_error": null
+    "server_error": null,
+    "against_sender": true
    },
    {
     "name": "presence_name_not_text",
@@ -26245,7 +26309,8 @@
      "8b6f867bcd5947f1": "02470d267d0b0872386eff4ad0d07c751cf25d10ed407b9aa1ff5f441b99c658"
     },
     "error": "not_allowed",
-    "server_error": null
+    "server_error": null,
+    "against_sender": true
    },
    {
     "name": "presence_from_web_to_phone",
@@ -26260,7 +26325,8 @@
      "36300b97eed4b768": "4b1e2cc0cb69ae1f6b1cbeb9432f712abca7c95ba87463df460dac601decf118"
     },
     "error": "not_allowed",
-    "server_error": null
+    "server_error": null,
+    "against_sender": true
    }
   ],
   "replay": {
@@ -35636,7 +35702,8 @@
       "e163f208fd2aad33": "b6c137c812fa4ae29ffe66e1f5a9301c7d3eb349b3eba09287d452aff70886ce7703ec517092df4a067694771fae381d62a37741901763f08461ed20ec10d83c"
      },
      "server_error": "bad_wraps",
-     "error": "downgraded"
+     "error": "downgraded",
+     "against_sender": false
     },
     {
      "name": "downgraded_current_head",
@@ -35650,7 +35717,8 @@
       "f12a3b38291f94d8": "cc27f277e7fbdfe35594124e5d444be4653184fb4c94d9a7465bcdb2c038640c761b1dada58c8807b8002b896c54d1eb768a52b1dd50d5671888038478207716"
      },
      "server_error": "bad_wraps",
-     "error": "downgraded"
+     "error": "downgraded",
+     "against_sender": false
     },
     {
      "name": "downgraded_sender",
@@ -35664,7 +35732,8 @@
       "11ebf1aa0a320552": "689158c14b3314267f83083d5b557d6e9d31d08d1308caf750de56319d325443a60652065612ca7ab1f85f0d728da4389388b18a76358b65364eb20074baea67"
      },
      "server_error": "bad_wraps",
-     "error": "downgraded"
+     "error": "downgraded",
+     "against_sender": false
     },
     {
      "name": "downgraded_known_keys",
@@ -35679,7 +35748,8 @@
       "e163f208fd2aad33": "b6c137c812fa4ae29ffe66e1f5a9301c7d3eb349b3eba09287d452aff70886ce7703ec517092df4a067694771fae381d62a37741901763f08461ed20ec10d83c"
      },
      "server_error": "bad_wraps",
-     "error": "downgraded"
+     "error": "downgraded",
+     "against_sender": false
     },
     {
      "name": "xwing_before_receiver_key",
@@ -35694,7 +35764,8 @@
       "e163f208fd2aad33": "b6c137c812fa4ae29ffe66e1f5a9301c7d3eb349b3eba09287d452aff70886ce7703ec517092df4a067694771fae381d62a37741901763f08461ed20ec10d83c"
      },
      "server_error": null,
-     "error": "bad_wraps"
+     "error": "bad_wraps",
+     "against_sender": false
     },
     {
      "name": "xwing_before_sender_key",
@@ -35708,7 +35779,8 @@
       "11ebf1aa0a320552": "689158c14b3314267f83083d5b557d6e9d31d08d1308caf750de56319d325443a60652065612ca7ab1f85f0d728da4389388b18a76358b65364eb20074baea67"
      },
      "server_error": null,
-     "error": "bad_wraps"
+     "error": "bad_wraps",
+     "against_sender": false
     },
     {
      "name": "downgraded_two_days",
@@ -35723,7 +35795,8 @@
       "e163f208fd2aad33": "b6c137c812fa4ae29ffe66e1f5a9301c7d3eb349b3eba09287d452aff70886ce7703ec517092df4a067694771fae381d62a37741901763f08461ed20ec10d83c"
      },
      "server_error": "bad_wraps",
-     "error": "downgraded"
+     "error": "downgraded",
+     "against_sender": false
     },
     {
      "name": "downgraded_two_days_sender",
@@ -35737,7 +35810,8 @@
       "d2636885df3a7e28": "6f81748432fba76404e6d42359afac1428440cd70959f3f4c0818420feef2a832530cf757f2ed909b42188d4c51f72f7261ac3880b9abddd259110fd1fa2f1b8"
      },
      "server_error": "bad_wraps",
-     "error": "downgraded"
+     "error": "downgraded",
+     "against_sender": false
     },
     {
      "name": "xwing_before_readded_receiver",
@@ -35751,7 +35825,8 @@
       "d2636885df3a7e28": "6f81748432fba76404e6d42359afac1428440cd70959f3f4c0818420feef2a832530cf757f2ed909b42188d4c51f72f7261ac3880b9abddd259110fd1fa2f1b8"
      },
      "server_error": null,
-     "error": "bad_wraps"
+     "error": "bad_wraps",
+     "against_sender": false
     },
     {
      "name": "xwing_before_readded_sender",
@@ -35765,7 +35840,8 @@
       "11ebf1aa0a320552": "689158c14b3314267f83083d5b557d6e9d31d08d1308caf750de56319d325443a60652065612ca7ab1f85f0d728da4389388b18a76358b65364eb20074baea67"
      },
      "server_error": null,
-     "error": "bad_wraps"
+     "error": "bad_wraps",
+     "against_sender": false
     },
     {
      "name": "xwing_to_classical",
@@ -35779,7 +35855,8 @@
       "1e962b47577ae33b": "edb85515fbba4461f947a3cd7bf01d57fda46eb65a0f9e90c4142a2d92ea1665"
      },
      "server_error": "bad_wraps",
-     "error": "bad_wraps"
+     "error": "bad_wraps",
+     "against_sender": true
     },
     {
      "name": "xwing_enc_low_order",
@@ -35793,7 +35870,8 @@
       "f12a3b38291f94d8": "cc27f277e7fbdfe35594124e5d444be4653184fb4c94d9a7465bcdb2c038640c761b1dada58c8807b8002b896c54d1eb768a52b1dd50d5671888038478207716"
      },
      "server_error": null,
-     "error": "bad_wrap"
+     "error": "bad_wrap",
+     "against_sender": true
     },
     {
      "name": "xwing_enc_top_bit",
@@ -35807,7 +35885,8 @@
       "f12a3b38291f94d8": "cc27f277e7fbdfe35594124e5d444be4653184fb4c94d9a7465bcdb2c038640c761b1dada58c8807b8002b896c54d1eb768a52b1dd50d5671888038478207716"
      },
      "server_error": null,
-     "error": "bad_wrap"
+     "error": "bad_wrap",
+     "against_sender": true
     },
     {
      "name": "xwing_enc_p",
@@ -35821,7 +35900,8 @@
       "f12a3b38291f94d8": "cc27f277e7fbdfe35594124e5d444be4653184fb4c94d9a7465bcdb2c038640c761b1dada58c8807b8002b896c54d1eb768a52b1dd50d5671888038478207716"
      },
      "server_error": null,
-     "error": "bad_wrap"
+     "error": "bad_wrap",
+     "against_sender": true
     },
     {
      "name": "xwing_wrong_info",
@@ -35835,7 +35915,8 @@
       "f12a3b38291f94d8": "cc27f277e7fbdfe35594124e5d444be4653184fb4c94d9a7465bcdb2c038640c761b1dada58c8807b8002b896c54d1eb768a52b1dd50d5671888038478207716"
      },
      "server_error": null,
-     "error": "bad_wrap"
+     "error": "bad_wrap",
+     "against_sender": true
     },
     {
      "name": "xwing_body_short",
@@ -35849,7 +35930,8 @@
       "f12a3b38291f94d8": "cc27f277e7fbdfe35594124e5d444be4653184fb4c94d9a7465bcdb2c038640c761b1dada58c8807b8002b896c54d1eb768a52b1dd50d5671888038478207716"
      },
      "server_error": "malformed",
-     "error": "bad_wrap_body"
+     "error": "bad_wrap_body",
+     "against_sender": false
     }
    ],
    "server_rejects": [

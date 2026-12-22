@@ -680,6 +680,7 @@ for (const ev of V.envelopes.invalid) {
   await attempt(`invalid envelope ${ev.name}`, async () => {
     const res = await K.receiveEnvelope(await receiverCtx(ev.log_seq, ev.receiver_device_id, ev.receiver_keys), X(ev.copy));
     checkEq(`invalid ${ev.name} (${ev.description})`, outcome(res), ev.error);
+    check(`invalid ${ev.name}: against the sender, by its seq`, res.against === (ev.against_sender ? K.parseEnvelope(X(ev.copy)).seq : undefined));
     checkEq(`invalid ${ev.name} receiver_device_id`, devices.get(ev.receiver)?.device_id, ev.receiver_device_id);
     // `server_error` is what a server answers to the upload (§7.5); null means it has no grounds to refuse and stores it.
     checkEq(`invalid ${ev.name}: server outcome`, serverOutcome(await K.serverCheckEnvelope(serverCtx(ev.log_seq), X(ev.upload))), ev.server_error ?? 'stored');
@@ -1753,6 +1754,7 @@ for (const ev of PQE.invalid) {
     if (mine?.suite === K.SUITE_XWING && ev.error === 'bad_wrap' && !XWING) return skipXWing();
     const res = await K.receiveEnvelope(await pqReceiver(ev.log_seq, ev.receiver_device_id, ev.receiver_keys), X(ev.copy));
     checkEq(`pq invalid ${ev.name} (${ev.description})`, outcome(res), ev.error);
+    check(`pq invalid ${ev.name}: against the sender, by its seq`, res.against === (ev.against_sender ? K.parseEnvelope(X(ev.copy)).seq : undefined));
     // The sender signed it, so the refusal names the sender, as the device in the receiver's log (§7.6).
     check(`pq invalid ${ev.name}: the refusal names the sender`,
       !res.ok && res.sender && bytesEqual(res.sender.device.device_id, K.parseEnvelope(X(ev.copy)).sender_device_id)
