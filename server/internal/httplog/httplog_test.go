@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gureetk/kinfold/server/internal/httplog"
 )
@@ -106,6 +107,11 @@ func TestAPanicKeepsItsStack(t *testing.T) {
 		}
 		srv.Close()
 		got := out.String()
+		// Over HTTP/2 the handler runs in a goroutine of its own, which Close doesn't wait for: the
+		// client can see the stream reset before the line is written.
+		for end := time.Now().Add(5 * time.Second); got == "" && time.Now().Before(end); got = out.String() {
+			time.Sleep(time.Millisecond)
+		}
 		if h2 && proto != 0 && proto != 2 {
 			t.Errorf("the call went over HTTP/%d, not HTTP/2", proto)
 		}
