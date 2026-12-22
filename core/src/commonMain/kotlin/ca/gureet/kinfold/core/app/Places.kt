@@ -62,7 +62,7 @@ class Places internal constructor(private val f: Family) {
     /** Makes a place, or null if its name or radius doesn't do, or the server can't be reached. */
     suspend fun add(name: String, latE7: Long, lonE7: Long, radiusM: Long): Place? {
         val c = f.client() ?: return null
-        val id = c.circles().firstOrNull() ?: return null
+        val id = c.family() ?: return null
         val clean = checked(name, latE7, lonE7, radiusM) ?: return null
         val n = Bytes.of(c.p.random(8))
         var made: Place? = null
@@ -78,7 +78,7 @@ class Places internal constructor(private val f: Family) {
     /** Changes [place]'s name, centre or radius; null if that doesn't do, someone deleted it meanwhile, or the server can't be reached. */
     suspend fun change(place: Place, name: String, latE7: Long, lonE7: Long, radiusM: Long): Place? {
         val c = f.client() ?: return null
-        val id = c.circles().firstOrNull() ?: return null
+        val id = c.family() ?: return null
         val clean = checked(name, latE7, lonE7, radiusM) ?: return null
         val payload = Payloads.place(c.p, place.creator, place.n, clean, latE7, lonE7, radiusM)
         val objectId = StoredObjects.objectIdOf(c.p, payload) ?: return null
@@ -96,7 +96,7 @@ class Places internal constructor(private val f: Family) {
     /** Deletes [place] for the whole family. False if the server can't be reached. */
     suspend fun delete(place: Place): Boolean {
         val c = f.client() ?: return false
-        val id = c.circles().firstOrNull() ?: return false
+        val id = c.family() ?: return false
         var done = false
         f.attempt("deleting a place") {
             c.writeObject(id, Payloads.placeDeletion(c.p, place.creator, place.n))
@@ -110,7 +110,7 @@ class Places internal constructor(private val f: Family) {
     /** Whether this phone tells its person when someone arrives at [place] or leaves it. */
     suspend fun setAlerts(place: Place, on: Boolean) {
         lock.withLock {
-            val key = Family.b64(place.id)
+            val key = b64(place.id)
             if (on) rec.quiet.remove(key) else rec.quiet.add(key)
             save()
         }
@@ -149,7 +149,7 @@ class Places internal constructor(private val f: Family) {
         val lon = p.long("lon")?.takeIf { it in -1_800_000_000L..1_800_000_000L } ?: return null
         val r = p.long("r")?.coerceIn(MIN_RADIUS_M, MAX_RADIUS_M) ?: return null
         val canChange = st.members[me]?.let { it.role != Role.TEEN || creator == me } == true
-        val key = Family.b64(id)
+        val key = b64(id)
         val (quiet, here) = lock.withLock { (key in rec.quiet) to rec.fences[key]?.inside }
         return Place(id, creator, name, lat, lon, r, canChange, !quiet, here, n)
     }
@@ -173,7 +173,7 @@ class Places internal constructor(private val f: Family) {
     internal suspend fun fix(seen: Seen) {
         val c = f.client() ?: return
         if (f.joining) return
-        val id = c.circles().firstOrNull() ?: return
+        val id = c.family() ?: return
         val st = c.state(id) ?: return
         if (st.device(c.keys.deviceId) == null) return
         val places = list(c, id, st)
@@ -181,10 +181,10 @@ class Places internal constructor(private val f: Family) {
             if (seen.ts < rec.lastFix) return@withLock null
             rec.lastFix = seen.ts
             val out = ArrayList<Pair<Place, Boolean>>()
-            val live = places.map { Family.b64(it.id) }.toSet()
+            val live = places.map { b64(it.id) }.toSet()
             rec.fences.keys.retainAll(live)
             for (pl in places) {
-                val key = Family.b64(pl.id)
+                val key = b64(pl.id)
                 val fence = rec.fences.getOrPut(key) { Fence() }
                 if (fence.latE7 != pl.latE7 || fence.lonE7 != pl.lonE7 || fence.radiusM != pl.radiusM) {
                     // A place that moved or changed size starts again, without a word.
@@ -214,7 +214,7 @@ class Places internal constructor(private val f: Family) {
                     "t" to Json.Str("evt"),
                     "ts" to Json.Num(seen.ts),
                     "k" to Json.Str(if (inside) "arrive" else "leave"),
-                    "place" to Json.Str(Family.b64(pl.id)),
+                    "place" to Json.Str(b64(pl.id)),
                 ),
             )
             // Kept until the server has it: this phone may be stopped at any moment.
@@ -242,7 +242,7 @@ class Places internal constructor(private val f: Family) {
                     rec.outbox.firstOrNull()
                 } ?: return
                 val c = f.client() ?: return
-                val id = c.circles().firstOrNull() ?: return
+                val id = c.family() ?: return
                 val tried = f.trySend("telling of an arrival") { c.send(id, payload, wake = Wake.NOTIFY) }
                 if (!tried.sent && !tried.never) return
                 lock.withLock {
@@ -265,7 +265,7 @@ class Places internal constructor(private val f: Family) {
      * approximately.
      */
     internal suspend fun fenceOf(placeId: Bytes): Pair<Boolean?, Long> = lock.withLock {
-        val fence = rec.fences[Family.b64(placeId)]
+        val fence = rec.fences[b64(placeId)]
         (fence?.inside) to (fence?.since ?: 0)
     }
 
@@ -298,7 +298,7 @@ class Places internal constructor(private val f: Family) {
         if (d.sender.accountId == c.keys.accountId) return
         val ts = p.long("ts") ?: return
         val placeId = SenderRules.bytesField(p, "place", 8)
-        val id = c.circles().firstOrNull() ?: return
+        val id = c.family() ?: return
         var place = placeId?.let { pid -> named(c, id, pid) }
         // A place made a moment ago may not be listed here yet.
         if (place == null && placeId != null) {
@@ -306,9 +306,9 @@ class Places internal constructor(private val f: Family) {
             place = named(c, id, placeId)
         }
         if (placeId != null) f.arrivalChecks.heard(d.sender.accountId, placeId, k == "arrive", ts)
-        val key = placeId?.let { Family.b64(it) }
+        val key = placeId?.let { b64(it) }
         val quiet = key != null && lock.withLock { key in rec.quiet }
-        f.log("place", "state" to "heard", "kind" to k, "from" to Family.b64(d.sender.id), "known" to (place != null), "quiet" to quiet)
+        f.log("place", "state" to "heard", "kind" to k, "from" to b64(d.sender.id), "known" to (place != null), "quiet" to quiet)
         if (quiet) return f.refresh()
         val who = f.nameOrSomeone(d.sender.accountId)
         val where = place?.second ?: "a place"
@@ -334,7 +334,7 @@ class Places internal constructor(private val f: Family) {
     internal suspend fun putBack(item: StoredItem, replaced: Bytes?) {
         f.log("place", "state" to "put_back", "named" to (replaced != null))
         val c = f.client() ?: return
-        val account = replaced?.let { d -> c.circles().firstOrNull()?.let { c.state(it) }?.device(d)?.accountId } ?: return f.refresh()
+        val account = replaced?.let { d -> c.family()?.let { c.state(it) }?.device(d)?.accountId } ?: return f.refresh()
         val who = f.nameOrSomeone(account)
         val name = PlainText.line(item.payload.string("name"), MAX_NAME) ?: "a place"
         f.addAlert(
@@ -365,8 +365,8 @@ class Places internal constructor(private val f: Family) {
         }
         if (author == null || reason !in FAULTS) return
         val c = f.client() ?: return
-        val account = c.circles().firstOrNull()?.let { c.state(it) }?.device(author)?.accountId ?: return
-        val key = Family.b64(author)
+        val account = c.family()?.let { c.state(it) }?.device(author)?.accountId ?: return
+        val key = b64(author)
         val count = lock.withLock {
             val n = (rec.faults[key] ?: 0) + 1
             rec.faults[key] = n
@@ -512,8 +512,8 @@ internal class PlaceRecords {
                 fences.mapValues { (_, f) ->
                     Json.Arr(
                         listOf(
-                            f.inside?.let { Json.Bool(it) } ?: Json.Null,
-                            f.pending?.let { Json.Bool(it) } ?: Json.Null,
+                            orNull(f.inside),
+                            orNull(f.pending),
                             Json.Num(f.pendingSince),
                             Json.Num(f.latE7),
                             Json.Num(f.lonE7),
@@ -537,20 +537,18 @@ internal class PlaceRecords {
         fun decode(data: ByteArray?): PlaceRecords? {
             val o = data?.let { Json.parseObject(it, Json.Limits.MESSAGE) } ?: return null
             val r = PlaceRecords()
-            fun bool(j: Json?): Boolean? = (j as? Json.Bool)?.value
-            fun num(j: Json?): Long? = (j as? Json.Num)?.value
-            (o["fences"] as? Json.Obj)?.fields?.forEach { (k, v) ->
-                val a = (v as? Json.Arr)?.items ?: return@forEach
+            o["fences"].fields?.forEach { (k, v) ->
+                val a = v.items ?: return@forEach
                 if (a.size < 6) return@forEach
-                r.fences[k] = Fence(bool(a[0]), bool(a[1]), num(a[2]) ?: 0, num(a[3]) ?: 0, num(a[4]) ?: 0, num(a[5]) ?: 0, a.getOrNull(6)?.let { num(it) } ?: 0)
+                r.fences[k] = Fence(a[0].bool, a[1].bool, a[2].num ?: 0, a[3].num ?: 0, a[4].num ?: 0, a[5].num ?: 0, a.getOrNull(6).num ?: 0)
             }
-            (o["quiet"] as? Json.Arr)?.items?.forEach { (it as? Json.Str)?.value?.let { s -> r.quiet.add(s) } }
-            r.send = bool(o["send"]) ?: true
-            r.whileApprox = bool(o["approx"]) ?: false
-            r.lastFix = num(o["last"]) ?: 0
-            (o["outbox"] as? Json.Arr)?.items?.forEach { (it as? Json.Obj)?.let { p -> r.outbox.add(p) } }
-            (o["faults"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.faults[k] = it.toInt() } }
-            (o["told"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.told[k] = it } }
+            o["quiet"].items?.forEach { it.str?.let { s -> r.quiet.add(s) } }
+            r.send = o["send"].bool ?: true
+            r.whileApprox = o["approx"].bool ?: false
+            r.lastFix = o["last"].num ?: 0
+            o["outbox"].items?.forEach { (it as? Json.Obj)?.let { p -> r.outbox.add(p) } }
+            o["faults"].fields?.forEach { (k, v) -> v.num?.let { r.faults[k] = it.toInt() } }
+            o["told"].fields?.forEach { (k, v) -> v.num?.let { r.told[k] = it } }
             return r
         }
     }

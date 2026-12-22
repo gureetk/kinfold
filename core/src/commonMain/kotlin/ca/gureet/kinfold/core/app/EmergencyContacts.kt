@@ -88,10 +88,10 @@ class EmergencyContacts internal constructor(private val f: Family) {
 
         internal fun decode(data: ByteArray): List<EmergencyContact>? {
             val o = Json.parseObject(data, Json.Limits.MESSAGE) ?: return null
-            return (o["contacts"] as? Json.Arr)?.items?.mapNotNull { j ->
-                val a = (j as? Json.Arr)?.items ?: return@mapNotNull null
-                val name = (a.getOrNull(0) as? Json.Str)?.value?.let(::cleanName) ?: return@mapNotNull null
-                val number = (a.getOrNull(1) as? Json.Str)?.value?.let(::cleanNumber) ?: return@mapNotNull null
+            return o["contacts"].items?.mapNotNull { j ->
+                val a = j.items ?: return@mapNotNull null
+                val name = a.getOrNull(0).str?.let(::cleanName) ?: return@mapNotNull null
+                val number = a.getOrNull(1).str?.let(::cleanNumber) ?: return@mapNotNull null
                 EmergencyContact(name, number)
             }?.take(MAX) ?: emptyList()
         }

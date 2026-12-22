@@ -433,7 +433,7 @@ class FamilyTest {
     fun teenRecordsSurviveARestart() {
         val r = Records()
         val id = Bytes.of(ByteArray(8) { 9 })
-        r.teens.asks[Family.b64(id)] = PauseAsk(id, alice, TeenRules.APPROX, 10, 20, "note", 5, PauseAnswer.DECLINED)
+        r.teens.asks[b64(id)] = PauseAsk(id, alice, TeenRules.APPROX, 10, 20, "note", 5, PauseAnswer.DECLINED)
         r.teens.choiceAt = 42
         r.teens.shared = "approx"
         r.teens.told = "approx,tz_unknown"
@@ -469,7 +469,7 @@ class FamilyTest {
     fun phonesSayWhatKeepsTheirPositionBack() = blocking {
         val host = Host()
         val family = Family(host)
-        val dev = Family.b64(aliceDevice.id)
+        val dev = b64(aliceDevice.id)
         val t = host.t.toLong()
         fun hb(seq: Long, ts: Long, vararg flags: String) =
             delivery(seq, host.t, "t" to Json.Str("hb"), "ts" to Json.Num(ts), "flags" to Json.Arr(listOf(Json.Str("sharing")) + flags.map { Json.Str(it) }))
@@ -496,7 +496,7 @@ class FamilyTest {
         family.onDelivery(delivery(7, host.t, *loc(t + 4_000, 491_000_000), "mock" to Json.Bool(true)), sharing = false)
         assertEquals(false, family.rec.phone.by[dev]?.stopped)
         assertEquals(true, family.rec.phone.by[dev]?.mock)
-        assertEquals(true, family.rec.seen[Family.b64(alice)]?.mock)
+        assertEquals(true, family.rec.seen[b64(alice)]?.mock)
 
         // Location off again within 15 minutes: no second alert. A report hours old: none either.
         family.onDelivery(hb(8, t + 5_000), sharing = false)
@@ -512,7 +512,7 @@ class FamilyTest {
         val back = Family(host)
         back.onDelivery(hb(12, host.t.toLong(), "bg_off"), sharing = false)
         assertEquals(setOf("bg_off"), back.rec.phone.by[dev]?.flags)
-        assertEquals(true, back.rec.seen[Family.b64(alice)]?.mock)
+        assertEquals(true, back.rec.seen[b64(alice)]?.mock)
     }
 
     /** This phone's own settings: an event for each that comes on, battery saver going off and a new time zone; nothing for what didn't change. */

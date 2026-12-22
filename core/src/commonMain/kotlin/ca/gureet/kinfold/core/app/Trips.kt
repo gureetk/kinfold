@@ -413,7 +413,7 @@ class Trips {
         companion object {
             fun decode(o: Json.Obj): Open? {
                 fun pair(k: String): Pair<Long, Long>? {
-                    val a = (o[k] as? Json.Arr)?.items?.map { (it as? Json.Num)?.value } ?: return null
+                    val a = o[k].items?.map { it.num } ?: return null
                     return if (a.size == 2 && a[0] != null && a[1] != null) a[0]!! to a[1]!! else null
                 }
                 val from = pair("from") ?: return null
@@ -432,7 +432,7 @@ class Trips {
                     brakes = (o.long("brakes") ?: 0).toInt(),
                     accels = (o.long("accels") ?: 0).toInt(),
                     phoneS = o.long("phone") ?: 0,
-                    exact = (o["exact"] as? Json.Bool)?.value ?: false,
+                    exact = o["exact"].bool ?: false,
                     lastFastMs = o.long("fast") ?: return null,
                     slowSinceMs = o.long("slow"),
                     slowLatE7 = slowAt?.first,

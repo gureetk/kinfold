@@ -378,7 +378,7 @@ class Family(internal val host: FamilyHost) {
         finishLinks(c)
         // A phone recovered with a kit sends the family nothing until it has heard from everyone
         // in it (§10.4), a new key for itself included.
-        val waits = c.circles().firstOrNull()?.takeIf { c.waitingFor(it) != null }
+        val waits = c.family()?.takeIf { c.waitingFor(it) != null }
         if (waits == null) attempt("renewing the device's key") {
             val r = c.renewKeys()
             if (r.rotated || r.published > 0 || r.dropped > 0) {
@@ -407,7 +407,7 @@ class Family(internal val host: FamilyHost) {
             val r = c.finishRotation()
             if (r.caughtUp.isNotEmpty() || r.failed.isNotEmpty()) log("identity", "state" to "caught_up", "why" to why, "circles" to r.caughtUp.size, "failed" to r.failed.size, "server_behind" to r.serverBehind)
         }
-        val id = c.circles().firstOrNull() ?: return
+        val id = c.family() ?: return
         val st = c.state(id) ?: return
         if (st.device(c.keys.deviceId) == null) {
             outOfFamily(c)
@@ -500,7 +500,7 @@ class Family(internal val host: FamilyHost) {
             maintain("consented")
             return
         }
-        val id = c.circles().firstOrNull() ?: return
+        val id = c.family() ?: return
         val keep = c.state(id)?.let { teens.watchers(it, c.keys.accountId, consent = false).keys } ?: emptySet()
         val kept = keep.map { b64(it) }.toSet()
         // Every watcher this phone gave a grant ends, whether or not it registered the grant, and
@@ -514,7 +514,7 @@ class Family(internal val host: FamilyHost) {
         }
         val ended = HashSet<String>()
         for (key in given.keys + listed) {
-            val account = Base64Url.decode(key)?.let { Bytes.of(it) } ?: continue
+            val account = idOf(key) ?: continue
             attempt("ending a watch") {
                 c.endWatch(id, account, given[key]?.toULong())
                 ended.add(key)
@@ -542,7 +542,7 @@ class Family(internal val host: FamilyHost) {
      */
     suspend fun invite(teen: TeenTerms? = null): PendingInvite? {
         val c = client() ?: return null
-        val id = c.circles().firstOrNull() ?: return null
+        val id = c.family() ?: return null
         val st = c.state(id) ?: return null
         val pending = if (teen == null) {
             c.invite(id, st.name, rec.myName ?: "")
@@ -702,7 +702,7 @@ class Family(internal val host: FamilyHost) {
      */
     suspend fun askForLive(person: Bytes): Boolean {
         val c = client() ?: return false
-        val id = c.circles().firstOrNull() ?: return false
+        val id = c.family() ?: return false
         val devices = c.state(id)?.members?.get(person)?.devices?.values?.filter { it.kind.receives }?.map { it.id } ?: return false
         if (devices.isEmpty()) return false
         val until = host.now() + LIVE_MS.toULong()
@@ -723,7 +723,7 @@ class Family(internal val host: FamilyHost) {
     suspend fun safetyCode(account: Bytes): String? {
         val c = client() ?: return null
         if (account == c.keys.accountId) return null
-        val theirs = c.circles().firstOrNull()?.let { c.state(it) }?.members?.get(account)?.ikPub ?: return null
+        val theirs = c.family()?.let { c.state(it) }?.members?.get(account)?.ikPub ?: return null
         return SafetyCode.code(c.p, c.keys.identityPub, theirs.toByteArray())
     }
 
@@ -735,7 +735,7 @@ class Family(internal val host: FamilyHost) {
     suspend fun remove(account: Bytes) {
         val c = client() ?: return
         if (account == c.keys.accountId) return leave()
-        val id = c.circles().firstOrNull() ?: return
+        val id = c.family() ?: return
         c.removeMember(id, account)
         log("member", "state" to "removed", "account" to b64(account))
         refresh()
@@ -748,7 +748,7 @@ class Family(internal val host: FamilyHost) {
      */
     suspend fun leave() {
         val c = client() ?: return
-        val id = c.circles().firstOrNull() ?: return
+        val id = c.family() ?: return
         c.leave(id)
         log("circle", "state" to "left", "circle" to b64(id))
         forgetFamily(c)
@@ -764,7 +764,7 @@ class Family(internal val host: FamilyHost) {
     suspend fun deleteAccount() {
         val c = client() ?: return
         try {
-            val id = c.circles().firstOrNull()
+            val id = c.family()
             if (id != null && c.branched(id)) {
                 // A phone whose log has branched (§6.7) can append nothing, so it can't take the
                 // account out of the family: it asks the server first, which refuses until an
@@ -869,7 +869,7 @@ class Family(internal val host: FamilyHost) {
      */
     suspend fun letOlderDevicesIn() {
         val c = client() ?: return
-        val id = c.circles().firstOrNull() ?: return
+        val id = c.family() ?: return
         olderLock.withLock { c.allowOlderDevices(id) }
         log("circle", "state" to "older_devices_allowed", "circle" to b64(id))
         refresh()
@@ -885,7 +885,7 @@ class Family(internal val host: FamilyHost) {
      */
     suspend fun requirePostQuantumNow() {
         val c = client() ?: return
-        val id = c.circles().firstOrNull() ?: return
+        val id = c.family() ?: return
         if (olderLock.withLock { c.requirePostQuantumNow(id) }) log("circle", "state" to "post_quantum_required", "circle" to b64(id), "early" to true)
         refresh()
     }
@@ -898,7 +898,7 @@ class Family(internal val host: FamilyHost) {
      */
     suspend fun allowHomeAssistant(allow: Boolean) {
         val c = client() ?: return
-        val id = c.circles().firstOrNull() ?: return
+        val id = c.family() ?: return
         // Only this switch's bit changes, whatever the log holds by the time it is written.
         if (allow) c.setOptions(id, set = Options.HOME_ASSISTANT) else c.setOptions(id, clear = Options.HOME_ASSISTANT)
         log("add_device", "state" to if (allow) "home_assistant_allowed" else "home_assistant_stopped")
@@ -912,7 +912,7 @@ class Family(internal val host: FamilyHost) {
      */
     suspend fun allowWebDevices(allow: Boolean) {
         val c = client() ?: return
-        val id = c.circles().firstOrNull() ?: return
+        val id = c.family() ?: return
         // Only this switch's bit changes, whatever the log holds by the time it is written.
         if (allow) c.setOptions(id, set = Options.WEB) else c.setOptions(id, clear = Options.WEB)
         log("add_device", "state" to if (allow) "web_allowed" else "web_stopped")
@@ -929,7 +929,7 @@ class Family(internal val host: FamilyHost) {
 
     private suspend fun olderDevice(c: Client, postQuantum: Boolean, what: String, presence: Boolean): OlderDevice? {
         if (postQuantum) return null
-        val id = c.circles().firstOrNull() ?: return null
+        val id = c.family() ?: return null
         val st = c.state(id) ?: return null
         if (!c.olderNeedsAdmin(id)) return null
         val admin = st.members[c.keys.accountId]?.admin == true
@@ -1009,7 +1009,7 @@ class Family(internal val host: FamilyHost) {
     /** Makes [account] an admin, or not. The last admin stays one. */
     suspend fun setAdmin(account: Bytes, admin: Boolean) {
         val c = client() ?: return
-        val id = c.circles().firstOrNull() ?: return
+        val id = c.family() ?: return
         c.setAdmin(id, account, admin)
         log("member", "state" to if (admin) "admin" else "not_admin", "account" to b64(account))
         refresh()
@@ -1138,7 +1138,7 @@ class Family(internal val host: FamilyHost) {
      */
     private suspend fun outOfFamily(c: Client): Boolean {
         if (joining) return false
-        val id = c.circles().firstOrNull() ?: return false
+        val id = c.family() ?: return false
         val st = c.state(id) ?: return false
         if (st.seq < 0 || st.device(c.keys.deviceId) != null) return false
         val author = c.entries(id).last().let { LogEntry.parse(it).header.author }
@@ -1199,7 +1199,7 @@ class Family(internal val host: FamilyHost) {
      */
     suspend fun checkIn(at: Seen, note: String?): Boolean {
         val c = client() ?: return false
-        val id = c.circles().firstOrNull() ?: return false
+        val id = c.family() ?: return false
         val n = cleanText(note)
         val p = Payloads.checkIn(at.ts.toULong(), at.latE7, at.lonE7, at.accM, n)
         return try {
@@ -1336,7 +1336,7 @@ class Family(internal val host: FamilyHost) {
      */
     private suspend fun tellSos(mine: MySos, at: Seen?, starts: Boolean = false): Boolean {
         val c = client() ?: return false
-        val id = c.circles().firstOrNull() ?: return false
+        val id = c.family() ?: return false
         // The start is tried however full the hour is: nothing else matters more.
         val every = if (mine.delivered) c.positionsEvery(sos = true) ?: return false else 0
         var known = false
@@ -1770,8 +1770,8 @@ class Family(internal val host: FamilyHost) {
     }
 
     /** The earlier fixes a `loc` from [until] carries (§8.2 `prev`), each in its range; one later than that isn't one. */
-    private fun earlier(p: Json.Obj, until: Long): List<Point> = (p.fields["prev"] as? Json.Arr)?.items?.take(Motion.MAX_PREV)?.mapNotNull { item ->
-        val a = (item as? Json.Arr)?.items?.map { (it as? Json.Num)?.value } ?: return@mapNotNull null
+    private fun earlier(p: Json.Obj, until: Long): List<Point> = p["prev"].items?.take(Motion.MAX_PREV)?.mapNotNull { item ->
+        val a = item.items?.map { it.num } ?: return@mapNotNull null
         if (a.size != 4 || a.any { it == null }) return@mapNotNull null
         val (ts, lat, lon, acc) = a.map { it!! }
         if (ts > until || lat !in -900_000_000L..900_000_000L || lon !in -1_800_000_000L..1_800_000_000L || acc < 0) return@mapNotNull null
@@ -1850,10 +1850,10 @@ class Family(internal val host: FamilyHost) {
                 val mine = c?.keys?.accountId == from
                 // Names for the sender's own phones and tablets only: no one names another's devices.
                 val st = c?.state(d.circleId)
-                val devices = (p.fields["devices"] as? Json.Obj)?.fields?.mapNotNull { (k, v) ->
-                    val id = Base64Url.decode(k)?.let { Bytes.of(it) } ?: return@mapNotNull null
+                val devices = p["devices"].fields?.mapNotNull { (k, v) ->
+                    val id = idOf(k) ?: return@mapNotNull null
                     if (st?.device(id)?.takeIf { it.accountId == from && it.kind.isPhoneOrTablet } == null) return@mapNotNull null
-                    PlainText.line((v as? Json.Str)?.value)?.let { k to it }
+                    PlainText.line(v.str)?.let { k to it }
                 } ?: emptyList()
                 val learned = lock.withLock {
                     // One that a later profile from the same device overtook names nothing any more (§7.6).
@@ -1942,14 +1942,14 @@ class Family(internal val host: FamilyHost) {
         val lon = p.long("lon")?.takeIf { it in -1_800_000_000L..1_800_000_000L } ?: return
         val acc = p.long("acc")?.takeIf { it >= 0 } ?: return
         val from = d.sender.accountId
-        val mock = (p.fields["mock"] as? Json.Bool)?.value == true
+        val mock = p["mock"].bool == true
         val (newer, changed) = lock.withLock {
             // A lower sequence number never replaces what a higher one set (§7.6). Each device
             // keeps its own latest position, and across a person's devices the newest one wins.
             val last = rec.seqs[b64(d.sender.id)]
             if (last != null && d.seq <= last) return@withLock false to false
             rec.seqs[b64(d.sender.id)] = d.seq
-            val pos = Seen(ts, lat, lon, acc, p.long("bat"), (p.fields["chg"] as? Json.Bool)?.value, p.string("act"), mock)
+            val pos = Seen(ts, lat, lon, acc, p.long("bat"), p["chg"].bool, p.string("act"), mock)
             val ownNewer = keepFromDevice(d.sender.id, pos, inOrder = last != null)
             val key = b64(from)
             val newer = isNewer(key, d.sender.id, ts, inOrder = last != null)
@@ -1972,7 +1972,7 @@ class Family(internal val host: FamilyHost) {
             "age_ms" to d.openedAt.toLong() - ts,
             "transit_ms" to d.openedAt.toLong() - d.sentAt.toLong(),
             "acc_m" to acc,
-            "prev" to (p.fields["prev"] as? Json.Arr)?.items?.size,
+            "prev" to p["prev"].items?.size,
             "newer" to newer,
         )
         if (changed) refresh()
@@ -2072,7 +2072,7 @@ class Family(internal val host: FamilyHost) {
             rec.heardBy[dev] = maxOf(rec.heardBy[dev] ?: 0, ts)
             saveSoon()
         }
-        val flags = (d.payload.fields["flags"] as? Json.Arr)?.items?.mapNotNull { (it as? Json.Str)?.value } ?: emptyList()
+        val flags = d.payload["flags"].items?.mapNotNull { it.str } ?: emptyList()
         val sharing = listOf("paused", "approx", "sharing").firstOrNull { it in flags }
         status(d, ts, sharing)
         // A heartbeat that says none of the three counts, for a teen's guardians, as `sharing` (§8.4):
@@ -2095,7 +2095,7 @@ class Family(internal val host: FamilyHost) {
         val key = b64(d.sender.accountId)
         val device = b64(d.sender.id)
         val pct = p.long("bat")?.takeIf { it in 0..100 }?.toInt()
-        val charging = (p.fields["chg"] as? Json.Bool)?.value
+        val charging = p["chg"].bool
         val fresh = host.now().toLong() - ts < FRESH_MS
         val alerts = ArrayList<Pair<AlertKind, String>>()
         lock.withLock {
@@ -2521,7 +2521,7 @@ class Family(internal val host: FamilyHost) {
     /** A watch this account held has ended (API.md §8). */
     suspend fun watchEnded(watchedDevice: Bytes, reason: String) {
         val c = client() ?: return
-        val account = c.circles().firstOrNull()?.let { c.state(it) }?.device(watchedDevice)?.accountId
+        val account = c.family()?.let { c.state(it) }?.device(watchedDevice)?.accountId
         log("watch", "state" to "ended_by_server", "device" to b64(watchedDevice), "reason" to reason)
         if (account != null) {
             lock.withLock {
@@ -2539,7 +2539,7 @@ class Family(internal val host: FamilyHost) {
      */
     suspend fun stateDiffers(sender: Device) {
         val c = client() ?: return
-        val id = c.circles().firstOrNull() ?: return
+        val id = c.family() ?: return
         val admin = c.state(id)?.members?.get(c.keys.accountId)?.admin == true
         val key = b64(sender.id)
         val wall = wallNow()
@@ -2851,7 +2851,7 @@ class Family(internal val host: FamilyHost) {
     /** Lets this phone send to the family again after a fork (§7.7), once the person has checked that they and the device named see the same family. */
     suspend fun sendAgain() {
         val c = client() ?: return
-        val id = c.circles().firstOrNull() ?: return
+        val id = c.family() ?: return
         c.sendAgain(id)
         log("forked", "state" to "send_again")
         refresh()
@@ -2873,7 +2873,7 @@ class Family(internal val host: FamilyHost) {
     /** Lets this phone send to the family without waiting any longer (§10.4), once the person has checked who is in it. */
     suspend fun sendAnyway() {
         val c = client() ?: return
-        val id = c.circles().firstOrNull() ?: return
+        val id = c.family() ?: return
         c.stopWaiting(id)
         log("recovery", "state" to "sent_anyway")
         refresh()
@@ -3063,8 +3063,6 @@ class Family(internal val host: FamilyHost) {
 
         /** A note as it is sent and shown: [PlainText.lines], at most [MAX_NOTE] characters; null if nothing is left. */
         fun cleanText(text: String?): String? = PlainText.lines(text, MAX_NOTE)
-
-        fun b64(b: Bytes): String = Base64Url.encode(b.toByteArray())
 
         /**
          * What a phone or tablet is called on the screens: the name its profile gave, or its
@@ -3342,7 +3340,7 @@ internal class Records {
         o["profile_for"] = Json.Arr(profileFor.sorted().map { Json.Str(it) })
         o["grants"] = Json.Obj(grants.mapValues { Json.Num(it.value) })
         o["watching"] = Json.Arr(watching.sorted().map { Json.Str(it) })
-        o["live"] = Json.Arr(live.map { Json.Arr(listOf(Json.Str(Family.b64(it.from)), Json.Num(it.at), Json.Bool(it.honored))) })
+        o["live"] = Json.Arr(live.map { Json.Arr(listOf(Json.Str(b64(it.from)), Json.Num(it.at), Json.Bool(it.honored))) })
         o["battery"] = Json.Obj(battery.mapValues { batJson(it.value) })
         o["battery_alert_at"] = Json.Obj(batteryAlertAt.mapValues { Json.Num(it.value) })
         o["sharing"] = Json.Obj(sharing.mapValues { (_, h) -> Json.Arr(listOfNotNull(Json.Str(h.how), Json.Num(h.ts), h.device?.let { Json.Str(it) })) })
@@ -3386,8 +3384,8 @@ internal class Records {
         mySos?.let { m ->
             o["my_sos"] = Json.Arr(
                 listOf(
-                    Json.Num(m.startedAt), Json.Bool(m.delivered), Json.Num(m.sentAt), opt(m.last?.latE7), opt(m.last?.lonE7), opt(m.last?.accM), opt(m.last?.ts),
-                    m.cause?.let { Json.Str(it) } ?: Json.Null, Json.Bool(m.woken), Json.Bool(m.heard), Json.Num(m.heardAt), Json.Bool(m.placed),
+                    Json.Num(m.startedAt), Json.Bool(m.delivered), Json.Num(m.sentAt), orNull(m.last?.latE7), orNull(m.last?.lonE7), orNull(m.last?.accM), orNull(m.last?.ts),
+                    orNull(m.cause), Json.Bool(m.woken), Json.Bool(m.heard), Json.Num(m.heardAt), Json.Bool(m.placed),
                 ),
             )
         }
@@ -3399,103 +3397,101 @@ internal class Records {
             val o = Json.parseObject(data, Json.Limits.MESSAGE) ?: return null
             val r = Records()
             r.myName = o.string("name")
-            (o.fields["names"] as? Json.Obj)?.fields?.forEach { (k, v) -> PlainText.line((v as? Json.Str)?.value)?.let { r.names[k] = it } }
-            (o.fields["seen"] as? Json.Obj)?.fields?.forEach { (k, v) -> seenOf(v)?.let { r.seen[k] = it } }
-            (o.fields["heard"] as? Json.Obj)?.fields?.forEach { (k, v) -> (v as? Json.Num)?.let { r.heard[k] = it.value } }
-            (o.fields["seen_by"] as? Json.Obj)?.fields?.forEach { (k, v) -> seenOf(v)?.let { r.seenBy[k] = it } }
-            (o.fields["heard_by"] as? Json.Obj)?.fields?.forEach { (k, v) -> (v as? Json.Num)?.let { r.heardBy[k] = it.value } }
-            (o.fields["battery_by"] as? Json.Obj)?.fields?.forEach { (k, v) -> batOf(v)?.let { r.batteryBy[k] = it } }
-            (o.fields["seen_from"] as? Json.Obj)?.fields?.forEach { (k, v) -> (v as? Json.Str)?.let { r.seenFrom[k] = it.value } }
-            (o.fields["device_names"] as? Json.Obj)?.fields?.forEach { (k, v) -> PlainText.line((v as? Json.Str)?.value)?.let { r.deviceNames[k] = it } }
-            seqsOf(o.fields["seqs"], r.seqs)
-            seqsOf(o.fields["status_seqs"], r.statusSeqs)
-            seqsOf(o.fields["profile_seqs"], r.profileSeqs)
+            o["names"].fields?.forEach { (k, v) -> PlainText.line(v.str)?.let { r.names[k] = it } }
+            o["seen"].fields?.forEach { (k, v) -> seenOf(v)?.let { r.seen[k] = it } }
+            o["heard"].fields?.forEach { (k, v) -> v.num?.let { r.heard[k] = it } }
+            o["seen_by"].fields?.forEach { (k, v) -> seenOf(v)?.let { r.seenBy[k] = it } }
+            o["heard_by"].fields?.forEach { (k, v) -> v.num?.let { r.heardBy[k] = it } }
+            o["battery_by"].fields?.forEach { (k, v) -> batOf(v)?.let { r.batteryBy[k] = it } }
+            o["seen_from"].fields?.forEach { (k, v) -> v.str?.let { r.seenFrom[k] = it } }
+            o["device_names"].fields?.forEach { (k, v) -> PlainText.line(v.str)?.let { r.deviceNames[k] = it } }
+            seqsOf(o["seqs"], r.seqs)
+            seqsOf(o["status_seqs"], r.statusSeqs)
+            seqsOf(o["profile_seqs"], r.profileSeqs)
             r.profileAt = o.long("profile_at") ?: 0
-            r.profileFor = ((o.fields["profile_for"] as? Json.Arr)?.items ?: emptyList()).mapNotNull { (it as? Json.Str)?.value }.toSet()
-            (o.fields["grants"] as? Json.Obj)?.fields?.forEach { (k, v) -> (v as? Json.Num)?.let { r.grants[k] = it.value } }
-            ((o.fields["watching"] as? Json.Arr)?.items ?: emptyList()).forEach { (it as? Json.Str)?.let { s -> r.watching.add(s.value) } }
-            ((o.fields["live"] as? Json.Arr)?.items ?: emptyList()).forEach { item ->
-                val a = (item as? Json.Arr)?.items ?: return@forEach
-                val from = (a.getOrNull(0) as? Json.Str)?.value?.let { Base64Url.decode(it) } ?: return@forEach
-                val at = (a.getOrNull(1) as? Json.Num)?.value ?: return@forEach
-                r.live.add(LiveAsk(Bytes.of(from), at, (a.getOrNull(2) as? Json.Bool)?.value == true))
+            r.profileFor = (o["profile_for"].items ?: emptyList()).mapNotNull { it.str }.toSet()
+            o["grants"].fields?.forEach { (k, v) -> v.num?.let { r.grants[k] = it } }
+            (o["watching"].items ?: emptyList()).forEach { it.str?.let { s -> r.watching.add(s) } }
+            (o["live"].items ?: emptyList()).forEach { item ->
+                val a = item.items ?: return@forEach
+                val from = a.getOrNull(0).str?.let { Base64Url.decode(it) } ?: return@forEach
+                val at = a.getOrNull(1).num ?: return@forEach
+                r.live.add(LiveAsk(Bytes.of(from), at, a.getOrNull(2).bool == true))
             }
-            fun arr(j: Json?): List<Json>? = (j as? Json.Arr)?.items
-            fun num(j: Json?): Long? = (j as? Json.Num)?.value
-            fun pos(j: Json?): PositionE7? = arr(j)?.let { a -> num(a.getOrNull(0))?.let { lat -> num(a.getOrNull(1))?.let { PositionE7(lat, it) } } }
-            (o.fields["battery"] as? Json.Obj)?.fields?.forEach { (k, v) -> batOf(v)?.let { r.battery[k] = it } }
-            (o.fields["battery_alert_at"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.batteryAlertAt[k] = it } }
-            (o.fields["sharing"] as? Json.Obj)?.fields?.forEach { (k, v) ->
-                val a = arr(v) ?: return@forEach
-                r.sharing[k] = Shared((a.getOrNull(0) as? Json.Str)?.value ?: return@forEach, num(a.getOrNull(1)) ?: return@forEach, (a.getOrNull(2) as? Json.Str)?.value)
+            fun pos(j: Json?): PositionE7? = j.items?.let { a -> a.getOrNull(0).num?.let { lat -> a.getOrNull(1).num?.let { PositionE7(lat, it) } } }
+            o["battery"].fields?.forEach { (k, v) -> batOf(v)?.let { r.battery[k] = it } }
+            o["battery_alert_at"].fields?.forEach { (k, v) -> v.num?.let { r.batteryAlertAt[k] = it } }
+            o["sharing"].fields?.forEach { (k, v) ->
+                val a = v.items ?: return@forEach
+                r.sharing[k] = Shared(a.getOrNull(0).str ?: return@forEach, a.getOrNull(1).num ?: return@forEach, a.getOrNull(2).str)
             }
-            (o.fields["sos"] as? Json.Obj)?.fields?.forEach { (k, v) -> SosRec.decode(v)?.let { r.sos[k] = it } }
-            arr(o.fields["alerts"])?.forEach { j -> Alert.decode(j)?.let { r.alerts.add(it) } }
+            o["sos"].fields?.forEach { (k, v) -> SosRec.decode(v)?.let { r.sos[k] = it } }
+            o["alerts"].items?.forEach { j -> Alert.decode(j)?.let { r.alerts.add(it) } }
             r.alertSeq = maxOf(o.long("alert_seq")?.toInt() ?: 0, r.alerts.maxOfOrNull { it.id } ?: 0)
             r.alertsSeen = o.long("alerts_seen")?.toInt() ?: 0
-            arr(o.fields["alerts_taken"])?.forEach { (it as? Json.Str)?.let { s -> r.alertsTaken.add(s.value) } }
-            r.said = o.fields["said"]?.let { Alert.decode(it) }
-            arr(o.fields["unsaid"])?.forEach { j ->
-                val a = arr(j) ?: return@forEach
-                r.unsaid.add(Unsaid(Alert.decode(a.getOrNull(0) ?: return@forEach) ?: return@forEach, (a.getOrNull(1) as? Json.Bool)?.value ?: true))
+            o["alerts_taken"].items?.forEach { it.str?.let { s -> r.alertsTaken.add(s) } }
+            r.said = o["said"]?.let { Alert.decode(it) }
+            o["unsaid"].items?.forEach { j ->
+                val a = j.items ?: return@forEach
+                r.unsaid.add(Unsaid(Alert.decode(a.getOrNull(0) ?: return@forEach) ?: return@forEach, a.getOrNull(1).bool ?: true))
             }
             r.precision = Precision.of(o.string("precision"))
-            arr(o.fields["approx"])?.let { a ->
+            o["approx"].items?.let { a ->
                 r.approx.reported = pos(a.getOrNull(0))
-                r.approx.sentAt = num(a.getOrNull(1)) ?: 0
+                r.approx.sentAt = a.getOrNull(1).num ?: 0
                 r.approx.cell = pos(a.getOrNull(2))
-                r.approx.cellSince = num(a.getOrNull(3)) ?: 0
+                r.approx.cellSince = a.getOrNull(3).num ?: 0
             }
-            arr(o.fields["links_opened"])?.forEach { (it as? Json.Str)?.let { s -> r.linksOpened.add(s.value) } }
-            r.hideNames = (o.fields["hide_names"] as? Json.Bool)?.value == true
+            o["links_opened"].items?.forEach { it.str?.let { s -> r.linksOpened.add(s) } }
+            r.hideNames = o["hide_names"].bool == true
             r.units = Units.of(o.string("units"))
-            r.schedule = arr(o.fields["schedule"])?.mapNotNull { j ->
-                val n = arr(j)?.map { num(it)?.toInt() } ?: return@mapNotNull null
+            r.schedule = o["schedule"].items?.mapNotNull { j ->
+                val n = j.items?.map { it.num?.toInt() } ?: return@mapNotNull null
                 if (n.size != 4 || n.any { it == null }) return@mapNotNull null
                 Window(n[0]!!, n[1]!!, n[2]!!, n[3]!!).takeIf { it.isValid }
             }?.take(Schedules.MAX_WINDOWS) ?: emptyList()
             r.scheduleTz = o.string("schedule_tz") ?: ""
             r.choiceAt = o.long("choice_at") ?: 0
             r.historyDays = o.long("history_days")?.takeIf { it in 1..History.MAX_DAYS.toLong() }?.toInt() ?: History.DEFAULT_DAYS
-            (o.fields["grant_min"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.grantMin[k] = it.toInt() } }
-            (o.fields["grant_top"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.grantTop[k] = it } }
-            r.teens = TeenRec.decode(o.fields["teens"])
-            r.phone = PhoneRec.decode(o.fields["phone"])
-            arr(o.fields["changes"])?.let { a ->
-                val circle = (a.getOrNull(0) as? Json.Str)?.value
-                val seq = num(a.getOrNull(1))
+            o["grant_min"].fields?.forEach { (k, v) -> v.num?.let { r.grantMin[k] = it.toInt() } }
+            o["grant_top"].fields?.forEach { (k, v) -> v.num?.let { r.grantTop[k] = it } }
+            r.teens = TeenRec.decode(o["teens"])
+            r.phone = PhoneRec.decode(o["phone"])
+            o["changes"].items?.let { a ->
+                val circle = a.getOrNull(0).str
+                val seq = a.getOrNull(1).num
                 if (circle != null && seq != null) {
                     r.changesCircle = circle
                     r.changesSeq = seq
                 }
             }
-            arr(o.fields["retired_keys"])?.forEach { (it as? Json.Str)?.let { s -> r.retiredKeys.add(s.value) } }
-            (o.fields["differs_at"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.differsAt[k] = it } }
-            (o.fields["fork_told"] as? Json.Arr)?.items?.forEach { (it as? Json.Str)?.value?.let(r.forkTold::add) }
-            (o.fields["downgraded_at"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.downgradedAt[k] = it } }
-            (o.fields["unheard_at"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.unheardAt[k] = it } }
-            (o.fields["unreadable"] as? Json.Obj)?.fields?.forEach { (k, v) ->
+            o["retired_keys"].items?.forEach { it.str?.let { s -> r.retiredKeys.add(s) } }
+            o["differs_at"].fields?.forEach { (k, v) -> v.num?.let { r.differsAt[k] = it } }
+            o["fork_told"].items?.forEach { it.str?.let(r.forkTold::add) }
+            o["downgraded_at"].fields?.forEach { (k, v) -> v.num?.let { r.downgradedAt[k] = it } }
+            o["unheard_at"].fields?.forEach { (k, v) -> v.num?.let { r.unheardAt[k] = it } }
+            o["unreadable"].fields?.forEach { (k, v) ->
                 val seen = r.unreadable.getOrPut(k) { HashMap() }
-                (v as? Json.Obj)?.fields?.forEach { (seq, at) -> num(at)?.let { seen[seq] = it } }
+                v.fields?.forEach { (seq, at) -> at.num?.let { seen[seq] = it } }
             }
-            (o.fields["unreadable_at"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.unreadableAt[k] = it } }
-            (o.fields["left_out_told"] as? Json.Arr)?.items?.forEach { (it as? Json.Str)?.value?.let(r.leftOutTold::add) }
-            arr(o.fields["require_failing"])?.let { a ->
-                r.requireFailingSince = num(a.getOrNull(0))
-                r.requireFailingTold = r.requireFailingSince != null && (a.getOrNull(1) as? Json.Bool)?.value == true
+            o["unreadable_at"].fields?.forEach { (k, v) -> v.num?.let { r.unreadableAt[k] = it } }
+            o["left_out_told"].items?.forEach { it.str?.let(r.leftOutTold::add) }
+            o["require_failing"].items?.let { a ->
+                r.requireFailingSince = a.getOrNull(0).num
+                r.requireFailingTold = r.requireFailingSince != null && a.getOrNull(1).bool == true
             }
-            arr(o.fields["my_sos"])?.let { a ->
-                val n = a.map { (it as? Json.Num)?.value }
-                val delivered = (a.getOrNull(1) as? Json.Bool)?.value ?: false
+            o["my_sos"].items?.let { a ->
+                val n = a.map { it.num }
+                val delivered = a.getOrNull(1).bool ?: false
                 if (n.size >= 7 && n[0] != null && n[2] != null) {
                     r.mySos = MySos(
-                        n[0]!!, position(n[6], n[3], n[4], n[5]), (a.getOrNull(7) as? Json.Str)?.value, delivered,
+                        n[0]!!, position(n[6], n[3], n[4], n[5]), a.getOrNull(7).str, delivered,
                         // Kept by a version before these: told of, and rung for, once its start had gone.
-                        woken = (a.getOrNull(8) as? Json.Bool)?.value ?: delivered,
-                        heard = (a.getOrNull(9) as? Json.Bool)?.value ?: delivered,
-                        heardAt = num(a.getOrNull(10)) ?: n[2]!!,
+                        woken = a.getOrNull(8).bool ?: delivered,
+                        heard = a.getOrNull(9).bool ?: delivered,
+                        heardAt = a.getOrNull(10).num ?: n[2]!!,
                         sentAt = n[2]!!,
-                        placed = (a.getOrNull(11) as? Json.Bool)?.value ?: delivered,
+                        placed = a.getOrNull(11).bool ?: delivered,
                     )
                 }
             }
@@ -3505,8 +3501,6 @@ internal class Records {
         /** A position kept as its four numbers, or null where one is missing: there was none. */
         fun position(ts: Long?, latE7: Long?, lonE7: Long?, accM: Long?): Seen? =
             if (ts == null || latE7 == null || lonE7 == null || accM == null) null else Seen(ts, latE7, lonE7, accM, null, null, null)
-
-        fun opt(v: Long?): Json = v?.let { Json.Num(it) } ?: Json.Null
 
         private fun seenJson(s: Seen): Json = Json.Obj(
             buildMap {
@@ -3529,9 +3523,9 @@ internal class Records {
                 s.long("lon") ?: return null,
                 s.long("acc") ?: return null,
                 s.long("bat"),
-                (s.fields["chg"] as? Json.Bool)?.value,
+                s["chg"].bool,
                 s.string("act"),
-                (s.fields["mock"] as? Json.Bool)?.value == true,
+                s["mock"].bool == true,
             )
         }
 
@@ -3539,19 +3533,19 @@ internal class Records {
         private fun seqsJson(seqs: Map<String, ULong>): Json = Json.Obj(seqs.mapValues { Json.Str(it.value.toString()) })
 
         private fun seqsOf(j: Json?, to: MutableMap<String, ULong>) {
-            (j as? Json.Obj)?.fields?.forEach { (k, v) -> (v as? Json.Str)?.value?.toULongOrNull()?.let { to[k] = it } }
+            j.fields?.forEach { (k, v) -> v.str?.toULongOrNull()?.let { to[k] = it } }
         }
 
         private fun batJson(b: Bat): Json =
-            Json.Arr(listOfNotNull(Json.Num(b.pct.toLong()), b.charging?.let { Json.Bool(it) } ?: Json.Null, Json.Num(b.ts), b.device?.let { Json.Str(it) }))
+            Json.Arr(listOfNotNull(Json.Num(b.pct.toLong()), orNull(b.charging), Json.Num(b.ts), b.device?.let { Json.Str(it) }))
 
         private fun batOf(v: Json): Bat? {
-            val a = (v as? Json.Arr)?.items ?: return null
+            val a = v.items ?: return null
             return Bat(
-                (a.getOrNull(0) as? Json.Num)?.value?.toInt() ?: return null,
-                (a.getOrNull(1) as? Json.Bool)?.value,
-                (a.getOrNull(2) as? Json.Num)?.value ?: return null,
-                (a.getOrNull(3) as? Json.Str)?.value,
+                a.getOrNull(0).num?.toInt() ?: return null,
+                a.getOrNull(1).bool,
+                a.getOrNull(2).num ?: return null,
+                a.getOrNull(3).str,
             )
         }
     }
@@ -3591,21 +3585,21 @@ internal class SosRec(
     fun encode(): Json = Json.Arr(
         listOf(
             Json.Bool(active), Json.Num(startedAt),
-            Records.opt(position?.ts), Records.opt(position?.latE7), Records.opt(position?.lonE7), Records.opt(position?.accM), note?.let { Json.Str(it) } ?: Json.Null, Json.Bool(crash),
+            orNull(position?.ts), orNull(position?.latE7), orNull(position?.lonE7), orNull(position?.accM), orNull(note), Json.Bool(crash),
             // As text: a sequence number may be past what a JSON number holds exactly.
-            device?.let { Json.Str(it) } ?: Json.Null, Json.Str(seq.toString()), Json.Num(at),
+            orNull(device), Json.Str(seq.toString()), Json.Num(at),
         ),
     )
 
     companion object {
         fun decode(j: Json): SosRec? {
-            val a = (j as? Json.Arr)?.items ?: return null
+            val a = j.items ?: return null
             if (a.size < 7) return null
-            val n = a.subList(1, 6).map { (it as? Json.Num)?.value }
+            val n = a.subList(1, 6).map { it.num }
             val startedAt = n[0] ?: return null
             return SosRec(
-                (a[0] as? Json.Bool)?.value ?: return null, startedAt, Records.position(n[1], n[2], n[3], n[4]), (a[6] as? Json.Str)?.value, (a.getOrNull(7) as? Json.Bool)?.value == true,
-                (a.getOrNull(8) as? Json.Str)?.value, (a.getOrNull(9) as? Json.Str)?.value?.toULongOrNull() ?: 0UL, (a.getOrNull(10) as? Json.Num)?.value ?: n[1] ?: startedAt,
+                a[0].bool ?: return null, startedAt, Records.position(n[1], n[2], n[3], n[4]), a[6].str, a.getOrNull(7).bool == true,
+                a.getOrNull(8).str, a.getOrNull(9).str?.toULongOrNull() ?: 0UL, a.getOrNull(10).num ?: n[1] ?: startedAt,
             )
         }
     }

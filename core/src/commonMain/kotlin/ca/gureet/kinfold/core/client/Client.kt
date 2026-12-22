@@ -662,6 +662,9 @@ class Client private constructor(
     /** The circles this device is a member of (§9.4). */
     suspend fun circles(): List<Bytes> = lock.withLock { views.keys.toList() }
 
+    /** The circle that is the family, for the apps, which are in one at most; null while this device is in none. */
+    suspend fun family(): Bytes? = lock.withLock { views.keys.firstOrNull() }
+
     /** A copy of [circleId]'s verified state, or null if the device isn't a member. */
     suspend fun state(circleId: Bytes): CircleState? = lock.withLock { views[circleId]?.state?.copy() }
 

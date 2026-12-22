@@ -76,7 +76,7 @@ internal class Unsent {
 suspend fun Home.sendFix(fix: Fix, prev: List<Fix>, elapsedNowMs: Long, details: FixDetails, via: String): FixSent {
     val c = loadClient() ?: return FixSent(false, prev + fix)
     // Outside a family nobody waits for them, and one the person joins later has no claim to them.
-    val id = c.circles().firstOrNull() ?: return NONE_WAIT
+    val id = c.family() ?: return NONE_WAIT
     val now = c.clock.now()
     fun ts(f: Fix): ULong = now - (elapsedNowMs - f.atMs).coerceAtLeast(0).toULong()
     val seen = Seen(ts(fix).toLong(), fix.latE7, fix.lonE7, fix.accM, details.battery?.pct?.toLong(), details.battery?.charging, details.activity, mock = details.mock)
@@ -201,7 +201,7 @@ private suspend fun Family.sendCell(
 internal suspend fun Family.sendUnsent() {
     val taken = unsent.waiting ?: return
     val c = client() ?: return
-    val id = c.circles().firstOrNull() ?: return
+    val id = c.family() ?: return
     // An SOS sends its own.
     if (joining || sosOn()) return
     val precision = teens.sharingNow().precision
@@ -218,7 +218,7 @@ internal suspend fun Family.sendUnsent() {
  */
 suspend fun Home.sendHeartbeat(battery: Battery?, why: String, via: String): Boolean {
     val c = loadClient() ?: return false
-    val id = c.circles().firstOrNull() ?: return false
+    val id = c.family() ?: return false
     // A teen's sharing phone sends a position at least once in each silence time (§8.4): when one
     // is due, its newest fix goes first, or from a phone at rest the last it sent; with none it
     // may send, it asks the system for a fix, which goes up as it comes. The heartbeat goes too,
@@ -293,7 +293,7 @@ private suspend fun Family.sendLatest(c: Client, id: Bytes, taken: Teens.Taken, 
  */
 suspend fun Home.phoneSettings(flags: Set<PhoneFlag>, zone: String?, via: String) {
     val c = loadClient() ?: return
-    val id = c.circles().firstOrNull() ?: return
+    val id = c.family() ?: return
     if (family.joining) return
     val clockOff = c.clock.wallDriftMs()?.let { kotlin.math.abs(it) > PhoneSettings.CLOCK_OFF_MS } == true
     val all = if (clockOff) flags + PhoneFlag.CLOCK else flags - PhoneFlag.CLOCK

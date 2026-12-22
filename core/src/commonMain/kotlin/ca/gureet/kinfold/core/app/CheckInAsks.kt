@@ -63,12 +63,12 @@ class CheckInAsks internal constructor(private val f: Family) {
     suspend fun ask(person: Bytes): AskOutcome {
         val c = f.client() ?: return AskOutcome.CANT
         if (person == c.keys.accountId) return AskOutcome.CANT
-        val id = c.circles().firstOrNull() ?: return AskOutcome.CANT
+        val id = c.family() ?: return AskOutcome.CANT
         val st = c.state(id) ?: return AskOutcome.CANT
         val devices = askable(st, person)
         if (devices.isEmpty()) return AskOutcome.CANT
         val now = f.host.now().toLong()
-        val key = Family.b64(person)
+        val key = b64(person)
         // Counted before it goes, so that a second tap can't send it twice; taken back if it doesn't go.
         val counted = lock.withLock {
             prune(now)
@@ -96,10 +96,10 @@ class CheckInAsks internal constructor(private val f: Family) {
     suspend fun mute(person: Bytes, on: Boolean) {
         val now = f.host.now().toLong()
         lock.withLock {
-            if (on) rec.mutes[Family.b64(person)] = now + MUTE_MS else rec.mutes.remove(Family.b64(person))
+            if (on) rec.mutes[b64(person)] = now + MUTE_MS else rec.mutes.remove(b64(person))
             save()
         }
-        f.log("checkin_ask", "state" to if (on) "muted" else "unmuted", "from" to Family.b64(person))
+        f.log("checkin_ask", "state" to if (on) "muted" else "unmuted", "from" to b64(person))
         f.refresh()
     }
 
@@ -113,7 +113,7 @@ class CheckInAsks internal constructor(private val f: Family) {
         val c = f.client() ?: return
         val now = f.host.now().toLong()
         val age = now - d.sentAt.toLong()
-        val key = Family.b64(from)
+        val key = b64(from)
         val why = when {
             !d.sender.kind.isPhoneOrTablet -> "kind"
             from == c.keys.accountId -> "self"
@@ -131,7 +131,7 @@ class CheckInAsks internal constructor(private val f: Family) {
                 }
             }
         }
-        f.log("checkin_ask", "state" to (if (why == null) "shown" else "ignored"), "why" to why, "from" to Family.b64(d.sender.id), "age_ms" to age)
+        f.log("checkin_ask", "state" to (if (why == null) "shown" else "ignored"), "why" to why, "from" to b64(d.sender.id), "age_ms" to age)
         if (why != null) return
         val name = f.nameOrSomeone(from)
         f.addAlert(AlertKind.CHECK_IN_ASK, from, "$name asks you to check in", "Tap to check in, if you want to. A check-in shows your family exactly where you are.")
@@ -140,7 +140,7 @@ class CheckInAsks internal constructor(private val f: Family) {
 
     /** What a person's page shows for each member of [st], by base64url account ID. */
     internal suspend fun view(st: CircleState, me: Bytes, nowMs: Long): Map<String, CheckInAsk> {
-        val keys = st.members.keys.associateBy { Family.b64(it) }
+        val keys = st.members.keys.associateBy { b64(it) }
         return lock.withLock {
             keys.mapValues { (key, account) ->
                 val sent = rec.sent[key].orEmpty().filter { nowMs - it < DAY_MS }
@@ -236,9 +236,9 @@ internal class AskRecords {
         private fun times(m: Map<String, List<Long>>): Json = Json.Obj(m.mapValues { (_, t) -> Json.Arr(t.map { Json.Num(it) }) })
 
         private fun readTimes(j: Json?, into: MutableMap<String, ArrayList<Long>>) {
-            (j as? Json.Obj)?.fields?.forEach { (k, v) ->
+            j.fields?.forEach { (k, v) ->
                 if (Base64Url.decode(k) == null) return@forEach
-                val t = (v as? Json.Arr)?.items?.mapNotNull { (it as? Json.Num)?.value } ?: return@forEach
+                val t = v.items?.mapNotNull { it.num } ?: return@forEach
                 into[k] = ArrayList(t)
             }
         }
@@ -248,8 +248,8 @@ internal class AskRecords {
             val r = AskRecords()
             readTimes(o["sent"], r.sent)
             readTimes(o["shown"], r.shown)
-            (o["mutes"] as? Json.Obj)?.fields?.forEach { (k, v) ->
-                val until = (v as? Json.Num)?.value ?: return@forEach
+            o["mutes"].fields?.forEach { (k, v) ->
+                val until = v.num ?: return@forEach
                 if (Base64Url.decode(k) != null) r.mutes[k] = until
             }
             return r

@@ -75,7 +75,7 @@ class Walks internal constructor(private val f: Family) {
     suspend fun start(forMin: Int, place: Bytes?, note: String?): Boolean {
         if (forMin !in 1..MAX_MIN) return false
         val c = f.client() ?: return false
-        val id = c.circles().firstOrNull() ?: return false
+        val id = c.family() ?: return false
         val moment = f.moment()
         val now = moment.at
         val w = Mine(Bytes.of(Random.nextBytes(ID_BYTES)), now, now + forMin * minuteMs, place, note?.let(::cleanNote), asked = false, from = moment)
@@ -90,7 +90,7 @@ class Walks internal constructor(private val f: Family) {
     suspend fun extend(byMin: Int): Boolean {
         if (byMin !in 1..MAX_MIN) return false
         val c = f.client() ?: return false
-        val id = c.circles().firstOrNull() ?: return false
+        val id = c.family() ?: return false
         val w = lock.withLock { rec.mine } ?: return false
         val moment = f.moment()
         val now = moment.at
@@ -148,18 +148,18 @@ class Walks internal constructor(private val f: Family) {
         w, ts, "start",
         buildMap {
             put("until", Json.Num(w.untilMs))
-            w.place?.let { put("place", Json.Str(Base64Url.encode(it.toByteArray()))) }
+            w.place?.let { put("place", Json.Str(b64(it))) }
             w.note?.let { put("note", Json.Str(it)) }
         },
     )
 
     private fun payload(w: Mine, ts: Long, state: String, more: Map<String, Json> = emptyMap()): Json.Obj = Json.Obj(
-        linkedMapOf<String, Json>("t" to Json.Str("walk"), "id" to Json.Str(Base64Url.encode(w.id.toByteArray())), "ts" to Json.Num(ts), "state" to Json.Str(state)) + more,
+        linkedMapOf<String, Json>("t" to Json.Str("walk"), "id" to Json.Str(b64(w.id)), "ts" to Json.Num(ts), "state" to Json.Str(state)) + more,
     )
 
     /** The end of [w], as of [now], to be told while anyone could still be following it. */
     private fun owedEnd(w: Mine, now: Long) =
-        Owed.Item(OWED + Base64Url.encode(w.id.toByteArray()), payload(w, now, "end"), wake = true, since = now, lapsesAt = w.untilMs + OVER_AFTER_MS)
+        Owed.Item(OWED + b64(w.id), payload(w, now, "end"), wake = true, since = now, lapsesAt = w.untilMs + OVER_AFTER_MS)
 
     /**
      * The start of [w] again, for a family that may have been told otherwise. It keeps the walk's own
@@ -296,7 +296,7 @@ class Walks internal constructor(private val f: Family) {
                     f.log("walk", "state" to "ignored")
                     return
                 }
-                val place = p.string("place")?.let { Base64Url.decode(it) }?.let { Bytes.of(it) }
+                val place = p.string("place")?.let { idOf(it) }
                 val note = p.string("note")?.let(::cleanNote)
                 var news = false
                 val before = lock.withLock {
@@ -319,7 +319,7 @@ class Walks internal constructor(private val f: Family) {
                     before
                 }
                 if (!news) {
-                    f.log("walk", "state" to "passed_over", "from" to Family.b64(d.sender.id))
+                    f.log("walk", "state" to "passed_over", "from" to b64(d.sender.id))
                     return
                 }
                 val to = placeName(c, place)?.let { " to $it" } ?: ""
@@ -333,7 +333,7 @@ class Walks internal constructor(private val f: Family) {
                     val title = if (until > before.untilMs) "$who needs more time" else "$who expects to be there sooner"
                     f.addAlert(AlertKind.WALK, d.sender.accountId, title, "They now expect to be there by ${f.host.timeOfDay(until)}.$noteLine", ring = f.fresh(ts))
                 }
-                f.log("walk", "state" to "heard", "from" to Family.b64(d.sender.id))
+                f.log("walk", "state" to "heard", "from" to b64(d.sender.id))
             }
             "end" -> {
                 val was = lock.withLock {
@@ -347,7 +347,7 @@ class Walks internal constructor(private val f: Family) {
                     was
                 } ?: return
                 f.addAlert(AlertKind.WALK_END, d.sender.accountId, "$who ended their safe walk", f.whenIt(ts).replaceFirstChar { it.uppercase() } + "." + if (was.alerted) " It ran late." else "", ring = f.fresh(ts))
-                f.log("walk", "state" to "heard_end", "from" to Family.b64(d.sender.id))
+                f.log("walk", "state" to "heard_end", "from" to b64(d.sender.id))
             }
             else -> return
         }
@@ -379,18 +379,18 @@ class Walks internal constructor(private val f: Family) {
         val (mine, theirs) = lock.withLock { rec.mine?.takeIf { !it.asked } to rec.theirs.filter { !it.alerted } }
         val out = ArrayList<Deadline>()
         mine?.let { w ->
-            out.add(Deadline("walk-" + Base64Url.encode(w.id.toByteArray()), w.untilMs, "Are you there?", "Your safe walk was due to end. Open Kinfold to say you're there, or ask for more time."))
+            out.add(Deadline("walk-" + b64(w.id), w.untilMs, "Are you there?", "Your safe walk was due to end. Open Kinfold to say you're there, or ask for more time."))
         }
         for (t in theirs) {
             val title = if (hideNames) AlertKind.WALK_LATE.plainTitle else nameOf(t.account) + " isn't there yet"
-            out.add(Deadline("walk-" + Base64Url.encode(t.id.toByteArray()), t.untilMs + lateAfterMs, title, "Their safe walk was due to end. Open Kinfold to see where they are."))
+            out.add(Deadline("walk-" + b64(t.id), t.untilMs + lateAfterMs, title, "Their safe walk was due to end. Open Kinfold to see where they are."))
         }
         return out.sortedBy { it.atMs }
     }
 
     private suspend fun placeName(c: Client, place: Bytes?): String? {
         place ?: return null
-        val id = c.circles().firstOrNull() ?: return null
+        val id = c.family() ?: return null
         val st = c.state(id) ?: return null
         return f.places.list(c, id, st).firstOrNull { it.id == place }?.name
     }
@@ -467,13 +467,13 @@ internal class WalkRecords {
     fun encode(): ByteArray = Json.Obj(
         linkedMapOf<String, Json>(
             "v" to Json.Num(1),
-            "ended" to Json.Arr(ended.map { Json.Arr(listOf(b64(it.account), b64(it.id), Json.Num(it.at))) }),
+            "ended" to Json.Arr(ended.map { Json.Arr(listOf(Json.Str(b64(it.account)), Json.Str(b64(it.id)), Json.Num(it.at))) }),
             "theirs" to Json.Arr(
                 theirs.map { t ->
                     Json.Arr(
                         listOf(
-                            b64(t.account), b64(t.id), Json.Num(t.ts), Json.Num(t.untilMs), t.place?.let { b64(it) } ?: Json.Null,
-                            t.note?.let { Json.Str(it) } ?: Json.Null, Json.Bool(t.alerted), t.device?.let { b64(it) } ?: Json.Null, Json.Str(t.seq.toString()),
+                            Json.Str(b64(t.account)), Json.Str(b64(t.id)), Json.Num(t.ts), Json.Num(t.untilMs), t.place?.let { Json.Str(b64(it)) } ?: Json.Null,
+                            orNull(t.note), Json.Bool(t.alerted), t.device?.let { Json.Str(b64(it)) } ?: Json.Null, Json.Str(t.seq.toString()),
                             Moment.toJson(t.from),
                         ),
                     )
@@ -483,8 +483,8 @@ internal class WalkRecords {
             mine?.let { w ->
                 m["mine"] = Json.Arr(
                     listOf(
-                        b64(w.id), Json.Num(w.startedMs), Json.Num(w.untilMs), w.place?.let { b64(it) } ?: Json.Null,
-                        w.note?.let { Json.Str(it) } ?: Json.Null, Json.Bool(false), Json.Bool(w.asked), Moment.toJson(w.from),
+                        Json.Str(b64(w.id)), Json.Num(w.startedMs), Json.Num(w.untilMs), w.place?.let { Json.Str(b64(it)) } ?: Json.Null,
+                        orNull(w.note), Json.Bool(false), Json.Bool(w.asked), Moment.toJson(w.from),
                     ),
                 )
             }
@@ -492,42 +492,33 @@ internal class WalkRecords {
     ).encode()
 
     companion object {
-        private fun b64(b: Bytes): Json = Json.Str(Base64Url.encode(b.toByteArray()))
-
-        private fun bytes(j: Json?): Bytes? = (j as? Json.Str)?.value?.let { Base64Url.decode(it) }?.let { Bytes.of(it) }
-
-        private fun num(j: Json?): Long? = (j as? Json.Num)?.value
-
-        private fun str(j: Json?): String? = (j as? Json.Str)?.value
-
-        private fun bool(j: Json?): Boolean = (j as? Json.Bool)?.value == true
 
         fun decode(data: ByteArray?): WalkRecords? {
             val o = data?.let { Json.parseObject(it, Json.Limits.MESSAGE) } ?: return null
             val r = WalkRecords()
-            (o["mine"] as? Json.Arr)?.items?.let { a ->
-                val id = bytes(a.getOrNull(0))
-                val started = num(a.getOrNull(1))
-                val until = num(a.getOrNull(2))
+            o["mine"].items?.let { a ->
+                val id = a.getOrNull(0).bytes
+                val started = a.getOrNull(1).num
+                val until = a.getOrNull(2).num
                 // An earlier version kept a walk that had ended until the family knew, marked in the sixth place.
-                if (id != null && started != null && until != null && !bool(a.getOrNull(5))) {
-                    r.mine = Walks.Mine(id, started, until, bytes(a.getOrNull(3)), str(a.getOrNull(4)), bool(a.getOrNull(6)), Moment.of(a.getOrNull(7)))
+                if (id != null && started != null && until != null && !(a.getOrNull(5).bool == true)) {
+                    r.mine = Walks.Mine(id, started, until, a.getOrNull(3).bytes, a.getOrNull(4).str, (a.getOrNull(6).bool == true), Moment.of(a.getOrNull(7)))
                 }
             }
-            (o["ended"] as? Json.Arr)?.items?.forEach { j ->
-                val a = (j as? Json.Arr)?.items ?: return@forEach
-                r.ended.add(Walks.Ended(bytes(a.getOrNull(0)) ?: return@forEach, bytes(a.getOrNull(1)) ?: return@forEach, num(a.getOrNull(2)) ?: return@forEach))
+            o["ended"].items?.forEach { j ->
+                val a = j.items ?: return@forEach
+                r.ended.add(Walks.Ended(a.getOrNull(0).bytes ?: return@forEach, a.getOrNull(1).bytes ?: return@forEach, a.getOrNull(2).num ?: return@forEach))
             }
-            (o["theirs"] as? Json.Arr)?.items?.forEach { j ->
-                val a = (j as? Json.Arr)?.items ?: return@forEach
-                val account = bytes(a.getOrNull(0)) ?: return@forEach
-                val id = bytes(a.getOrNull(1)) ?: return@forEach
-                val ts = num(a.getOrNull(2)) ?: return@forEach
-                val until = num(a.getOrNull(3)) ?: return@forEach
+            o["theirs"].items?.forEach { j ->
+                val a = j.items ?: return@forEach
+                val account = a.getOrNull(0).bytes ?: return@forEach
+                val id = a.getOrNull(1).bytes ?: return@forEach
+                val ts = a.getOrNull(2).num ?: return@forEach
+                val until = a.getOrNull(3).num ?: return@forEach
                 r.theirs.add(
                     Walks.Theirs(
-                        account, id, ts, until, bytes(a.getOrNull(4)), str(a.getOrNull(5)), bool(a.getOrNull(6)), bytes(a.getOrNull(7)),
-                        str(a.getOrNull(8))?.toULongOrNull() ?: 0UL, Moment.of(a.getOrNull(9)),
+                        account, id, ts, until, a.getOrNull(4).bytes, a.getOrNull(5).str, (a.getOrNull(6).bool == true), a.getOrNull(7).bytes,
+                        a.getOrNull(8).str?.toULongOrNull() ?: 0UL, Moment.of(a.getOrNull(9)),
                     ),
                 )
             }

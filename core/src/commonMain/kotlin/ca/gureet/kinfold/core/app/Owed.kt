@@ -50,7 +50,7 @@ class Owed internal constructor(private val f: Family) {
                 val o = j as? Json.Obj ?: return null
                 val since = o.long("since") ?: return null
                 return Item(
-                    o.string("key") ?: return null, o["payload"] as? Json.Obj ?: return null, (o["wake"] as? Json.Bool)?.value == true, since,
+                    o.string("key") ?: return null, o["payload"] as? Json.Obj ?: return null, o["wake"].bool == true, since,
                     o.long("lapses"), o.long("from") ?: since,
                 )
             }
@@ -132,7 +132,7 @@ class Owed internal constructor(private val f: Family) {
     private suspend fun sendAll(patient: Boolean) {
         val c = f.client() ?: return
         if (f.joining) return
-        val id = c.circles().firstOrNull() ?: return
+        val id = c.family() ?: return
         while (true) {
             val t = f.host.now().toLong()
             // A wait longer than any the server asks for is from before the clock was set back.

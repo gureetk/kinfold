@@ -56,7 +56,7 @@ class ArrivalChecks internal constructor(private val f: Family) {
         if (days !in 1..127 || atMin !in 0 until 1440) return false
         val c = f.client() ?: return false
         if (account == c.keys.accountId) return false
-        val id = c.circles().firstOrNull() ?: return false
+        val id = c.family() ?: return false
         val st = c.state(id) ?: return false
         if (!st.members.containsKey(account)) return false
         if (f.places.list(c, id, st).none { it.id == place }) return false
@@ -115,7 +115,7 @@ class ArrivalChecks internal constructor(private val f: Family) {
         if (due.isEmpty()) return
         // Word of an arrival may be waiting on the server, as for a phone that slept.
         if (due.any { it.time - it.at <= MISSED_MS }) f.attempt("fetching the inbox for a check") { c.fetchInbox() }
-        val id = c.circles().firstOrNull() ?: return
+        val id = c.family() ?: return
         val st = c.state(id) ?: return
         val places = f.places.list(c, id, st)
         for (d in due) {
@@ -180,7 +180,7 @@ class ArrivalChecks internal constructor(private val f: Family) {
         val checks = lock.withLock {
             if (st != null) {
                 val gone = rec.checks.removeAll { !st.members.containsKey(it.account) }
-                val heardGone = rec.heard.keys.removeAll { k -> st.members.keys.none { k.startsWith(Family.b64(it) + ".") } }
+                val heardGone = rec.heard.keys.removeAll { k -> st.members.keys.none { k.startsWith(b64(it) + ".") } }
                 if (gone || heardGone) save()
             }
             rec.checks.toList()
@@ -203,7 +203,7 @@ class ArrivalChecks internal constructor(private val f: Family) {
     internal suspend fun deadlines(c: Client, hideNames: Boolean, nameOf: (Bytes) -> String): List<Deadline> {
         val checks = lock.withLock { rec.checks.toList() }
         if (checks.isEmpty()) return emptyList()
-        val id = c.circles().firstOrNull() ?: return emptyList()
+        val id = c.family() ?: return emptyList()
         val st = c.state(id) ?: return emptyList()
         val places = f.places.list(c, id, st)
         val now = f.host.now().toLong()
@@ -281,7 +281,7 @@ class ArrivalChecks internal constructor(private val f: Family) {
 
         private const val ID_BYTES = 8
 
-        private fun keyOf(account: Bytes, place: Bytes): String = Family.b64(account) + "." + Family.b64(place)
+        private fun keyOf(account: Bytes, place: Bytes): String = b64(account) + "." + b64(place)
 
         /**
          * Where someone is, from the newest of [heard] (their phone's own word that they arrived or
@@ -343,7 +343,7 @@ internal class CheckRecords {
                 checks.map { k ->
                     Json.Arr(
                         listOf(
-                            Json.Str(k.id), b64(k.account), b64(k.place), Json.Num(k.days.toLong()), Json.Num(k.atMin.toLong()),
+                            Json.Str(k.id), Json.Str(b64(k.account)), Json.Str(b64(k.place)), Json.Num(k.days.toLong()), Json.Num(k.atMin.toLong()),
                             Json.Str(k.tz), Json.Num(k.doneMs), Moment.toJson(k.from), Json.Num(k.ownDoneMs),
                         ),
                     )
@@ -354,32 +354,25 @@ internal class CheckRecords {
     ).encode()
 
     companion object {
-        private fun b64(b: Bytes): Json = Json.Str(Base64Url.encode(b.toByteArray()))
-
-        private fun bytes(j: Json?): Bytes? = (j as? Json.Str)?.value?.let { Base64Url.decode(it) }?.let { Bytes.of(it) }
-
-        private fun num(j: Json?): Long? = (j as? Json.Num)?.value
-
-        private fun str(j: Json?): String? = (j as? Json.Str)?.value
 
         fun decode(data: ByteArray?): CheckRecords? {
             val o = data?.let { Json.parseObject(it, Json.Limits.MESSAGE) } ?: return null
             val r = CheckRecords()
-            (o["checks"] as? Json.Arr)?.items?.forEach { j ->
-                val a = (j as? Json.Arr)?.items ?: return@forEach
-                val id = str(a.getOrNull(0)) ?: return@forEach
-                val account = bytes(a.getOrNull(1)) ?: return@forEach
-                val place = bytes(a.getOrNull(2)) ?: return@forEach
-                val days = num(a.getOrNull(3))?.toInt() ?: return@forEach
-                val atMin = num(a.getOrNull(4))?.toInt() ?: return@forEach
-                val tz = str(a.getOrNull(5)) ?: return@forEach
-                val done = num(a.getOrNull(6)) ?: return@forEach
-                r.checks.add(ArrivalChecks.Check(id, account, place, days, atMin, tz, done, Moment.of(a.getOrNull(7)), num(a.getOrNull(8)) ?: 0L))
+            o["checks"].items?.forEach { j ->
+                val a = j.items ?: return@forEach
+                val id = a.getOrNull(0).str ?: return@forEach
+                val account = a.getOrNull(1).bytes ?: return@forEach
+                val place = a.getOrNull(2).bytes ?: return@forEach
+                val days = a.getOrNull(3).num?.toInt() ?: return@forEach
+                val atMin = a.getOrNull(4).num?.toInt() ?: return@forEach
+                val tz = a.getOrNull(5).str ?: return@forEach
+                val done = a.getOrNull(6).num ?: return@forEach
+                r.checks.add(ArrivalChecks.Check(id, account, place, days, atMin, tz, done, Moment.of(a.getOrNull(7)), a.getOrNull(8).num ?: 0L))
             }
-            (o["heard"] as? Json.Obj)?.fields?.forEach { (k, v) ->
-                val a = (v as? Json.Arr)?.items ?: return@forEach
-                val arrive = (a.getOrNull(0) as? Json.Bool)?.value ?: return@forEach
-                val ts = num(a.getOrNull(1)) ?: return@forEach
+            o["heard"].fields?.forEach { (k, v) ->
+                val a = v.items ?: return@forEach
+                val arrive = a.getOrNull(0).bool ?: return@forEach
+                val ts = a.getOrNull(1).num ?: return@forEach
                 r.heard[k] = ArrivalChecks.Heard(arrive, ts)
             }
             return r

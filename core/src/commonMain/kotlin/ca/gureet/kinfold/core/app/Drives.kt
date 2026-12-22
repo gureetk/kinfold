@@ -8,7 +8,6 @@ import ca.gureet.kinfold.core.log.CircleState
 import ca.gureet.kinfold.core.log.Member
 import ca.gureet.kinfold.core.log.Role
 import ca.gureet.kinfold.core.payload.Json
-import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -303,7 +302,7 @@ class Drives internal constructor(private val f: Family) {
                 rec.outbox.firstOrNull()
             } ?: return@withLock
             val c = f.client() ?: return@withLock
-            val id = c.circles().firstOrNull() ?: return@withLock
+            val id = c.family() ?: return@withLock
             val tried = f.trySend("telling of a drive") { c.send(id, w.payload, wake = if (w.wake) Wake.NOTIFY else null) }
             if (!tried.sent && !tried.never) return@withLock
             lock.withLock {
@@ -376,7 +375,7 @@ class Drives internal constructor(private val f: Family) {
         val c = f.client() ?: return
         val me = c.keys.accountId
         if (d.sender.accountId == me) return
-        val id = c.circles().firstOrNull() ?: return
+        val id = c.family() ?: return
         val st = c.state(id) ?: return
         val sender = st.members[d.sender.accountId] ?: return
         val teen = sender.role == Role.TEEN
@@ -408,7 +407,7 @@ class Drives internal constructor(private val f: Family) {
                     rec.theirs.add(t)
                     save()
                 }
-                f.log("drive", "state" to "heard", "from" to Family.b64(d.sender.id))
+                f.log("drive", "state" to "heard", "from" to b64(d.sender.id))
                 f.refresh()
             }
             "speed" -> {
@@ -458,7 +457,7 @@ class Drives internal constructor(private val f: Family) {
             val d = m.drive
             DriveCard(
                 me, nameOf(me), true, d.startMs, d.endMs, d.distM, d.topCms, d.brakes, d.accels, d.phoneS, d.passenger,
-                placeAt(places, d.fromLatE7, d.fromLonE7), placeAt(places, d.toLatE7, d.toLonE7), m.sent,
+                Widget.placeAt(places, d.fromLatE7, d.fromLonE7), Widget.placeAt(places, d.toLatE7, d.toLonE7), m.sent,
             )
         }
         val others = rec.theirs.mapNotNull { t ->
@@ -530,14 +529,11 @@ class Drives internal constructor(private val f: Family) {
     }
 
     private suspend fun here(c: Client): Member? {
-        val id = c.circles().firstOrNull() ?: return null
+        val id = c.family() ?: return null
         return c.state(id)?.members?.get(c.keys.accountId)
     }
 
     private fun historyDays(me: Member?): Int = me?.rules?.takeIf { me.role == Role.TEEN }?.historyDays ?: f.rec.historyDays
-
-    private fun placeAt(places: List<Place>, latE7: Long, lonE7: Long): String? =
-        places.filter { distanceM(it.latE7, it.lonE7, latE7, lonE7) <= it.radiusM }.minByOrNull { it.radiusM }?.name
 
     internal data class Mine(val drive: Drive, val sent: Boolean)
 
@@ -593,7 +589,7 @@ internal class DriveRecords {
             "theirs" to Json.Arr(
                 theirs.map { t ->
                     Json.Arr(
-                        listOf(Json.Str(Base64Url.encode(t.account.toByteArray()))) + fields(t.drive) +
+                        listOf(Json.Str(b64(t.account))) + fields(t.drive) +
                             listOf(Json.Num(flags(t.drive) or (if (t.phone) 8 else 0)), Json.Num(t.heardAt), Json.Num(t.keepDays.toLong()), Json.Num(t.sentStart)),
                     )
                 },
@@ -617,26 +613,26 @@ internal class DriveRecords {
         fun decode(data: ByteArray?): DriveRecords? {
             val o = data?.let { Json.parseObject(it, Json.Limits.MESSAGE) } ?: return null
             val r = DriveRecords()
-            r.share = (o["share"] as? Json.Bool)?.value == true
-            r.sharePhone = (o["share_phone"] as? Json.Bool)?.value == true
-            r.noticed = (o["noticed"] as? Json.Bool)?.value == true
+            r.share = o["share"].bool == true
+            r.sharePhone = o["share_phone"].bool == true
+            r.noticed = o["noticed"].bool == true
             r.open = o["open"] as? Json.Obj
-            (o["outbox"] as? Json.Arr)?.items?.forEach { j ->
-                val a = (j as? Json.Arr)?.items ?: return@forEach
+            o["outbox"].items?.forEach { j ->
+                val a = j.items ?: return@forEach
                 val payload = a.getOrNull(0) as? Json.Obj ?: return@forEach
-                r.outbox.add(Drives.Waiting(payload, (a.getOrNull(1) as? Json.Bool)?.value == true))
+                r.outbox.add(Drives.Waiting(payload, a.getOrNull(1).bool == true))
             }
-            (o["mine"] as? Json.Arr)?.items?.forEach { j ->
-                val n = (j as? Json.Arr)?.items?.map { (it as? Json.Num)?.value } ?: return@forEach
+            o["mine"].items?.forEach { j ->
+                val n = j.items?.map { it.num } ?: return@forEach
                 if (n.size < 12 || n.any { it == null }) return@forEach
                 val v = n.map { it!! }
                 r.mine.add(Drives.Mine(drive(v, v[11]), v[11] and 4L != 0L))
             }
-            (o["theirs"] as? Json.Arr)?.items?.forEach { j ->
-                val a = (j as? Json.Arr)?.items ?: return@forEach
+            o["theirs"].items?.forEach { j ->
+                val a = j.items ?: return@forEach
                 if (a.size < 15) return@forEach
-                val account = (a[0] as? Json.Str)?.value?.let { Base64Url.decode(it) }?.let { Bytes.of(it) } ?: return@forEach
-                val n = a.drop(1).map { (it as? Json.Num)?.value }
+                val account = a[0].bytes ?: return@forEach
+                val n = a.drop(1).map { it.num }
                 if (n.any { it == null }) return@forEach
                 val v = n.map { it!! }
                 r.theirs.add(Drives.Theirs(account, drive(v, v[11]), v[11] and 8L != 0L, v[12], v[13].toInt(), v.getOrNull(14) ?: v[0]))

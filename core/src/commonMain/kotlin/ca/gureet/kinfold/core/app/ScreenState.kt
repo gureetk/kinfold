@@ -21,7 +21,6 @@ import ca.gureet.kinfold.core.log.Options
 import ca.gureet.kinfold.core.log.Role
 import ca.gureet.kinfold.core.log.Window
 import ca.gureet.kinfold.core.payload.PlainText
-import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -206,7 +205,7 @@ data class FamilyState(
 
 /** What the screens call each person: this phone's own by the name they gave themselves, everyone else by the name in their profile. */
 internal data class ScreenNames(val me: Bytes, val myName: String?, val names: Map<String, String>) : (Bytes) -> String {
-    override fun invoke(account: Bytes): String = if (account == me) myName ?: "You" else names[Family.b64(account)] ?: "Someone"
+    override fun invoke(account: Bytes): String = if (account == me) myName ?: "You" else names[b64(account)] ?: "Someone"
 }
 
 /** What was last worked out, kept while what it was made from stays the same. Its owner's lock guards it. */
@@ -356,7 +355,7 @@ internal class ScreenState(private val f: Family) {
 
     /** The whole state of a phone that is set up: what the log says ([ofLog]), what the family's record holds ([ofRecord]), then the parts that keep records of their own. */
     private suspend fun of(c: Client): FamilyState {
-        val id = if (f.joining) null else c.circles().firstOrNull()
+        val id = if (f.joining) null else c.family()
         val st = id?.let { c.state(it) }
         val me = c.keys.accountId
         val now = f.host.now().toLong()
@@ -407,7 +406,7 @@ internal class ScreenState(private val f: Family) {
         return ownChoices(FamilyState(), adult).copy(
             people = people,
             liveAsks = rec.live.toList().asReversed(),
-            watchers = rec.grants.keys.mapNotNull { k -> Base64Url.decode(k)?.let { Bytes.of(it) } },
+            watchers = rec.grants.keys.mapNotNull { k -> idOf(k) },
             precision = precision,
             canChoosePrecision = !teen,
             teen = if (st != null && mine != null) f.teens.view(st, mine, now) else null,
@@ -416,7 +415,7 @@ internal class ScreenState(private val f: Family) {
             canChooseHistory = !teen,
             scheduledUntil = adult.until.takeIf { !teen },
             // Records from before devices were kept apart don't say where the person's position came from.
-            myPosition = rec.seenBy[Family.b64(thisPhone)] ?: rec.seen[Family.b64(me)]?.takeIf { rec.seenFrom[Family.b64(me)] == null },
+            myPosition = rec.seenBy[b64(thisPhone)] ?: rec.seen[b64(me)]?.takeIf { rec.seenFrom[b64(me)] == null },
             myDevices = mine?.devices?.values?.map { d -> MyDevice(d.id, d.kind, d.id == thisPhone, labels[d.id], d.id in leaving) }
                 ?.sortedBy { !it.thisPhone } ?: emptyList(),
         )
@@ -425,11 +424,11 @@ internal class ScreenState(private val f: Family) {
     /** [m]'s row. Under the lock of the family's record. */
     private fun person(m: Member, me: Bytes, thisPhone: Bytes, now: Long, precision: Precision, asks: Map<String, CheckInAsk>): Person {
         val rec = f.rec
-        val key = Family.b64(m.accountId)
+        val key = b64(m.accountId)
         val isMe = m.accountId == me
         val bat = rec.battery[key]
         val byDevice = f.devicesOf(m, thisPhone)
-        val from = rec.seenFrom[key]?.let { k -> byDevice.firstOrNull { Family.b64(it.id) == k } }
+        val from = rec.seenFrom[key]?.let { k -> byDevice.firstOrNull { b64(it.id) == k } }
         val withPosition = byDevice.filter { it.seen != null }
         val pins = if (m.role == Role.TEEN && withPosition.size > 1) {
             withPosition.map { Pin(it.seen!!, it) }
