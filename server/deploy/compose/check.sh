@@ -7,8 +7,8 @@
 # upgrade through Caddy, TLS 1.2 refused, the operator's commands through `docker compose exec`,
 # a backup written to its volume, the web map's page and calls on its own name, and two phones on
 # IPv6 that count apart for the limits; then the operator's guide (docs/running-a-server.md):
-# member tokens on, a map region added from maps/, and the backup restored. Then removes everything
-# it made, volumes included.
+# member tokens on, a map region added from maps/, and the backup restored; and last the install
+# without IPv6. Then removes everything it made, volumes included.
 #
 # usage: deploy/compose/check.sh    (KINFOLD_NO_BUILD=1 uses an image kinfold:local already built)
 set -eu
@@ -124,4 +124,16 @@ done
 docker compose exec -T kinfold kinfold settings | grep -q 'repair until 2' || fail "no repair mode after the restore"
 [ "$(c "$url/healthz")" = '{"ok":true}' ] || fail "healthz after the restore"
 echo "guide: the backup restored, in repair mode"
+
+# For a machine with no IPv6 at all.
+docker compose down > /dev/null 2>&1
+echo KINFOLD_IPV6=false >> .env
+docker compose up -d --no-build --wait --wait-timeout 120 || fail "it didn't come up without IPv6"
+[ "$(docker network inspect -f '{{.EnableIPv6}}' kinfold_kinfold)" = false ] || fail "KINFOLD_IPV6=false left IPv6 on"
+for _ in $(seq 1 30); do
+    [ "$(c "$url/healthz" 2> /dev/null)" = '{"ok":true}' ] && break
+    sleep 1
+done
+[ "$(c "$url/healthz")" = '{"ok":true}' ] || fail "healthz without IPv6"
+echo "KINFOLD_IPV6=false: up, the server healthy"
 echo "PASSED"
