@@ -855,6 +855,28 @@ check('state: lost wins over the logs', postQuantumState(true, 'ready', true, fa
     check('and the inbox brings it again', got.seqs.join() === '1' && await d.store.get('cursor') === '1');
     clearTimeout(d.replayTimer);
   }
+
+  // A phone counts its envelopes in each family apart (§7.1), so one number of its comes once in each.
+  {
+    const { d, got } = await browser();
+    const p = await phone(), one = await family(d, [p]), two = await family(d, [p]);
+    const first = await record(d, p, one, 1), second = await record(d, p, two, 1);
+    for (const r of [first, second]) await d.receive(r);
+    check('one number in two families is two messages', got.seqs.join() === '1,1' && got.refused.length === 0);
+    for (const r of [first, second]) await d.receive(r);
+    check('and in each it counts once', got.seqs.join() === '1,1');
+    clearTimeout(d.replayTimer);
+
+    // A page before this one kept the pairs with no family, from when phones numbered over all of theirs.
+    const pairs = new Map([[`${K.toHex(p.device.device_id)}:7`, { sentAt: BigInt(NOW) }], [`${K.toHex(two.id)}:${K.toHex(p.device.device_id)}:8`, { sentAt: BigInt(NOW) }]]);
+    await d.store.put('replay', pairs);
+    const next = await WebDevice.load(d.api, d.store, d.xwing);
+    next.wallNow = () => d.wall;
+    const again = listen(next);
+    for (const c of [one, two]) for (const seq of [7, 8]) await next.receive(await record(next, p, next.circles.get(K.toHex(c.id)), seq));
+    check('what such a page took isn\'t taken again', again.seqs.join() === '8' && again.refused.length === 0);
+    clearTimeout(next.replayTimer);
+  }
 }
 
 // ---- linking ----

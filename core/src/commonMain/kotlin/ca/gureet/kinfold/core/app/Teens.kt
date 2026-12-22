@@ -626,8 +626,10 @@ class Teens internal constructor(private val f: Family) {
             val at = minOf(d.receivedAt.toLong(), nowMs)
             t.lastFrom[dev] = maxOf(minOf(t.lastFrom[dev] ?: 0L, nowMs), at)
             // A paused phone owes no position: the next is due a silence time after it shares again.
-            if (position || precision == Precision.PAUSED) t.posFrom[dev] = maxOf(minOf(t.posFrom[dev] ?: 0L, nowMs), at)
-            if (precision != null && at >= minOf(t.saidAt[dev] ?: 0L, nowMs)) {
+            // One that a later report overtook says nothing of now ([Family.status] has just counted this one).
+            val overtaken = f.rec.statusSeqs[dev].let { it != null && d.seq < it }
+            if (position || precision == Precision.PAUSED && !overtaken) t.posFrom[dev] = maxOf(minOf(t.posFrom[dev] ?: 0L, nowMs), at)
+            if (precision != null && !overtaken && at >= minOf(t.saidAt[dev] ?: 0L, nowMs)) {
                 t.saidAt[dev] = at
                 t.said[dev] = precision.flag
             }
