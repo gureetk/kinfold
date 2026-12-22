@@ -238,7 +238,7 @@ export function deliver(f, d, ctx) {
   const family = hex(d.circleId);
   const by = { device: hex(d.sender.deviceId), family, seq: String(d.seq) };
   switch (p.t) {
-    case 'loc': position(f, p, account, by, ctx); break;
+    case 'loc': position(f, p, account, by); break;
     case 'hb': heartbeat(f, p, account, by, ctx); break;
     case 'profile': profile(f, p, account, by, ctx.state); break;
     case 'evt': alert(f, p, account, by, family, ctx, d.payload.start); break;
@@ -274,7 +274,7 @@ function lastSeq(seqs, by) {
   return last;
 }
 
-function position(f, p, account, by, ctx) {
+function position(f, p, account, by) {
   const ts = int(p.ts);
   if (ts === null || !latOk(p.lat) || !lonOk(p.lon) || !(int(p.acc) >= 0)) return;
   // A lower seq never replaces what a higher one set (§7.6).

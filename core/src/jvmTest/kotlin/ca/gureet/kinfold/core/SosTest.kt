@@ -81,7 +81,7 @@ class SosTest {
 
     private suspend fun until(what: String, yes: suspend () -> Boolean) = try {
         withTimeout(10_000) { while (!yes()) delay(10) }
-    } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+    } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
         throw AssertionError("not in 10 seconds: $what")
     }
 

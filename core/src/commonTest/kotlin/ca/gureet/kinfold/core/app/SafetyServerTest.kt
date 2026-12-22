@@ -271,8 +271,8 @@ class SafetyServerTest {
         assertEquals(410, assertFailsWith<ApiException> { ac.api.latestShare(link.linkId, 0UL, 0) }.status)
         assertTrue(a.family.setPrecision(Precision.EXACT))
 
-        places(a, alex, m, maya)
-        arrivalChecks(a, alex, m, maya)
+        places(a, m, maya)
+        arrivalChecks(a, alex, m)
         contacts(a, alex)
         chat(a, alex, m, maya)
         search(a, alex)
@@ -846,7 +846,7 @@ class SafetyServerTest {
      * size without a word. Maya keeps the place quiet, and hears nothing more of it. Alex deletes
      * it, and it is gone from both phones.
      */
-    private suspend fun places(a: Home, alex: Phone, m: Home, maya: Phone) {
+    private suspend fun places(a: Home, m: Home, maya: Phone) {
         fun here(lat: Long) = Seen(a.now().toLong(), lat, -1_231_207_000, 12, null, null, null)
         fun placeAlerts() = maya.notified.filter { it.kind == AlertKind.PLACE }
 
@@ -891,7 +891,7 @@ class SafetyServerTest {
      * and the next time the check falls due passes without a word. A check on Alex himself, at a
      * place that isn't the family's or in a zone nobody knows doesn't do.
      */
-    private suspend fun arrivalChecks(a: Home, alex: Phone, m: Home, maya: Phone) {
+    private suspend fun arrivalChecks(a: Home, alex: Phone, m: Home) {
         fun notThere() = alex.notified.filter { it.kind == AlertKind.NOT_THERE }
         fun here(lat: Long) = Seen(m.now().toLong(), lat, -1_231_207_000, 12, null, null, null)
         assertEquals(Precision.EXACT, m.family.ui.value.precision, "Maya's arrivals go out")

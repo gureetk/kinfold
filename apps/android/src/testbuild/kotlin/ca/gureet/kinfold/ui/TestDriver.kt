@@ -126,11 +126,12 @@ object TestDriver {
                 }
                 if (region) {
                     var offer: Maps.State = Maps.State.Idle
-                    for (attempt in 1..5) {
+                    var tries = 0
+                    while (offer !is Maps.State.Offer && tries < 5) {
+                        if (tries > 0) delay(10_000)
                         Maps.list()
                         offer = Maps.ui.first { it is Maps.State.Offer || it is Maps.State.Failed }
-                        if (offer is Maps.State.Offer) break
-                        delay(10_000)
+                        tries++
                     }
                     val first = (offer as? Maps.State.Offer)?.regions?.firstOrNull() ?: error("no region on offer")
                     Maps.download(first)

@@ -17,7 +17,6 @@ import * as QR from './qr.mjs';
 const $ = id => document.getElementById(id);
 const PAGES = ['loading', 'intro', 'linking', 'gone', 'busy', 'app'];
 const HOUR = 3_600_000;
-const DAY = 24 * HOUR;
 
 function show(page) {
   for (const p of PAGES) $(p).hidden = p !== page;

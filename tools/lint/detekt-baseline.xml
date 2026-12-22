@@ -1,0 +1,15 @@
+<?xml version="1.0" ?>
+<SmellBaseline>
+  <ManuallySuppressedIssues/>
+  <CurrentIssues>
+    <ID>CyclomaticComplexMethod:CircleAlerts.kt$CircleAlerts$private suspend fun tell(ch: CircleChange, st: CircleState, me: Bytes)</ID>
+    <ID>CyclomaticComplexMethod:CircleChanges.kt$CircleChanges$suspend fun of( p: Primitives, before: CircleState, applied: Outcome.Applied, raw: ByteArray, retired: Set&lt;Bytes&gt;, secrets: Map&lt;Long, ByteArray&gt;, ): List&lt;CircleChange&gt;</ID>
+    <ID>CyclomaticComplexMethod:Client.kt$Client$private suspend fun applyPage(v: CircleView, page: LogPage, after: Long): Caught</ID>
+    <ID>CyclomaticComplexMethod:Drives.kt$Drives$internal suspend fun event(d: Delivery)</ID>
+    <ID>CyclomaticComplexMethod:Family.kt$Family$private suspend fun sos(d: Delivery)</ID>
+    <ID>CyclomaticComplexMethod:Family.kt$Records.Companion$fun decode(data: ByteArray): Records?</ID>
+    <ID>CyclomaticComplexMethod:FamilyScreen.kt$@Composable fun FamilyScreen( family: FamilyState, onBack: () -&gt; Unit, onAddDevice: () -&gt; Unit, onAddWeb: () -&gt; Unit, onAddHomeAssistant: () -&gt; Unit, onKit: (String) -&gt; Unit, )</ID>
+    <ID>CyclomaticComplexMethod:Report.kt$fun report(logDir: Path, sinceMs: Long): String</ID>
+    <ID>CyclomaticComplexMethod:TestDriver.kt$TestDriver$fun run(activity: MainActivity, intent: Intent?)</ID>
+  </CurrentIssues>
+</SmellBaseline>

@@ -438,12 +438,6 @@ class ClientServerTest {
     }
 
     /**
-     * Who is in the circle (§6.4): a device that lost its epoch secrets and gets them back with a
-     * `refresh` (§8.5), a member B can't remove, an admin's removal with a new epoch
-     * that B takes and the person removed doesn't, a new admin, a member leaving and the rekey
-     * that follows.
-     */
-    /**
      * Places, which are stored objects (§8.7): one that A makes reaches B on its stream, and B's
      * change reaches A. A change B builds on a revision that A's has meanwhile replaced on the
      * server is built again on A's. A deletion stands against a change made after it. B, started
@@ -515,6 +509,12 @@ class ClientServerTest {
         assertTrue(kept.deleted)
     }
 
+    /**
+     * Who is in the circle (§6.4): a device that lost its epoch secrets and gets them back with a
+     * `refresh` (§8.5), a member B can't remove, an admin's removal with a new epoch
+     * that B takes and the person removed doesn't, a new admin, a member leaving and the rekey
+     * that follows.
+     */
     private suspend fun CoroutineScope.membership(p: Primitives, transport: Transport, circle: Bytes, a: Client, aSaw: Recorder, b2: Client, b2Saw: Recorder) {
         // D joins with a third invite. B isn't an admin, so its phone won't post D's removal.
         val third = a.invite(circle, "Family", "A")

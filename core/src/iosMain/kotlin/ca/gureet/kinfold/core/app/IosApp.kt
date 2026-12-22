@@ -719,8 +719,10 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
         }
     }
 
-    /** The person compared the safety codes and tapped Allow; [done] gets null, or what went wrong. */
-    /** Lets [ask] in; [allowOlder] once an admin has read [Ask.older] and agreed. */
+    /**
+     * Lets [ask] in, once the person has compared the safety codes; [allowOlder] once an admin has
+     * read [Ask.older] and agreed. [done] gets null, or what went wrong.
+     */
     fun allow(ask: Ask, allowOlder: Boolean, done: (String?) -> Unit) = act("letting someone in", done) { family.allow(ask, allowOlder) }
 
     fun decline(ask: Ask, done: (String?) -> Unit) = act("declining", done) { family.decline(ask) }

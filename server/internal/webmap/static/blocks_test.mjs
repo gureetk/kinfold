@@ -32,7 +32,7 @@ check('the next block west', blockOf([bw - 1e-6, a[1]])[0] === blockOf(a)[0] - 1
 const c = [-122.8490, 49.1913];
 const both = blockBounds([a, c]);
 check('both inside', inside(a, both) && inside(c, both));
-const [cw, cs, ce, cn] = blockEdges(blockOf(c));
+const [, cs, ce] = blockEdges(blockOf(c));
 check('bounded by the blocks', both[1][0] === Math.max(ce, blockEdges(blockOf(a))[2]) && both[0][1] === Math.min(cs, blockEdges(blockOf(a))[1]));
 
 // The edges of the world.

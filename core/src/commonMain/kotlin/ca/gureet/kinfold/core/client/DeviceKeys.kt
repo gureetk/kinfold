@@ -236,7 +236,6 @@ class DeviceKeys private constructor(
         private const val FORMAT = 5
         private const val FORMAT_WITHOUT_XWING = 4
         private const val FORMAT_PLAIN_IDENTITY = 3
-        private const val FORMAT_WITHOUT_CHAIN = 2
         private const val FORMAT_WITHOUT_RETIRED = 1
 
         /** The first byte of the identity key as kept: its seed follows as it is, or what the vault made of it. */

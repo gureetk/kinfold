@@ -97,11 +97,11 @@ object Payloads {
         "n" to str(Base64Url.encode(n.toByteArray())),
     )
 
-    /** `watch_grant`, carrying a grant from the sending device (§14.1). */
     /** The account's new identity key and its chain, for the account's other phones and tablets after a rotation (§8.2 `ik`). */
     fun identity(ikSeed: ByteArray, chain: IdentityChain): Json.Obj =
         obj("t" to str("ik"), "ik" to str(Base64Url.encode(ikSeed)), "chain" to str(Base64Url.encode(chain.encode())))
 
+    /** `watch_grant`, carrying a grant from the sending device (§14.1). */
     fun watchGrant(grant: WatchGrant): Json.Obj = obj("t" to str("watch_grant"), "grant" to str(Base64Url.encode(grant.encode())))
 
     /**

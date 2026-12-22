@@ -223,7 +223,7 @@ class Envelope private constructor(
         fun copyFor(upload: ByteArray, device: Bytes): ByteArray? {
             val env = try {
                 parse(upload)
-            } catch (e: ProtocolException) {
+            } catch (_: ProtocolException) {
                 return null
             }
             var at = env.end

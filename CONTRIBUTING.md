@@ -21,6 +21,7 @@ Each new dependency needs a written reason in the pull request, a pinned version
 - Parsers reject anything they don't fully understand; fuzz them.
 - Never log locations, IP addresses or key material.
 - Compare secrets in constant time.
+- `tools/lint/lint.sh` checks the Kotlin, JavaScript and Python code as CI does.
 - Follow each platform's own conventions: classic iOS on iPhone, Material 3 on Android.
 
 ## Conduct

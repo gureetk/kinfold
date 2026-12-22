@@ -195,9 +195,9 @@ class LostPhoneServerTest {
         val kit = first.makeRecoveryKit()
 
         // It fails between adding the phone to the family and keeping it.
-        fun cut(disk: Disk): Net = Net(transport).apply { done = { type -> if (type == EntryType.ADD_DEVICE.code) throw TransportException("the connection dropped") } }
+        fun cut(): Net = Net(transport).apply { done = { type -> if (type == EntryType.ADD_DEVICE.code) throw TransportException("the connection dropped") } }
         val disk = Disk()
-        assertFailsWith<TransportException> { Client.recover(p, cut(disk), disk, kit.code, othersLost = false) }
+        assertFailsWith<TransportException> { Client.recover(p, cut(), disk, kit.code, othersLost = false) }
         first.sync(circle)
         val half = first.others(circle).single()
         assertEquals(listOf(Names.HALF_ADDED), disk.names())
@@ -211,7 +211,7 @@ class LostPhoneServerTest {
 
         // As a phone of its own account, it has nothing to take out of this one.
         val other = Disk()
-        assertFailsWith<TransportException> { Client.recover(p, cut(other), other, kit.code, othersLost = false) }
+        assertFailsWith<TransportException> { Client.recover(p, cut(), other, kit.code, othersLost = false) }
         val fresh = Phone(other).let { Home(p, transport, other, it, it) }.setUp(code())
         assertNotEquals(first.keys.accountId, fresh.keys.accountId)
         assertNull(other.read(Names.HALF_ADDED))

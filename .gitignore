@@ -8,6 +8,7 @@ node_modules/
 reference/platforms/jvm/build/
 core/build/
 tools/harness/build/
+tools/lint/build/
 # The harness's data: keys that read the test circle
 harness-data/
 

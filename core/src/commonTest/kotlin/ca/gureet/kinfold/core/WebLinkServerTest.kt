@@ -2,7 +2,6 @@
 package ca.gureet.kinfold.core
 
 import ca.gureet.kinfold.core.client.Client
-import ca.gureet.kinfold.core.client.ClientException
 import ca.gureet.kinfold.core.client.DeviceKeys
 import ca.gureet.kinfold.core.client.LinkException
 import ca.gureet.kinfold.core.client.MemoryStorage

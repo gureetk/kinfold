@@ -9,7 +9,7 @@
 // Usage: node peer.mjs URL [NAME]   (URL is kinfold-web map's address)
 
 import * as readline from 'node:readline';
-import { Api, Linking, WebDevice } from '../static/device.mjs';
+import { Api, Linking } from '../static/device.mjs';
 import { MemoryStore } from '../static/store.mjs';
 import { b64uEncode } from '../static/kinfold.mjs';
 

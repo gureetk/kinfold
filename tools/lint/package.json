@@ -1,0 +1,10 @@
+{
+  "name": "kinfold-lint",
+  "private": true,
+  "description": "ESLint for the repository's JavaScript, run by lint.sh",
+  "license": "GPL-3.0-or-later",
+  "devDependencies": {
+    "eslint": "10.17.0",
+    "globals": "17.15.1"
+  }
+}

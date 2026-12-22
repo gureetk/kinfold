@@ -54,12 +54,9 @@ SCALE = {0: "110m", 1: "110m", 2: "110m", 3: "50m", 4: "50m", 5: "50m", 6: "10m"
 
 def read(directory, name):
     data = open(os.path.join(directory, name), "rb").read()
-    want = INPUTS[name]
     got = hashlib.sha256(data).hexdigest()
-    if want and got != want:
-        raise SystemExit(f"{name}: SHA-256 {got}, expected {want}")
-    if not want:
-        print(f"unpinned input {name}: {got}", file=sys.stderr)
+    if got != INPUTS[name]:
+        raise SystemExit(f"{name}: SHA-256 {got}, expected {INPUTS[name]}")
     return json.loads(data)
 
 
@@ -91,7 +88,7 @@ def lines(geom):
     if geom["type"] == "LineString":
         return [project(geom["coordinates"])]
     if geom["type"] == "MultiLineString":
-        return [project(l) for l in geom["coordinates"]]
+        return [project(line) for line in geom["coordinates"]]
     return []
 
 
@@ -524,7 +521,10 @@ def archive(tiles):
     root_off = 127
     meta_off = root_off + len(root)
     data_off = meta_off + len(meta)
-    e7 = lambda d: int(round(d * 1e7))
+
+    def e7(degrees):
+        return int(round(degrees * 1e7))
+
     header = b"PMTiles" + bytes([3]) + struct.pack(
         "<QQQQQQQQQQQ", root_off, len(root), meta_off, len(meta), data_off, 0, data_off, size,
         sum(e[1] for e in entries), len(entries), len(blobs),

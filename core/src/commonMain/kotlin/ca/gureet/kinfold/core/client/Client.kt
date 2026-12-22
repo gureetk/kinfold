@@ -433,13 +433,13 @@ class Client private constructor(
     @Volatile
     private var clockSavedAt: Long = Long.MIN_VALUE
 
-    /** A circle this device is a member of (§9.4): its verified log, epoch secrets and replay record. */
     /** A branch below the top, verified but not yet taken: see [CircleView.staged]. */
     private class Staged(var state: CircleState) {
         val entries = ArrayList<ByteArray>()
         val secrets = LinkedHashMap<Long, ByteArray>()
     }
 
+    /** A circle this device is a member of (§9.4): its verified log, epoch secrets and replay record. */
     private class CircleView(val id: Bytes) {
         val entries = ArrayList<ByteArray>()
         var state = CircleState()
@@ -2686,12 +2686,6 @@ class Client private constructor(
             val highest = if (remaining >= 8) u64() else 0UL
             SavedTimes(trusted, highest, if (remaining >= 8) u64() else trusted)
         }
-
-        /** `sender[16] ‖ u64 seq ‖ u64 sent_at`. */
-        private const val REPLAY_ENTRY = 32
-
-        /** The replay record keeps a pair 31 days after `sent_at` (§7.6); a day more for clocks. */
-        private const val REPLAY_KEEP_MS: ULong = 2_764_800_000UL
 
         /** Refusals that mean the device's log is behind: catch up and try again. */
         private val RESYNC = setOf(Reason.UNKNOWN_LOG_HEAD, Reason.SENDER_NOT_ACTIVE)
