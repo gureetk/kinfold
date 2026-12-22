@@ -458,7 +458,19 @@ private suspend fun Client.openHeldObjects(circleId: Bytes) {
             saveState(circleId, v)
         }
     }
-    for (raw in held) attempt { fromServer(circleId, raw) }.exceptionOrNull()?.let { listener.failed("opening a held object", it) }
+    for (raw in held) attempt { fromServer(circleId, raw) }.exceptionOrNull()?.let {
+        // As when the log it needs couldn't be fetched: the listing it came with doesn't come again, so it stays held.
+        lock.withLock {
+            if (liveState(circleId) == null) return
+            val v = objectsView(circleId)
+            val o = StoredObject.parse(raw)
+            if (o.objectId !in v.held && (v.accepted[o.objectId]?.item?.rev ?: 0UL) < o.rev) {
+                v.held[o.objectId] = raw
+                saveState(circleId, v)
+            }
+        }
+        listener.failed("opening a held object", it)
+    }
 }
 
 /**

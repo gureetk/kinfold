@@ -16,6 +16,13 @@ interface Storage {
     /** The whole content of [name], or null if there is none. */
     fun read(name: String): ByteArray?
 
+    /**
+     * [name]'s content from byte [from] on, or null if it is shorter or there is none: what a file
+     * that is only [append]ed to gained since it was last read. For the names the platforms keep
+     * as they are, not sealed. Storage that has nothing faster can keep this default.
+     */
+    fun readFrom(name: String, from: Int): ByteArray? = read(name)?.takeIf { it.size >= from }?.let { it.copyOfRange(from, it.size) }
+
     /** Replaces [name]'s content: after a crash it holds the old content or the new, never part of either. */
     fun write(name: String, data: ByteArray)
 

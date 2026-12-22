@@ -228,7 +228,7 @@ internal class Two(
 
 /**
  * With [teenForMs], B is invited as a teen whose settings end that soon, and admitted after they
- * have. With [wall], A's wall clock is the test's to set, as its person could. With [monotonic],
+ * have, or before if that is a minute or more. With [wall], A's wall clock is the test's to set, as its person could. With [monotonic],
  * so is the clock A counts elapsed time by, to let time pass without waiting.
  */
 internal suspend fun two(p: Primitives, teenForMs: Long? = null, wall: (() -> Long)? = null, monotonic: (() -> Long)? = null): Two {
@@ -256,7 +256,7 @@ internal suspend fun two(p: Primitives, teenForMs: Long? = null, wall: (() -> Lo
     val commit = pending.invite.termsCommit(p)
     val consent = Joining.consent(p, p.crypto.ed25519(ik), circle, pending.inviteId, b.cert, b.bundle, commit)
     server.joinRequest = Joining.request(p, pending.invite.secret, b.cert, b.chain, b.bundle, commit, consent, "B")
-    if (teenForMs != null) delay(teenForMs + 200)
+    if (teenForMs != null && teenForMs < 60_000) delay(teenForMs + 200)
     assertEquals(b.deviceId, assertNotNull(a.admit(pending)).deviceId)
     // A phone with an X-Wing key makes its new family require post-quantum encryption, and rekeys (§16.7).
     assertEquals(if (a.keys.bundle.pq) 3L else 1L, a.state(circle)!!.seq)

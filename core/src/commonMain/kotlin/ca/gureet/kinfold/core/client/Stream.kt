@@ -180,6 +180,10 @@ internal class StreamRunner(private val c: Client, private val pingIntervalMs: L
             code = e.code
             if (code == SESSION_ENDED) attempt { c.renewAfter(c.streamSession) }
             return code
+        } catch (e: NotKeptException) {
+            // The cursor stays before that message, so the next connection brings it again.
+            c.listener.failed("keeping a message", e)
+            return code
         } finally {
             c.connection = null
             withContext(NonCancellable) { conn.ended(code) }
@@ -189,7 +193,7 @@ internal class StreamRunner(private val c: Client, private val pingIntervalMs: L
         return code
     }
 
-    /** One message from the server; what goes wrong with it is reported, and the stream goes on. */
+    /** One message from the server; what goes wrong with it is reported, and the stream goes on, unless a record was neither handled nor kept. */
     private suspend fun handle(conn: StreamConnection, msg: ByteArray) {
         if (msg.isEmpty()) return
         val body = msg.copyOfRange(1, msg.size)
@@ -216,7 +220,10 @@ internal class StreamRunner(private val c: Client, private val pingIntervalMs: L
                 }
                 else -> {} // a type this client doesn't know
             }
-        }.exceptionOrNull()?.let { c.listener.failed("handling a stream message", it) }
+        }.exceptionOrNull()?.let {
+            if (it is NotKeptException) throw it
+            c.listener.failed("handling a stream message", it)
+        }
     }
 
     /** A push on the stream: signed by the server, not sealed (API.md §7). */

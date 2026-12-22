@@ -32,8 +32,16 @@ export const LINK_LIFE = 240_000;
 export const IDLE_LIMIT = 30 * DAY;
 /** How long a session is used before it ends: a new one is made a minute early. */
 const SESSION_MARGIN = 60_000;
-/** Envelopes a frozen private state holds back, per family (§7.6). */
-const MAX_HELD = 512;
+/**
+ * The records kept to be tried again, per family (§7.6), the oldest going first: so many, and so
+ * many of one sending device, which so can't push out the others'.
+ */
+export const MAX_PENDING = 512;
+export const MAX_PENDING_OF_SENDER = 64;
+/** The wait after the first failure, which doubles with each: for a log that couldn't be fetched, and for a page that couldn't act on a payload. */
+const FIRST_WAIT = { log: 5_000, hand_over: 60_000 };
+/** The longest a timer waits here; what is due later is looked at again then. */
+const LONGEST_TIMER = DAY;
 /** The time to live of what this device sends: a refresh_req matters for a day. */
 const TTL_S = 86_400;
 /** A refresh_req is sent again at most this often. */
@@ -45,6 +53,17 @@ const b64 = K.b64uEncode;
 const hex = K.toHex;
 
 export class DeviceError extends Error {}
+
+/** An envelope by its sender and seq (§7.6 step 9), read from a delivery record's header; '' for one too short to have them. */
+const sentAs = record => (record.length < 52 ? '' : hex(record.slice(28, 52)));
+
+/** Whether a kept record is due by the browser's clock: for one whose log or secret has come, now; for one held for a secret, not before that. */
+function dueIn(p, now) {
+  if (p.ready) return 0;
+  if (p.why === 'held') return Infinity;
+  const wait = FIRST_WAIT[p.why] * 2 ** Math.min(p.tries - 1, 20);
+  return now < p.triedAt ? 0 : Math.max(0, p.triedAt + wait - now); // the clock was set back since: it is over
+}
 
 /** A device in a family's log as the page names it: who, which device and what kind. */
 const senderOf = ({ member, device }) => ({ accountId: member.account_id, deviceId: device.device_id, kind: device.kind });
@@ -415,12 +434,36 @@ export const PQ_STALL = DAY;
 
 function newCircle(id, secrets = new Map()) {
   return {
-    id, state: K.emptyState(), secrets, objects: new Map(), objectsCursor: null, seq: 0, held: [], heldObjects: [],
+    id, state: K.emptyState(), secrets, objects: new Map(), objectsCursor: null, seq: 0, pending: [], heldObjects: [],
     removed: false, askedAt: 0,
     // Device ID hex -> { seq, at }: when, by this browser's own clock, the entry that first gave each
     // device an X-Wing key first stood in its verified log of the family (§7.6).
     pqRecords: new Map(),
   };
+}
+
+/**
+ * A family's record as this version keeps it. An older one kept the envelopes held for a secret
+ * apart, as they came, in held.
+ */
+function current(c, now) {
+  if (Array.isArray(c.pending)) return c;
+  const { held, ...rest } = c;
+  const pending = (held ?? []).map(record => ({ record, key: sentAs(record), why: 'held', tries: 0, triedAt: 0, ready: false, passedAt: now }));
+  return { ...rest, pending: within(pending) };
+}
+
+/** pending within the limits, once for each envelope, the oldest going first. */
+function within(pending) {
+  const kept = [], bySender = new Map(), seen = new Set();
+  for (const p of [...pending].reverse()) {
+    const sender = p.key.slice(0, 32), n = bySender.get(sender) ?? 0;
+    if (seen.has(p.key) || kept.length >= MAX_PENDING || n >= MAX_PENDING_OF_SENDER) continue;
+    seen.add(p.key);
+    bySender.set(sender, n + 1);
+    kept.push(p);
+  }
+  return kept.reverse();
 }
 
 /**
@@ -452,6 +495,10 @@ export class WebDevice {
     this.queue = new Queue();
     this.replay = new Map();
     this.cursor = null;
+    /** Set once a record could be neither handled nor kept, as when the disk is full: the cursor stays until the inbox is read again. */
+    this.missed = false;
+    /** The envelopes being handled now, so that a log fetched for one doesn't start on it again. */
+    this.handling = new Set();
     this.listeners = { onDelivery() {}, onObject() {}, onChange() {}, onAlert() {}, onRefused() {}, onLinkedClassical() {} };
     this.stream = null;
     this.streamState = 'closed';
@@ -474,7 +521,7 @@ export class WebDevice {
     await d.openXWingKeys();
     for (const key of await store.keys('circle:')) {
       const c = await store.get(key);
-      if (c) d.circles.set(hex(c.id), c);
+      if (c) d.circles.set(hex(c.id), current(c, d.wallNow()));
     }
     d.replay = (await store.get('replay')) ?? new Map();
     d.cursor = (await store.get('cursor')) ?? null;
@@ -593,8 +640,17 @@ export class WebDevice {
 
   // ---- logs ----
 
-  /** Fetches and verifies what c's log gained (§6.3). Under the queue. */
+  /** Fetches and verifies what c's log gained (§6.3), then tries again what waited for it. Under the queue. */
   async sync(c) {
+    // Kept before this fetch, so the server had taken them, and the head each names: a log that
+    // still lacks it after this is what the server chose to show (§7.7).
+    const waiting = new Set((c.pending ?? []).filter(p => p.why === 'log').map(p => p.key));
+    const changed = await this.fetchLog(c);
+    if (!c.removed) await this.nowReady(c, waiting);
+    return changed;
+  }
+
+  async fetchLog(c) {
     let changed = false, noted = false;
     for (;;) {
       const after = c.state.empty ? '' : `?after=${c.state.seq}`;
@@ -643,7 +699,6 @@ export class WebDevice {
       if (c.state.locked) c.state = await K.resumePrivate(c.state, c.secrets);
       await this.saveCircle(c);
       this.refreshPostQuantum();
-      await this.openHeld(c);
     } else if (noted) {
       await this.saveCircle(c);
     }
@@ -757,6 +812,7 @@ export class WebDevice {
   /** Fetches what the inbox holds after the last cursor (API.md §7). */
   async fetchInbox() {
     for (let pages = 0; pages < 64; pages++) {
+      this.missed = false; // whatever was missed comes again, as the cursor stayed before it
       const q = this.cursor ? `?since=${encodeURIComponent(this.cursor)}` : '';
       const r = await this.authed(() => this.api.call('GET', `/v1/inbox${q}`));
       for (const rec of unframe(r.bytes)) await this.receive(rec);
@@ -764,6 +820,7 @@ export class WebDevice {
       if (cursor) await this.saveCursor(cursor);
       if (r.headers.get('Kinfold-More') !== '1') break;
     }
+    await this.queue.run(() => this.retryPending());
   }
 
   /** One delivery record: u64 received_at ‖ copy, the envelope with this device's wrap body (API.md §7). */
@@ -771,48 +828,165 @@ export class WebDevice {
     return this.queue.run(() => this.receiveNow(record));
   }
 
-  async receiveNow(record, again = false) {
+  /**
+   * The server gives a record once, so one that can't be handled now is kept, and tried again: when
+   * its log can't be fetched, when it waits for a secret, and when the page fails on it. Its pair
+   * joins the replay record once the page has it.
+   */
+  async receiveNow(record) {
     if (record.length < 8 + 20) return;
     const receivedAt = Number(new K.Reader(record.slice(0, 8)).u64());
     const raw = record.slice(8);
     const c = this.circles.get(hex(raw.slice(4, 20)));
     if (!c || c.removed) return;
-    // The records as they stand by the clock now, for step 11's day (§7.6).
-    if (this.notePq(c)) await this.saveCircle(c);
-    const ctx = {
-      state: c.state, now: this.api.clock.now(), deviceId: this.deviceId, keys: this.keys(), replay: this.replay,
-      pqRecords: c.pqRecords, wallNow: this.wallNow(),
-    };
-    const r = await K.receiveEnvelope(ctx, raw);
-    if (r.held) {
-      c.held.push(record);
-      if (c.held.length > MAX_HELD) c.held.shift();
-      await this.saveCircle(c);
-      return;
+    const key = sentAs(record), one = hex(c.id) + key;
+    const kept = c.pending.find(p => p.key === key);
+    // One the page failed on waits for its turn, however often the server gives it again.
+    if (this.handling.has(one) || (kept?.why === 'hand_over' && dueIn(kept, this.wallNow()) > 0)) return;
+    this.handling.add(one);
+    try {
+      await this.handle(c, record, raw, receivedAt, kept);
+    } finally {
+      this.handling.delete(one);
     }
-    if (!r.ok) {
-      // Steps 5 and 7: a sender or head this device doesn't know yet means fetching the log first.
-      if (!again && (r.error === 'unknown_log_head' || r.error === 'sender_not_active')) {
-        if (await this.sync(c)) return this.receiveNow(record, true);
+  }
+
+  async handle(c, record, raw, receivedAt, kept) {
+    const open = async () => {
+      // The records as they stand by the clock now, for step 11's day (§7.6). An envelope that was
+      // kept once it had passed that step is judged by when it did.
+      if (this.notePq(c)) await this.saveCircle(c);
+      return K.receiveEnvelope({
+        state: c.state, now: this.api.clock.now(), deviceId: this.deviceId, keys: this.keys(), replay: this.replay,
+        pqRecords: c.pqRecords, wallNow: kept?.passedAt ?? this.wallNow(),
+      }, raw);
+    };
+    const later = async (why, what, e, passed = false) => {
+      await this.keep(c, record, why, passed);
+      this.listeners.onRefused({ what, circleId: c.id, error: e.code ?? e.message });
+    };
+    let r = await open();
+    // Steps 5 and 7: a sender or head this device doesn't know yet means fetching the log first,
+    // unless it was fetched since this record was kept.
+    if (['unknown_log_head', 'sender_not_active'].includes(r.error) && !(kept?.why === 'log' && kept.ready)) {
+      try {
+        await this.sync(c);
+      } catch (e) {
+        return later('log', 'log', e);
       }
+      if (c.removed) return;
+      r = await open();
+    }
+    if (r.held) return this.keep(c, record, 'held', true);
+    if (!r.ok) {
+      await this.unkeep(c, sentAs(record));
       // Once the sender's signature has verified, the refusal names the sender: who it was, never what it held (§7.6).
       if (r.error !== 'replay') {
         this.listeners.onRefused({ what: 'envelope', circleId: c.id, error: r.error, ...(r.sender ? { sender: senderOf(r.sender) } : {}) });
       }
       return;
     }
-    this.saveReplaySoon();
     const v = r.envelope;
     const sender = K.findDevice(c.state, v.sender_device_id);
     const t = r.payload.t;
-    if (t === 'welcome' || t === 'refresh') {
-      await this.takeSecrets(c, r.payload);
-      return;
+    let step = 'log';
+    try {
+      if (t === 'welcome' || t === 'refresh') {
+        await this.takeSecrets(c, r.payload);
+      } else {
+        step = 'hand_over';
+        await this.listeners.onDelivery({
+          circleId: c.id, payload: r.payload, kind: v.kind, seq: v.seq, sentAt: Number(v.sent_at), receivedAt,
+          sender: senderOf(sender),
+        });
+      }
+    } catch (e) {
+      this.replay.delete(r.replayKey);
+      return later(step, step === 'log' ? 'log' : 'delivery', e, true);
     }
-    this.listeners.onDelivery({
-      circleId: c.id, payload: r.payload, kind: v.kind, seq: v.seq, sentAt: Number(v.sent_at), receivedAt,
-      sender: senderOf(sender),
-    });
+    this.saveReplaySoon();
+    await this.unkeep(c, sentAs(record));
+  }
+
+  // ---- what is kept to be tried again (§7.6) ----
+
+  /**
+   * Keeps record, once for its envelope, to be tried again: after a wait that grows, or, held for a
+   * secret, once that comes. passed says that it passed step 11 of §7.6, whose day is judged by the
+   * first time it did. If it can't be kept either, the cursor stays before it.
+   */
+  async keep(c, record, why, passed) {
+    if (c.removed) return;
+    const key = sentAs(record), now = this.wallNow();
+    const had = c.pending.find(p => p.key === key);
+    const next = {
+      record, key, why, ready: false, passedAt: had?.passedAt ?? (passed ? now : null),
+      tries: (had?.tries ?? 0) + (why === 'held' ? 0 : 1), triedAt: now,
+    };
+    c.pending = within(had ? c.pending.map(p => (p === had ? next : p)) : [...c.pending, next]);
+    try {
+      await this.saveCircle(c);
+    } catch (e) {
+      this.missed = true;
+      throw e;
+    }
+    this.retryLater();
+  }
+
+  /** Nothing more is to be done with the envelope key names. */
+  async unkeep(c, key) {
+    if (c.removed || !c.pending.some(p => p.key === key)) return;
+    c.pending = c.pending.filter(p => p.key !== key);
+    await this.saveCircle(c);
+  }
+
+  /** What some of c's records waited for has come, and they are tried again: the log for those in fetched, and a secret, unless the private state is frozen still. */
+  async nowReady(c, fetched = new Set()) {
+    let any = false;
+    for (const p of c.pending) {
+      if (!p.ready && ((p.why === 'log' && fetched.has(p.key)) || (p.why === 'held' && !c.state.locked))) p.ready = any = true;
+    }
+    if (any) await this.retry(c);
+  }
+
+  /** Tries again what of c's is due. Each record stays kept until it is dealt with, so that a page closed in between loses none. */
+  async retry(c) {
+    const due = c.pending.filter(p => dueIn(p, this.wallNow()) === 0);
+    for (const p of due) if (!c.removed && c.pending.includes(p)) await this.receiveNow(p.record);
+  }
+
+  /** Tries again whatever is due, a family's log once for all of its records that wait for it. Under the queue. */
+  async retryPending() {
+    for (const c of this.activeCircles()) {
+      const due = p => dueIn(p, this.wallNow()) === 0;
+      if (c.pending.some(p => p.why === 'log' && !p.ready && due(p))) {
+        try {
+          await this.sync(c);
+        } catch (e) {
+          const now = this.wallNow();
+          for (const p of c.pending) if (p.why === 'log' && !p.ready) Object.assign(p, { tries: p.tries + 1, triedAt: now });
+          await this.saveCircle(c);
+          this.listeners.onRefused({ what: 'log', circleId: c.id, error: e.code ?? e.message });
+        }
+      }
+      await this.retry(c);
+    }
+    this.retryLater();
+  }
+
+  /** Has retryPending run when the next record is due, while the page is open. */
+  retryLater() {
+    clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    if (this.gone) return;
+    const now = this.wallNow();
+    const next = Math.min(...this.activeCircles().flatMap(c => c.pending.map(p => dueIn(p, now))));
+    if (next === Infinity) return;
+    this.retryTimer = setTimeout(() => {
+      this.queue.run(() => this.retryPending()).then(() => this.listeners.onChange())
+        .catch(e => this.listeners.onRefused({ what: 'retry', error: e.message }));
+    }, Math.min(Math.max(next, 1000), LONGEST_TIMER));
+    this.retryTimer.unref?.(); // Node would wait for it; a browser has no unref
   }
 
   /** §8.5: the secrets of a welcome or refresh, each checked against the log. */
@@ -833,18 +1007,9 @@ export class WebDevice {
     if (!added) return;
     if (c.state.locked) c.state = await K.resumePrivate(c.state, c.secrets);
     await this.saveCircle(c);
-    await this.openHeld(c);
+    await this.nowReady(c);
     await this.openHeldObjects(c);
     this.listeners.onChange();
-  }
-
-  /** Envelopes held for a frozen private state, tried again. */
-  async openHeld(c) {
-    if (c.state.locked || !c.held.length) return;
-    const held = c.held;
-    c.held = [];
-    await this.saveCircle(c);
-    for (const rec of held) await this.receiveNow(rec);
   }
 
   // ---- stored objects ----
@@ -890,7 +1055,15 @@ export class WebDevice {
   async openHeldObjects(c) {
     const held = c.heldObjects;
     c.heldObjects = [];
-    for (const raw of held) await this.takeObject(c, raw);
+    for (const raw of held) {
+      try {
+        await this.takeObject(c, raw);
+      } catch (e) {
+        // As when the log it needs couldn't be fetched: no listing brings it again, so it stays held.
+        c.heldObjects.push(raw);
+        this.listeners.onRefused({ what: 'object', circleId: c.id, error: e.code ?? e.message });
+      }
+    }
     await this.saveCircle(c);
   }
 
@@ -1215,7 +1388,8 @@ export class WebDevice {
     this.pqKeys.clear();
     this.stopStream();
     clearTimeout(this.replayTimer);
-    this.replayTimer = null;
+    clearTimeout(this.retryTimer);
+    this.replayTimer = this.retryTimer = null;
     await this.store.clear();
   }
 
@@ -1258,6 +1432,7 @@ export class WebDevice {
   }
 
   async saveCursor(cursor) {
+    if (this.missed) return;
     this.cursor = cursor;
     if (this.gone) return;
     await this.store.put('cursor', cursor);

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 package ca.gureet.kinfold.core
 
+import ca.gureet.kinfold.core.client.ClientListener
+import ca.gureet.kinfold.core.client.Delivery
 import ca.gureet.kinfold.core.client.DeviceKeys
 import ca.gureet.kinfold.core.client.Names
 import ca.gureet.kinfold.core.client.Payloads
@@ -17,6 +19,7 @@ import ca.gureet.kinfold.core.log.LogEntry
 import ca.gureet.kinfold.core.wire.Bytes
 import ca.gureet.kinfold.core.wire.Reader
 import ca.gureet.kinfold.core.wire.encode
+import kotlin.test.assertFailsWith
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -154,6 +157,28 @@ class HeldBackSenderTest {
         assertEquals(noted, stored(t).getValue(t.b.deviceId).second)
         t.a.receive(fromB(t, known, 4UL, old))
         assertEquals(listOf(Reason.DOWNGRADED, Reason.DOWNGRADED), t.saw.refused)
+    }
+
+    /** An envelope that came within the day, and that the app then failed on, isn't a downgrade once it is tried again after it. */
+    @Test
+    fun whatWaitedHereIsJudgedByWhenItCame() = runBlocking<Unit> {
+        val t = two(p, wall = wall)
+        t.a.login()
+        val known = bothPublish(t)
+        val old = assertNotNull(t.a.state(t.circle)!!.device(t.b.deviceId)!!.pqAt) + minute.toULong()
+        val record = fromB(t, known, 1UL, old)
+        ahead = day - minute
+        t.a.listener = object : ClientListener {
+            override suspend fun delivered(delivery: Delivery): Unit = throw IllegalStateException("the app can't act on it now")
+        }
+        assertFailsWith<IllegalStateException> { t.a.receive(record) }
+        t.a.listener = t.saw
+        ahead = 3 * day
+        t.a.retryPending()
+        assertEquals(1, t.saw.delivered.size, t.saw.refused.toString())
+        // One that comes only now is.
+        t.a.receive(fromB(t, known, 2UL, old))
+        assertEquals(listOf(Reason.DOWNGRADED), t.saw.refused)
     }
 
     /** A wall clock set back leaves a record in the future: the record comes down to the clock, and the day counts from there. */

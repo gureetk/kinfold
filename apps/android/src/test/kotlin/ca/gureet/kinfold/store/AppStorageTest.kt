@@ -80,6 +80,19 @@ class AppStorageTest {
     }
 
     @Test
+    fun readsWhatAFileGained() {
+        val dir = Files.createTempDirectory("storage").toFile()
+        val s = AppStorage(dir, JdkSealer())
+        assertNull(s.readFrom("replay-ab", 0))
+        s.append("replay-ab", byteArrayOf(1, 2, 3))
+        s.append("replay-ab", byteArrayOf(4))
+        assertContentEquals(byteArrayOf(3, 4), s.readFrom("replay-ab", 2))
+        assertContentEquals(byteArrayOf(), s.readFrom("replay-ab", 4))
+        assertNull(s.readFrom("replay-ab", 5), "shorter than that")
+        assertFailsWith<IllegalArgumentException> { s.readFrom("secrets-00ff", 0) }
+    }
+
+    @Test
     fun aSealedFileOpensOnlyUnderItsOwnName() {
         val dir = Files.createTempDirectory("storage").toFile()
         val s = AppStorage(dir, JdkSealer())
