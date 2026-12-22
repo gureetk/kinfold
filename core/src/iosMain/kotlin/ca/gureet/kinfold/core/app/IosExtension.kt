@@ -16,7 +16,7 @@ import kotlinx.coroutines.launch
 
 /** What a push came to, for the extension that opened it. */
 class PushOutcome(
-    /** `silence`, `records`, `wake`, `dropped`, `not_set_up` or `failed`, as the log has it. */
+    /** `silence`, `records`, `wake`, `late`, `dropped`, `not_set_up` or `failed`, as the log has it. */
     val kind: String,
     /** The alert to show when the push carried one this phone can word, or null for the app's fixed text. */
     val title: String?,
@@ -124,6 +124,7 @@ class IosExtension(dir: String, sealer: IosSealer, private val ios: IosPlatform,
         val receipt = if (sealed == null) null else c.pushed(sealed)
         val kind = when (receipt) {
             null, is PushReceipt.Dropped -> "dropped"
+            is PushReceipt.Late -> "late"
             is PushReceipt.Opened -> when (receipt.message) {
                 is PushMessage.Silence -> "silence"
                 is PushMessage.Records -> "records"

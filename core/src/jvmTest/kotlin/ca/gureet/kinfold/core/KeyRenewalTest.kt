@@ -31,15 +31,15 @@ class KeyRenewalTest {
     private val years = 20L * 365L * 86_400_000L
 
     /**
-     * A's system gains X-Wing while an unsigned server time 20 years ahead holds its trusted time.
-     * A gains its X-Wing key all the same, with a bundle that starts at the signed time, an hour
-     * back for clocks; the key it retires is marked then, and its `UPDATE_KEY`, whose `created_at`
-     * becomes its `pq_at`, is dated by the signed time too. A time just over ten minutes ahead,
-     * as any answer could give, holds nothing back either.
+     * A's system gains X-Wing while someone who can't sign for the server says times ahead of it:
+     * 20 years, which A doesn't take, or nine and a half minutes, which it does. A gains its X-Wing
+     * key all the same, with a bundle that starts at the signed time, an hour back for clocks; the
+     * key it retires is marked then, and its `UPDATE_KEY`, whose `created_at` becomes its `pq_at`,
+     * is dated by the signed time too.
      */
     @Test
     fun keysAreDatedByTheSignedTimeWhileTrustedTimeRunsAhead() = runBlocking {
-        for (skew in listOf(years, 700_000L)) {
+        for (skew in listOf(years, 570_000L)) {
             val t = two(p)
             val a = assertNotNull(Client.load(pq, t.server, t.storage))
             a.listener = t.saw
@@ -48,7 +48,8 @@ class KeyRenewalTest {
 
             t.server.unsignedSkew = skew
             a.sync(t.circle)
-            assertTrue(a.clock.now() > a.clock.highest() + 600_000UL, "an unsigned time pushed trusted time ahead")
+            val ahead = a.clock.now() - a.clock.highest()
+            if (skew == years) assertTrue(ahead < 60_000UL, "a time years ahead isn't taken") else assertTrue(ahead > 500_000UL, "an unsigned time pushed trusted time ahead")
             val gained = a.renewKeys()
             assertTrue(gained.rotated, "skew $skew")
             assertEquals(1, gained.published)

@@ -449,11 +449,10 @@ class PostQuantumFamilyServerTest {
         val inTime = TrustedClock(wall = { (cleared.at + day).toLong() - 1L }).also { it.observeSigned(cleared.at) }
         assertFalse(olderNeedsAdmin(st, entries, recoveryDayClocks(inTime, entries)))
 
-        // A server that pushes B's trusted time a day on, with times it didn't sign, ends
-        // nothing: the day doesn't go by trusted time.
+        // A server that says times a day on, which it didn't sign, ends nothing: B takes none of them.
         bTransport.shift = OLDER_DEVICES_FOR_MS
         b.sync(circle)
-        assertTrue(b.clock.now() >= end)
+        assertTrue(b.clock.now() < end)
         assertNotNull(b.olderDevicesUntil(circle), "an unsigned time doesn't end the day")
         assertNull(bFamily.olderDevice(ask), "still nothing to agree to")
         bTransport.shift = 0L
@@ -928,9 +927,8 @@ class PostQuantumFamilyServerTest {
     }
 
     /**
-     * Moves the unsigned server time of every answer [shift] ms on, as a server that pushes a
-     * device's trusted time forward does (§8.4). A login's signed time it can't move, nor the
-     * highest time with it, and every later answer moves trusted time on again.
+     * Moves the unsigned server time of every answer [shift] ms on, as someone who answers for the
+     * server without its key can (§8.4). A login's signed time it can't move.
      */
     private class Shifted(private val inner: Transport, @kotlin.concurrent.Volatile var shift: Long = 0L) : Transport by inner {
         override suspend fun exchange(request: HttpRequest): HttpResponse {

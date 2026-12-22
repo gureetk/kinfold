@@ -545,12 +545,28 @@ class Client private constructor(
         val result = try {
             call()
         } catch (e: ApiException) {
-            if (e.status != 401) throw e
+            if (e.status != 401) {
+                signTime()
+                throw e
+            }
             renew(used)
             call()
         }
+        signTime()
         saveClock()
         return result
+    }
+
+    /**
+     * Logs in for the server's signed time when an unsigned one called for it (§8.4,
+     * [TrustedClock.askForSigned]), before anything goes by a trusted time that may be wrong.
+     */
+    internal suspend fun signTime() {
+        if (clock.askForSigned()) loginForTime()
+    }
+
+    private suspend fun loginForTime() {
+        attempt { login() }.exceptionOrNull()?.let { listener.failed("asking the server for its signed time", it) }
     }
 
     private suspend fun afterLogin() {
@@ -1563,14 +1579,34 @@ class Client private constructor(
      * pushes do: a silence alert for the listener, records handled as if fetched, or the inbox
      * fetched for a wake-up. A push that doesn't check out is dropped without a word to anyone but
      * the listener's log. What became of it.
+     *
+     * One the server did sign, but at another time than now, may mean that this device's clock is
+     * off: a process that a push started hasn't heard the server yet, and goes by the wall clock.
+     * So the device logs in for the server's signed time and judges the push again. One that is
+     * still out counts as a wake-up ([PushReceipt.Late]): the inbox is fetched, whose records are
+     * each judged on their own, and the push's own body isn't used.
      */
-    suspend fun pushed(sealed: ByteArray): PushReceipt =
-        Pushes.open(p, sealed, keys.deviceId, keys.hpkeKeys, serverKey, clock.now()).also { handle(it) }
+    suspend fun pushed(sealed: ByteArray): PushReceipt {
+        suspend fun judge() = Pushes.open(p, sealed, keys.deviceId, keys.hpkeKeys, serverKey, clock.now())
+        fun badTime(r: PushReceipt) = r is PushReceipt.Dropped && r.reason == PushReceipt.Drop.BAD_TIME
+        var receipt = judge()
+        if (badTime(receipt) && clock.askForSignedUnlessRecent()) {
+            loginForTime()
+            receipt = judge()
+        }
+        if (badTime(receipt)) {
+            fetchInbox()
+            return PushReceipt.Late
+        }
+        handle(receipt)
+        return receipt
+    }
 
     /** What a push asks once it has opened, or the listener told why it was dropped. */
     internal suspend fun handle(receipt: PushReceipt) {
         when (receipt) {
             is PushReceipt.Dropped -> listener.pushDropped(receipt.reason)
+            is PushReceipt.Late -> {} // [pushed] has fetched the inbox
             is PushReceipt.Opened -> when (val m = receipt.message) {
                 is PushMessage.Silence -> listener.silence(SilenceAlert(m.circleId, m.watchedDevice, m.lastSeenAt, m.sentAt))
                 is PushMessage.Records -> for (rec in m.records) receiveSafely(encode {
@@ -1734,7 +1770,7 @@ class Client private constructor(
     /** The `seq` this device holds of [circleId]'s log, or null if it isn't a member. */
     internal suspend fun heldSeq(circleId: Bytes): Long? = lock.withLock { views[circleId]?.state?.seq }
 
-    /** Keeps the latest server time and the highest time for the next run (§8.4), at most once a minute. */
+    /** Keeps the latest server time, the highest time and the signed clock for the next run (§8.4), at most once a minute. */
     internal suspend fun saveClock() {
         val now = monotonicMillis()
         if (clockSavedAt != Long.MIN_VALUE && now - clockSavedAt < CLOCK_SAVE_MS) return
@@ -1748,10 +1784,12 @@ class Client private constructor(
      */
     private fun writeClock() {
         storage.update(Names.CLOCK) { raw ->
-            raw?.let { readClock(it).second }?.let { clock.raiseHighest(it) }
+            val before = raw?.let { readClock(it) }
+            before?.let { clock.raiseHighest(it.highest) }
             encode {
                 u64(clock.lastServerTime)
                 u64(clock.highestToSave())
+                u64(clock.signedToSave() ?: before?.signed ?: 0UL)
             }
         }
     }
@@ -2067,8 +2105,15 @@ class Client private constructor(
         /** Devices other than the one that removed an object's author put it back within a minute (§8.7). */
         const val REWRITE_WITHIN_MS = 60_000L
 
-        /** The stored clock: `u64 last_server_time ‖ u64 highest`, or the first alone as written before the highest time. */
-        private fun readClock(raw: ByteArray): Pair<ULong, ULong> = readAll(raw) { u64() to (if (remaining >= 8) u64() else 0UL) }
+        /** The clock as another process left it (§8.4): its trusted time, highest time and signed clock. */
+        private class SavedTimes(val trusted: ULong, val highest: ULong, val signed: ULong)
+
+        /** The stored clock: `u64 trusted ‖ u64 highest ‖ u64 signed`, where older versions wrote the first alone, or the first two. */
+        private fun readClock(raw: ByteArray): SavedTimes = readAll(raw) {
+            val trusted = u64()
+            val highest = if (remaining >= 8) u64() else 0UL
+            SavedTimes(trusted, highest, if (remaining >= 8) u64() else trusted)
+        }
 
         /** `sender[16] ‖ u64 seq ‖ u64 sent_at`. */
         private const val REPLAY_ENTRY = 32
@@ -2083,15 +2128,16 @@ class Client private constructor(
         private val RESEAL = setOf(Reason.STALE_HEAD, Reason.BAD_WRAPS, Reason.UNKNOWN_LOG_HEAD)
 
         /** The device kept in [storage] before, or null if it holds none. Call [start] next. */
-        suspend fun load(p: Primitives, transport: Transport, storage: Storage): Client? = load(p, transport, storage, ::wallMillis)
+        suspend fun load(p: Primitives, transport: Transport, storage: Storage): Client? = load(p, transport, storage, wall = ::wallMillis)
 
-        /** [load] with [wall] as the device's own clock, which tests move to pass a day. */
-        internal suspend fun load(p: Primitives, transport: Transport, storage: Storage, wall: () -> Long): Client? {
+        /** [load] with [wall] as the device's own clock, which tests move to pass a day, and [monotonic] as the time since it started. */
+        internal suspend fun load(p: Primitives, transport: Transport, storage: Storage, monotonic: () -> Long = ::monotonicMillis, wall: () -> Long): Client? {
             val server = storage.read(Names.SERVER) ?: return null
             val device = storage.read(Names.DEVICE) ?: return null
             val (url, key) = readAll(server) { utf8() to Bytes.of(bytes(32)) }
-            val (saved, highest) = storage.read(Names.CLOCK)?.let { readClock(it) } ?: (0UL to 0UL)
-            return Client(p, transport, storage, TrustedClock(saved, wall = wall, savedHighest = highest), url, key, DeviceKeys.decode(p, device)).also { it.loadState() }
+            val times = storage.read(Names.CLOCK)?.let { readClock(it) } ?: SavedTimes(0UL, 0UL, 0UL)
+            val clock = TrustedClock(times.trusted, monotonic, wall, savedHighest = times.highest, savedSigned = times.signed, registered = true)
+            return Client(p, transport, storage, clock, url, key, DeviceKeys.decode(p, device)).also { it.loadState() }
         }
 
         /**
