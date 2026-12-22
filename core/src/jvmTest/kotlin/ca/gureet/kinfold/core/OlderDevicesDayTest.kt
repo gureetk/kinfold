@@ -227,7 +227,7 @@ class OlderDevicesDayTest {
         val cleared = fromB(t, st.seq + 2, LogEntry.hash(pq, set), now, st.options and Options.PQ_ONLY.inv())
         t.server.first.addAll(listOf(set, cleared))
 
-        val a = assertNotNull(Client.load(pq, t.server, t.storage, wall))
+        val a = assertNotNull(Client.load(pq, t.server, t.storage, wall = wall))
         a.listener = t.saw
         assertFalse(a.clock.hasSigned)
         assertNull(a.olderDevicesUntil(t.circle), "the day A knows of is over")

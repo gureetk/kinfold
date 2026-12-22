@@ -2128,15 +2128,15 @@ class Client private constructor(
         private val RESEAL = setOf(Reason.STALE_HEAD, Reason.BAD_WRAPS, Reason.UNKNOWN_LOG_HEAD)
 
         /** The device kept in [storage] before, or null if it holds none. Call [start] next. */
-        suspend fun load(p: Primitives, transport: Transport, storage: Storage): Client? = load(p, transport, storage, ::wallMillis)
+        suspend fun load(p: Primitives, transport: Transport, storage: Storage): Client? = load(p, transport, storage, wall = ::wallMillis)
 
-        /** [load] with [wall] as the device's own clock, which tests move to pass a day. */
-        internal suspend fun load(p: Primitives, transport: Transport, storage: Storage, wall: () -> Long): Client? {
+        /** [load] with [wall] as the device's own clock, which tests move to pass a day, and [monotonic] as the time since it started. */
+        internal suspend fun load(p: Primitives, transport: Transport, storage: Storage, monotonic: () -> Long = ::monotonicMillis, wall: () -> Long): Client? {
             val server = storage.read(Names.SERVER) ?: return null
             val device = storage.read(Names.DEVICE) ?: return null
             val (url, key) = readAll(server) { utf8() to Bytes.of(bytes(32)) }
             val times = storage.read(Names.CLOCK)?.let { readClock(it) } ?: SavedTimes(0UL, 0UL, 0UL)
-            val clock = TrustedClock(times.trusted, wall = wall, savedHighest = times.highest, savedSigned = times.signed, registered = true)
+            val clock = TrustedClock(times.trusted, monotonic, wall, savedHighest = times.highest, savedSigned = times.signed, registered = true)
             return Client(p, transport, storage, clock, url, key, DeviceKeys.decode(p, device)).also { it.loadState() }
         }
 

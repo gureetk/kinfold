@@ -568,7 +568,8 @@ class ClientTest {
             bytes(server.publicKey)
         })
         storage.write(Names.DEVICE, keys.encode())
-        val c = assertNotNull(Client.load(p, NoNetwork, storage))
+        // Unit tests on Android have no monotonic clock.
+        val c = assertNotNull(Client.load(p, NoNetwork, storage, monotonic = ::wallMillis, wall = ::wallMillis))
         val heard = ArrayList<String>()
         c.listener = object : ClientListener {
             override suspend fun silence(alert: SilenceAlert) {
