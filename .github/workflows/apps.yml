@@ -2,7 +2,7 @@
 name: Apps
 
 # The apps (apps/): the Android app built, unit-tested and checked by Android Lint, then run in
-# emulators against a server built from server/, with the spikes' harness as the other family
+# emulators against a server built from server/, with the harness as the other family
 # member (apps/android/emulator-test.sh); the iOS app built for iPhones and the simulator, then run
 # in the simulator the same way (apps/ios/simulator-test.sh); and the map files they carry
 # (apps/maps) made again from their sources. The apps build the core from core/, so changes there,
@@ -11,9 +11,9 @@ on:
   # Branches are tested through their pull requests; pushes only on main.
   push:
     branches: [main]
-    paths: ["apps/android/**", "apps/ios/**", "apps/maps/**", "apps/version.sh", "core/**", "server/**", "!server/deploy/**", "!server/**/*.md", "spikes/harness/**", "spikes/*.gradle.kts", "spikes/gradle/**", ".github/workflows/apps.yml", ".github/bin/**"]
+    paths: ["apps/android/**", "apps/ios/**", "apps/maps/**", "apps/version.sh", "core/**", "server/**", "!server/deploy/**", "!server/**/*.md", "tools/harness/**", ".github/workflows/apps.yml", ".github/bin/**"]
   pull_request:
-    paths: ["apps/android/**", "apps/ios/**", "apps/maps/**", "apps/version.sh", "core/**", "server/**", "!server/deploy/**", "!server/**/*.md", "spikes/harness/**", "spikes/*.gradle.kts", "spikes/gradle/**", ".github/workflows/apps.yml", ".github/bin/**"]
+    paths: ["apps/android/**", "apps/ios/**", "apps/maps/**", "apps/version.sh", "core/**", "server/**", "!server/deploy/**", "!server/**/*.md", "tools/harness/**", ".github/workflows/apps.yml", ".github/bin/**"]
 
 permissions:
   contents: read
@@ -189,7 +189,7 @@ jobs:
         run: |
           log="$RUNNER_TEMP/build.log"
           for attempt in 1 2 3 4 5; do
-            if gradle --no-daemon --console=plain assembleRelease > "$log" 2>&1 && gradle --no-daemon --console=plain -p ../../spikes :harness:installDist >> "$log" 2>&1; then break; fi
+            if gradle --no-daemon --console=plain assembleRelease > "$log" 2>&1 && gradle --no-daemon --console=plain -p ../../tools/harness installDist >> "$log" 2>&1; then break; fi
             cat "$log"
             if grep -q -E "Dependency verification failed|Compilation error|Kotlin compiler|Lint found" "$log"; then exit 1; fi
             [ "$attempt" = 5 ] && exit 1
@@ -252,7 +252,7 @@ jobs:
         run: |
           log="$RUNNER_TEMP/core.log"
           for attempt in 1 2 3 4 5; do
-            if apps/ios/build-core.sh --no-daemon > "$log" 2>&1 && gradle --no-daemon --console=plain -p spikes :harness:installDist >> "$log" 2>&1; then
+            if apps/ios/build-core.sh --no-daemon > "$log" 2>&1 && gradle --no-daemon --console=plain -p tools/harness installDist >> "$log" 2>&1; then
               cat "$log"
               break
             fi

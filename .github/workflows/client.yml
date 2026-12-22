@@ -4,14 +4,15 @@ name: Client
 # The core's client layer against a real server: the server built from server/, started with TLS
 # by core/test-with-server.sh, and the core's client test run against it on the JVM, on Android
 # emulators and in the iOS simulator. A change on either side can break the other, so both start it.
-# On the JVM the web map's device code runs too, in Node, as a browser the core's phone adds.
+# On the JVM the web map's device code runs too, in Node, as a browser the core's phone adds, and the
+# harness (tools/harness), which is the other family member in the apps' tests.
 on:
   # Branches are tested through their pull requests; pushes only on main.
   push:
     branches: [main]
-    paths: ["core/**", "server/**", "!server/deploy/**", "!server/**/*.md", "spec/vectors/**", ".github/workflows/client.yml", ".github/bin/**"]
+    paths: ["core/**", "server/**", "!server/deploy/**", "!server/**/*.md", "spec/vectors/**", "tools/harness/**", ".github/workflows/client.yml", ".github/bin/**"]
   pull_request:
-    paths: ["core/**", "server/**", "!server/deploy/**", "!server/**/*.md", "spec/vectors/**", ".github/workflows/client.yml", ".github/bin/**"]
+    paths: ["core/**", "server/**", "!server/deploy/**", "!server/**/*.md", "spec/vectors/**", "tools/harness/**", ".github/workflows/client.yml", ".github/bin/**"]
 
 permissions:
   contents: read
@@ -109,6 +110,85 @@ jobs:
                   missing.append(name)
           raise SystemExit(1 if missing else 0)
           PY
+
+  # The harness's own test: a phone joins through its invite, and its log holds what happened.
+  harness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: server/go.mod
+          cache: false
+
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      # Gradle's downloads, kept from run to run so that a run asks Maven Central for nothing when
+      # all of them were kept (.github/bin/gradle): it turns busy runners away. Gradle checks every
+      # artifact against verification-metadata.xml whether it was downloaded or kept, so a kept one
+      # can't change what a build uses.
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: gradle-${{ github.workflow }}-${{ github.job }}-${{ runner.os }}-${{ hashFiles('**/gradle/verification-metadata.xml') }}
+          restore-keys: gradle-${{ github.workflow }}-${{ github.job }}-${{ runner.os }}-
+
+      - name: Gradle 9.9.1, checked against its published SHA-256
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-9.9.1-bin.zip
+          echo "d8a18a7a841dd5df825d35a685fad6f2d7f12ac0c280e57b67c27b4a520ba228  $RUNNER_TEMP/gradle.zip" | sha256sum -c
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+          # The gradle on the PATH is .github/bin/gradle, which runs this one offline first.
+          echo "$GITHUB_WORKSPACE/.github/bin" >> "$GITHUB_PATH"
+
+      # The core, built from source, configures its Android target.
+      - name: Android platform 37.0 and build tools 36.0.0
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.0" "build-tools;36.0.0" > /dev/null
+
+      - name: The server's modules
+        working-directory: server
+        run: |
+          go mod download
+          go mod verify
+
+      # Every artifact is checked against tools/harness/gradle/verification-metadata.xml. Maven Central
+      # sometimes answers 429, so a failed download is tried again after a pause; a hash that
+      # doesn't match, or a test that fails, fails at once.
+      - name: The harness, tested against the server, and its distribution
+        working-directory: core
+        env:
+          KINFOLD_TEST_DIR: ../tools/harness
+          KINFOLD_TEST_TASKS: "test installDist"
+        run: |
+          log="$RUNNER_TEMP/harness.log"
+          for attempt in 1 2 3 4 5; do
+            if ./test-with-server.sh --no-daemon --stacktrace > "$log" 2>&1; then
+              cat "$log"
+              break
+            fi
+            cat "$log"
+            if grep -q -E "Dependency verification failed|There were failing tests|Compilation error|Kotlin compiler|didn't start|No setup code" "$log"; then exit 1; fi
+            [ "$attempt" = 5 ] && exit 1
+            sleep $((attempt * 60))
+          done
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          ran = 0
+          for f in glob.glob("../tools/harness/build/test-results/test/*.xml"):
+              t = ET.parse(f).getroot()
+              ran += int(t.get("tests", 0)) - int(t.get("skipped", 0))
+          print(f"{ran} harness tests against the server")
+          raise SystemExit(0 if ran else 1)
+          PY
+          test -x ../tools/harness/build/install/kinfold-harness/bin/kinfold-harness
 
   # The same test on Android, through OkHttp, in an emulator running stock Android: the oldest
   # version the core supports and a recent one.

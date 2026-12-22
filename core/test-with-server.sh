@@ -12,7 +12,7 @@
 # Usage: ./test-with-server.sh [more Gradle arguments]
 #
 # KINFOLD_TEST_DIR and KINFOLD_TEST_TASKS run other tests against the same kind of server: the
-# spikes' harness, for one, with KINFOLD_TEST_DIR=../spikes KINFOLD_TEST_TASKS=:harness:test.
+# harness's, for one, with KINFOLD_TEST_DIR=../tools/harness KINFOLD_TEST_TASKS=test.
 # KINFOLD_TEST_CMD runs a command instead of Gradle, in KINFOLD_TEST_DIR, with the server's URL,
 # the setup code and the authority's certificate file in KINFOLD_SERVER, KINFOLD_SETUP and KINFOLD_CACERT.
 # KINFOLD_TEST_REGION, a PMTiles file, makes the server offer it as the map region "test" (API.md §13).

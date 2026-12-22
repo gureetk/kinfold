@@ -7,14 +7,11 @@ node_modules/
 .kotlin/
 reference/platforms/jvm/build/
 core/build/
-spikes/build/
-spikes/*/build/
+tools/harness/build/
 # The harness's data: keys that read the test circle
 harness-data/
 
-# The spikes' Xcode project: your signing team, and what Xcode writes for you alone
-spikes/ios/Config/Local.xcconfig
-spikes/ios/build/
+# What Xcode writes for you alone
 xcuserdata/
 *.xcodeproj/project.xcworkspace/
 # The iOS app keeps its pinned packages (Package.resolved) in its workspace.

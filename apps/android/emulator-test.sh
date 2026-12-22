@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 #
-# The Android app on an emulator, against a real server and the spikes' harness as the other
+# The Android app on an emulator, against a real server and the harness as the other
 # family member. KINFOLD_TEST_ROLE picks how the phone gets in:
 #
 #   joiner   (the default) the harness sets up from the setup code and invites the phone, which
@@ -49,8 +49,8 @@ trap cleanup EXIT INT TERM
 
 here=$(cd "$(dirname "$0")" && pwd)
 gradle --console=plain -p "$here" assembleRelease -Pkinfold.cacert="$KINFOLD_CACERT" -Pkinfold.abis=x86_64 "$@"
-gradle --console=plain -p "$here/../../spikes" :harness:installDist "$@"
-harness="$here/../../spikes/harness/build/install/kinfold-harness/bin/kinfold-harness"
+gradle --console=plain -p "$here/../../tools/harness" installDist "$@"
+harness="$here/../../tools/harness/build/install/kinfold-harness/bin/kinfold-harness"
 apk="$here/build/outputs/apk/release/kinfold-android-release.apk"
 
 journal() { cat "$data"/logs/*.jsonl 2> /dev/null || true; }

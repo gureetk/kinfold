@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 #
-# The iOS app in the simulator, against a real server and the spikes' harness as the other family
+# The iOS app in the simulator, against a real server and the harness as the other family
 # member, as apps/android/emulator-test.sh runs the Android app. KINFOLD_TEST_ROLE picks how the
 # phone gets in:
 #
@@ -45,8 +45,8 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 here=$(cd "$(dirname "$0")" && pwd)
-gradle --console=plain -p "$here/../../spikes" :harness:installDist "$@"
-harness="$here/../../spikes/harness/build/install/kinfold-harness/bin/kinfold-harness"
+gradle --console=plain -p "$here/../../tools/harness" installDist "$@"
+harness="$here/../../tools/harness/build/install/kinfold-harness/bin/kinfold-harness"
 
 xcrun simctl boot "$sim" 2> /dev/null || true
 xcrun simctl bootstatus "$sim" -b > /dev/null

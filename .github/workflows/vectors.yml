@@ -50,6 +50,8 @@ jobs:
         run: |
           node --version
           KINFOLD_REQUIRE_XWING=1 node reference/js/verify.mjs spec/vectors/kinfold-v0.json
+          # Again as on WebKit, whose signatures never repeat (reference/js/README.md)
+          KINFOLD_SIGNATURES_REPEAT=0 KINFOLD_REQUIRE_XWING=1 node reference/js/verify.mjs spec/vectors/kinfold-v0.json
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
