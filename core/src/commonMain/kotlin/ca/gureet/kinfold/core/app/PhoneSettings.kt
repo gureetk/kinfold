@@ -4,6 +4,7 @@ package ca.gureet.kinfold.core.app
 import ca.gureet.kinfold.core.client.Delivery
 import ca.gureet.kinfold.core.log.Member
 import ca.gureet.kinfold.core.payload.Json
+import ca.gureet.kinfold.core.payload.PlainText
 import kotlinx.coroutines.sync.withLock
 
 /**
@@ -104,7 +105,7 @@ internal class PhoneSettings(private val f: Family) {
             else -> false
         }
         if (already) return
-        val detail = p.string("detail")?.filter { !it.isISOControl() }?.trim()?.take(MAX_ZONE)?.takeIf { it.isNotEmpty() }
+        val detail = PlainText.line(p.string("detail"), MAX_ZONE)
         notice(d, k, detail, ts)
     }
 

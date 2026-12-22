@@ -266,6 +266,9 @@ const ctx = (me, st = state(), now = NOW + 60_000) => ({ state: st, me: toHex(me
   F.placeObject(f, circle, { t: 'place', id: pid, creator: b64uEncode(ADULT), n: 'x', name: 'Home\u0007', lat: 1, lon: 2, r: 150 });
   check('a place is kept, without control characters', f.places[toHex(circle)][toHex(new Uint8Array(8).fill(7))].name === 'Home');
   F.deliver(f, d(ADULT, 11, { t: 'evt', k: 'arrive', ts: NOW, place: pid }), ctx(GUARDIAN));
+  F.placeObject(f, circle, { t: 'place', id: pid, creator: b64uEncode(ADULT), n: 'x', name: '\u202EHo\nme\u2028\u2066', lat: 1, lon: 2, r: 150 });
+  check('nor line breaks, nor what turns the writing direction', f.places[toHex(circle)][toHex(new Uint8Array(8).fill(7))].name === 'Home');
+  check('nor does a family\'s name keep them', F.familyName({ name: 'Smi\u200Fth\u2029s' }) === 'Smiths' && F.familyName({ name: '\u202E' }) === null);
   check('an arrival names the place', F.placeName(f, f.events[0].family, f.events[0].place) === 'Home');
   F.placeObject(f, circle, { t: 'place', id: pid, del: true });
   check('a deletion deletes it', Object.keys(f.places[toHex(circle)]).length === 0);

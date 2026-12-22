@@ -2,6 +2,7 @@
 package ca.gureet.kinfold.core.client
 
 import ca.gureet.kinfold.core.payload.Json
+import ca.gureet.kinfold.core.payload.PlainText
 import kotlin.math.abs
 import kotlin.math.round
 
@@ -81,7 +82,7 @@ object SearchResults {
     }
 
     private fun plain(s: String?): String? =
-        s?.map { if (it.isISOControl()) ' ' else it }?.joinToString("")?.trim()?.take(MAX_FIELD)?.trim()?.takeIf { it.isNotEmpty() }
+        PlainText.line(s?.map { if (it.isISOControl()) ' ' else it }?.joinToString(""), MAX_FIELD)
 
     private fun degrees(d: Double): Json {
         val r = round(d * 100) / 100

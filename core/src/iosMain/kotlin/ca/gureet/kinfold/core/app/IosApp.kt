@@ -703,7 +703,7 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
                     return@launch
                 }
                 asking = ask
-                asked(DeviceAsk(ask.kind.name, ask.name.replace('\n', ' ').trim().take(60), ask.code, ask.expiresAt.toLong(), family.olderDevice(ask)))
+                asked(DeviceAsk(ask.kind.name, ask.name, ask.code, ask.expiresAt.toLong(), family.olderDevice(ask)))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -738,7 +738,7 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
                     return@launch
                 }
                 asking = ask
-                asked(DeviceAsk(ask.kind.name, ask.name.replace('\n', ' ').trim().take(60), ask.code, ask.expiresAt.toLong(), family.olderDevice(ask)))
+                asked(DeviceAsk(ask.kind.name, ask.name, ask.code, ask.expiresAt.toLong(), family.olderDevice(ask)))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

@@ -50,11 +50,21 @@ export function emptyFamily() {
   };
 }
 
-const str = (v, max = MAX_NAME) => {
+/**
+ * What can't be seen and changes how the text around it reads, which someone's name or note leaves
+ * out: control characters, line and paragraph separators, and the characters that turn the writing
+ * direction.
+ */
+const HIDDEN = /[\p{Cc}\u2028\u2029\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/gu;
+
+/** v on one line, trimmed and at most max characters long; null if it isn't text or nothing is left. */
+export const str = (v, max = MAX_NAME) => {
   if (typeof v !== 'string') return null;
-  const s = [...v.replace(/\p{Cc}/gu, '')].slice(0, max).join('').trim();
+  const s = [...v.replace(HIDDEN, '')].slice(0, max).join('').trim();
   return s || null;
 };
+/** A family's name as the page shows it; null if there is nothing to show. */
+export const familyName = state => str(state?.name, 128);
 const int = v => (Number.isSafeInteger(v) ? v : null);
 const inRange = (v, lo, hi) => Number.isSafeInteger(v) && v >= lo && v <= hi;
 const latOk = v => inRange(v, -900_000_000, 900_000_000);

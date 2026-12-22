@@ -412,7 +412,7 @@ fun AddDeviceScreen(onBack: () -> Unit) {
                 Text("It works for ${left(s.offer.expiresAt, now)} more. Show it only to your own new device.", style = MaterialTheme.typography.bodySmall)
             }
             is Adding.Asked -> {
-                val name = s.ask.name.replace('\n', ' ').trim().take(60).ifEmpty { "No name" }
+                val name = s.ask.name.ifEmpty { "No name" }
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("A ${s.ask.kind.word} is asking to be added to your account", style = MaterialTheme.typography.titleMedium)
@@ -553,7 +553,7 @@ fun AddWebScreen(code: String, kind: DeviceKind, onBack: () -> Unit) {
             Adding.Starting -> Waiting(if (web) "Waiting for the browser" else "Waiting for Home Assistant")
             is Adding.Showing -> Waiting(if (web) "Waiting for the browser" else "Waiting for Home Assistant")
             is Adding.Asked -> {
-                val name = s.ask.name.replace('\n', ' ').trim().take(60).ifEmpty { "No name" }
+                val name = s.ask.name.ifEmpty { "No name" }
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("A ${s.ask.kind.word} is asking to be added to your account", style = MaterialTheme.typography.titleMedium)

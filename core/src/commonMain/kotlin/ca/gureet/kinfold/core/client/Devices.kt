@@ -18,6 +18,7 @@ import ca.gureet.kinfold.core.log.Options
 import ca.gureet.kinfold.core.payload.EpochSecrets
 import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.Protocol
+import ca.gureet.kinfold.core.payload.PlainText
 import ca.gureet.kinfold.core.rendezvous.LinkCode
 import ca.gureet.kinfold.core.rendezvous.LinkRequest
 import ca.gureet.kinfold.core.rendezvous.Linking
@@ -92,8 +93,8 @@ class LinkOffer internal constructor(
 class LinkAsk internal constructor(internal val offer: LinkOffer, internal val request: LinkRequest) {
     val kind: DeviceKind get() = request.kind
 
-    /** The name the new device gave itself: its own words, to show as such. */
-    val name: String get() = request.name
+    /** The name the new device gave itself: its own words, to show as such. Empty when it gave none. */
+    val name: String get() = PlainText.line(request.name) ?: ""
 
     /** The six digits both screens show. The person confirms that they match. */
     val code: String get() = request.code
@@ -251,6 +252,8 @@ private suspend fun Client.linkTargets(ask: LinkAsk): List<Bytes> =
     if (ask.offer.link.direction == Linking.FROM_NEW) webCircles(ask.request.kind) else circles()
 
 private suspend fun Client.confirmLink(ask: LinkAsk, seed: ByteArray, ik: SigningKey, allowOlder: Boolean) {
+    // One that an earlier run of the app was stopped at first, while the account's key is out for this one anyway.
+    attempt { finishAdding() }.exceptionOrNull()?.let { listener.failed("settling a device that was being added", it) }
     // The passcode prompt lasts as long as its person takes: a code that ran out meanwhile adds
     // no device, and no family stops requiring post-quantum encryption for it.
     if (clock.now() > ask.expiresAt) throw ClientException("the code ran out: start again")
@@ -262,54 +265,57 @@ private suspend fun Client.confirmLink(ask: LinkAsk, seed: ByteArray, ik: Signin
     val cert = DeviceCert.issue(p, ik, keys.accountId, req.dskPub.toByteArray(), req.kind, clock.now())
     // The admin was told what an older device means, and agreed (§16.7).
     val cleared = if (allowOlder && !req.bundle.pq) letOlderIn(targets) { st, _ -> addDeviceEntry(st, cert, req.bundle) } else emptyList()
+    val adding = Adding(cert.deviceId(p), ask.offer.linkId, ask.offer.link.expiresAt)
+    addingDevice = true
     try {
+        note(adding)
         registerDevice(cert, req.bundle)
-        answer(ask, seed, cert, targets, allowOlder)
+        answer(ask, seed, cert, targets, allowOlder, adding)
+        noteDone(adding.deviceId)
     } catch (e: Exception) {
         // The device isn't in after all: where bit 3 was cleared for it, the family requires post-quantum encryption again.
-        if (e !is CancellationException) requireAgain(cleared)
+        if (e !is CancellationException) {
+            takeBack(adding.deviceId)
+            requireAgain(cleared)
+        }
         throw e
+    } finally {
+        addingDevice = false
     }
 }
 
-/** Adds the registered device [cert] to [targets] and posts [ask]'s answer; takes the device out again if that fails. */
-private suspend fun Client.answer(ask: LinkAsk, seed: ByteArray, cert: DeviceCert, targets: List<Bytes>, allowOlder: Boolean) {
+/** Adds the registered device [cert] to [targets] and posts [ask]'s answer. */
+private suspend fun Client.answer(ask: LinkAsk, seed: ByteArray, cert: DeviceCert, targets: List<Bytes>, allowOlder: Boolean, adding: Adding) {
     val offer = ask.offer
     val req = ask.request
     val fromNew = offer.link.direction == Linking.FROM_NEW
     val newId = cert.deviceId(p)
-    val added = ArrayList<Bytes>()
-    try {
-        val answers = ArrayList<Json>()
-        for (id in targets) {
-            appendDevice(id, cert, req.bundle, allowOlder)
-            added.add(id)
-            val st = state(id) ?: continue
-            val held = secrets(id)
-            // Every epoch from 0 to the current one, in order (§10.3); one this phone lacks is left empty and dropped there.
-            // A Home Assistant install gets none: it follows the log as a server does, and sees only `presence`.
-            val epochs = if (req.kind.isPresence) emptyList() else (0..st.epoch).map { e -> Json.Str(held[e]?.let { Base64Url.encode(it) } ?: "") }
-            answers.add(Json.Obj(linkedMapOf("id" to Json.Str(Base64Url.encode(id.toByteArray())), "epochs" to Json.Arr(epochs))))
-        }
-        val fields = linkedMapOf<String, Json>("cert" to Json.Str(Base64Url.encode(cert.encode())))
-        if (!fromNew) {
-            fields["ik"] = Json.Str(Base64Url.encode(seed))
-            fields["chain"] = Json.Str(Base64Url.encode(keys.chain.encode()))
-        }
-        fields["confirm"] = Json.Str(Base64Url.encode(Linking.linkConfirm(p, offer.link.secret)))
-        fields["circles"] = Json.Arr(answers)
-        val payload = Json.Obj(fields)
-        // The suite is settled once, here: X-Wing can fail between the check above and now, as
-        // when a key renewal finds it can't read its new key back, and a phone with an X-Wing key
-        // then answers no device that has one (§4.4, §10.3). What was registered is taken back.
-        val suite = Linking.responseSuite(p, req.bundle)
-        if (keys.bundle.pq && req.bundle.pq && suite != Protocol.SUITE_XWING) throw PostQuantumLostException(PostQuantumLostException.LINKING)
-        val response = Linking.response(p, offer.link.secret, keys.signing, keys.cert, req.bundle, newId, payload.encode(), suite)
-        authed { api.putLinkSlot(offer.linkId, "response", response) }
-    } catch (e: Exception) {
-        if (e !is CancellationException) takeBack(newId, added)
-        throw e
+    val answers = ArrayList<Json>()
+    for (id in targets) {
+        appendDevice(id, cert, req.bundle, allowOlder)
+        val st = state(id) ?: continue
+        val held = secrets(id)
+        // Every epoch from 0 to the current one, in order (§10.3); one this phone lacks is left empty and dropped there.
+        // A Home Assistant install gets none: it follows the log as a server does, and sees only `presence`.
+        val epochs = if (req.kind.isPresence) emptyList() else (0..st.epoch).map { e -> Json.Str(held[e]?.let { Base64Url.encode(it) } ?: "") }
+        answers.add(Json.Obj(linkedMapOf("id" to Json.Str(Base64Url.encode(id.toByteArray())), "epochs" to Json.Arr(epochs))))
     }
+    val fields = linkedMapOf<String, Json>("cert" to Json.Str(Base64Url.encode(cert.encode())))
+    if (!fromNew) {
+        fields["ik"] = Json.Str(Base64Url.encode(seed))
+        fields["chain"] = Json.Str(Base64Url.encode(keys.chain.encode()))
+    }
+    fields["confirm"] = Json.Str(Base64Url.encode(Linking.linkConfirm(p, offer.link.secret)))
+    fields["circles"] = Json.Arr(answers)
+    val payload = Json.Obj(fields)
+    // The suite is settled once, here: X-Wing can fail between the check above and now, as
+    // when a key renewal finds it can't read its new key back, and a phone with an X-Wing key
+    // then answers no device that has one (§4.4, §10.3). What was registered is taken back.
+    val suite = Linking.responseSuite(p, req.bundle)
+    if (keys.bundle.pq && req.bundle.pq && suite != Protocol.SUITE_XWING) throw PostQuantumLostException(PostQuantumLostException.LINKING)
+    val response = Linking.response(p, offer.link.secret, keys.signing, keys.cert, req.bundle, newId, payload.encode(), suite)
+    note(adding.answered())
+    authed { api.putLinkSlot(offer.linkId, "response", response) }
 }
 
 /** Registers another device of this account with the server; one registered already counts. */
@@ -347,11 +353,79 @@ private suspend fun Client.addDeviceEntry(st: CircleState, cert: DeviceCert, bun
     return LogEntry.build(p, keys.signing, nextHeader(st, EntryType.ADD_DEVICE), Body.AddDevice(cert, bundle).encode())
 }
 
-/** Takes out again a device that never got its keys: from [circles], then from the server. */
-private suspend fun Client.takeBack(deviceId: Bytes, circles: List<Bytes>) {
-    for (id in circles) attempt { removeDevice(id, deviceId) }.exceptionOrNull()?.let { listener.failed("taking back a device that wasn't linked", it) }
-    attempt { authed { api.deleteDevice(deviceId) } }.exceptionOrNull()?.let { listener.failed("deregistering a device that wasn't linked", it) }
+/**
+ * A device this phone is adding to its account (§10.3), kept in [Names.ADDING] from before the
+ * server or any circle has it until it has its answer or is out again. An app that is stopped in
+ * between finds it there ([finishAdding]): otherwise the family would go on sealing to a device
+ * that nobody holds the secrets for, or holds at all.
+ */
+private class Adding(val deviceId: Bytes, val linkId: Bytes, val until: ULong, val answered: Boolean = false) {
+    /** The same, from just before the answer goes to the server: from then on the device may have it. */
+    fun answered(): Adding = Adding(deviceId, linkId, until, answered = true)
+
+    fun encode(): ByteArray = encode {
+        bytes(deviceId)
+        bytes(linkId)
+        u64(until)
+        flag(answered)
+    }
+
+    companion object {
+        fun decode(raw: ByteArray): Adding? = attempt {
+            readAll(raw) { Adding(Bytes.of(bytes(16)), Bytes.of(bytes(16)), u64(), flag()) }
+        }.getOrNull()
+    }
 }
+
+private fun Client.adding(): List<Adding> = storageRead(Names.ADDING)?.let { framesLenient(it) }?.mapNotNull { Adding.decode(it) } ?: emptyList()
+
+private fun Client.writeAdding(all: List<Adding>) {
+    if (all.isEmpty()) storageDelete(Names.ADDING) else storageWrite(Names.ADDING, frames(*all.map { it.encode() }.toTypedArray()))
+}
+
+private suspend fun Client.note(device: Adding) = lock.withLock { writeAdding(adding().filter { it.deviceId != device.deviceId } + device) }
+
+private suspend fun Client.noteDone(deviceId: Bytes) = lock.withLock { writeAdding(adding().filter { it.deviceId != deviceId }) }
+
+/** Takes out again a device that never got its answer: from every circle that has it, then from the server ([keepRemoving]). */
+private suspend fun Client.takeBack(deviceId: Bytes) {
+    // The entry whose answer was lost is in the log all the same. A log that can't be fetched now is looked at again on a later round.
+    val behind = circles().filter { id -> attempt { sync(id) }.onFailure { listener.failed("taking back a device that wasn't linked", it) }.isFailure }
+    keepRemoving(listOf(deviceId))
+    if (behind.isEmpty()) noteDone(deviceId) else lock.withLock { writeAdding(adding().map { if (it.deviceId == deviceId) Adding(it.deviceId, it.linkId, it.until) else it }) }
+    removeLostOnce()
+}
+
+/**
+ * Settles the devices an earlier run of the app was stopped at while it added them ([Adding]), on
+ * the app's rounds and before another is added. One that never got its answer is taken out again:
+ * its person sees on it that nothing came, and adds it anew. One that may have got it stays if it
+ * did: the server still has the answer, or the device has logged in since. When neither is so, it
+ * may have the answer and no connection yet, so it has a day.
+ */
+suspend fun Client.finishAdding() {
+    if (addingDevice) return
+    for (device in lock.withLock { adding() }) {
+        val has = if (device.answered) hasAnswer(device) else false
+        if (has == true) noteDone(device.deviceId) else if (has == false) takeBack(device.deviceId)
+    }
+}
+
+/** Whether [device] has the answer this phone was posting to it when it was stopped; null while nobody can tell. */
+private suspend fun Client.hasAnswer(device: Adding): Boolean? {
+    try {
+        return authed { api.linkSlot(device.linkId, "response", 0) } != null
+    } catch (e: ApiException) {
+        if (e.status != 404 && e.status != 410) throw e
+    }
+    // The mailbox has ended.
+    val registered = authed { api.devices() }.firstOrNull { it.deviceId == device.deviceId } ?: return false
+    if (registered.lastSeenAt > 0UL) return true
+    return if (clock.now() < device.until + ANSWER_LASTS_MS) null else false
+}
+
+/** How long after its code ran out a device that may have its answer has to log in, before it is taken out again. */
+private const val ANSWER_LASTS_MS = 86_400_000UL
 
 /**
  * A phone or tablet being added to its person's account by a phone they already have (§10,

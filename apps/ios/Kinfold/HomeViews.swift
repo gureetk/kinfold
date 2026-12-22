@@ -344,6 +344,9 @@ struct InviteView: View {
     @EnvironmentObject private var model: Model
     @Environment(\.dismiss) private var dismiss
     @State private var pending: PendingInvite?
+    /** What a yes or no to the person with this safety code didn't get done, and whether one is at work. */
+    @State private var answerFailed: (code: String, words: String)?
+    @State private var answering = false
     @State private var failed = false
     @State private var making = false
     /** Who the invite is for, once the person has chosen. */
@@ -399,17 +402,36 @@ struct InviteView: View {
                 HStack {
                     if ask.older?.canAllow ?? true {
                         Button(ask.older == nil ? "Allow" : PostQuantumWords.shared.OLDER_ALLOW) {
-                            model.app.allow(ask: ask, allowOlder: ask.older != nil) { _ in dismiss() }
+                            beginAnswer()
+                            model.app.allow(ask: ask, allowOlder: ask.older != nil) { error in
+                                answered(ask, error, AdmitWords.shared.ALLOW_FAILED)
+                            }
                         }
                         .prominentButton()
                     }
                     Button("Decline", role: .destructive) {
-                        model.app.decline(ask: ask) { _ in dismiss() }
+                        beginAnswer()
+                        model.app.decline(ask: ask) { error in answered(ask, error, AdmitWords.shared.DECLINE_FAILED) }
                     }
                     .buttonStyle(.bordered)
                 }
+                .disabled(answering)
+                if let answerFailed, answerFailed.code == ask.safetyCode {
+                    Text(answerFailed.words).font(.subheadline).foregroundStyle(.red)
+                }
             }
         }
+    }
+
+    private func beginAnswer() {
+        answering = true
+        answerFailed = nil
+    }
+
+    /** After a failure the buttons work again: each goes on from where the last try stopped. */
+    private func answered(_ ask: Ask, _ error: String?, _ notDone: String) {
+        answering = false
+        if error == nil { dismiss() } else { answerFailed = (ask.safetyCode, notDone) }
     }
 
     @ViewBuilder private var invite: some View {

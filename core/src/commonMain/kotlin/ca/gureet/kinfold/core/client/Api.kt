@@ -141,8 +141,8 @@ class CircleHead(val circleId: Bytes, val seq: Long, val head: Bytes)
 /** A share link as the server reports it to the account that made it (API.md §11). `lastViewAt` is 0 before the first view. */
 class ShareInfo(val expiresAt: ULong, val views: Long, val lastViewAt: ULong)
 
-/** A device the server has registered for this account (API.md §5). */
-class RegisteredDevice(val deviceId: Bytes, val kind: Int, val createdAt: ULong)
+/** A device the server has registered for this account (API.md §5); [lastSeenAt] is 0 until it has logged in. */
+class RegisteredDevice(val deviceId: Bytes, val kind: Int, val createdAt: ULong, val lastSeenAt: ULong)
 
 /**
  * The server's health as `GET /v1/server/status` tells an account its operator marked as one of
@@ -214,7 +214,7 @@ class ServerApi(private val transport: Transport, val url: String, private val c
     /** The account's registered devices. */
     suspend fun devices(): List<RegisteredDevice> = array(call("GET", "/v1/devices")).map {
         val o = it as? Json.Obj ?: malformedAnswer("devices")
-        RegisteredDevice(id(o, "device_id") ?: malformedAnswer("devices"), o.long("kind")?.toInt() ?: malformedAnswer("devices"), time(o, "created_at") ?: 0UL)
+        RegisteredDevice(id(o, "device_id") ?: malformedAnswer("devices"), o.long("kind")?.toInt() ?: malformedAnswer("devices"), time(o, "created_at") ?: 0UL, time(o, "last_seen_at") ?: 0UL)
     }
 
     /** Deregisters one of the account's devices: its sessions, push registration and watches end. */

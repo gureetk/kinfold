@@ -2,6 +2,7 @@
 package ca.gureet.kinfold.core.app
 
 import ca.gureet.kinfold.core.payload.Json
+import ca.gureet.kinfold.core.payload.PlainText
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.concurrent.Volatile
@@ -59,8 +60,8 @@ class EmergencyContacts internal constructor(private val f: Family) {
         const val MAX = 5
         const val MAX_NAME = 60
 
-        /** [s] without control characters, trimmed and at most [MAX_NAME] characters; null if nothing is left. */
-        fun cleanName(s: String): String? = s.filter { !it.isISOControl() }.trim().take(MAX_NAME).trim().takeIf { it.isNotEmpty() }
+        /** [s] as [PlainText.line], at most [MAX_NAME] characters; null if nothing is left. */
+        fun cleanName(s: String): String? = PlainText.line(s, MAX_NAME)
 
         /**
          * A phone number as a dialer and a messaging app take it: a leading `+` if there was one,

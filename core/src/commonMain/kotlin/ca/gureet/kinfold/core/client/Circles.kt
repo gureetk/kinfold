@@ -17,6 +17,7 @@ import ca.gureet.kinfold.core.log.PolicyChange
 import ca.gureet.kinfold.core.log.Role
 import ca.gureet.kinfold.core.log.Rules
 import ca.gureet.kinfold.core.payload.Json
+import ca.gureet.kinfold.core.payload.PlainText
 import ca.gureet.kinfold.core.push.WatchGrant
 import ca.gureet.kinfold.core.rendezvous.Invite
 import ca.gureet.kinfold.core.rendezvous.JoinRequestContents
@@ -166,7 +167,7 @@ suspend fun Client.pendingInvites(): List<PendingInvite> = lock.withLock {
 /**
  * Someone asking to join with [PendingInvite]'s invite, whose request checked out (§9.2): the name
  * they gave, and the keys the inviter's app needs for the safety code (§11) before the person taps
- * Allow. [name] is what the invitee typed; nothing verifies it.
+ * Allow. [name] is what the invitee typed, empty if nothing; nothing verifies it.
  */
 class JoinAsk internal constructor(
     val name: String,
@@ -196,7 +197,7 @@ suspend fun Client.joinAsks(pending: PendingInvite): List<JoinAsk> {
     return requests.mapNotNull { msg ->
         try {
             val req = Joining.openRequest(p, pending.invite, msg, clock.now())
-            JoinAsk(req.name, req.cert.accountId, req.cert.deviceId(p), req.cert.ikPub, req)
+            JoinAsk(PlainText.line(req.name) ?: "", req.cert.accountId, req.cert.deviceId(p), req.cert.ikPub, req)
         } catch (e: RendezvousException) {
             listener.failed("opening a join request", e)
             null
@@ -209,6 +210,11 @@ suspend fun Client.joinAsks(pending: PendingInvite): List<JoinAsk> {
  * `ADD_MEMBER` with exactly the invite's salt and terms, sends `welcome` to the new device and
  * posts the result. The invite is used up.
  *
+ * Any of the three requests can fail. Until the last is done the invite is kept, so this can be
+ * called again, and goes on from where it stopped: someone whose entry is in the log already gets
+ * no second one. [finishAdmitting] does the same without [ask], which the server forgets as the
+ * entry goes in; [decline] takes them out again.
+ *
  * [PostQuantumRequiredException] when the phone asking can't use post-quantum encryption
  * ([JoinAsk.postQuantum]) and the family requires it, or every device in it can and no day for
  * older devices is under way ([olderNeedsAdmin], §16.7), judged on the state the `ADD_MEMBER`
@@ -217,6 +223,19 @@ suspend fun Client.joinAsks(pending: PendingInvite): List<JoinAsk> {
  * rules without it, and if the add still fails, the family requires it again at once.
  */
 suspend fun Client.admit(pending: PendingInvite, ask: JoinAsk, asAdmin: Boolean = false, allowOlder: Boolean = false): Admitted {
+    // An answer to an earlier try may have been lost: the family doesn't stop requiring anything for someone who is in.
+    if (allowOlder && !ask.postQuantum) sync(pending.invite.circleId)
+    if (addedWith(pending) == null) append(pending, ask, asAdmin, allowOlder)
+    val added = addedWith(pending)
+    if (added == null || added.member.cert.deviceId(p) != ask.deviceId || added.member.consentSig != ask.contents.consent) {
+        throw ClientException("the invite has been used: make a new one")
+    }
+    finish(pending, added)
+    return Admitted(ask.accountId, ask.deviceId, ask.name)
+}
+
+/** The `ADD_MEMBER` for [ask], unless the log has one with [pending]'s invite by the time it gets there. */
+private suspend fun Client.append(pending: PendingInvite, ask: JoinAsk, asAdmin: Boolean, allowOlder: Boolean) {
     val invite = pending.invite
     val req = ask.contents
     // The entry, with every check but whether the family takes a phone without an X-Wing key.
@@ -235,22 +254,75 @@ suspend fun Client.admit(pending: PendingInvite, ask: JoinAsk, asAdmin: Boolean 
     }
     val older = !req.bundle.pq
     val cleared = if (allowOlder && older) letOlderIn(listOf(invite.circleId), build) else emptyList()
-    val entry = try {
+    try {
         appendEntry(invite.circleId) { state, secrets ->
+            if (pending.inviteId in state.usedInvites) throw AlreadyDone()
             if (older && (requiresPostQuantum(state) || !allowOlder && olderNeedsAdmin(invite.circleId, state))) {
                 throw PostQuantumRequiredException(state.members[keys.accountId]?.admin == true, requiresPostQuantum(state))
             }
             build(state, secrets)
         }
+    } catch (_: AlreadyDone) {
+        // The answer to an earlier try was lost, and the log has the entry.
     } catch (e: Exception) {
         if (e !is CancellationException) requireAgain(cleared)
         throw e
     }
-    val head = LogEntry.hash(p, entry)
-    send(invite.circleId, Payloads.welcome(secrets(invite.circleId), head), to = listOf(ask.deviceId), wake = Wake.NOTIFY)
-    authed { api.putJoinResult(pending.inviteId, Joining.result(p, invite.secret, Joining.ADDED, head)) }
+}
+
+/** The entry that let someone in with an invite, and its hash. */
+private class AddedWith(val member: Body.AddMember, val head: Bytes)
+
+/** The `ADD_MEMBER` with [pending]'s invite, as long as whom it added is in the circle by it. */
+private suspend fun Client.addedWith(pending: PendingInvite): AddedWith? {
+    val circleId = pending.invite.circleId
+    val st = state(circleId) ?: return null
+    if (pending.inviteId !in st.usedInvites) return null
+    val later = HashSet<Bytes>()
+    for (raw in entries(circleId).asReversed()) {
+        val entry = LogEntry.parse(raw)
+        if (entry.header.typeCode != EntryType.ADD_MEMBER.code) continue
+        val member = Body.parse(EntryType.ADD_MEMBER, entry.body) as? Body.AddMember ?: continue
+        if (member.inviteId == pending.inviteId) {
+            // Someone taken out since, and let in again with another invite, owes this one nothing.
+            val there = member.cert.accountId !in later && st.device(member.cert.deviceId(p)) != null
+            return if (there) AddedWith(member, LogEntry.hash(p, raw)) else null
+        }
+        later.add(member.cert.accountId)
+    }
+    return null
+}
+
+/**
+ * What follows the entry: the new device's welcome, and the result it waits for. Either may go
+ * twice. A result the server holds already is one whose answer was lost. Once the invite has ended,
+ * nothing can be posted for it: it is forgotten, and [ApiException] tells the caller.
+ */
+private suspend fun Client.finish(pending: PendingInvite, added: AddedWith) {
+    val circleId = pending.invite.circleId
+    send(circleId, Payloads.welcome(secrets(circleId), added.head), to = listOf(added.member.cert.deviceId(p)), wake = Wake.NOTIFY)
+    try {
+        authed { api.putJoinResult(pending.inviteId, Joining.result(p, pending.invite.secret, Joining.ADDED, added.head)) }
+    } catch (e: ApiException) {
+        if (e.status == 404 || e.status == 410) forgetInvite(pending.inviteId)
+        if (e.error != "slot_taken") throw e
+    }
     forgetInvite(pending.inviteId)
-    return Admitted(ask.accountId, ask.deviceId, ask.name)
+}
+
+/** Whether the log has someone by [pending]'s invite whom [admit] hasn't finished letting in. */
+suspend fun Client.halfAdmitted(pending: PendingInvite): Boolean = addedWith(pending) != null
+
+/**
+ * Lets in the rest of the way whoever the log has by [pending]'s invite, where [admit] was cut
+ * short after its entry: the person said yes to them, and their phone waits for its welcome and the
+ * result. The app calls it on its rounds, since the server keeps no request to show again once the
+ * entry is in. Null when the log has nobody by it. [Admitted.name] is empty.
+ */
+suspend fun Client.finishAdmitting(pending: PendingInvite): Admitted? {
+    val added = addedWith(pending) ?: return null
+    finish(pending, added)
+    return Admitted(added.member.cert.accountId, added.member.cert.deviceId(p), "")
 }
 
 /**
@@ -265,9 +337,22 @@ suspend fun Client.admit(pending: PendingInvite, asAdmin: Boolean = false): Admi
  * Turns down whoever is waiting on [pending] (§9.3): posts a declined result, so the invitee stops
  * waiting, and forgets the invite. An invite answers only once, so it is over; the server keeps
  * the result for a day, long enough for the invitee to read it (API.md §9), and then ends it.
+ *
+ * Someone whom an [admit] that was cut short had put in the family's log goes out of it first, with
+ * a new epoch, as any member an admin removes.
  */
 suspend fun Client.decline(pending: PendingInvite) {
-    authed { api.putJoinResult(pending.inviteId, Joining.result(p, pending.invite.secret, Joining.DECLINED, Bytes.of(ByteArray(32)))) }
+    val circleId = pending.invite.circleId
+    // The log as the server has it now: the answer to the entry may be what was lost.
+    attempt { sync(circleId) }.exceptionOrNull()?.let { listener.failed("looking for someone half let in", it) }
+    val added = addedWith(pending)
+    if (added != null) removeMember(circleId, added.member.cert.accountId)
+    try {
+        authed { api.putJoinResult(pending.inviteId, Joining.result(p, pending.invite.secret, Joining.DECLINED, Bytes.of(ByteArray(32)))) }
+    } catch (e: ApiException) {
+        // They are out, which is what counts, though the invite has ended or told them they were in.
+        if (added == null || e.error != "slot_taken" && e.status != 404 && e.status != 410) throw e
+    }
     forgetInvite(pending.inviteId)
 }
 

@@ -15,6 +15,7 @@ import ca.gureet.kinfold.core.log.CircleState
 import ca.gureet.kinfold.core.log.Role
 import ca.gureet.kinfold.core.objects.StoredObjects
 import ca.gureet.kinfold.core.payload.Json
+import ca.gureet.kinfold.core.payload.PlainText
 import ca.gureet.kinfold.core.wire.Bytes
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -144,7 +145,7 @@ class Places internal constructor(private val f: Family) {
         val id = SenderRules.bytesField(p, "id", 8) ?: return null
         val creator = SenderRules.bytesField(p, "creator", 16) ?: return null
         val n = SenderRules.bytesField(p, "n", 8) ?: return null
-        val name = p.string("name")?.trim()?.take(MAX_NAME)?.takeIf { it.isNotEmpty() } ?: return null
+        val name = PlainText.line(p.string("name"), MAX_NAME) ?: return null
         val lat = p.long("lat")?.takeIf { it in -900_000_000L..900_000_000L } ?: return null
         val lon = p.long("lon")?.takeIf { it in -1_800_000_000L..1_800_000_000L } ?: return null
         val r = p.long("r")?.coerceIn(MIN_RADIUS_M, MAX_RADIUS_M) ?: return null
@@ -155,8 +156,8 @@ class Places internal constructor(private val f: Family) {
     }
 
     private fun checked(name: String, latE7: Long, lonE7: Long, radiusM: Long): String? {
-        val clean = name.filter { !it.isISOControl() }.trim().take(MAX_NAME).trim()
-        if (clean.isEmpty() || radiusM !in MIN_RADIUS_M..MAX_RADIUS_M) return null
+        val clean = PlainText.line(name, MAX_NAME)
+        if (clean == null || radiusM !in MIN_RADIUS_M..MAX_RADIUS_M) return null
         if (latE7 !in -900_000_000L..900_000_000L || lonE7 !in -1_800_000_000L..1_800_000_000L) return null
         return clean
     }
@@ -297,7 +298,7 @@ class Places internal constructor(private val f: Family) {
 
     private suspend fun named(c: Client, id: Bytes, placeId: Bytes): Pair<Bytes, String>? =
         c.storedObjects(id, "place").firstOrNull { !it.deleted && SenderRules.bytesField(it.payload, "id", 8) == placeId }
-            ?.payload?.string("name")?.trim()?.take(MAX_NAME)?.takeIf { it.isNotEmpty() }?.let { placeId to it }
+            ?.let { PlainText.line(it.payload.string("name"), MAX_NAME) }?.let { placeId to it }
 
     /** A place changed on the server: the screens show it. */
     internal suspend fun changed(item: StoredItem) {
@@ -314,7 +315,7 @@ class Places internal constructor(private val f: Family) {
         val c = f.client() ?: return
         val account = replaced?.let { d -> c.circles().firstOrNull()?.let { c.state(it) }?.device(d)?.accountId } ?: return f.refresh()
         val who = f.nameOrSomeone(account)
-        val name = item.payload.string("name")?.trim()?.take(MAX_NAME)?.takeIf { it.isNotEmpty() } ?: "a place"
+        val name = PlainText.line(item.payload.string("name"), MAX_NAME) ?: "a place"
         f.addAlert(
             AlertKind.PLACE_TROUBLE,
             account,

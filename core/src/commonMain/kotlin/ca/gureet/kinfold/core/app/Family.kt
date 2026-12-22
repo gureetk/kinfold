@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 package ca.gureet.kinfold.core.app
 
+import ca.gureet.kinfold.core.client.Admitted
 import ca.gureet.kinfold.core.client.ApiException
 import ca.gureet.kinfold.core.client.Client
 import ca.gureet.kinfold.core.client.ClientException
@@ -39,8 +40,11 @@ import ca.gureet.kinfold.core.client.endInvite
 import ca.gureet.kinfold.core.client.endShare
 import ca.gureet.kinfold.core.client.finishShares
 import ca.gureet.kinfold.core.client.endWatch
+import ca.gureet.kinfold.core.client.finishAdding
+import ca.gureet.kinfold.core.client.finishAdmitting
 import ca.gureet.kinfold.core.client.finishRotation
 import ca.gureet.kinfold.core.client.grantOf
+import ca.gureet.kinfold.core.client.halfAdmitted
 import ca.gureet.kinfold.core.client.invite
 import ca.gureet.kinfold.core.client.joinAsks
 import ca.gureet.kinfold.core.client.kitIsOld
@@ -80,6 +84,7 @@ import ca.gureet.kinfold.core.log.Role
 import ca.gureet.kinfold.core.log.Window
 import ca.gureet.kinfold.core.payload.Approx
 import ca.gureet.kinfold.core.payload.Json
+import ca.gureet.kinfold.core.payload.PlainText
 import ca.gureet.kinfold.core.payload.PositionE7
 import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
@@ -463,7 +468,7 @@ class Family(internal val host: FamilyHost) {
     /** Sets the phone up from the server's setup code, then founds the family's circle. */
     suspend fun create(c: Client, myName: String, circleName: String): Bytes {
         lock.withLock {
-            rec.myName = myName
+            rec.myName = PlainText.line(myName) ?: myName
             save()
         }
         val id = c.createCircle(circleName)
@@ -476,7 +481,7 @@ class Family(internal val host: FamilyHost) {
     /** Remembers the person's own name, and tells the circle. */
     suspend fun setMyName(name: String) {
         lock.withLock {
-            rec.myName = name
+            rec.myName = PlainText.line(name) ?: name
             rec.profileAt = 0
             save()
         }
@@ -513,7 +518,10 @@ class Family(internal val host: FamilyHost) {
         }
         // Devices its person said were lost when recovering this phone, or removed since, that it
         // couldn't take out then (§10.4): before anything gives the account's other phones its key.
+        attempt("finishing adding a device") { c.finishAdding() }
         attempt("removing lost devices") { c.removeLost() }
+        // The family sees nothing of someone who is half in, and their phone waits.
+        finishLettingIn(c)
         // While it waits it asks for the secrets it lacks, and what follows waits too.
         if (waits != null && c.state(waits)?.device(c.keys.deviceId) != null) {
             askForSecrets(c, waits)
@@ -658,7 +666,7 @@ class Family(internal val host: FamilyHost) {
             val valid = teen.until > host.now().toLong() && guardians.size in 1..8 &&
                 guardians.all { st.members[it]?.role == Role.ADULT } && teen.rules.isValid
             if (!valid) return null
-            val names = guardians.map { g -> (if (g == c.keys.accountId) rec.myName else nameOf(g))?.replace('\n', ' ') ?: "" }
+            val names = guardians.map { g -> (if (g == c.keys.accountId) rec.myName else nameOf(g)) ?: "" }
             c.invite(id, st.name, rec.myName ?: "", terms = MemberTerms(Role.TEEN.code, teen.until.toULong(), guardians, teen.rules), guardianNames = names)
         }
         log("invite", "state" to "made", "valid_ms" to INVITE_VALID_MS, "teen" to (teen != null))
@@ -671,23 +679,31 @@ class Family(internal val host: FamilyHost) {
         state.value = state.value.copy(invite = null)
     }
 
-    /** Looks for people waiting on this phone's invites, with each one's safety code. */
+    /**
+     * Looks for people waiting on this phone's invites, with each one's safety code. Someone the
+     * person said yes to, but whom a failed request left half in, is let in the rest of the way
+     * first; until that works, or while the server can't be asked, what was shown stays.
+     */
     suspend fun pollAsks(): List<Ask> {
         val c = client() ?: return emptyList()
+        if (finishLettingIn(c)) maintain("member added")
         val asks = ArrayList<Ask>()
         for (pending in c.pendingInvites()) {
+            val shown = state.value.asks.filter { it.pending.inviteId == pending.inviteId }
             val found = try {
                 c.joinAsks(pending)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 log("failed", "what" to "fetching join requests", "error" to describe(e))
+                if (e !is ApiException) asks.addAll(shown)
                 continue
             }
+            // The server drops a request as its entry goes into the log.
+            if (found.isEmpty() && c.halfAdmitted(pending)) asks.addAll(shown)
             for (a in found) {
-                val who = a.name.replace('\n', ' ').trim()
                 val device = deviceWord(a.contents.cert.kind ?: DeviceKind.PHONE)
-                val older = olderDevice(c, a.postQuantum, if (who.isEmpty()) "their $device" else "$who's $device", presence = false)
+                val older = olderDevice(c, a.postQuantum, if (a.name.isEmpty()) "their $device" else "${a.name}'s $device", presence = false)
                 asks.add(Ask(pending, a, SafetyCode.code(c.p, c.keys.identityPub, a.ikPub.toByteArray()), older))
             }
         }
@@ -696,48 +712,86 @@ class Family(internal val host: FamilyHost) {
         return asks
     }
 
+    /** One [allow], [decline] or [finishLettingIn] at a time: each goes by where the last one got to. */
+    private val admitLock = Mutex()
+
+    /**
+     * Lets in the rest of the way anyone a failed request, or the end of the app, left half in: in
+     * the family's log, but without its secrets, and with nothing told to their phone. Whether
+     * someone got in; the caller's round then sends them this person's name. While the person's own
+     * yes or no is at work there is nothing to do.
+     */
+    private suspend fun finishLettingIn(c: Client): Boolean {
+        if (!admitLock.tryLock()) return false
+        var any = false
+        try {
+            for (pending in c.pendingInvites()) attempt("letting someone in the rest of the way") {
+                val admitted = c.finishAdmitting(pending) ?: return@attempt
+                letIn(pending, admitted, state.value.asks.firstOrNull { it.ask.deviceId == admitted.deviceId }?.ask?.name ?: "")
+                any = true
+            }
+        } finally {
+            admitLock.unlock()
+        }
+        return any
+    }
+
+    /** [admitted] is in: [name] is what they typed, until their own profile comes. */
+    private suspend fun letIn(pending: PendingInvite, admitted: Admitted, name: String) {
+        lock.withLock {
+            if (name.isNotEmpty()) rec.names[b64(admitted.accountId)] = name
+            rec.profileAt = 0
+            save()
+        }
+        log("admitted", "account" to b64(admitted.accountId), "device" to b64(admitted.deviceId))
+        answered(pending)
+        refresh()
+    }
+
+    /** Nobody waits on [pending] any more, and its code shows no longer. */
+    private fun answered(pending: PendingInvite) {
+        state.value = state.value.copy(asks = state.value.asks.filter { it.pending.inviteId != pending.inviteId }, invite = null)
+    }
+
     /**
      * The person compared the safety codes and tapped Allow. [PostQuantumRequiredException] when
      * the family requires post-quantum encryption and the phone asking can't use it: the app shows
      * [PostQuantumWords.older] and, only if the admin agrees, calls this again with [allowOlder].
+     * When it fails, [ask] stays and the person can tap again, or decline: both go on from where
+     * this stopped.
      */
     suspend fun allow(ask: Ask, allowOlder: Boolean = false) {
         val c = client() ?: return
-        // The log grows while admitting; the profile waits until the new member has its welcome.
-        admitting = true
-        val admitted = try {
-            olderLock.withLock { c.admit(ask.pending, ask.ask, allowOlder = allowOlder) }
-        } catch (e: TermsLapsedException) {
-            // The person waiting is told no, rather than left waiting until the invite ends, and the admin what to do.
-            attempt("declining a lapsed invite") { c.decline(ask.pending) }
-            state.value = state.value.copy(asks = state.value.asks.filter { it.pending != ask.pending }, invite = null)
-            addAlert(
-                AlertKind.REFUSED,
-                null,
-                "Couldn't let ${ask.ask.name} in",
-                "The invite's teen settings no longer hold: a guardian it names has left the family, or the settings' end has passed. " +
-                    "Make a new invite for them; this one is over.",
-            )
-            throw e
-        } finally {
-            admitting = false
+        admitLock.withLock {
+            // The log grows while admitting; the profile waits until the new member has its welcome.
+            admitting = true
+            try {
+                letIn(ask.pending, olderLock.withLock { c.admit(ask.pending, ask.ask, allowOlder = allowOlder) }, ask.ask.name)
+            } catch (e: TermsLapsedException) {
+                // The person waiting is told no, rather than left waiting until the invite ends, and the admin what to do.
+                attempt("declining a lapsed invite") { c.decline(ask.pending) }
+                answered(ask.pending)
+                addAlert(
+                    AlertKind.REFUSED,
+                    null,
+                    "Couldn't let ${ask.ask.name.ifEmpty { "them" }} in",
+                    "The invite's teen settings no longer hold: a guardian it names has left the family, or the settings' end has passed. " +
+                        "Make a new invite for them; this one is over.",
+                )
+                throw e
+            } finally {
+                admitting = false
+            }
         }
-        lock.withLock {
-            rec.names[b64(admitted.accountId)] = admitted.name
-            rec.profileAt = 0
-            save()
-        }
-        log("admitted", "account" to b64(admitted.accountId), "device" to b64(admitted.deviceId), "post_quantum" to ask.ask.postQuantum)
-        state.value = state.value.copy(asks = state.value.asks - ask, invite = null)
-        refresh()
         maintain("member added")
     }
 
+    /** Turns [ask] down. Someone a failed [allow] left half in goes out of the family again. */
     suspend fun decline(ask: Ask) {
         val c = client() ?: return
-        c.decline(ask.pending)
+        admitLock.withLock { c.decline(ask.pending) }
         log("declined")
-        state.value = state.value.copy(asks = state.value.asks.filter { it.pending != ask.pending }, invite = null)
+        answered(ask.pending)
     }
 
     /** Ends an invite nobody used, so its code no longer lets anyone ask. */
@@ -1714,7 +1768,7 @@ class Family(internal val host: FamilyHost) {
             "checkin" -> checkedIn(d)
             "sos" -> sos(d)
             "profile" -> {
-                val name = p.string("name")?.trim()?.take(MAX_NAME)?.takeIf { it.isNotEmpty() } ?: return null
+                val name = PlainText.line(p.string("name")) ?: return null
                 val c = client()
                 val mine = c?.keys?.accountId == from
                 // Names for the sender's own phones and tablets only: no one names another's devices.
@@ -1722,8 +1776,7 @@ class Family(internal val host: FamilyHost) {
                 val devices = (p.fields["devices"] as? Json.Obj)?.fields?.mapNotNull { (k, v) ->
                     val id = Base64Url.decode(k)?.let { Bytes.of(it) } ?: return@mapNotNull null
                     if (st?.device(id)?.takeIf { it.accountId == from && it.kind.isPhoneOrTablet } == null) return@mapNotNull null
-                    val dn = (v as? Json.Str)?.value?.filter { !it.isISOControl() }?.trim()?.take(MAX_NAME)?.trim()?.takeIf { it.isNotEmpty() }
-                    dn?.let { k to it }
+                    PlainText.line((v as? Json.Str)?.value)?.let { k to it }
                 } ?: emptyList()
                 val learned = lock.withLock {
                     // One that a later profile from the same device overtook names nothing any more (§7.6).
@@ -2783,7 +2836,7 @@ class Family(internal val host: FamilyHost) {
         state.value = state.value.copy(
             setUp = true,
             circleId = id,
-            circleName = st?.name,
+            circleName = PlainText.line(st?.name, PlainText.MAX_CIRCLE_NAME),
             myName = rec.myName,
             people = people,
             liveAsks = lock.withLock { rec.live.toList().asReversed() },
@@ -2957,7 +3010,6 @@ class Family(internal val host: FamilyHost) {
         const val LIVE_MS = 120_000L
         const val LIVE_EVERY_MS = 60_000L
         const val MAX_LIVE = 100
-        const val MAX_NAME = 60
         const val SAVE_EVERY_MS = 30_000L
 
         /** The history forgets its old days at start, and then at most this often. */
@@ -3001,9 +3053,8 @@ class Family(internal val host: FamilyHost) {
         /** The longest check-in or SOS note kept, in characters. */
         const val MAX_NOTE = 200
 
-        /** [text] trimmed, without control characters but line breaks, at most [MAX_NOTE] characters; null if nothing is left. */
-        fun cleanText(text: String?): String? =
-            text?.filter { it == '\n' || !it.isISOControl() }?.trim()?.take(MAX_NOTE)?.trim()?.takeIf { it.isNotEmpty() }
+        /** A note as it is sent and shown: [PlainText.lines], at most [MAX_NOTE] characters; null if nothing is left. */
+        fun cleanText(text: String?): String? = PlainText.lines(text, MAX_NOTE)
 
         fun b64(b: Bytes): String = Base64Url.encode(b.toByteArray())
 
@@ -3298,14 +3349,14 @@ internal class Records {
             val o = Json.parseObject(data, Json.Limits.MESSAGE) ?: return null
             val r = Records()
             r.myName = o.string("name")
-            (o.fields["names"] as? Json.Obj)?.fields?.forEach { (k, v) -> (v as? Json.Str)?.let { r.names[k] = it.value } }
+            (o.fields["names"] as? Json.Obj)?.fields?.forEach { (k, v) -> PlainText.line((v as? Json.Str)?.value)?.let { r.names[k] = it } }
             (o.fields["seen"] as? Json.Obj)?.fields?.forEach { (k, v) -> seenOf(v)?.let { r.seen[k] = it } }
             (o.fields["heard"] as? Json.Obj)?.fields?.forEach { (k, v) -> (v as? Json.Num)?.let { r.heard[k] = it.value } }
             (o.fields["seen_by"] as? Json.Obj)?.fields?.forEach { (k, v) -> seenOf(v)?.let { r.seenBy[k] = it } }
             (o.fields["heard_by"] as? Json.Obj)?.fields?.forEach { (k, v) -> (v as? Json.Num)?.let { r.heardBy[k] = it.value } }
             (o.fields["battery_by"] as? Json.Obj)?.fields?.forEach { (k, v) -> batOf(v)?.let { r.batteryBy[k] = it } }
             (o.fields["seen_from"] as? Json.Obj)?.fields?.forEach { (k, v) -> (v as? Json.Str)?.let { r.seenFrom[k] = it.value } }
-            (o.fields["device_names"] as? Json.Obj)?.fields?.forEach { (k, v) -> (v as? Json.Str)?.let { r.deviceNames[k] = it.value } }
+            (o.fields["device_names"] as? Json.Obj)?.fields?.forEach { (k, v) -> PlainText.line((v as? Json.Str)?.value)?.let { r.deviceNames[k] = it } }
             seqsOf(o.fields["seqs"], r.seqs)
             seqsOf(o.fields["status_seqs"], r.statusSeqs)
             seqsOf(o.fields["profile_seqs"], r.profileSeqs)
