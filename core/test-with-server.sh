@@ -106,6 +106,11 @@ chmod +x "$work/restore.sh"
 # Every test's accounts register from it too, so the limit on registrations per address is raised.
 "$work/kinfold" limits set challenges_per_address 1000 --data "$work/data" > /dev/null
 "$work/kinfold" limits set accounts_per_address 1000 --data "$work/data" > /dev/null
+# And the tests send in seconds what a phone sends in an hour, so the limit on envelopes per device
+# (20 a minute) is raised too. Not for KINFOLD_TEST_CMD: the apps' own tests fail when it is hit.
+if [ -z "${KINFOLD_TEST_CMD:-}" ]; then
+    "$work/kinfold" limits set envelopes_per_minute 1000 --data "$work/data" > /dev/null
+fi
 if [ -n "${KINFOLD_TEST_REGION:-}" ]; then
     "$work/kinfold" region add test "$KINFOLD_TEST_REGION" --name "Test region" --data "$work/data" > /dev/null
 fi
