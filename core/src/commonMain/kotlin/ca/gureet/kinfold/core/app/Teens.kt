@@ -18,6 +18,7 @@ import ca.gureet.kinfold.core.log.Rules
 import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.concurrent.Volatile
 
@@ -111,9 +112,9 @@ class Teens internal constructor(private val f: Family) {
     @Volatile
     internal var shares: TeenRules.Effective? = null
 
-    /** When the stream last connected, by trusted time; 0 while it is down. A guardian's own silence check waits for it. */
-    @Volatile
-    private var streamUpAt = 0L
+    /** This phone's contact with its server. A guardian's own silence check waits for it. */
+    private val contact = Contact()
+    private val contactLock = Mutex()
 
     /**
      * The newest fix this phone took while it shared, sent or not (§8.4 positions while sharing).
@@ -153,7 +154,6 @@ class Teens internal constructor(private val f: Family) {
     /** The clock was set back ([Family.mendTimes]): what was noted since by a clock ahead of [m]'s counts as of now. */
     internal fun mend(m: Mend) {
         latestFix = latestFix?.takeIf { it.fix.ts <= m.now }
-        streamUpAt = m.atMost(streamUpAt)
     }
 
     /** Whether this phone's person is one of [account]'s guardians. */
@@ -212,11 +212,12 @@ class Teens internal constructor(private val f: Family) {
      * (§8.4), read once for a fix and those held back with it.
      */
     internal suspend fun gate(now: Precision): Gate {
-        val nowMs = now()
+        val moment = f.moment()
+        val nowMs = moment.at
         val mine = here()?.mine
         return f.lock.withLock {
             val t = f.rec.teens
-            val walkFrom = f.walks.startedMs()?.takeIf { f.walks.sharingExactly(nowMs) }?.let { minOf(it, nowMs) }
+            val walkFrom = f.walks.startedMs()?.takeIf { f.walks.sharingExactly(moment) }?.let { minOf(it, nowMs) }
             var since = minOf(t.sharedSince, nowMs)
             // A walk that shares exactly what was held back shares nothing from before it.
             if (walkFrom != null && t.shared != Precision.EXACT.wire) since = maxOf(since, walkFrom)
@@ -305,7 +306,7 @@ class Teens internal constructor(private val f: Family) {
     internal suspend fun sharingNow(): SharingNow {
         val chosen = sharingAsChosen()
         // A safe walk shares exactly for its length, whatever was chosen (§8.2 *Safe walks*).
-        if (chosen.precision == Precision.EXACT || !f.walks.sharingExactly(now())) return chosen
+        if (chosen.precision == Precision.EXACT || !f.walks.sharingExactly(f.moment())) return chosen
         shares = TeenRules.Effective(Precision.EXACT, null, null)
         return SharingNow(Precision.EXACT, chosen.flags, null)
     }
@@ -608,27 +609,41 @@ class Teens internal constructor(private val f: Family) {
 
     /**
      * A `loc` or `hb` from [d] said it shares as [precision], made at [ts]. On a guardian's phone,
-     * the teen's phone was last heard from now, and the precision must be one that a granted
-     * pause or an open window allows, by this phone's own clock, or a tamper alert shows, at most
-     * hourly for each teen (§8.4).
+     * the teen's phone was last heard from when the server says it took this, by each of this
+     * phone's clocks ([Moment]), and the precision must be one that a granted pause or an open
+     * window allows, or a tamper alert shows, at most hourly for each teen by this phone's own
+     * clock (§8.4).
      */
     internal suspend fun heardFrom(d: Delivery, precision: Precision?, ts: Long, position: Boolean = false) {
         val h = here() ?: return
         val teen = h.teen(d.sender.accountId)?.takeIf { h.me in it.guardians } ?: return
-        val nowMs = now()
+        val now = f.moment()
+        val nowMs = now.at
         val wall = f.wallNow()
         val honest = precision == null || TeenRules.honest(teen, precision, d.receivedAt.toLong(), ts)
         val key = Family.b64(teen.accountId)
+        val after = silenceMs(teen)
         val alert = f.lock.withLock {
             val t = f.rec.teens
             val dev = Family.b64(d.sender.id)
             // The server's word, but never later than now: a time far ahead would keep both checks quiet for good.
             val at = minOf(d.receivedAt.toLong(), nowMs)
-            t.lastFrom[dev] = maxOf(minOf(t.lastFrom[dev] ?: 0L, nowMs), at)
+            val from = now.before(nowMs - at)
+            val last = t.lastFrom[dev]
+            if (last == null || at >= minOf(last.at, nowMs)) {
+                // Something recent ends a quiet. What only waited on its way belongs to the quiet this
+                // phone has told of, or the server has ([serverSaidQuiet]): that isn't told again.
+                val sameQuiet = last != null && t.quietFor[dev] == last.at && nowMs - at > after
+                t.lastFrom[dev] = from
+                if (sameQuiet) t.quietFor[dev] = at else t.quietFor.remove(dev)
+            }
             // A paused phone owes no position: the next is due a silence time after it shares again.
             // One that a later report overtook says nothing of now ([Family.status] has just counted this one).
             val overtaken = f.rec.statusSeqs[dev].let { it != null && d.seq < it }
-            if (position || precision == Precision.PAUSED && !overtaken) t.posFrom[dev] = maxOf(minOf(t.posFrom[dev] ?: 0L, nowMs), at)
+            if ((position || precision == Precision.PAUSED && !overtaken) && at >= minOf(t.posFrom[dev]?.at ?: 0L, nowMs)) {
+                t.posFrom[dev] = from
+                t.positionFor.remove(dev)
+            }
             if (precision != null && !overtaken && at >= minOf(t.saidAt[dev] ?: 0L, nowMs)) {
                 t.saidAt[dev] = at
                 t.said[dev] = precision.flag
@@ -650,17 +665,35 @@ class Teens internal constructor(private val f: Family) {
         )
     }
 
-    /** The server's silence alert came for [device]: the guardian's own check doesn't alert again for the same quiet. */
+    /**
+     * The server's silence alert came for [device]: the guardian's own check doesn't alert again for
+     * the same quiet, if by this phone's own count it is one. The server's word alone doesn't use up
+     * that alert: sent just after the phone was heard from, it would silence the quiet to come (§14.1).
+     */
     internal suspend fun serverSaidQuiet(device: Bytes) {
+        val teen = here()?.st?.members?.values?.firstOrNull { device in it.devices } ?: return
+        val after = silenceMs(teen)
+        val now = f.moment()
+        val dev = Family.b64(device)
         f.lock.withLock {
-            val dev = Family.b64(device)
-            f.rec.teens.lastFrom[dev]?.let { f.rec.teens.quietFor[dev] = it }
+            val t = f.rec.teens
+            val last = t.lastFrom[dev] ?: return
+            if (after == 0L || now.since(last) <= after || t.quietFor[dev] == last.at) return
+            t.quietFor[dev] = last.at
+            f.save()
         }
     }
 
     /** The stream connected, or went down. */
-    internal fun streamUp(up: Boolean) {
-        streamUpAt = if (up) now() else 0L
+    internal suspend fun streamUp(up: Boolean) {
+        val at = f.moment().mono ?: return
+        contactLock.withLock { contact.stream(up, at) }
+    }
+
+    /** This phone has read everything the server holds for it. */
+    internal suspend fun caughtUp() {
+        val at = f.moment().mono ?: return
+        contactLock.withLock { contact.caughtUp(at) }
     }
 
     // ---- keeping up ----
@@ -739,13 +772,15 @@ class Teens internal constructor(private val f: Family) {
     /**
      * A guardian's own silence check (§8.4): an alert when a teen's phone or tablet has sent
      * nothing this phone accepted for longer than their rules' silence time, once for each quiet.
-     * Only while the stream has been up a while, so that a guardian's phone that was offline
-     * doesn't take its own gap for the teen's.
+     * Any of this phone's clocks may say so ([Moment]), since the server moves trusted time. Only
+     * once it has been in contact with the server a while ([Contact]), so that a guardian's phone
+     * that was offline doesn't take its own gap for the teen's.
      */
     private suspend fun checkQuiet(h: Here) {
-        val up = streamUpAt
-        val nowMs = now()
-        if (up == 0L || nowMs - up < QUIET_SETTLE_MS) return
+        val now = f.moment()
+        val nowMs = now.at
+        val mono = now.mono ?: return
+        if (!contactLock.withLock { contact.settled(mono, open = h.c.connection != null) }) return
         val quiet = ArrayList<Pair<Member, DeviceKind>>()
         val noPosition = ArrayList<Pair<Member, DeviceKind>>()
         f.lock.withLock {
@@ -753,37 +788,36 @@ class Teens internal constructor(private val f: Family) {
             var changed = false
             for (teen in h.st.members.values) {
                 if (teen.role != Role.TEEN || h.me !in teen.guardians) continue
-                val after = (teen.rules?.silenceAlertMin ?: 0).toLong() * 60_000L
+                val after = silenceMs(teen)
                 if (after == 0L) continue
                 for (dev in teen.devices.values) {
                     if (!dev.kind.isPhoneOrTablet) continue
                     val key = Family.b64(dev.id)
-                    // A time ahead of trusted time, kept before such times were capped, would keep both checks quiet.
-                    for (times in listOf(t.lastFrom, t.posFrom, t.saidAt)) {
-                        if ((times[key] ?: 0L) > nowMs) {
-                            times[key] = nowMs
-                            changed = true
-                        }
+                    changed = t.count(t.lastFrom, t.quietFor, key, now) or changed
+                    changed = t.count(t.posFrom, t.positionFor, key, now) or changed
+                    if ((t.saidAt[key] ?: 0L) > nowMs) {
+                        t.saidAt[key] = nowMs
+                        changed = true
                     }
                     val last = t.lastFrom[key]
                     if (last == null) {
                         // Never heard from here: from now.
-                        t.lastFrom[key] = nowMs
+                        t.lastFrom[key] = now
                         changed = true
                         continue
                     }
                     // Talking, and saying it shares, but no position for too long (§8.4).
                     val pos = t.posFrom[key]
                     if (pos == null) {
-                        t.posFrom[key] = nowMs
+                        t.posFrom[key] = now
                         changed = true
-                    } else if (sendsNoPosition(t.said[key], last, pos, nowMs, after, t.positionFor[key])) {
-                        t.positionFor[key] = pos
+                    } else if (sendsNoPosition(t.said[key], last, pos, after, t.positionFor[key])) {
+                        t.positionFor[key] = pos.at
                         changed = true
                         noPosition.add(teen to dev.kind)
                     }
-                    if (nowMs - last <= after || t.quietFor[key] == last) continue
-                    t.quietFor[key] = last
+                    if (now.since(last) <= after || t.quietFor[key] == last.at) continue
+                    t.quietFor[key] = last.at
                     changed = true
                     quiet.add(teen to dev.kind)
                 }
@@ -926,9 +960,6 @@ class Teens internal constructor(private val f: Family) {
         /** The most asks a phone keeps. */
         const val MAX_ASKS = 32
 
-        /** How long the stream must be up before a guardian's own silence check counts: what waited comes first. */
-        const val QUIET_SETTLE_MS = 2 * 60_000L
-
         /** A guardian alerts when a teen's newest position is this much older than their silence time (§8.4). */
         const val POSITION_GRACE_MS = 15 * 60_000L
 
@@ -982,14 +1013,18 @@ class Teens internal constructor(private val f: Family) {
 
         /**
          * Whether a guardian alerts that a teen's device sends no position (§8.4): it last said
-         * [said], something from it reached the server at [lastFrom], more than a silence time
-         * ([afterMs]) and [POSITION_GRACE_MS] after its newest position at [posFrom], and no alert
-         * was for that position yet ([alertedFor]). A device that went quiet sooner is the silence
+         * [said], something from it reached the server at [last], more than a silence time
+         * ([afterMs]) and [POSITION_GRACE_MS] after its newest position at [pos], by any of this
+         * phone's clocks ([Moment]), and no alert was for that position yet ([alertedFor], its time
+         * by trusted time). A device that went quiet sooner is the silence
          * alert's to tell. A changed app can so send one position in twice the silence time and 15
          * minutes, if it is quiet for a silence time in between, without this alert.
          */
-        fun sendsNoPosition(said: String?, lastFrom: Long, posFrom: Long, nowMs: Long, afterMs: Long, alertedFor: Long?): Boolean =
-            said != Precision.PAUSED.flag && lastFrom - posFrom > afterMs + POSITION_GRACE_MS && nowMs >= lastFrom && alertedFor != posFrom
+        internal fun sendsNoPosition(said: String?, last: Moment, pos: Moment, afterMs: Long, alertedFor: Long?): Boolean =
+            said != Precision.PAUSED.flag && last.since(pos) > afterMs + POSITION_GRACE_MS && alertedFor != pos.at
+
+        /** How long one of [teen]'s phones may be quiet before their guardians are told, by their rules; 0 for never. */
+        private fun silenceMs(teen: Member): Long = (teen.rules?.silenceAlertMin ?: 0) * 60_000L
     }
 }
 
@@ -1014,15 +1049,15 @@ internal class TeenRec {
     var told: String? = null
 
     /** A guardian's: when each teen phone's last accepted `loc` or `hb` reached the server, by device ID. */
-    val lastFrom = HashMap<String, Long>()
+    val lastFrom = HashMap<String, Moment>()
 
-    /** A guardian's: the [lastFrom] that each quiet alert was for, by device ID. */
+    /** A guardian's: the trusted time of the [lastFrom] that each quiet alert was for, by device ID. */
     val quietFor = HashMap<String, Long>()
 
     /** A guardian's: when each teen phone's last accepted `loc` or `sos`, or a heartbeat saying `paused`, reached the server, by device ID. */
-    val posFrom = HashMap<String, Long>()
+    val posFrom = HashMap<String, Moment>()
 
-    /** A guardian's: the [posFrom] that each "no position" alert was for, by device ID. */
+    /** A guardian's: the trusted time of the [posFrom] that each "no position" alert was for, by device ID. */
     val positionFor = HashMap<String, Long>()
 
     /** A guardian's: how each teen phone last said it shares, and when that reached the server, by device ID. */
@@ -1054,6 +1089,25 @@ internal class TeenRec {
         tamperAt.values.removeAll { it > m.wall }
     }
 
+    /**
+     * Counts on from the time [times] keeps for [key] at [now] ([Moment.kept]). One ahead of trusted
+     * time, which a server set back or an app kept before such times were capped, would keep the
+     * guardian's checks quiet: it goes down to now, and the mark of its alert in [told] with it. Its
+     * readings of the phone's own clocks stay, or a server could start the count again by going back.
+     * Whether what is stored changed.
+     */
+    fun count(times: HashMap<String, Moment>, told: HashMap<String, Long>, key: String, now: Moment): Boolean {
+        val was = times[key] ?: return false
+        var m = was
+        if (m.at > now.at) {
+            if (told[key] == m.at) told[key] = now.at
+            m = m.copy(at = now.at)
+        }
+        m = m.kept(now)
+        times[key] = m
+        return m.at != was.at || m.wall != was.wall
+    }
+
     fun encode(): Json = Json.Obj(
         linkedMapOf(
             "asks" to Json.Arr(
@@ -1071,9 +1125,11 @@ internal class TeenRec {
             "shared_since" to Json.Num(sharedSince),
             "shared_until" to (sharedUntil?.let { Json.Num(it) } ?: Json.Null),
             "told" to (told?.let { Json.Str(it) } ?: Json.Null),
-            "last_from" to Json.Obj(lastFrom.mapValues { Json.Num(it.value) }),
+            "last_from" to Json.Obj(lastFrom.mapValues { Json.Num(it.value.at) }),
+            "last_wall" to walls(lastFrom),
             "quiet_for" to Json.Obj(quietFor.mapValues { Json.Num(it.value) }),
-            "pos_from" to Json.Obj(posFrom.mapValues { Json.Num(it.value) }),
+            "pos_from" to Json.Obj(posFrom.mapValues { Json.Num(it.value.at) }),
+            "pos_wall" to walls(posFrom),
             "position_for" to Json.Obj(positionFor.mapValues { Json.Num(it.value) }),
             "said" to Json.Obj(said.mapValues { Json.Str(it.value) }),
             "said_at" to Json.Obj(saidAt.mapValues { Json.Num(it.value) }),
@@ -1085,6 +1141,9 @@ internal class TeenRec {
             "guarded" to Json.Arr(guarded.sorted().map { Json.Str(it) }),
         ),
     )
+
+    /** The wall clock's readings of [times]. The monotonic clock's mean nothing to another process. */
+    private fun walls(times: Map<String, Moment>): Json = Json.Obj(times.entries.mapNotNull { (k, m) -> m.wall?.let { k to Json.Num(it) } }.toMap())
 
     companion object {
         fun decode(j: Json?): TeenRec {
@@ -1112,9 +1171,13 @@ internal class TeenRec {
             r.sharedSince = num(o.fields["shared_since"]) ?: 0L
             r.sharedUntil = num(o.fields["shared_until"])
             r.told = o.string("told")
-            (o.fields["last_from"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.lastFrom[k] = it } }
+            fun moments(at: String, wall: String, into: HashMap<String, Moment>) {
+                val walls = (o.fields[wall] as? Json.Obj)?.fields
+                (o.fields[at] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { into[k] = Moment(it, num(walls?.get(k))) } }
+            }
+            moments("last_from", "last_wall", r.lastFrom)
             (o.fields["quiet_for"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.quietFor[k] = it } }
-            (o.fields["pos_from"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.posFrom[k] = it } }
+            moments("pos_from", "pos_wall", r.posFrom)
             (o.fields["position_for"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.positionFor[k] = it } }
             (o.fields["said"] as? Json.Obj)?.fields?.forEach { (k, v) -> (v as? Json.Str)?.let { r.said[k] = it.value } }
             (o.fields["said_at"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.saidAt[k] = it } }

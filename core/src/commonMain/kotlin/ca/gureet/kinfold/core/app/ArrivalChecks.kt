@@ -61,13 +61,13 @@ class ArrivalChecks internal constructor(private val f: Family) {
         val st = c.state(id) ?: return false
         if (!st.members.containsKey(account)) return false
         if (f.places.list(c, id, st).none { it.id == place }) return false
-        val now = f.host.now().toLong()
-        if (TeenRules.zoned(now, tz) == null) return false
+        val now = f.moment()
+        if (TeenRules.zoned(now.at, tz) == null) return false
         lock.withLock {
             if (rec.checks.size >= MAX_CHECKS) return false
             val key = Base64Url.encode(Random.nextBytes(ID_BYTES))
             // Only times after this one fall due: one set for 8:45 at 9:00 waits for tomorrow.
-            rec.checks.add(Check(key, account, place, days, atMin, tz, doneMs = now))
+            rec.checks.add(Check(key, account, place, days, atMin, tz, doneMs = now.at, from = now))
             save()
         }
         f.log("arrival_check", "state" to "added", "days" to days)
@@ -97,32 +97,41 @@ class ArrivalChecks internal constructor(private val f: Family) {
      * What the clock brings: each check due since it was last looked at, at most [MISSED_MS] ago,
      * once the inbox has been fetched, alerts the person unless the one checked on is there. The
      * apps call it at each [Deadline]; the family's maintenance calls it too.
+     *
+     * A check is due by trusted time, which the server moves, or by the phone's own clocks, counted
+     * from when trusted time last came to one ([Check.time]). One that only the own clocks brought
+     * comes again when trusted time gets there, for the own clock may be what was wrong.
      */
     suspend fun tick() {
         val c = f.client() ?: return
-        val now = f.host.now().toLong()
+        val now = f.moment()
         val due = lock.withLock {
-            rec.checks.mapNotNull { k -> lastDue(k.days, k.atMin, k.tz, now)?.takeIf { it > k.doneMs }?.let { k to it } }
+            val before = rec.encode()
+            for (i in rec.checks.indices) rec.checks[i] = rec.checks[i].let { k -> k.copy(from = (k.from ?: now).kept(now)) }
+            if (!before.contentEquals(rec.encode())) save()
+            rec.checks.mapNotNull { due(it, now) }
         }
         if (due.isEmpty()) return
         // Word of an arrival may be waiting on the server, as for a phone that slept.
-        if (due.any { (_, at) -> now - at <= MISSED_MS }) f.attempt("fetching the inbox for a check") { c.fetchInbox() }
+        if (due.any { it.time - it.at <= MISSED_MS }) f.attempt("fetching the inbox for a check") { c.fetchInbox() }
         val id = c.circles().firstOrNull() ?: return
         val st = c.state(id) ?: return
         val places = f.places.list(c, id, st)
-        for ((k, at) in due) {
+        for (d in due) {
+            val k = d.check
+            val at = d.at
             val still = lock.withLock {
                 val i = rec.checks.indexOfFirst { it.id == k.id }
-                if (i < 0 || rec.checks[i].doneMs >= at) return@withLock false
-                rec.checks[i] = rec.checks[i].copy(doneMs = at)
+                if (i < 0 || maxOf(rec.checks[i].doneMs, if (d.own) rec.checks[i].ownDoneMs else 0L) >= at) return@withLock false
+                rec.checks[i] = rec.checks[i].let { if (d.own) it.copy(ownDoneMs = at) else it.copy(doneMs = at, from = now, ownDoneMs = 0L) }
                 save()
                 true
             }
-            if (!still || now - at > MISSED_MS) continue
+            if (!still || d.time - at > MISSED_MS) continue
             val place = places.firstOrNull { it.id == k.place } ?: continue
             if (!st.members.containsKey(k.account)) continue
-            val where = whereNow(k.account, place, now)
-            f.log("arrival_check", "state" to "due", "where" to where.name.lowercase())
+            val where = whereNow(k.account, place, d.time)
+            f.log("arrival_check", "state" to "due", "where" to where.name.lowercase(), "own_clock" to d.own)
             if (where == Where.THERE) continue
             val who = f.nameOrSomeone(k.account)
             val by = f.host.timeOfDay(at)
@@ -138,6 +147,16 @@ class ArrivalChecks internal constructor(private val f: Family) {
             }
         }
         f.refresh()
+    }
+
+    /** A [check] that fell due at [at], where it is [time] now, by trusted time or only by the phone's [own] clocks. */
+    private class Due(val check: Check, val at: Long, val time: Long, val own: Boolean)
+
+    /** What [k] owes at [now], if anything. */
+    private fun due(k: Check, now: Moment): Due? {
+        lastDue(k.days, k.atMin, k.tz, now.at)?.takeIf { it > k.doneMs }?.let { return Due(k, it, now.at, own = false) }
+        val time = k.time(now)
+        return lastDue(k.days, k.atMin, k.tz, time)?.takeIf { it > maxOf(k.doneMs, k.ownDoneMs) }?.let { Due(k, it, time, own = true) }
     }
 
     /**
@@ -206,14 +225,19 @@ class ArrivalChecks internal constructor(private val f: Family) {
     }
 
     /** Puts right what lies ahead of now ([Family.mendTimes]). */
-    internal suspend fun mend(m: Mend) = lock.withLock {
-        var changed = m.reports(rec.heard, { it.ts }) { h, t -> h.copy(ts = t) }
-        for (i in rec.checks.indices) {
-            if (rec.checks[i].doneMs <= m.now) continue
-            rec.checks[i] = rec.checks[i].copy(doneMs = m.now)
-            changed = true
+    internal suspend fun mend(m: Mend) {
+        val now = f.moment()
+        lock.withLock {
+            var changed = m.reports(rec.heard, { it.ts }) { h, t -> h.copy(ts = t) }
+            for (i in rec.checks.indices) {
+                val k = rec.checks[i]
+                val next = k.copy(doneMs = m.atMost(k.doneMs), from = k.from?.mended(now))
+                if (next == k) continue
+                rec.checks[i] = next
+                changed = true
+            }
+            if (changed) save()
         }
-        if (changed) save()
     }
 
     /** Tests: makes every check look as if it was last looked at [byMs] earlier. */
@@ -228,7 +252,17 @@ class ArrivalChecks internal constructor(private val f: Family) {
         f.host.storage.write(FILE, rec.encode())
     }
 
-    internal data class Check(val id: String, val account: Bytes, val place: Bytes, val days: Int, val atMin: Int, val tz: String, val doneMs: Long)
+    /**
+     * A check, and what it was last looked at for: [doneMs] by trusted time, and [ownDoneMs] by the
+     * phone's own clocks since then, which count from [from] (null in records from before it was kept).
+     */
+    internal data class Check(
+        val id: String, val account: Bytes, val place: Bytes, val days: Int, val atMin: Int, val tz: String, val doneMs: Long,
+        val from: Moment? = null, val ownDoneMs: Long = 0L,
+    ) {
+        /** The time at [now] by whichever of the phone's clocks has counted furthest from [from]: trusted time or later. */
+        fun time(now: Moment): Long = from?.let { it.at + now.since(it) } ?: now.at
+    }
 
     internal data class Heard(val arrive: Boolean, val ts: Long)
 
@@ -309,7 +343,7 @@ internal class CheckRecords {
                     Json.Arr(
                         listOf(
                             Json.Str(k.id), b64(k.account), b64(k.place), Json.Num(k.days.toLong()), Json.Num(k.atMin.toLong()),
-                            Json.Str(k.tz), Json.Num(k.doneMs),
+                            Json.Str(k.tz), Json.Num(k.doneMs), Moment.toJson(k.from), Json.Num(k.ownDoneMs),
                         ),
                     )
                 },
@@ -339,7 +373,7 @@ internal class CheckRecords {
                 val atMin = num(a.getOrNull(4))?.toInt() ?: return@forEach
                 val tz = str(a.getOrNull(5)) ?: return@forEach
                 val done = num(a.getOrNull(6)) ?: return@forEach
-                r.checks.add(ArrivalChecks.Check(id, account, place, days, atMin, tz, done))
+                r.checks.add(ArrivalChecks.Check(id, account, place, days, atMin, tz, done, Moment.of(a.getOrNull(7)), num(a.getOrNull(8)) ?: 0L))
             }
             (o["heard"] as? Json.Obj)?.fields?.forEach { (k, v) ->
                 val a = (v as? Json.Arr)?.items ?: return@forEach

@@ -2152,6 +2152,12 @@ class Family(internal val host: FamilyHost) {
      */
     internal suspend fun wallNow(): Long = client()?.clock?.wallNow()?.toLong() ?: host.now().toLong()
 
+    /** Now by each of the phone's clocks ([Moment]), for what no one of them may hold up alone. */
+    internal suspend fun moment(): Moment {
+        val clock = client()?.clock
+        return Moment(host.now().toLong(), clock?.wallNow()?.toLong(), clock?.monotonicNow())
+    }
+
     /** The person has seen the alerts list. */
     suspend fun alertsSeen() {
         lock.withLock {
@@ -2554,7 +2560,7 @@ class Family(internal val host: FamilyHost) {
         val olderUntil = id?.let { c.olderDevicesUntil(it) }
         val leaving = c.stillIn(id)
         // A teen's phone shares as their rules allow, which can change with the clock alone.
-        val precision = if (walks.sharingExactly(nowMs)) {
+        val precision = if (walks.sharingExactly(moment())) {
             Precision.EXACT
         } else {
             lock.withLock {

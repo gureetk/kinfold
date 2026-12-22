@@ -196,6 +196,9 @@ interface ClientListener {
 
     suspend fun stream(change: StreamChange) {}
 
+    /** The device has read everything the server says it holds for it: its inbox to the end, or on a stream all that waited. */
+    suspend fun caughtUp() {}
+
     /**
      * [circleId]'s verified log grew to entry [seq]: someone may have joined or left. An app that
      * keeps data envelopes don't carry for long, such as its member's profile, sends it again
@@ -473,7 +476,15 @@ class Client private constructor(
         val revision = ServerApi.API_REVISION.toLong()
         if (revision !in d.apiMin..d.apiMax) throw ClientException("the server takes API revisions ${d.apiMin} to ${d.apiMax}, not $revision")
         discovery = d
+        if (d.repair) lock.withLock { RepairNote.seen(storage, clock.wallNow()) }
     }
+
+    /**
+     * Whether repair mode still explains that the server serves an older revision of an object than
+     * this device holds (§8.7): while the discovery document says so, but only for as long as repair
+     * mode can last ([RepairNote]), or a server could say so for good and nobody would hear of it.
+     */
+    suspend fun repairExcuses(): Boolean = discovery?.repair == true && lock.withLock { RepairNote.holds(storage, clock.wallNow()) }
 
     /** Registers this device's account with [token] (API.md §5). A device registered already counts as success. */
     suspend fun register(token: Bytes) {
@@ -1688,7 +1699,10 @@ class Client private constructor(
                 count++
             }
             page.cursor?.let { saveCursor(it) }
-            if (!page.more || page.records.isEmpty() || page.cursor == since) return count
+            if (!page.more || page.records.isEmpty() || page.cursor == since) {
+                listener.caughtUp()
+                return count
+            }
         }
         return count // the rest comes with the next fetch
     }
@@ -2657,6 +2671,9 @@ internal object Names {
 
     /** How long each of this device's encryption keys has been in use, or out of it, by its own clock (§4.5, [KeyAges]). */
     const val KEY_AGES = "key-ages"
+
+    /** When this device first saw the server in repair mode ([RepairNote]). */
+    const val REPAIR = "repair"
 
     /** Everything kept for one circle, which goes when the device forgets it: all but its [replay] record ([LEFT]) and its counter ([seq]). */
     fun ofCircle(id: Bytes): List<String> =

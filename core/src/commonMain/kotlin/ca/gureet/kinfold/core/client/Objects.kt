@@ -429,7 +429,7 @@ private suspend fun Client.fromServer(circleId: Bytes, raw: ByteArray): Boolean 
     val o = took.obj
     if (took.reason == Reason.STALE_REV && o != null) {
         // In repair mode the server holds older revisions until phones post theirs.
-        if (discovery?.repair == true) return false
+        if (repairExcuses()) return false
         // A listing made just before this device's own write lags behind it: ask again before taking it for a rollback.
         val now = authed { api.getObject(circleId, o.objectId) } ?: return false
         if (!now.contentEquals(raw)) {
@@ -635,7 +635,7 @@ private suspend fun Client.write(
                         }
                         is Took.Refused -> {
                             if (took.reason !in REWRITABLE || took.obj == null) {
-                                if (took.reason != Reason.STALE_REV || discovery?.repair != true) report(circleId, took)
+                                if (took.reason != Reason.STALE_REV || !repairExcuses()) report(circleId, took)
                                 throw ClientException("the server's revision of the object is refused: ${took.reason.code}")
                             }
                             report(circleId, took)

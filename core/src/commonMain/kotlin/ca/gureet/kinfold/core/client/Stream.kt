@@ -200,7 +200,11 @@ internal class StreamRunner(private val c: Client, private val pingIntervalMs: L
         attempt {
             when (msg[0].toInt() and 0xff) {
                 StreamMessage.RECORD -> c.receiveSafely(body)
-                StreamMessage.CURSOR -> c.saveCursor(body.decodeToString())
+                StreamMessage.CURSOR -> {
+                    // On connecting, it follows everything that waited (API.md §7).
+                    c.saveCursor(body.decodeToString())
+                    c.listener.caughtUp()
+                }
                 StreamMessage.LOG -> {
                     val (circleId, seq) = readAll(body) { (Bytes.of(bytes(16)) to u64().toLong()).also { bytes(32) } }
                     val held = c.heldSeq(circleId)
