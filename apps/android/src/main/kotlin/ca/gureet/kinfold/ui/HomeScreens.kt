@@ -66,7 +66,6 @@ import ca.gureet.kinfold.qr.Qr
 import ca.gureet.kinfold.share.Health
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlin.math.abs
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -463,10 +462,14 @@ fun InviteScreen(family: FamilyState, onBack: () -> Unit) {
 fun initials(name: String?): String =
     name?.split(' ', '-')?.filter { it.isNotBlank() }?.take(2)?.joinToString("") { it.take(1).uppercase() }?.ifEmpty { null } ?: "?"
 
-/** "just now", "5 min ago", "3 h ago", "2 days ago". */
+/**
+ * "just now", "5 min ago", "3 h ago", "2 days ago". A time more than a minute ahead, as when this
+ * phone's clock is behind, is never worded as one gone by.
+ */
 fun ago(nowMs: Long, thenMs: Long): String {
-    val d = abs(nowMs - thenMs)
+    val d = nowMs - thenMs
     return when {
+        d < -60_000 -> "at an unclear time"
         d < 60_000 -> "just now"
         d < 3_600_000 -> "${d / 60_000} min ago"
         d < 86_400_000 -> "${d / 3_600_000} h ago"

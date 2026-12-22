@@ -65,6 +65,12 @@ class CrashDetection internal constructor(private val f: Family) {
         f.refresh()
     }
 
+    /** The clock was set back ([Family.mendTimes]): a fix from before that says nothing about how fast the phone moved lately. */
+    internal suspend fun mend(m: Mend) = lock.withLock {
+        fastAt = fastAt?.takeIf { it <= m.now }
+        last = last?.let { it.copy(ts = m.atMost(it.ts)) }
+    }
+
     /** A fix the engine took during a drive ([driveFix]), with its speed if it has one. */
     internal suspend fun fix(ts: Long, latE7: Long, lonE7: Long, accM: Long, spdCms: Long?) {
         if (!on) return

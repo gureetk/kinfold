@@ -2387,6 +2387,44 @@ for lat, lon in [(436612345, -794098765), (436532000, -793832000), (-338688000, 
     a, o = ev.approx_e7(lat, lon)
     approx.append(dict(lat=lat, lon=lon, approx_lat=a, approx_lon=o))
 
+# --- times that lie ahead (8.2) --------------------------------------------------------------------
+report_times = []
+
+
+def report_time(name, description, payload, sent_at, received_at=None, now=RECEIVER_NOW):
+    received_at = sent_at if received_at is None else received_at
+    counted, sent, received = ev.count_times(payload, sent_at, received_at, now)
+    report_times.append(dict(name=name, description=description, payload=payload, sent_at=sent_at, received_at=received_at,
+                             now=now, counted=dict(payload=counted, sent_at=sent, received_at=received)))
+
+
+RT = RECEIVER_NOW
+RT_LOC = {"t": "loc", "ts": RT - 1000, "lat": 436532000, "lon": -793832000, "acc": 8, "prec": "exact",
+          "prev": [[RT - 61000, 436530000, -793830000, 9], [RT - 31000, 436531000, -793831000, 9]]}
+RT_SOS = {"t": "sos", "ts": RT + 20000, "state": "start", "lat": 436532000, "lon": -793832000, "acc": 8}
+RT_FAR = 2**53 - 1
+report_time("as_sent", "nothing lies ahead, so every time stays as sent", RT_LOC, RT - 500)
+report_time("taken_long_before_it_was_sent", "a position older than its envelope keeps its age",
+            {**RT_SOS, "ts": RT - 7200000}, RT - 500)
+report_time("sender_ahead", "the sender's clock is 20 seconds ahead of the receiver's: all its times go down by as much",
+            {**RT_LOC, "ts": RT + 19000, "prev": [[RT - 41000, 436530000, -793830000, 9], [RT + 9000, 436531000, -793831000, 9]]},
+            RT + 20000, received_at=RT - 100)
+report_time("ts_after_sent_at", "a position dated after its own envelope counts as taken when it was sent", RT_SOS, RT - 500)
+report_time("both_ahead", "a ts after a sent_at that is itself ahead: first to sent_at, then down with it", {**RT_SOS, "ts": RT + 90000},
+            RT + 20000)
+report_time("ts_far_ahead", "the latest time a payload can hold still tells of an SOS, now", {**RT_SOS, "ts": RT_FAR}, RT - 500)
+report_time("cancel_far_ahead", "the end of an SOS dated far ahead ends the one going on and no later one",
+            {**RT_SOS, "ts": RT_FAR, "state": "cancel"}, RT - 500)
+report_time("received_at_ahead", "received_at is the server's word, and counts as now at most", RT_LOC, RT - 500, received_at=RT + 3600000)
+report_time("walk_keeps_its_length", "until goes down by as much as ts, here to exactly 12 hours after it",
+            {"t": "walk", "id": b64u(rnd("walk/ahead", 8)), "ts": RT + 600000, "state": "start", "until": RT + 600000 + 43200000}, RT + 600000)
+report_time("drive_keeps_its_length", "a drive_end's start goes down by as much as ts",
+            {"t": "evt", "k": "drive_end", "ts": RT + 600000, "start": RT - 1200000, "dist": 9000}, RT)
+report_time("other_events_have_no_start", "start means nothing in another event, and stays as sent",
+            {"t": "evt", "k": "arrive", "ts": RT + 600000, "start": RT + 600000}, RT)
+report_time("plans_stay_as_sent", "what a pause_req asks for is a time by the clock on the wall",
+            {"t": "pause_req", "id": b64u(rnd("pause/ahead", 8)), "kind": 1, "start": RT + 3600000, "end": RT + 7200000}, RT + 20000)
+
 safety = []
 for x, y, note in [(J, A, "after Alex's rotation: his half follows his current identity key"), (A, M, ""), (M, J, "")]:
     safety.append(dict(a=x.name, b=y.name, ik_pub_a=x.ik_pub.hex(), ik_pub_b=y.ik_pub.hex(),
@@ -3689,7 +3727,7 @@ out = dict(
                         server_sequences=obj_server, server_rejects=obj_server_rejects),
     welcomes=welcomes,
     padding=dict(valid=padding, pad_to=pad_to_vec, invalid=unpad_invalid),
-    approx=approx, safety_codes=safety, invite=invite_vec, device_link=link_vec, recovery_kits=recovery_vec,
+    approx=approx, report_times=report_times, safety_codes=safety, invite=invite_vec, device_link=link_vec, recovery_kits=recovery_vec,
     setup=setup_vec, server_moves=moves, share_link=share_vec, auth=auth_vec, watch_grants=grant_vec,
     push=push_vec, post_quantum=post_quantum)
 Path(sys.argv[1]).write_text(json.dumps(out, indent=1, ensure_ascii=False) + "\n")

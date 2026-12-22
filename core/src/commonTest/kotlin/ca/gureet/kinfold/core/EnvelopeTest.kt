@@ -16,6 +16,7 @@ import ca.gureet.kinfold.core.payload.Approx
 import ca.gureet.kinfold.core.payload.EpochSecrets
 import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.payload.PositionE7
+import ca.gureet.kinfold.core.payload.ReportTimes
 import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
 import ca.gureet.kinfold.core.wire.Padding
@@ -32,7 +33,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * The `envelopes` and `approx` vectors (PROTOCOL.md §7, §8), and the envelopes of `post_quantum`
+ * The `envelopes`, `approx` and `report_times` vectors (PROTOCOL.md §7, §8), and the envelopes of `post_quantum`
  * (§17): every valid envelope opened by each recipient, every invalid one refused for the vector's
  * reason, the server's checks, replays, and a device whose private state is frozen.
  */
@@ -517,6 +518,23 @@ class EnvelopeTest {
         for (a in cases) {
             val want = PositionE7(a.get("approx_lat").asLong, a.get("approx_lon").asLong)
             assertEquals(want, Approx.snap(PositionE7(a.get("lat").asLong, a.get("lon").asLong)), a.toString())
+        }
+    }
+
+    /** How a receiver counts times that lie ahead (§8.2): the payload, `sent_at` and `received_at` it acts on. */
+    @Test
+    fun reportTimes() {
+        val cases = Vectors.root.getAsJsonArray("report_times").map { it.asJsonObject }
+        for (c in cases) {
+            val name = c.str("name")
+            fun payload(o: JsonObject) = checkNotNull(Json.parsePayload(o.getAsJsonObject("payload").toString().encodeToByteArray())) { name }
+            val sent = payload(c)
+            val got = ReportTimes.count(sent, c.get("sent_at").asLong.toULong(), c.get("received_at").asLong.toULong(), c.get("now").asLong.toULong())
+            val want = c.getAsJsonObject("counted")
+            assertEquals(payload(want), got.payload, name)
+            assertEquals(want.get("sent_at").asLong.toULong(), got.sentAt, name)
+            assertEquals(want.get("received_at").asLong.toULong(), got.receivedAt, name)
+            assertEquals(payload(c), sent, "$name: what was sent stays as it is")
         }
     }
 

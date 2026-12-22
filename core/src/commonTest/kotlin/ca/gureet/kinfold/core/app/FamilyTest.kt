@@ -56,14 +56,15 @@ class FamilyTest {
         arrayOf("t" to Json.Str("loc"), "ts" to Json.Num(ts), "lat" to Json.Num(lat), "lon" to Json.Num(-1_231_000_000), "acc" to Json.Num(10))
 
     @Test
-    fun positionsOnlyMoveForward() = blocking {
+    fun positionsCountInTheOrderTheyWereSent() = blocking {
         val host = Host()
         val family = Family(host)
         val t = host.t.toLong()
         family.onDelivery(delivery(5, host.t, *loc(t, 491_000_000)), sharing = false)
         // A lower sequence number never replaces what a higher one set (§7.6)...
         family.onDelivery(delivery(4, host.t, *loc(t + 1_000, 492_000_000)), sharing = false)
-        // ...and an older fix never replaces a newer one, whatever its number.
+        // ...and what the phone sent later counts, whatever time its position has: a phone whose
+        // clock was put right goes on from an earlier time (§8.2).
         family.onDelivery(delivery(6, host.t, *loc(t - 1_000, 493_000_000)), sharing = false)
         family.onDelivery(delivery(7, host.t, "t" to Json.Str("profile"), "name" to Json.Str("Alice")), sharing = false)
         family.flush()
@@ -72,7 +73,8 @@ class FamilyTest {
         assertEquals("Alice", Family(host).nameOf(alice))
         // The log has the positions' ages and accuracies, never their coordinates.
         assertTrue(host.lines.none { "491" in it || "492" in it || "-123" in it }, host.lines.joinToString("\n"))
-        assertEquals(listOf(true, false, false), host.lines.filter { "\"e\":\"position\"" in it }.map { "\"newer\":true" in it })
+        assertEquals(493_000_000L, family.latestFrom(aliceDevice.id)?.latE7)
+        assertEquals(listOf(true, false, true), host.lines.filter { "\"e\":\"position\"" in it }.map { "\"newer\":true" in it })
     }
 
     @Test
@@ -86,10 +88,11 @@ class FamilyTest {
         family.onDelivery(delivery(1, host.t, *loc(t - 60_000, 492_000_000)), sharing = false)
         assertEquals(492_000_000L, family.latestFrom(aliceDevice.id)?.latE7)
         assertEquals(491_000_000L, family.latestFrom(aliceTablet.id)?.latE7)
-        // Each device's own order still holds: an older fix from the tablet changes nothing.
-        family.onDelivery(fromTablet(2, host.t, *loc(t - 1_000, 493_000_000)), sharing = false)
+        // Each device's own order still holds: what the tablet sent before changes nothing.
+        family.onDelivery(fromTablet(0, host.t, *loc(t - 1_000, 493_000_000)), sharing = false)
         assertEquals(491_000_000L, family.latestFrom(aliceTablet.id)?.latE7)
         // A check-in from the tablet moves it on, keeping the battery it last said.
+        host.t += 1_000UL
         family.onDelivery(fromTablet(3, host.t, *loc(t + 1_000, 494_000_000).also { it[0] = "t" to Json.Str("checkin") }), sharing = false)
         assertEquals(494_000_000L, family.latestFrom(aliceTablet.id)?.latE7)
         assertEquals(80L, family.latestFrom(aliceTablet.id)?.bat)
@@ -326,8 +329,8 @@ class FamilyTest {
         assertEquals(listOf("Alice's phone has Location off"), family.rec.alerts.map { it.title })
         assertEquals(AlertKind.PHONE, family.rec.alerts.single().kind)
 
-        // An older report changes nothing; settings only a guardian hears of alert no one else.
-        family.onDelivery(hb(4, t - 1_000), sharing = false)
+        // A report sent before changes nothing; settings only a guardian hears of alert no one else.
+        family.onDelivery(hb(1, t - 1_000), sharing = false)
         family.onDelivery(evt(5, t + 2_000, "perm_low"), sharing = false)
         assertEquals(setOf("loc_off", "saver", "perm_low"), family.rec.phone.by[dev]?.flags)
         assertEquals(1, family.rec.alerts.size)

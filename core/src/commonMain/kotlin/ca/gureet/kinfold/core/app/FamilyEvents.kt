@@ -94,6 +94,16 @@ class FamilyEvents(private val family: Family, private val host: FamilyHost, pri
         family.notRequiredAgain()
     }
 
+    override suspend fun timeSetBack() {
+        // Not on the login's own coroutine, which may hold the family's records.
+        family.background.launch {
+            family.attempt("putting the kept times right") {
+                family.mendTimes()
+                family.refresh()
+            }
+        }
+    }
+
     override suspend fun uploaded(circleId: Bytes) {
         // Not on the uploading coroutine, which may hold the family's records (§8.2 *When it goes*).
         val sharing = hooks.sharing()

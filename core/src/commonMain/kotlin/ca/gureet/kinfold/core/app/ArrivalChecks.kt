@@ -205,6 +205,17 @@ class ArrivalChecks internal constructor(private val f: Family) {
         }
     }
 
+    /** Puts right what lies ahead of now ([Family.mendTimes]). */
+    internal suspend fun mend(m: Mend) = lock.withLock {
+        var changed = m.reports(rec.heard, { it.ts }) { h, t -> h.copy(ts = t) }
+        for (i in rec.checks.indices) {
+            if (rec.checks[i].doneMs <= m.now) continue
+            rec.checks[i] = rec.checks[i].copy(doneMs = m.now)
+            changed = true
+        }
+        if (changed) save()
+    }
+
     /** Tests: makes every check look as if it was last looked at [byMs] earlier. */
     internal suspend fun backdate(byMs: Long) {
         lock.withLock {

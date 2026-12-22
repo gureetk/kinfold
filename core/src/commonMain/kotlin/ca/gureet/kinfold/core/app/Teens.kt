@@ -150,6 +150,12 @@ class Teens internal constructor(private val f: Family) {
 
     private fun now(): Long = f.host.now().toLong()
 
+    /** The clock was set back ([Family.mendTimes]): what was noted since by a clock ahead of [m]'s counts as of now. */
+    internal fun mend(m: Mend) {
+        latestFix = latestFix?.takeIf { it.fix.ts <= m.now }
+        streamUpAt = m.atMost(streamUpAt)
+    }
+
     /** Whether this phone's person is one of [account]'s guardians. */
     internal suspend fun guards(account: Bytes): Boolean = here()?.guards(account) == true
 
@@ -610,6 +616,7 @@ class Teens internal constructor(private val f: Family) {
         val h = here() ?: return
         val teen = h.teen(d.sender.accountId)?.takeIf { h.me in it.guardians } ?: return
         val nowMs = now()
+        val wall = f.wallNow()
         val honest = precision == null || TeenRules.honest(teen, precision, d.receivedAt.toLong(), ts)
         val key = Family.b64(teen.accountId)
         val alert = f.lock.withLock {
@@ -626,11 +633,7 @@ class Teens internal constructor(private val f: Family) {
             }
             f.saveSoon()
             if (honest) return@withLock false
-            val last = t.tamperAt[key]
-            if (last != null && nowMs - last < TAMPER_EVERY_MS) return@withLock false
-            t.tamperAt[key] = nowMs
-            f.save()
-            true
+            Mend.tellAgain(t.tamperAt, key, TAMPER_EVERY_MS, wall).also { if (it) f.save() }
         }
         if (honest) return
         f.log("tamper", "from" to Family.b64(d.sender.id), "said" to precision.wire, "alerted" to alert)
@@ -699,7 +702,7 @@ class Teens internal constructor(private val f: Family) {
             val account = Base64Url.decode(key)?.let { Bytes.of(it) }
             f.attempt("ending a watch") {
                 // One whose watcher left the circle the server ended already.
-                val newest = f.lock.withLock { f.rec.grantTop[key] }
+                val newest = f.lock.withLock { f.rec.newestGrant(key, nowMs) }
                 if (account != null && account in st.members) c.endWatch(id, account, newest?.toULong())
                 f.lock.withLock {
                     f.rec.grants.remove(key)
@@ -712,12 +715,12 @@ class Teens internal constructor(private val f: Family) {
         }
         for ((key, after) in want) {
             val at = grants[key]
-            if (at != null && nowMs - at < Family.GRANT_RENEW_MS && (mins[key] ?: Family.WATCH_AFTER_MIN) == after) continue
+            if (at != null && nowMs - at in 0 until Family.GRANT_RENEW_MS && (mins[key] ?: Family.WATCH_AFTER_MIN) == after) continue
             val account = Bytes.of(Base64Url.decode(key) ?: continue)
             f.attempt("granting a watch") {
                 c.grantWatch(id, account, afterMin = after, validForMs = Family.GRANT_VALID_MS.toULong()) { g ->
                     f.lock.withLock {
-                        f.rec.grantTop[key] = maxOf(f.rec.grantTop[key] ?: 0L, g.issuedAt.toLong())
+                        f.rec.grantTop[key] = maxOf(f.rec.newestGrant(key, nowMs) ?: 0L, g.issuedAt.toLong())
                         f.save()
                     }
                 }
@@ -1034,6 +1037,20 @@ internal class TeenRec {
 
     /** A guardian's: the teens they guard, by account ID. */
     val guarded = HashSet<String>()
+
+    /**
+     * Puts right what lies ahead of now ([Mend]). A fix dated ahead is forgotten, not lowered: lowered,
+     * it could pass for one taken after the phone last changed how it shares ([sharedSince]). What a
+     * guardian's checks count from is put right where they look ([Teens.checkQuiet]).
+     */
+    fun mend(m: Mend) {
+        choiceAt = m.atMost(choiceAt)
+        sharedSince = m.atMost(sharedSince)
+        sentAt = m.atMost(sentAt)
+        sentFix = sentFix?.takeIf { it.ts <= m.now }
+        for ((k, a) in asks.entries.toList()) if (a.at > m.now) asks[k] = a.copy(at = m.now)
+        tamperAt.values.removeAll { it > m.wall }
+    }
 
     fun encode(): Json = Json.Obj(
         linkedMapOf(

@@ -331,9 +331,8 @@ class Places internal constructor(private val f: Family) {
      */
     internal suspend fun refused(author: Bytes?, reason: Reason, repair: Boolean) {
         f.log("place", "state" to "refused", "reason" to reason.code, "signed" to (author != null))
-        val now = f.host.now().toLong()
         if (reason == Reason.STALE_REV) {
-            if (repair || !due(TAMPER_KEY, now)) return
+            if (repair || !due(TAMPER_KEY)) return
             f.addAlert(
                 AlertKind.PLACE_TROUBLE,
                 null,
@@ -352,18 +351,27 @@ class Places internal constructor(private val f: Family) {
             save()
             n
         }
-        if (count < FAULTS_BEFORE_ALERT || !due("fault:$key", now)) return
+        if (count < FAULTS_BEFORE_ALERT || !due("fault:$key")) return
         val who = f.nameOrSomeone(account)
         f.addAlert(AlertKind.PLACE_TROUBLE, account, "$who's phone writes places others can't read", "Their app may need an update. Places this phone already has are kept.")
     }
 
-    /** Whether the alert [key] may be told again: once a day. */
-    private suspend fun due(key: String, now: Long): Boolean = lock.withLock {
-        val last = rec.told[key]
-        if (last != null && now - last < DAY_MS) return@withLock false
-        rec.told[key] = now
-        save()
-        true
+    /** Whether the alert [key] may be told again: once a day, by this phone's own clock. */
+    private suspend fun due(key: String): Boolean {
+        val wall = f.wallNow()
+        return lock.withLock { Mend.tellAgain(rec.told, key, DAY_MS, wall).also { if (it) save() } }
+    }
+
+    /** Puts right what lies ahead of now ([Family.mendTimes]). */
+    internal suspend fun mend(m: Mend) = lock.withLock {
+        val before = rec.encode()
+        rec.lastFix = m.atMost(rec.lastFix)
+        for (fence in rec.fences.values) {
+            fence.since = m.atMost(fence.since)
+            fence.pendingSince = m.atMost(fence.pendingSince)
+        }
+        for (i in rec.outbox.indices) rec.outbox[i] = m.payload(rec.outbox[i])
+        if (!before.contentEquals(rec.encode())) save()
     }
 
     private fun save() = f.host.storage.write(FILE, rec.encode())

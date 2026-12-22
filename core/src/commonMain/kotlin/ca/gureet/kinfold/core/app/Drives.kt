@@ -402,9 +402,9 @@ class Drives internal constructor(private val f: Family) {
                     return
                 }
                 val keepDays = minOf(historyDays(here(c)), sender.rules?.historyDays?.takeIf { teen } ?: Int.MAX_VALUE)
-                val t = Theirs(d.sender.accountId, Drive(start, ts, dist, top, brakes.toInt(), accels.toInt(), phone ?: 0, 0, 0, 0, 0, true, passenger), phone != null, f.host.now().toLong(), keepDays)
+                val t = Theirs(d.sender.accountId, Drive(start, ts, dist, top, brakes.toInt(), accels.toInt(), phone ?: 0, 0, 0, 0, 0, true, passenger), phone != null, f.host.now().toLong(), keepDays, d.asSent.payload.long("start") ?: start)
                 lock.withLock {
-                    rec.theirs.removeAll { it.account == t.account && it.drive.startMs == start }
+                    rec.theirs.removeAll { it.account == t.account && it.sentStart == t.sentStart }
                     rec.theirs.add(t)
                     save()
                 }
@@ -485,6 +485,7 @@ class Drives internal constructor(private val f: Family) {
         lock.withLock {
             rec = DriveRecords()
             trips.restore(null, 0)
+            restored = true
             f.host.storage.delete(FILE)
         }
     }
@@ -510,8 +511,25 @@ class Drives internal constructor(private val f: Family) {
         return trips.restore(rec.open, f.host.now().toLong())
     }
 
+    /** Puts right what lies ahead of now ([Family.mendTimes]): a drive goes back whole, as long as it was. */
+    internal suspend fun mend(m: Mend) = lock.withLock {
+        fun back(d: Drive, to: Long) = d.copy(startMs = d.startMs - (d.endMs - to), endMs = to)
+        lastResendMs = m.atMost(lastResendMs)
+        savedOpenAt = m.atMost(savedOpenAt)
+        trips.setBack(m.now)
+        val ahead = rec.mine.any { it.drive.endMs > m.now } || rec.theirs.any { it.drive.endMs > m.now } || rec.outbox.any { (it.payload.long("ts") ?: 0) > m.now }
+        if (!ahead) return@withLock
+        for (i in rec.mine.indices) rec.mine[i] = rec.mine[i].let { it.copy(drive = back(it.drive, m.atMost(it.drive.endMs))) }
+        val theirs = rec.theirs.mapNotNull { t -> m.report(t.drive.endMs)?.let { t.copy(drive = back(t.drive, it)) } }
+        rec.theirs.clear()
+        rec.theirs.addAll(theirs)
+        for (i in rec.outbox.indices) rec.outbox[i] = rec.outbox[i].let { Waiting(m.payload(it.payload), it.wake) }
+        save()
+    }
+
     private fun save() {
-        rec.open = trips.save()
+        // A drive kept before the app stopped, and not taken up yet ([restore]), stays as it is.
+        if (restored) rec.open = trips.save()
         f.host.storage.write(FILE, rec.encode())
     }
 
@@ -529,7 +547,8 @@ class Drives internal constructor(private val f: Family) {
 
     internal class Waiting(val payload: Json.Obj, val wake: Boolean)
 
-    internal data class Theirs(val account: Bytes, val drive: Drive, val phone: Boolean, val heardAt: Long, val keepDays: Int)
+    /** Someone's drive. [sentStart] is its `start` as their phone sent it, which names the drive (§8.2), where [drive] has it as this phone counts it. */
+    internal data class Theirs(val account: Bytes, val drive: Drive, val phone: Boolean, val heardAt: Long, val keepDays: Int, val sentStart: Long)
 
     companion object {
         internal const val FILE = "app-drives"
@@ -579,7 +598,7 @@ internal class DriveRecords {
                 theirs.map { t ->
                     Json.Arr(
                         listOf(Json.Str(Base64Url.encode(t.account.toByteArray()))) + fields(t.drive) +
-                            listOf(Json.Num(flags(t.drive) or (if (t.phone) 8 else 0)), Json.Num(t.heardAt), Json.Num(t.keepDays.toLong())),
+                            listOf(Json.Num(flags(t.drive) or (if (t.phone) 8 else 0)), Json.Num(t.heardAt), Json.Num(t.keepDays.toLong()), Json.Num(t.sentStart)),
                     )
                 },
             ),
@@ -624,7 +643,7 @@ internal class DriveRecords {
                 val n = a.drop(1).map { (it as? Json.Num)?.value }
                 if (n.any { it == null }) return@forEach
                 val v = n.map { it!! }
-                r.theirs.add(Drives.Theirs(account, drive(v, v[11]), v[11] and 8L != 0L, v[12], v[13].toInt()))
+                r.theirs.add(Drives.Theirs(account, drive(v, v[11]), v[11] and 8L != 0L, v[12], v[13].toInt(), v.getOrNull(14) ?: v[0]))
             }
             return r
         }

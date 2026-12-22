@@ -27561,6 +27561,406 @@
    "approx_lon": -1799900000
   }
  ],
+ "report_times": [
+  {
+   "name": "as_sent",
+   "description": "nothing lies ahead, so every time stays as sent",
+   "payload": {
+    "t": "loc",
+    "ts": 1793808299000,
+    "lat": 436532000,
+    "lon": -793832000,
+    "acc": 8,
+    "prec": "exact",
+    "prev": [
+     [
+      1793808239000,
+      436530000,
+      -793830000,
+      9
+     ],
+     [
+      1793808269000,
+      436531000,
+      -793831000,
+      9
+     ]
+    ]
+   },
+   "sent_at": 1793808299500,
+   "received_at": 1793808299500,
+   "now": 1793808300000,
+   "counted": {
+    "payload": {
+     "t": "loc",
+     "ts": 1793808299000,
+     "lat": 436532000,
+     "lon": -793832000,
+     "acc": 8,
+     "prec": "exact",
+     "prev": [
+      [
+       1793808239000,
+       436530000,
+       -793830000,
+       9
+      ],
+      [
+       1793808269000,
+       436531000,
+       -793831000,
+       9
+      ]
+     ]
+    },
+    "sent_at": 1793808299500,
+    "received_at": 1793808299500
+   }
+  },
+  {
+   "name": "taken_long_before_it_was_sent",
+   "description": "a position older than its envelope keeps its age",
+   "payload": {
+    "t": "sos",
+    "ts": 1793801100000,
+    "state": "start",
+    "lat": 436532000,
+    "lon": -793832000,
+    "acc": 8
+   },
+   "sent_at": 1793808299500,
+   "received_at": 1793808299500,
+   "now": 1793808300000,
+   "counted": {
+    "payload": {
+     "t": "sos",
+     "ts": 1793801100000,
+     "state": "start",
+     "lat": 436532000,
+     "lon": -793832000,
+     "acc": 8
+    },
+    "sent_at": 1793808299500,
+    "received_at": 1793808299500
+   }
+  },
+  {
+   "name": "sender_ahead",
+   "description": "the sender's clock is 20 seconds ahead of the receiver's: all its times go down by as much",
+   "payload": {
+    "t": "loc",
+    "ts": 1793808319000,
+    "lat": 436532000,
+    "lon": -793832000,
+    "acc": 8,
+    "prec": "exact",
+    "prev": [
+     [
+      1793808259000,
+      436530000,
+      -793830000,
+      9
+     ],
+     [
+      1793808309000,
+      436531000,
+      -793831000,
+      9
+     ]
+    ]
+   },
+   "sent_at": 1793808320000,
+   "received_at": 1793808299900,
+   "now": 1793808300000,
+   "counted": {
+    "payload": {
+     "t": "loc",
+     "ts": 1793808299000,
+     "lat": 436532000,
+     "lon": -793832000,
+     "acc": 8,
+     "prec": "exact",
+     "prev": [
+      [
+       1793808239000,
+       436530000,
+       -793830000,
+       9
+      ],
+      [
+       1793808289000,
+       436531000,
+       -793831000,
+       9
+      ]
+     ]
+    },
+    "sent_at": 1793808300000,
+    "received_at": 1793808299900
+   }
+  },
+  {
+   "name": "ts_after_sent_at",
+   "description": "a position dated after its own envelope counts as taken when it was sent",
+   "payload": {
+    "t": "sos",
+    "ts": 1793808320000,
+    "state": "start",
+    "lat": 436532000,
+    "lon": -793832000,
+    "acc": 8
+   },
+   "sent_at": 1793808299500,
+   "received_at": 1793808299500,
+   "now": 1793808300000,
+   "counted": {
+    "payload": {
+     "t": "sos",
+     "ts": 1793808299500,
+     "state": "start",
+     "lat": 436532000,
+     "lon": -793832000,
+     "acc": 8
+    },
+    "sent_at": 1793808299500,
+    "received_at": 1793808299500
+   }
+  },
+  {
+   "name": "both_ahead",
+   "description": "a ts after a sent_at that is itself ahead: first to sent_at, then down with it",
+   "payload": {
+    "t": "sos",
+    "ts": 1793808390000,
+    "state": "start",
+    "lat": 436532000,
+    "lon": -793832000,
+    "acc": 8
+   },
+   "sent_at": 1793808320000,
+   "received_at": 1793808320000,
+   "now": 1793808300000,
+   "counted": {
+    "payload": {
+     "t": "sos",
+     "ts": 1793808300000,
+     "state": "start",
+     "lat": 436532000,
+     "lon": -793832000,
+     "acc": 8
+    },
+    "sent_at": 1793808300000,
+    "received_at": 1793808300000
+   }
+  },
+  {
+   "name": "ts_far_ahead",
+   "description": "the latest time a payload can hold still tells of an SOS, now",
+   "payload": {
+    "t": "sos",
+    "ts": 9007199254740991,
+    "state": "start",
+    "lat": 436532000,
+    "lon": -793832000,
+    "acc": 8
+   },
+   "sent_at": 1793808299500,
+   "received_at": 1793808299500,
+   "now": 1793808300000,
+   "counted": {
+    "payload": {
+     "t": "sos",
+     "ts": 1793808299500,
+     "state": "start",
+     "lat": 436532000,
+     "lon": -793832000,
+     "acc": 8
+    },
+    "sent_at": 1793808299500,
+    "received_at": 1793808299500
+   }
+  },
+  {
+   "name": "cancel_far_ahead",
+   "description": "the end of an SOS dated far ahead ends the one going on and no later one",
+   "payload": {
+    "t": "sos",
+    "ts": 9007199254740991,
+    "state": "cancel",
+    "lat": 436532000,
+    "lon": -793832000,
+    "acc": 8
+   },
+   "sent_at": 1793808299500,
+   "received_at": 1793808299500,
+   "now": 1793808300000,
+   "counted": {
+    "payload": {
+     "t": "sos",
+     "ts": 1793808299500,
+     "state": "cancel",
+     "lat": 436532000,
+     "lon": -793832000,
+     "acc": 8
+    },
+    "sent_at": 1793808299500,
+    "received_at": 1793808299500
+   }
+  },
+  {
+   "name": "received_at_ahead",
+   "description": "received_at is the server's word, and counts as now at most",
+   "payload": {
+    "t": "loc",
+    "ts": 1793808299000,
+    "lat": 436532000,
+    "lon": -793832000,
+    "acc": 8,
+    "prec": "exact",
+    "prev": [
+     [
+      1793808239000,
+      436530000,
+      -793830000,
+      9
+     ],
+     [
+      1793808269000,
+      436531000,
+      -793831000,
+      9
+     ]
+    ]
+   },
+   "sent_at": 1793808299500,
+   "received_at": 1793811900000,
+   "now": 1793808300000,
+   "counted": {
+    "payload": {
+     "t": "loc",
+     "ts": 1793808299000,
+     "lat": 436532000,
+     "lon": -793832000,
+     "acc": 8,
+     "prec": "exact",
+     "prev": [
+      [
+       1793808239000,
+       436530000,
+       -793830000,
+       9
+      ],
+      [
+       1793808269000,
+       436531000,
+       -793831000,
+       9
+      ]
+     ]
+    },
+    "sent_at": 1793808299500,
+    "received_at": 1793808300000
+   }
+  },
+  {
+   "name": "walk_keeps_its_length",
+   "description": "until goes down by as much as ts, here to exactly 12 hours after it",
+   "payload": {
+    "t": "walk",
+    "id": "I23g6-42mh4",
+    "ts": 1793808900000,
+    "state": "start",
+    "until": 1793852100000
+   },
+   "sent_at": 1793808900000,
+   "received_at": 1793808900000,
+   "now": 1793808300000,
+   "counted": {
+    "payload": {
+     "t": "walk",
+     "id": "I23g6-42mh4",
+     "ts": 1793808300000,
+     "state": "start",
+     "until": 1793851500000
+    },
+    "sent_at": 1793808300000,
+    "received_at": 1793808300000
+   }
+  },
+  {
+   "name": "drive_keeps_its_length",
+   "description": "a drive_end's start goes down by as much as ts",
+   "payload": {
+    "t": "evt",
+    "k": "drive_end",
+    "ts": 1793808900000,
+    "start": 1793807100000,
+    "dist": 9000
+   },
+   "sent_at": 1793808300000,
+   "received_at": 1793808300000,
+   "now": 1793808300000,
+   "counted": {
+    "payload": {
+     "t": "evt",
+     "k": "drive_end",
+     "ts": 1793808300000,
+     "start": 1793806500000,
+     "dist": 9000
+    },
+    "sent_at": 1793808300000,
+    "received_at": 1793808300000
+   }
+  },
+  {
+   "name": "other_events_have_no_start",
+   "description": "start means nothing in another event, and stays as sent",
+   "payload": {
+    "t": "evt",
+    "k": "arrive",
+    "ts": 1793808900000,
+    "start": 1793808900000
+   },
+   "sent_at": 1793808300000,
+   "received_at": 1793808300000,
+   "now": 1793808300000,
+   "counted": {
+    "payload": {
+     "t": "evt",
+     "k": "arrive",
+     "ts": 1793808300000,
+     "start": 1793808900000
+    },
+    "sent_at": 1793808300000,
+    "received_at": 1793808300000
+   }
+  },
+  {
+   "name": "plans_stay_as_sent",
+   "description": "what a pause_req asks for is a time by the clock on the wall",
+   "payload": {
+    "t": "pause_req",
+    "id": "iYNZNeifL6o",
+    "kind": 1,
+    "start": 1793811900000,
+    "end": 1793815500000
+   },
+   "sent_at": 1793808320000,
+   "received_at": 1793808320000,
+   "now": 1793808300000,
+   "counted": {
+    "payload": {
+     "t": "pause_req",
+     "id": "iYNZNeifL6o",
+     "kind": 1,
+     "start": 1793811900000,
+     "end": 1793815500000
+    },
+    "sent_at": 1793808300000,
+    "received_at": 1793808300000
+   }
+  }
+ ],
  "safety_codes": [
   {
    "a": "jordan",

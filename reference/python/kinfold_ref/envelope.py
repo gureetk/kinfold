@@ -507,6 +507,28 @@ def place_id(creator: bytes, n: bytes) -> bytes:
     return H("place-id", creator + n)[:8]
 
 
+def count_times(payload: dict, sent_at: int, received_at: int, now: int):
+    """How a receiver counts the times in an envelope it opened at `now` (section 8.2, times that lie ahead).
+
+    Returns the payload with its times lowered, and what `sent_at` and `received_at` count as.
+    """
+    ahead = max(0, sent_at - now)
+    counted = dict(payload)
+    ts = payload.get("ts")
+    if type(ts) is int:
+        by = ahead + max(0, ts - sent_at)
+        counted["ts"] = ts - by
+        kind = payload.get("t")
+        if kind == "loc" and isinstance(payload.get("prev"), list):
+            counted["prev"] = [[p[0] - by] + p[1:] if isinstance(p, list) and p and type(p[0]) is int else p
+                               for p in payload["prev"]]
+        goes_along = {("walk", None): "until", ("evt", "drive_end"): "start"}.get(
+            (kind, payload.get("k") if kind == "evt" else None))
+        if goes_along and type(payload.get(goes_along)) is int:
+            counted[goes_along] = payload[goes_along] - by
+    return counted, sent_at - ahead, min(received_at, now)
+
+
 APPROX_CELL_E7 = 200_000            # 0.02 degrees
 APPROX_MIN_ACCURACY_M = 2000
 

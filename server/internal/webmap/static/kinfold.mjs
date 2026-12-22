@@ -2181,6 +2181,33 @@ export async function serverCheckObject(ctx, raw) {
 }
 
 // ---------------------------------------------------------------------------
+// §8.2 Times that lie ahead
+// ---------------------------------------------------------------------------
+
+/**
+ * How a receiver counts the times in an envelope it accepted and opened at now: nothing a payload
+ * says happened can have happened after the envelope was sealed, nor after it was opened. Times are
+ * Numbers. Returns { payload, sentAt, receivedAt }; the payload given stays as it is.
+ */
+export function countTimes(payload, sentAt, receivedAt, now) {
+  const ahead = Math.max(0, sentAt - now);
+  let counted = payload;
+  if (Number.isSafeInteger(payload.ts)) {
+    const by = ahead + Math.max(0, payload.ts - sentAt);
+    if (by > 0) {
+      const lower = x => (Number.isSafeInteger(x) ? x - by : x);
+      counted = { ...payload, ts: payload.ts - by };
+      if (payload.t === 'loc' && Array.isArray(payload.prev)) {
+        counted.prev = payload.prev.map(p => (Array.isArray(p) && p.length ? [lower(p[0]), ...p.slice(1)] : p));
+      }
+      if (payload.t === 'walk' && 'until' in payload) counted.until = lower(payload.until);
+      if (payload.t === 'evt' && payload.k === 'drive_end' && 'start' in payload) counted.start = lower(payload.start);
+    }
+  }
+  return { payload: counted, sentAt: sentAt - ahead, receivedAt: Math.min(receivedAt, now) };
+}
+
+// ---------------------------------------------------------------------------
 // §8.3 Approximate positions
 // ---------------------------------------------------------------------------
 

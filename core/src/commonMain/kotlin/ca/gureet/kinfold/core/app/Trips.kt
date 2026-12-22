@@ -299,8 +299,29 @@ class Trips {
 
     /** Takes up a drive kept by [save] before the app stopped; one that ended meanwhile ends at once. */
     fun restore(o: Json.Obj?, nowMs: Long): List<TripNews> {
-        open = o?.let { Open.decode(it) } ?: return emptyList()
+        open = o?.let { Open.decode(it) }
+        if (open == null) return emptyList()
+        setBack(nowMs)
         return tick(nowMs)
+    }
+
+    /**
+     * The clock may have been set back to [nowMs] (§8.4). If any time kept here lies ahead of it,
+     * they all go back by as much as the latest does, so that a drive under way stays as long as it
+     * was, and can end.
+     */
+    fun setBack(nowMs: Long) {
+        val latest = listOfNotNull(last?.atMs, open?.latestMs, useSince, lastSpeedAlertMs, lastPhoneAlertMs).maxOrNull() ?: return
+        val by = latest - nowMs
+        if (by <= 0) return
+        last = last?.let { Point(it.atMs - by, it.latE7, it.lonE7, it.accM, it.spdCms) }
+        open?.back(by)
+        for (i in held.indices) held[i] = held[i].copy(first = held[i].first - by)
+        speedingSince -= by
+        lastSpeedAlertMs = lastSpeedAlertMs?.minus(by)
+        lastPhoneAlertMs = lastPhoneAlertMs?.minus(by)
+        useSince = useSince?.minus(by)
+        jolt = null
     }
 
     internal class Point(val atMs: Long, val latE7: Long, val lonE7: Long, val accM: Long, val spdCms: Long?)
@@ -309,7 +330,7 @@ class Trips {
 
     /** A drive under way: what is measured so far. Distance driven while slow waits in [pendingM] until the drive goes on. */
     internal class Open(
-        val startMs: Long,
+        var startMs: Long,
         val fromLatE7: Long,
         val fromLonE7: Long,
         var goodAtMs: Long,
@@ -327,6 +348,17 @@ class Trips {
         var slowLatE7: Long? = null,
         var slowLonE7: Long? = null,
     ) {
+        /** The latest time kept here. */
+        val latestMs: Long get() = maxOf(startMs, goodAtMs, maxOf(lastFastMs, slowSinceMs ?: lastFastMs))
+
+        /** Every time goes back by [ms] ([Trips.setBack]). */
+        fun back(ms: Long) {
+            startMs -= ms
+            goodAtMs -= ms
+            lastFastMs -= ms
+            slowSinceMs = slowSinceMs?.minus(ms)
+        }
+
         /** Adds the way from the last good fix to [p], if [p] is good and the jump is a possible one. */
         fun add(p: Point) {
             if (p.accM > DIST_ACC_M) return

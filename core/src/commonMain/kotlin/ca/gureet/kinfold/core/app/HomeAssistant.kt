@@ -146,6 +146,15 @@ class HomeAssistant internal constructor(private val f: Family) {
         }
     }
 
+    /** Puts right what lies ahead of now ([Family.mendTimes]). */
+    internal suspend fun mend(m: Mend) = lock.withLock {
+        val before = rec.encode()
+        for ((k, h) in rec.homes.entries.toList()) rec.homes[k] = h.copy(at = m.atMost(h.at))
+        for ((k, c) in rec.consents.entries.toList()) rec.consents[k] = c.copy(at = m.atMost(c.at))
+        m.limits(rec.asked)
+        if (!before.contentEquals(rec.encode())) save()
+    }
+
     // ---- each person decides ----
 
     /**

@@ -635,8 +635,11 @@ enum Safety {
         return c.url.flatMap { URL(string: $0.absoluteString.replacingOccurrences(of: "sms:?", with: "sms:&")) }
     }
 
-    static func ago(_ ms: Int64) -> String {
-        FamilyMap.Coordinator.ago(Date().timeIntervalSince1970 * 1000 - Double(ms)) + " ago"
+    /** "just now", "5 min ago", "3 h ago"; a time ahead is never worded as one gone by. */
+    static func ago(_ ms: Int64, now: Double = Date().timeIntervalSince1970 * 1000) -> String {
+        let a = FamilyMap.Coordinator.ago(now - Double(ms))
+        if a == FamilyMap.Coordinator.unclear { return a }
+        return a == "now" ? "just now" : a + " ago"
     }
 }
 

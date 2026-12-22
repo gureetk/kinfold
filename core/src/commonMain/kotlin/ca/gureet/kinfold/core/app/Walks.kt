@@ -145,6 +145,17 @@ class Walks internal constructor(private val f: Family) {
         return f.attemptSend("telling of a walk") { c.send(id, Json.Obj(p), wake = Wake.NOTIFY) }
     }
 
+    /** Puts right what lies ahead of now ([Family.mendTimes]): a walk goes back whole, as long as it was. */
+    internal suspend fun mend(m: Mend) = lock.withLock {
+        if (liveUntil - m.now > LIVE_STEP_MS) liveUntil = 0
+        val before = rec.encode()
+        rec.mine = rec.mine?.let { w -> m.atMost(w.startedMs).let { w.copy(startedMs = it, untilMs = w.untilMs - (w.startedMs - it)) } }
+        val theirs = rec.theirs.mapNotNull { t -> m.report(t.ts)?.let { t.copy(ts = it, untilMs = t.untilMs - (t.ts - it)) } }
+        rec.theirs.clear()
+        rec.theirs.addAll(theirs)
+        if (!before.contentEquals(rec.encode())) save()
+    }
+
     /** Whether the person's own walk is under way, so that the phone shares exactly (§8.2). */
     internal fun sharingExactly(nowMs: Long): Boolean {
         val w = rec.mine ?: return false
@@ -255,13 +266,12 @@ class Walks internal constructor(private val f: Family) {
                 val place = p.string("place")?.let { Base64Url.decode(it) }?.let { Bytes.of(it) }
                 val note = p.string("note")?.let(::cleanNote)
                 val before = lock.withLock {
-                    val i = rec.theirs.indexOfFirst { it.account == d.sender.accountId && it.id == walkId }
-                    val before = rec.theirs.getOrNull(i)
-                    // An older message about a walk already known doesn't take it back.
-                    if (before != null && before.ts >= ts) return
-                    if (i >= 0) rec.theirs.removeAt(i)
+                    val known = rec.theirs.lastOrNull { it.account == d.sender.accountId }
+                    // An older message takes back neither the walk already known nor its time (§8.2).
+                    if (known != null && (if (known.device == d.sender.id) known.seq >= d.seq else known.ts >= ts)) return
+                    val before = known?.takeIf { it.id == walkId }
                     rec.theirs.removeAll { it.account == d.sender.accountId }
-                    rec.theirs.add(Theirs(d.sender.accountId, walkId, ts, until, place, note, alerted = false))
+                    rec.theirs.add(Theirs(d.sender.accountId, walkId, ts, until, place, note, alerted = false, d.sender.id, d.seq))
                     save()
                     before
                 }
@@ -349,7 +359,10 @@ class Walks internal constructor(private val f: Family) {
 
     internal data class Mine(val id: Bytes, val startedMs: Long, val untilMs: Long, val place: Bytes?, val note: String?, val ended: Boolean, val asked: Boolean)
 
-    internal data class Theirs(val account: Bytes, val id: Bytes, val ts: Long, val untilMs: Long, val place: Bytes?, val note: String?, val alerted: Boolean)
+    /** Someone's walk, and the envelope that last told of it: the [device] it came from (null in records from before it was kept) and its `seq`. */
+    internal data class Theirs(
+        val account: Bytes, val id: Bytes, val ts: Long, val untilMs: Long, val place: Bytes?, val note: String?, val alerted: Boolean, val device: Bytes?, val seq: ULong,
+    )
 
     companion object {
         const val FILE = "app-walks"
@@ -387,7 +400,7 @@ internal class WalkRecords {
                     Json.Arr(
                         listOf(
                             b64(t.account), b64(t.id), Json.Num(t.ts), Json.Num(t.untilMs), t.place?.let { b64(it) } ?: Json.Null,
-                            t.note?.let { Json.Str(it) } ?: Json.Null, Json.Bool(t.alerted),
+                            t.note?.let { Json.Str(it) } ?: Json.Null, Json.Bool(t.alerted), t.device?.let { b64(it) } ?: Json.Null, Json.Str(t.seq.toString()),
                         ),
                     )
                 },
@@ -433,7 +446,7 @@ internal class WalkRecords {
                 val id = bytes(a.getOrNull(1)) ?: return@forEach
                 val ts = num(a.getOrNull(2)) ?: return@forEach
                 val until = num(a.getOrNull(3)) ?: return@forEach
-                r.theirs.add(Walks.Theirs(account, id, ts, until, bytes(a.getOrNull(4)), str(a.getOrNull(5)), bool(a.getOrNull(6))))
+                r.theirs.add(Walks.Theirs(account, id, ts, until, bytes(a.getOrNull(4)), str(a.getOrNull(5)), bool(a.getOrNull(6)), bytes(a.getOrNull(7)), str(a.getOrNull(8))?.toULongOrNull() ?: 0UL))
             }
             return r
         }

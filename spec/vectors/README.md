@@ -106,6 +106,10 @@ What a device keeps from a `welcome` or `refresh` (§8.5). Each case has a `payl
 - `approx`: input `lat`, `lon` and the snapped `approx_lat`, `approx_lon` (§8.3; note the negative and boundary inputs).
 - `safety_codes`: the two current identity keys, each person's 30-digit `half`, the 60-digit `code` in twelve groups (the same whichever key is "a") and the `qr` text.
 
+### `report_times`
+
+How a receiver counts the times in an envelope it accepted (§8.2, *Times that lie ahead*). Each case has the `payload` as sent, the envelope's `sent_at`, the `received_at` the server gives, and `now`, the receiver's trusted time when it opened the envelope; `counted` holds the `payload`, `sent_at` and `received_at` the receiver acts on. Every field but the lowered times stays as it was. Dropping an item of `prev` later than the `loc`'s own `ts` comes after this and isn't part of it.
+
 ### `invite`
 
 Alex's invite for Maya: `invite` (the bytes), `code` (`KFI0…`), `link_base` and `link`, the parsed `fields`, the decoded `terms`, `invite_id`, `join_key`, `join_result_key` and `terms_commit`. `join_request` is what Maya posts (`message`), opened at the time `now`: `nonce`, `cert`, `chain`, `bundle`, `consent` and `name` are inside it. `join_result.added` and `.declined` are the two answers the inviter can post, each with `nonce`, `message`, `outcome` and `head`. Log entry `log_entry_seq` (2) carries the same `invite_id`, `terms_commit` and consent signature.
