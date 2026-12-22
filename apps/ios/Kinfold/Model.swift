@@ -64,12 +64,17 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
     private let defaults = Shared.defaults
     private let paths = NWPathMonitor()
     private var path: NWPath?
+    /** Set while the app runs on a phone not unlocked yet since it started: what then tells it of the unlocking. */
+    private var unlocking: NSObjectProtocol?
 
     private override init() {
         super.init()
         // Before anything reads the files: those that an erase cut short left can't be opened.
         let halfErased = UserDefaults.standard.bool(forKey: Self.erasingKey)
         if halfErased { Self.eraseStored(log) }
+        #if DEBUG
+            TestDriver.beforeKeys()
+        #endif
         let sealer = KeychainSealer()
         app = IosApp(dir: Shared.storageDirectory.path, sealer: sealer, vault: EnclaveVault.forThisDevice, ios: self, hooks: self)
         if sealer.failure != 0 {
@@ -77,8 +82,16 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
             app.log(event: "keychain", keys: ["state", "status"], values: ["failed", KotlinInt(value: sealer.failure)])
         }
         if halfErased { app.log(event: "account", keys: ["state"], values: ["erased"]) }
+        if sealer.failure == errSecInteractionNotAllowed {
+            // iOS started the app in the background before the phone was unlocked: none of its files can be read yet.
+            unlocking = NotificationCenter.default.addObserver(forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.unlocked()
+            }
+            // Unlocked since the key was asked for, just before.
+            if UIApplication.shared.isProtectedDataAvailable { DispatchQueue.main.async { [weak self] in self?.unlocked() } }
+        }
         // Without the app group, the extensions can't open the device's files: pushes show the fixed text.
-        app.log(event: "storage", keys: ["app_group"], values: [KotlinBoolean(value: Shared.inGroup)])
+        app.log(event: "storage", keys: ["app_group", "key"], values: [KotlinBoolean(value: Shared.inGroup), sealer.place])
         maps.model = self
         driving.start(app)
         locator.onFix = { [weak self] location in self?.fix(location) }
@@ -121,9 +134,22 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
         #endif
     }
 
+    /** The files can be read at last, and the app goes on as if it had just started. */
+    private func unlocked() {
+        guard let unlocking else { return }
+        NotificationCenter.default.removeObserver(unlocking)
+        self.unlocking = nil
+        // An erase that was cut short, which the settings couldn't tell while the phone was locked.
+        if UserDefaults.standard.bool(forKey: Self.erasingKey) { return erase {} }
+        if sharingOn { locator.start() }
+        app.unlocked()
+    }
+
     func phaseChanged(_ phase: ScenePhase) {
         switch phase {
         case .active:
+            // On the screen, so unlocked, whether or not iOS has said so.
+            unlocked()
             app.connect()
             app.pollAsks()
             settingsChanged()

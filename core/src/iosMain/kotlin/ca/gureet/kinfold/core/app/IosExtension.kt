@@ -49,7 +49,7 @@ class PushOutcome(
  */
 class IosExtension(dir: String, sealer: IosSealer, private val ios: IosPlatform, private val sharing: Boolean, private val route: String) {
     private val scope = MainScope()
-    private val storage = FileStorage(dir, sealer)
+    private val storage = FileStorage.forExtension(dir, sealer)
     private val startedMs = monotonicMillis()
     private var alert: Pair<String, String>? = null
     private var urgent = false

@@ -3,8 +3,6 @@ package ca.gureet.kinfold.core.app
 
 import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.payload.PlainText
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlin.concurrent.Volatile
 
 /** Someone outside the family to reach in an emergency: a name and a phone number as the person entered or picked it. */
@@ -19,20 +17,21 @@ data class EmergencyContact(val name: String, val number: String)
  * the log.
  */
 class EmergencyContacts internal constructor(private val f: Family) {
-    private val lock = Mutex()
-
     @Volatile
-    private var list = decode(f.host.storage.read(FILE))
+    private var list = emptyList<EmergencyContact>()
+    private val lock = f.records(FILE) { list = decode(f.host.storage.read(FILE)) }
 
     /** Adds [name] at [number]; false if either doesn't do, the number is already there, or the list is full. */
     suspend fun add(name: String, number: String): Boolean {
         val n = cleanName(name) ?: return false
         val num = cleanNumber(number) ?: return false
-        lock.withLock {
-            if (list.size >= MAX || list.any { digits(it.number) == digits(num) }) return false
+        val added = lock.withLock {
+            if (list.size >= MAX || list.any { digits(it.number) == digits(num) }) return@withLock false
             list = list + EmergencyContact(n, num)
             save()
+            true
         }
+        if (!added) return false
         f.log("contacts", "state" to "added", "count" to list.size)
         f.refresh()
         return true

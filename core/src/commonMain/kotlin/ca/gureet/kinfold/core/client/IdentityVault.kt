@@ -46,6 +46,17 @@ interface IdentityVault {
 
             override suspend fun open(sealed: ByteArray, use: IdentityUse): ByteArray = throw IdentityLockedException(IdentityLockedException.Why.LOST)
         }
+
+        /**
+         * The vault is the app's, and this process is one of its push extensions on an iPhone, which
+         * neither use the identity key nor take a new one: they couldn't seal it. A message that
+         * brings one is kept as it came, sealed to this device, until the app opens it ([Why.APP]).
+         */
+        val IN_THE_APP: IdentityVault = object : IdentityVault {
+            override fun seal(seed: ByteArray): ByteArray? = null
+
+            override suspend fun open(sealed: ByteArray, use: IdentityUse): ByteArray = throw IdentityLockedException(IdentityLockedException.Why.NOT_NOW)
+        }
     }
 }
 

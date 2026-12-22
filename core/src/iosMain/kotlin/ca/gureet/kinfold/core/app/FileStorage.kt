@@ -5,6 +5,7 @@ import ca.gureet.kinfold.core.client.IdentityLockedException
 import ca.gureet.kinfold.core.client.IdentityUse
 import ca.gureet.kinfold.core.client.IdentityVault
 import ca.gureet.kinfold.core.client.Storage
+import ca.gureet.kinfold.core.client.StorageLockedException
 import ca.gureet.kinfold.core.crypto.toByteArray
 import ca.gureet.kinfold.core.crypto.toNSData
 import platform.Foundation.NSData
@@ -24,16 +25,32 @@ import platform.Foundation.seekToFileOffset
 import platform.Foundation.synchronizeFile
 import platform.Foundation.writeData
 import platform.Foundation.writeToFile
+import platform.posix.EACCES
+import platform.posix.EINTR
+import platform.posix.ENOENT
+import platform.posix.EPERM
 import platform.posix.LOCK_EX
 import platform.posix.O_CLOEXEC
 import platform.posix.O_CREAT
+import platform.posix.O_RDONLY
 import platform.posix.O_RDWR
 import platform.posix.close
+import platform.posix.errno
 import platform.posix.flock
 import platform.posix.open
+import platform.posix.pread
+import platform.posix.pwrite
+import kotlinx.cinterop.ULongVar
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.convert
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.sizeOf
+import kotlinx.cinterop.value
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.native.concurrent.ThreadLocal
 
 /**
  * The identity key's vault on iOS (PROTOCOL.md §4.1), which the app gives: a key in the Secure
@@ -89,6 +106,10 @@ interface IosSealer {
     fun open(data: NSData, name: String): NSData?
 }
 
+/** The locks this thread holds, by path, and the open file each is on: a call inside [FileStorage.alone] doesn't wait for its own. */
+@ThreadLocal
+private val held = HashMap<String, Int>()
+
 /**
  * The client's [Storage] and the app's own records on iOS: one file per name in [dir], inside the
  * app group's container, which only the app and its extensions read and which iCloud and iTunes
@@ -104,31 +125,33 @@ interface IosSealer {
  * which are kept as they came, the inbox cursor, the sequence number) are what the server already
  * holds or could work out, and stay plain.
  *
- * The app's extensions open the same directory, in the app group's container, from processes of
- * their own; [next] is what keeps them from taking the same envelope sequence number.
+ * The app's two push extensions open the same directory, in the app group's container, from
+ * processes of their own. So each name has a file beside it, `.lock-<name>`, which every process
+ * locks while it changes the name's content ([alone]) and which counts the changes ([version]).
+ * [next] is what keeps the processes from taking the same envelope sequence number.
+ *
+ * From when the phone starts until it is first unlocked, none of the files can be read. A file that
+ * is there and can't be read is then a [StorageLockedException], never one that isn't there.
  */
-class FileStorage(private val dir: String, private val sealer: IosSealer, vault: IosIdentityVault? = null) : Storage {
-    private val fm = NSFileManager.defaultManager
+class FileStorage private constructor(private val dir: String, private val sealer: IosSealer, override val identityVault: IdentityVault) : Storage {
+    /** The app's storage. Without a [vault], as in the simulator, the identity key is kept as the phone's other keys are. */
+    constructor(dir: String, sealer: IosSealer, vault: IosIdentityVault? = null) : this(dir, sealer, vault?.let { IosVault(it) } ?: IdentityVault.NONE)
 
-    /**
-     * The app's vault. The extensions have none: they never use the identity key, and a key that
-     * one takes from another phone stays as it is until the app seals it.
-     */
-    override val identityVault: IdentityVault = vault?.let { IosVault(it) } ?: IdentityVault.NONE
+    private val fm = NSFileManager.defaultManager
 
     init {
         fm.createDirectoryAtPath(dir, withIntermediateDirectories = true, attributes = PROTECTED, error = null)
     }
 
     override fun read(name: String): ByteArray? {
-        val data = NSData.dataWithContentsOfFile(path(name)) ?: return null
+        val data = NSData.dataWithContentsOfFile(path(name)) ?: return missing(name)
         val plain = if (sealed(name)) sealer.open(data, name) ?: throw IllegalStateException("can't open $name") else data
         return plain.toByteArray()
     }
 
     override fun readFrom(name: String, from: Int): ByteArray? {
         require(!sealed(name)) { "a sealed file is read whole" }
-        val h = NSFileHandle.fileHandleForReadingAtPath(path(name)) ?: return null
+        val h = NSFileHandle.fileHandleForReadingAtPath(path(name)) ?: return missing(name)
         try {
             if (h.seekToEndOfFile() < from.toULong()) return null
             h.seekToFileOffset(from.toULong())
@@ -138,24 +161,31 @@ class FileStorage(private val dir: String, private val sealer: IosSealer, vault:
         }
     }
 
+    /** Null for a file that isn't there; one that is, and couldn't be read, is locked with the phone. */
+    private fun missing(name: String): Nothing? = if (fm.fileExistsAtPath(path(name))) throw StorageLockedException() else null
+
     override fun write(name: String, data: ByteArray) {
+        // The app keeps its keys in memory, and would go on with those it has.
+        check(name != DEVICE || identityVault !== IdentityVault.IN_THE_APP) { "only the app changes the device's keys" }
         val bytes = data.toNSData()
         val out = if (sealed(name)) sealer.seal(bytes, name) ?: throw IllegalStateException("can't seal $name") else bytes
-        if (!out.writeToFile(path(name), NSDataWritingAtomic or NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication, null)) {
-            throw IllegalStateException("can't write $name")
+        changing(name) {
+            if (!out.writeToFile(path(name), NSDataWritingAtomic or NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication, null)) {
+                throw IllegalStateException("can't write $name")
+            }
         }
     }
 
     /**
-     * Adds to the end of [name] under the same lock as [next], so that the app's and an
-     * extension's additions to one file never interleave. Each may still add what the other just
-     * added; the client skips an entry it holds already when it reads the file back.
+     * Adds to the end of [name] under its lock, so that the app's and an extension's additions to
+     * one file never interleave. Each may still add what the other just added; the client skips an
+     * entry it holds already when it reads the file back.
      */
     override fun append(name: String, data: ByteArray) {
         // The client appends only to its logs, replay records and objects, which aren't sealed.
         require(!sealed(name)) { "a sealed file is written whole" }
         val p = path(name)
-        locked(name) {
+        changing(name) {
             if (!fm.fileExistsAtPath(p) && !fm.createFileAtPath(p, null, PROTECTED)) throw IllegalStateException("can't create $name")
             val h = NSFileHandle.fileHandleForWritingAtPath(p) ?: throw IllegalStateException("can't open $name")
             try {
@@ -169,36 +199,79 @@ class FileStorage(private val dir: String, private val sealer: IosSealer, vault:
     }
 
     override fun delete(name: String) {
-        fm.removeItemAtPath(path(name), null)
+        // One that isn't there needs no lock, which would leave a file behind.
+        if (!fm.fileExistsAtPath(path(name))) return
+        changing(name) { fm.removeItemAtPath(path(name), null) }
     }
 
-    /** Read, changed and written under the lock that [append] takes, so that no addition by another process is lost. */
-    override fun update(name: String, change: (ByteArray?) -> ByteArray?) {
-        path(name)
-        locked(name) { super.update(name, change) }
-    }
+    /** Read, changed and written under the file's lock, so that nothing another process wrote or added is lost. */
+    override fun update(name: String, change: (ByteArray?) -> ByteArray?) = alone(name) { super.update(name, change) }
+
+    /** The counter, read and written under the file's lock. */
+    override fun next(name: String, first: ULong): ULong = alone(name) { super.next(name, first) }
 
     /**
-     * The counter, read and written under an exclusive lock on a file of its own, which the app
-     * and its extensions all take: the counter itself is replaced whole on each write, and a lock
-     * on a file that is replaced would lock nothing.
+     * [block], holding an exclusive lock on [name]'s lock file, which the app and its extensions
+     * all take. It is a file of its own because the content is replaced whole on each write, and a
+     * lock on a file that is replaced would lock nothing.
      */
-    override fun next(name: String, first: ULong): ULong {
-        path(name)
-        return locked(name) { super.next(name, first) }
-    }
-
-    /** [block], holding an exclusive lock on a file of [name]'s own that the app and its extensions all take. */
-    private fun <T> locked(name: String, block: () -> T): T {
-        val fd = open("$dir/.lock-$name", O_RDWR or O_CREAT or O_CLOEXEC, LOCK_MODE)
-        if (fd < 0) throw IllegalStateException("can't open the lock for $name")
+    override fun <T> alone(name: String, block: () -> T): T {
+        val lock = lockOf(name)
+        if (lock in held) return block()
+        val fd = open(lock, O_RDWR or O_CREAT or O_CLOEXEC, LOCK_MODE)
+        if (fd < 0) throw cantOpen(name)
         try {
-            if (flock(fd, LOCK_EX) != 0) throw IllegalStateException("can't lock $name")
-            return block()
+            while (flock(fd, LOCK_EX) != 0) if (errno != EINTR) throw IllegalStateException("can't lock $name")
+            held[lock] = fd
+            try {
+                return block()
+            } finally {
+                held.remove(lock)
+            }
         } finally {
             close(fd) // which also lets go of the lock
         }
     }
+
+    /** The count of [name]'s changes, which its lock file holds. */
+    override fun version(name: String): ULong {
+        val lock = lockOf(name)
+        held[lock]?.let { return count(it) }
+        val fd = open(lock, O_RDONLY or O_CLOEXEC)
+        if (fd < 0) return if (errno == ENOENT) 0UL else throw cantOpen(name)
+        try {
+            return count(fd)
+        } finally {
+            close(fd)
+        }
+    }
+
+    override val shared: Boolean get() = true
+
+    /** [block], which changes [name], under its lock and counted: first, so that no process stopped halfway leaves a change uncounted. */
+    private fun changing(name: String, block: () -> Unit) = alone(name) {
+        val fd = held.getValue(lockOf(name))
+        memScoped {
+            val next = alloc<ULongVar>()
+            next.value = count(fd) + 1UL
+            if (pwrite(fd, next.ptr, sizeOf<ULongVar>().convert(), 0) != sizeOf<ULongVar>()) throw IllegalStateException("can't count a change of $name")
+        }
+        block()
+    }
+
+    /** The count in the lock file [fd]: 0 in one that never counted. */
+    private fun count(fd: Int): ULong = memScoped {
+        val n = alloc<ULongVar>()
+        if (pread(fd, n.ptr, sizeOf<ULongVar>().convert(), 0) == sizeOf<ULongVar>()) n.value else 0UL
+    }
+
+    private fun lockOf(name: String): String {
+        path(name)
+        return "$dir/.lock-$name"
+    }
+
+    private fun cantOpen(name: String): IllegalStateException =
+        if (errno == EPERM || errno == EACCES) StorageLockedException() else IllegalStateException("can't open the lock for $name")
 
     /**
      * Whether a device has been set up here: its keys, and the server they are for, which a new
@@ -214,6 +287,9 @@ class FileStorage(private val dir: String, private val sealer: IosSealer, vault:
     }
 
     companion object {
+        /** The same files for one of the app's push extensions, which leaves the device's keys to the app ([IdentityVault.IN_THE_APP]). */
+        fun forExtension(dir: String, sealer: IosSealer): FileStorage = FileStorage(dir, sealer, IdentityVault.IN_THE_APP)
+
         private val NAME = Regex("[a-z0-9-]{1,80}")
 
         /** Read and write for this app alone (0600). */

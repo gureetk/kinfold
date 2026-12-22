@@ -2,7 +2,8 @@
 //
 // What seals the core's secret files: the device's keys, the epoch secrets and the app's records;
 // and, for the app, the vault that seals the identity key inside them. The app and both push
-// extensions compile it; the widget's extension reads one file with the same key (WidgetFile.swift).
+// extensions compile it. The widget's extension doesn't, and can't read this key: what it shows is
+// sealed under a key of its own (WidgetFile.swift).
 
 import CryptoKit
 import Foundation
@@ -17,66 +18,132 @@ import Security
  * of the files is unreadable elsewhere. A sealed file is a format byte (1), then CryptoKit's
  * combined box: the 12-byte nonce, the ciphertext and the 16-byte tag.
  *
- * The key is in the app group's access group, so that the app's extensions open the same files.
- * A build signed without the group (the simulator's in CI) keeps it in the app's own group.
+ * The key is in a Keychain access group of its own ([group]), which only the app and its two push
+ * extensions are in, as they open the same files. Versions before this kept it in the app group,
+ * which the widget is in too: it moves the first time one of the three asks for it. A build signed
+ * without the group keeps it in the app group, and one without that, in the app's own.
+ *
+ * Until the phone is first unlocked after it starts, the Keychain gives no key. Each use asks again
+ * until it does, so that an app that iOS started before that works afterwards.
  */
 final class KeychainSealer: NSObject, IosSealer {
     private static let format: UInt8 = 1
-    private let key: SymmetricKey?
+    private let lock = NSLock()
+    private var loaded: SymmetricKey?
     /** The Keychain's answer when the key couldn't be read or made (an OSStatus), or 0. */
-    let failure: Int32
+    private(set) var failure: Int32 = 0
+    /** Where the key is, for the log: in its `own` group, in the `app_group`, or in the `app`'s, in a build signed without them. */
+    private(set) var place = "own"
 
     override init() {
-        let loaded = Self.loadOrCreate()
-        key = loaded.0
-        failure = loaded.1
         super.init()
+        _ = key()
+    }
+
+    private func key() -> SymmetricKey? {
+        lock.lock()
+        defer { lock.unlock() }
+        if loaded == nil { (loaded, failure, place) = Self.load() }
+        return loaded
     }
 
     func seal(data: Data, name: String) -> Data? {
-        guard let key, let box = try? AES.GCM.seal(data, using: key, authenticating: Data(name.utf8)), let combined = box.combined else { return nil }
+        guard let key = key(), let box = try? AES.GCM.seal(data, using: key, authenticating: Data(name.utf8)), let combined = box.combined else { return nil }
         return Data([Self.format]) + combined
     }
 
     func open(data: Data, name: String) -> Data? {
-        guard let key, data.first == Self.format, let box = try? AES.GCM.SealedBox(combined: data.dropFirst()) else { return nil }
+        guard let key = key(), data.first == Self.format, let box = try? AES.GCM.SealedBox(combined: data.dropFirst()) else { return nil }
         return try? AES.GCM.open(box, using: key, authenticating: Data(name.utf8))
     }
 
     private static let service = "ca.gureet.kinfold.storage"
 
-    private static func loadOrCreate() -> (SymmetricKey?, Int32) {
-        let shared = loadOrCreate(group: Shared.group)
-        return shared.1 == errSecMissingEntitlement ? loadOrCreate(group: nil) : shared
+    /** The access group of the key, with the team's prefix, as the build wrote it in Info.plist: the entitlements of the app and of its push extensions name it. */
+    static let group = Bundle.main.object(forInfoDictionaryKey: "KinfoldKeychainGroup") as? String
+
+    /** The key, wherever it is, or a new one: moved out of the app group if an earlier version left it there. */
+    private static func load() -> (SymmetricKey?, Int32, String) {
+        // A build signed without the key's own group keeps it in the app group, and one without that, in the app's own.
+        for (place, group) in [("own", Self.group), ("app_group", Shared.group)] {
+            guard let group else { continue }
+            let (bytes, status) = loadOrCreate(group: group)
+            if status != errSecMissingEntitlement { return (bytes.map { SymmetricKey(data: $0) }, status, place) }
+        }
+        let (bytes, status) = loadOrCreate(group: nil)
+        return (bytes.map { SymmetricKey(data: $0) }, status, "app")
     }
 
-    private static func loadOrCreate(group: String?) -> (SymmetricKey?, Int32) {
-        var query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: "key",
-            kSecReturnData as String: true,
-        ]
-        if let group { query[kSecAttrAccessGroup as String] = group }
-        var found: CFTypeRef?
-        let read = SecItemCopyMatching(query as CFDictionary, &found)
-        if read == errSecSuccess, let bytes = found as? Data, bytes.count == 32 {
-            return (SymmetricKey(data: bytes), 0)
+    private static func loadOrCreate(group: String?) -> (Data?, OSStatus) {
+        // One an earlier version left in the app group. One is there too if the app was stopped
+        // halfway through moving it, or if an earlier version was installed over this one: it found
+        // no key, couldn't open the files, and started again with a key of its own, which counts.
+        if let group, group == Self.group {
+            let (old, status) = read(group: Shared.group)
+            if let old {
+                let moved = put(old, group: group)
+                guard moved == errSecSuccess else { return (nil, moved) }
+                SecItemDelete(item(Shared.group) as CFDictionary)
+            } else if status != errSecItemNotFound && status != errSecMissingEntitlement {
+                return (nil, status)
+            }
         }
-        if read != errSecItemNotFound { return (nil, read) }
-        let key = SymmetricKey(size: .bits256)
-        let bytes = key.withUnsafeBytes { Data($0) }
-        var add: [String: Any] = [
+        // While the phone hasn't been unlocked, this is where it ends: nothing is made that may be there.
+        let (kept, status) = read(group: group)
+        if status != errSecItemNotFound { return (kept, status) }
+        let made = add(SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }, group: group)
+        // Made now, or by another process at the same moment: what the group holds is the key.
+        return made == errSecSuccess || made == errSecDuplicateItem ? read(group: group) : (nil, made)
+    }
+
+    private static func item(_ group: String?) -> [String: Any] {
+        var item: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: "key",
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-            kSecValueData as String: bytes,
         ]
-        if let group { add[kSecAttrAccessGroup as String] = group }
-        let status = SecItemAdd(add as CFDictionary, nil)
-        return status == errSecSuccess ? (key, 0) : (nil, status)
+        if let group { item[kSecAttrAccessGroup as String] = group }
+        return item
     }
+
+    private static func read(group: String?) -> (Data?, OSStatus) {
+        var query = item(group)
+        query[kSecReturnData as String] = true
+        var found: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &found)
+        guard status == errSecSuccess else { return (nil, status) }
+        guard let bytes = found as? Data, bytes.count == 32 else { return (nil, errSecDecode) }
+        return (bytes, status)
+    }
+
+    private static func add(_ bytes: Data, group: String?) -> OSStatus {
+        var added = item(group)
+        added[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        added[kSecValueData as String] = bytes
+        return SecItemAdd(added as CFDictionary, nil)
+    }
+
+    /** [bytes] as the key in [group], in place of any there. */
+    private static func put(_ bytes: Data, group: String?) -> OSStatus {
+        let added = add(bytes, group: group)
+        if added != errSecDuplicateItem { return added }
+        return SecItemUpdate(item(group) as CFDictionary, [kSecValueData as String: bytes] as CFDictionary)
+    }
+
+    #if DEBUG
+        /** For the simulator test: a key as the versions before left it, in the app group and nowhere else. */
+        static func leaveOldKey() -> Data {
+            if let group { SecItemDelete(item(group) as CFDictionary) }
+            let old = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+            return put(old, group: Shared.group) == errSecSuccess ? old : Data()
+        }
+
+        /** Whether [old] is the key now, in its own group, with nothing left in the app group. */
+        static func hasMoved(_ old: Data) -> Bool {
+            guard let group else { return false }
+            return read(group: group).0 == old && read(group: Shared.group).1 == errSecItemNotFound
+        }
+    #endif
 }
 
 /**
@@ -85,7 +152,8 @@ final class KeychainSealer: NSObject, IosSealer {
  * passcode. Sealing is ECIES to its public half (X9.63 with SHA-256, then AES-GCM, done by the
  * Security framework), which asks nobody; opening asks the person, then decrypts in the Secure
  * Enclave with that check. Turning the passcode off deletes the key, and with it the sealed
- * identity key. Only the app has a vault: the extensions never use the identity key.
+ * identity key. Only the app has a vault: the extensions never use the identity key, and leave a new
+ * one that another of the person's phones sends for the app to take.
  *
  * Without a passcode [seal] gives nil, and the core won't set up, join, link or recover (§4.1). A
  * passcode turned off during such a step leaves the identity key kept as the phone's other keys

@@ -8,11 +8,14 @@ import ca.gureet.kinfold.core.client.Delivery
 import ca.gureet.kinfold.core.client.DeviceLink
 import ca.gureet.kinfold.core.client.IdentityLockedException
 import ca.gureet.kinfold.core.client.IdentityUse
+import ca.gureet.kinfold.core.client.IdentityVault
 import ca.gureet.kinfold.core.client.MemoryStorage
 import ca.gureet.kinfold.core.client.Names
 import ca.gureet.kinfold.core.client.Payloads
+import ca.gureet.kinfold.core.client.PendingRecords
 import ca.gureet.kinfold.core.client.Storage
 import ca.gureet.kinfold.core.client.Transport
+import ca.gureet.kinfold.core.client.Why
 import ca.gureet.kinfold.core.client.admit
 import ca.gureet.kinfold.core.client.awaitLinkAsk
 import ca.gureet.kinfold.core.client.confirmLink
@@ -38,6 +41,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -310,6 +314,52 @@ class DevicesServerTest {
         assertTrue(plainVault.opened.isEmpty())
     }
 
+    @Test
+    fun aPushExtensionLeavesTheAccountsKeyToTheApp() {
+        val server = testServer() ?: return skip("no server: core/test-with-server.sh starts one")
+        val admin = server.admin ?: return skip("the operator's commands run only on the JVM")
+        blocking { withTimeout(150_000) { leftToTheApp(server.transport, admin) } }
+    }
+
+    /**
+     * §4.1: an iPhone's push extension gets the message with the account's new key, which it can't
+     * seal. It changes none of the device's keys, keeps the message as it came, sealed to the
+     * device, and asks the server for nothing again; the app takes the key from there, and seals it.
+     */
+    private suspend fun CoroutineScope.leftToTheApp(transport: Transport, admin: (List<String>) -> String) {
+        val p = Primitives(platformCrypto())
+        val code = assertNotNull(Regex("KFS0[A-Za-z0-9_-]*").find(admin(listOf("setup")))?.value, "a setup code")
+        val a = Client.setUp(p, transport, VaultStorage(), code)
+        val circle = a.createCircle("Home")
+        val files = SharedFiles()
+        val vault = TestVault()
+        val iPhone = linked(p, transport, a, "A's iPhone", DeviceKind.PHONE, files.process(vault))
+        val old = Bytes.of(iPhone.keys.identityPub)
+        while (iPhone.fetchInbox() > 0) delay(1)
+        a.rotateIdentity()
+        val new = Bytes.of(a.keys.identityPub)
+        assertNotEquals(old, new)
+
+        val storage = files.process(IdentityVault.IN_THE_APP)
+        val before = storage.read(Names.DEVICE)
+        val extension = assertNotNull(Client.load(p, transport, storage))
+        withTimeout(WAIT_MS) { while (PendingRecords(storage, NOBODY).of(circle).none { it.why == Why.APP }) if (extension.fetchInbox() == 0) delay(200) }
+        assertEquals(old, Bytes.of(extension.keys.identityPub))
+        assertContentEquals(before, storage.read(Names.DEVICE), "an extension changes none of the device's keys")
+        val version = storage.version(Names.pending(circle))
+        extension.retryPending()
+        assertEquals(version, storage.version(Names.pending(circle)), "it isn't tried again where it can't work")
+        assertEquals(Why.APP, PendingRecords(storage, NOBODY).of(circle).single().why)
+
+        // The app has read its files before the extension ran, and gets to the message on its next round.
+        iPhone.retryPending()
+        assertEquals(new, Bytes.of(iPhone.keys.identityPub))
+        assertTrue(iPhone.keys.identitySealed)
+        assertTrue(vault.opened.isEmpty(), "taking a key asks nobody")
+        assertTrue(PendingRecords(storage, NOBODY).of(circle).isEmpty())
+        assertEquals(new, Bytes.of(assertNotNull(Client.load(p, transport, storage)).keys.identityPub))
+    }
+
     private suspend fun CoroutineScope.linked(p: Primitives, transport: Transport, a: Client, name: String, kind: DeviceKind, storage: Storage = MemoryStorage()): Client {
         val offer = a.offerLink()
         val starting = async { DeviceLink.start(p, transport, storage, offer.qr, name, kind) }
@@ -346,5 +396,8 @@ class DevicesServerTest {
 
     private companion object {
         const val WAIT_MS = 30_000L
+
+        /** A run of a process that has nothing in hand, for looking at what is kept. */
+        val NOBODY = Bytes.of(ByteArray(8))
     }
 }

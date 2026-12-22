@@ -9,8 +9,6 @@ import ca.gureet.kinfold.core.log.CircleState
 import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 /**
  * A Home Assistant install's owner chose a place for it, and this phone's person hasn't said yet
@@ -78,8 +76,8 @@ data class HomeAssistantView(
  * What it keeps goes in the sealed `app-presence` file; the log gets only that something was sent.
  */
 class HomeAssistant internal constructor(private val f: Family) {
-    private val lock = Mutex()
-    private var rec = PresenceRecords.decode(f.host.storage.read(FILE)) ?: PresenceRecords()
+    private var rec = PresenceRecords()
+    private val lock = f.records(FILE) { rec = PresenceRecords.decode(f.host.storage.read(FILE)) ?: PresenceRecords() }
 
     // ---- an install's place ----
 
@@ -166,8 +164,8 @@ class HomeAssistant internal constructor(private val f: Family) {
         val (st, places) = here() ?: return
         val key = Family.b64(ask.installId)
         val now = f.host.now().toLong()
-        lock.withLock {
-            val terms = termsOf(st, places, key) ?: return
+        val answered = lock.withLock {
+            val terms = termsOf(st, places, key) ?: return@withLock false
             rec.asked[key] = now
             if (allow) {
                 rec.consents[key] = Consent(terms, now, withName)
@@ -176,7 +174,9 @@ class HomeAssistant internal constructor(private val f: Family) {
                 rec.declined[key] = terms.key
             }
             save()
+            true
         }
+        if (!answered) return
         f.log("home_assistant", "state" to if (allow) "allowed" else "declined")
         f.refresh()
     }
@@ -193,12 +193,14 @@ class HomeAssistant internal constructor(private val f: Family) {
     /** Stops [installId] seeing this person: it gets one last `unknown`, at the next moment, and then nothing (§8.2). */
     suspend fun stop(installId: Bytes) {
         val key = Family.b64(installId)
-        lock.withLock {
-            val consent = rec.consents.remove(key) ?: return
+        val stopped = lock.withLock {
+            val consent = rec.consents.remove(key) ?: return@withLock false
             rec.owed.add(key)
             rec.declined[key] = consent.terms.key
             save()
+            true
         }
+        if (!stopped) return
         f.log("home_assistant", "state" to "stopped")
         f.refresh()
     }
@@ -277,7 +279,7 @@ class HomeAssistant internal constructor(private val f: Family) {
                 val last = rec.sentAt[k]
                 last == null || now - last >= EVERY_MS || now < last
             }.also { keys ->
-                if (keys.isEmpty()) return
+                if (keys.isEmpty()) return@withLock keys
                 keys.forEach { rec.sentAt[it] = now }
                 save()
             }
@@ -291,7 +293,7 @@ class HomeAssistant internal constructor(private val f: Family) {
         val now = f.host.now().toLong()
         val due = lock.withLock {
             rec.consents.filter { (k, consent) -> consent.terms.place == place && rec.homes[k]?.place == place }.keys.toList().also { keys ->
-                if (keys.isEmpty()) return
+                if (keys.isEmpty()) return@withLock keys
                 keys.forEach { rec.sentAt[it] = now }
                 save()
             }

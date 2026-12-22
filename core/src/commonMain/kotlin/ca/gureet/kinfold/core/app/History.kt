@@ -5,8 +5,6 @@ import ca.gureet.kinfold.core.ProtocolException
 import ca.gureet.kinfold.core.client.Storage
 import ca.gureet.kinfold.core.wire.Reader
 import ca.gureet.kinfold.core.wire.encode
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 /** One position in someone's history: when, by their phone's trusted time; where; how precisely; and whether it was approximate (§8.3). */
 data class Point(val ts: Long, val latE7: Long, val lonE7: Long, val accM: Long, val approx: Boolean)
@@ -23,8 +21,6 @@ data class Point(val ts: Long, val latE7: Long, val lonE7: Long, val accM: Long,
  * extension added in between are kept.
  */
 class History(private val storage: Storage, private val now: () -> Long) {
-    private val lock = Mutex()
-
     /** Day files read so far, by name, oldest point first; and those with points not yet written. */
     private val days = HashMap<String, MutableList<Point>>()
     private val dirty = HashSet<String>()
@@ -32,6 +28,9 @@ class History(private val storage: Storage, private val now: () -> Long) {
 
     /** The names of the day files, as `app-hist` lists them; null until read. */
     private var index: MutableSet<String>? = null
+
+    /** The lock on the index stands for the day files too: each is written only under it, merged with what it holds. */
+    private val lock = RecordLock(storage, INDEX) { index = null }
 
     /**
      * Adds [points] to [account]'s history. A point already there, at the same time, stays as it
@@ -51,7 +50,7 @@ class History(private val storage: Storage, private val now: () -> Long) {
                     if (indexed().add(name)) writeIndex()
                 }
             }
-            if (dirty.isEmpty()) return
+            if (dirty.isEmpty()) return@withLock
             if (dirtySince == 0L) dirtySince = t
             if (t - dirtySince >= SAVE_EVERY_MS) save()
         }

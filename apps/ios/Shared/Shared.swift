@@ -10,7 +10,7 @@ import UIKit
 import UserNotifications
 
 enum Shared {
-    /** The app group of the app and its extensions. Its ID is also the Keychain access group of the storage key. */
+    /** The app group of the app and its extensions. Its ID is also the Keychain access group of the widget's key (WidgetFile). */
     static let group = "group.ca.gureet.kinfold"
 
     /** Whether the app group's container is there; a build signed without the group uses the app's own. */

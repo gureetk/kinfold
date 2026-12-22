@@ -6,5 +6,10 @@
 	<array>
 		<string>group.ca.gureet.kinfold</string>
 	</array>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)ca.gureet.kinfold.notifications</string>
+		<string>$(AppIdentifierPrefix)ca.gureet.kinfold.storage</string>
+	</array>
 </dict>
 </plist>
