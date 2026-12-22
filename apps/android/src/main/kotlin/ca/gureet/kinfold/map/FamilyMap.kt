@@ -257,7 +257,8 @@ private fun geoJson(people: List<Person>, nowMs: Long): String {
     val features = JSONArray()
     for (p in people) for (pin in p.pins) {
         val s = pin.seen
-        val stale = nowMs - s.ts > STALE_MS
+        // One more than a minute ahead, as when this phone's clock is behind, could be any age.
+        val stale = nowMs - s.ts !in -60_000..STALE_MS
         val who = if (p.isMe) "You" else p.name ?: "Someone"
         features.put(
             JSONObject()

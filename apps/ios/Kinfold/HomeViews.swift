@@ -297,11 +297,7 @@ struct PersonRow: View {
         return parts.joined(separator: " · ")
     }
 
-    /** "just now", "5 min ago", "3 h ago". */
-    private static func ago(_ now: Double, _ then: Int64) -> String {
-        let a = FamilyMap.Coordinator.ago(now - Double(then))
-        return a == "now" ? "just now" : a + " ago"
-    }
+    private static func ago(_ now: Double, _ then: Int64) -> String { Safety.ago(then, now: now) }
 
     /** One of a person's devices: its name, when it last sent a position or was heard from, and its battery. */
     private static func deviceLine(_ d: PersonDevice) -> String {

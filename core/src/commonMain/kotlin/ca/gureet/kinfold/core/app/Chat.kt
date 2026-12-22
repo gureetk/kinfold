@@ -183,6 +183,14 @@ class Chat internal constructor(private val f: Family) {
         list to rec.messages.count { it.account != myAccount && it.at > rec.seenAt }
     }
 
+    /** Puts right the messages stored ahead of now ([Family.mendTimes]), which would stay below every newer one. */
+    internal suspend fun mend(m: Mend) = lock.withLock {
+        if (rec.seenAt <= m.now && rec.messages.none { it.at > m.now }) return@withLock
+        for (i in rec.messages.indices) rec.messages[i] = rec.messages[i].let { it.copy(at = m.atMost(it.at)) }
+        rec.seenAt = m.atMost(rec.seenAt)
+        save()
+    }
+
     /** Forgets every message: the phone left the family. */
     internal suspend fun forget() {
         lock.withLock {

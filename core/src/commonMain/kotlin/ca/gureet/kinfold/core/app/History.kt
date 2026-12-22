@@ -102,6 +102,9 @@ class History(private val storage: Storage, private val now: () -> Long) {
     /** Forgets all of [account]'s history. */
     suspend fun forget(account: String) = prune { if (it == account) 0 else MAX_DAYS }
 
+    /** The clock was set back to [m]'s: writes what is waiting, which its times would put off ([Family.mendTimes]). */
+    internal suspend fun mend(m: Mend) = lock.withLock { if (dirtySince > m.now) save() }
+
     /** Writes what is waiting. */
     suspend fun flush() = lock.withLock { save() }
 

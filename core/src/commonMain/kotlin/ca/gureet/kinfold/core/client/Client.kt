@@ -26,6 +26,7 @@ import ca.gureet.kinfold.core.log.Outcome
 import ca.gureet.kinfold.core.log.Result as LogResult
 import ca.gureet.kinfold.core.payload.EpochSecrets
 import ca.gureet.kinfold.core.payload.Json
+import ca.gureet.kinfold.core.payload.ReportTimes
 import ca.gureet.kinfold.core.push.PushMessage
 import ca.gureet.kinfold.core.push.PushReceipt
 import ca.gureet.kinfold.core.push.Pushes
@@ -62,7 +63,7 @@ class Delivery(
     /** [EnvelopeHeader.CIRCLE] or [EnvelopeHeader.DIRECT]. */
     val kind: Int,
     val payload: Json.Obj,
-    /** The sender's trusted time when it sealed the envelope. */
+    /** The sender's trusted time when it sealed the envelope, which may lie ahead of this device's ([counted]). */
     val sentAt: ULong,
     /**
      * The envelope's sequence number, which strictly increases for each sending device in a circle
@@ -73,7 +74,17 @@ class Delivery(
     val receivedAt: ULong,
     /** This device's trusted time when it opened the envelope. */
     val openedAt: ULong,
-)
+    private val said: Delivery? = null,
+) {
+    /** The envelope as its sender sealed it, where this is what it counts for ([counted]). */
+    val asSent: Delivery get() = said ?: this
+
+    /** This envelope with the times that lie ahead lowered (§8.2, [ReportTimes]): what an app acts on. */
+    fun counted(): Delivery {
+        val t = ReportTimes.count(payload, sentAt, receivedAt, openedAt)
+        return Delivery(circleId, sender, kind, t.payload, t.sentAt, seq, t.receivedAt, openedAt, asSent)
+    }
+}
 
 /**
  * What [Client.renewKeys] did: whether it made a new encryption key, in how many circles it
@@ -247,6 +258,13 @@ interface ClientListener {
 
     /** Something went wrong that the client got past: [what] it was doing, and why it failed. */
     suspend fun failed(what: String, error: Throwable) {}
+
+    /**
+     * A signed server time set trusted time back by more than a minute (PROTOCOL.md §8.4): what the
+     * app stamped or kept before may lie ahead of now. An app that compares later times with such
+     * a one puts it right, or it would hold them back until real time caught up.
+     */
+    suspend fun timeSetBack() {}
 
     /**
      * A circle envelope from this device reached the server, in [circleId]. What goes beside one,
@@ -501,7 +519,7 @@ class Client private constructor(
             if (signedTime == null || ch.timeSig == null || !Login.isTimeSigned(p, serverKey, nonce, signedTime, ch.timeSig)) {
                 throw ClientException("the server's login answer has no time signed by its key")
             }
-            clock.observeSigned(signedTime)
+            if (clock.observeSigned(signedTime)) listener.timeSetBack()
             val s = api.session(keys.deviceId, ch.challenge, Login.deviceSig(p, keys.signing, serverKey, ch.challenge, keys.deviceId))
             api.token = s.token
             sessionExpiresAt = s.expiresAt
@@ -1449,12 +1467,23 @@ class Client private constructor(
      *
      * A direct envelope may instead name one presence device alone (§1.3), with a `ttl_s` of
      * [Envelopes.PRESENCE_TTL_S] and no wake-up (§7.5).
+     *
+     * [still] is asked as the envelope is about to be sealed, and nothing goes once it says no, as
+     * for an update of an SOS that has ended: envelopes are numbered in the order they are sealed,
+     * and receivers go by it (§7.6).
      */
-    suspend fun send(circleId: Bytes, payload: Json.Obj, to: Collection<Bytes>? = null, wake: Wake? = null, ttlS: Long = DEFAULT_TTL_S): ULong? {
+    suspend fun send(
+        circleId: Bytes,
+        payload: Json.Obj,
+        to: Collection<Bytes>? = null,
+        wake: Wake? = null,
+        ttlS: Long = DEFAULT_TTL_S,
+        still: () -> Boolean = { true },
+    ): ULong? {
         require(wake != Wake.LOCATE || to != null) { "locate is for direct envelopes" }
         var again = true
         while (true) {
-            val raw = lock.withLock { seal(circleId, payload, to, ttlS, wake) } ?: return null
+            val raw = lock.withLock { if (still()) seal(circleId, payload, to, ttlS, wake) else null } ?: return null
             val at = try {
                 upload(circleId, raw, wake)
             } catch (e: ApiException) {

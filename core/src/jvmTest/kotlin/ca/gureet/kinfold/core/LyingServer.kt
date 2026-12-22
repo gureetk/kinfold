@@ -122,6 +122,9 @@ internal class LyingServer(private val p: Primitives, private val key: SigningKe
     /** Answers everything with 503 and its time, as a server whose clock isn't synchronized did before API.md §2 forbade it. */
     var unavailable = false
 
+    /** Asked before each request is answered, with its path: an answer of its own, a wait, or null to go on as usual. */
+    var before: suspend (path: String, request: HttpRequest) -> HttpResponse? = { _, _ -> null }
+
     /**
      * Entries that reach the log just ahead of the next one a client posts, as from another
      * member's device. That post is refused as a conflict (API.md §8), and the client reads them.
@@ -137,6 +140,7 @@ internal class LyingServer(private val p: Primitives, private val key: SigningKe
     override suspend fun exchange(request: HttpRequest): HttpResponse {
         val path = request.url.removePrefix(TEST_URL)
         val body = request.body ?: ByteArray(0)
+        before(path, request)?.let { return it }
         val now = (System.currentTimeMillis() + skew + unsignedSkew).toULong()
         return when {
             unavailable -> HttpResponse(503, mapOf("Kinfold-Time" to now.toString()), Json.Obj(mapOf("error" to Json.Str("unavailable"))).encode())

@@ -113,10 +113,10 @@ class TrustedClock(
     /**
      * Takes in a server time the server key signed for this device's nonce (§13.2): forward, or
      * back if it is more than [STEP_BACK_MS] behind. The signed clock runs on from it whichever way
-     * it goes, and [highest] too, but never below where it stood.
+     * it goes, and [highest] too, but never below where it stood. Whether it set trusted time back.
      */
-    fun observeSigned(serverTime: ULong) {
-        if (serverTime > MAX_TIME) return
+    fun observeSigned(serverTime: ULong): Boolean {
+        if (serverTime > MAX_TIME) return false
         val at = monotonic()
         while (true) {
             val s = signed.load()
@@ -128,12 +128,10 @@ class TrustedClock(
         signedWanted.store(false)
         while (true) {
             val h = heard.load()
-            if (h != null) {
-                val current = h.timeAt(at)
-                if (serverTime < current && current - serverTime <= STEP_BACK_MS.toULong()) return
-                if (serverTime == current) return
-            }
-            if (heard.compareAndSet(h, Heard(serverTime, at))) return
+            val current = h?.timeAt(at) ?: unheard()
+            val back = current > serverTime && current - serverTime > STEP_BACK_MS.toULong()
+            if (h != null && !back && serverTime <= current) return false
+            if (heard.compareAndSet(h, Heard(serverTime, at))) return back
         }
     }
 

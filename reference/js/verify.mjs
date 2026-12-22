@@ -913,6 +913,14 @@ check('padTo rejects a payload that leaves no room for the marker', throws(() =>
 group('approx');
 for (const t of V.approx) checkEq(`approx(${t.lat}, ${t.lon})`, K.approxPosition(t.lat, t.lon), { lat: t.approx_lat, lon: t.approx_lon });
 
+group('report_times');
+for (const t of V.report_times) {
+  const before = JSON.stringify(t.payload);
+  const got = K.countTimes(t.payload, t.sent_at, t.received_at, t.now);
+  checkEq(`times: ${t.name}`, { payload: got.payload, sent_at: got.sentAt, received_at: got.receivedAt }, t.counted);
+  checkEq(`times: ${t.name} leaves what was sent as it is`, JSON.stringify(t.payload), before);
+}
+
 group('safety_codes');
 for (const t of V.safety_codes) {
   await attempt(`safety ${t.a}/${t.b}`, async () => {

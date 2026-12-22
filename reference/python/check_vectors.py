@@ -469,6 +469,11 @@ for t in v["padding"]["invalid"]:
     check("padding", t["description"], ev.unpad(hx(t["padded"])) is None)
 for t in v["approx"]:
     check("approx", f"{t['lat']},{t['lon']}", ev.approx_e7(t["lat"], t["lon"]) == (t["approx_lat"], t["approx_lon"]))
+for t in v["report_times"]:
+    before = json.dumps(t["payload"])
+    counted, sent_at, received_at = ev.count_times(t["payload"], t["sent_at"], t["received_at"], t["now"])
+    check("report_times", t["name"], dict(payload=counted, sent_at=sent_at, received_at=received_at) == t["counted"]
+          and json.dumps(t["payload"]) == before)
 for t in v["safety_codes"]:
     a, b = hx(t["ik_pub_a"]), hx(t["ik_pub_b"])
     check("safety", t["a"] + "/" + t["b"], idn.safety_half(a) == t["half_a"] and idn.safety_half(b) == t["half_b"]

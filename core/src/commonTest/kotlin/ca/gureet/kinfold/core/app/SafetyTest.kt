@@ -50,8 +50,10 @@ class SafetyTest {
     private val aliceDevice = Device(Bytes.of(ByteArray(16) { 3 }), alice, Bytes.of(ByteArray(32)), DeviceKind.PHONE, null, null, alice)
     private var seq = 0L
 
-    private fun delivery(at: ULong, vararg fields: Pair<String, Json>) =
-        Delivery(circle, aliceDevice, 0, Json.Obj(linkedMapOf(*fields)), at, (++seq).toULong(), at, at)
+    private fun delivery(at: ULong, vararg fields: Pair<String, Json>) = sent(++seq, at, *fields)
+
+    private fun sent(seq: Long, at: ULong, vararg fields: Pair<String, Json>, device: Device = aliceDevice) =
+        Delivery(circle, device, 0, Json.Obj(linkedMapOf(*fields)), at, seq.toULong(), at, at)
 
     private fun pos(ts: Long) = arrayOf("ts" to Json.Num(ts), "lat" to Json.Num(491_000_000), "lon" to Json.Num(-1_231_000_000), "acc" to Json.Num(10))
 
@@ -97,7 +99,7 @@ class SafetyTest {
         family.onDelivery(delivery(host.t, "t" to Json.Str("sos"), "state" to Json.Str("update"), *pos(t)), sharing = false)
         family.onDelivery(delivery(host.t, "t" to Json.Str("sos"), "state" to Json.Str("cancel"), *pos(t + 2_000)), sharing = false)
         // A start sent before the end, arriving after it, changes nothing.
-        family.onDelivery(delivery(host.t, "t" to Json.Str("sos"), "state" to Json.Str("start"), *pos(t + 1_000)), sharing = false)
+        family.onDelivery(sent(0, host.t, "t" to Json.Str("sos"), "state" to Json.Str("start"), *pos(t + 1_000)), sharing = false)
         // An end with no SOS going on raises no alert.
         family.onDelivery(delivery(host.t, "t" to Json.Str("sos"), "state" to Json.Str("cancel"), *pos(t + 3_000)), sharing = false)
         assertEquals(listOf(AlertKind.SOS, AlertKind.SOS_ENDED), shown.map { it.kind })
@@ -185,6 +187,7 @@ class SafetyTest {
         family.onDelivery(hb(tablet, 1, t - 1_000, "paused", 80), sharing = false)
         family.flush()
         assertEquals("sharing", rec().sharing.values.single().how)
+        host.t += 1_000UL
         family.onDelivery(hb(tablet, 2, t + 1_000, "approx", 80), sharing = false)
         family.flush()
         assertEquals("approx", rec().sharing.values.single().how)

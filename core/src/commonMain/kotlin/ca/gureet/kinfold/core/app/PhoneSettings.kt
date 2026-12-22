@@ -33,6 +33,9 @@ enum class PhoneFlag(val wire: String, val turnedOn: String, val words: String) 
  * sharing or Location off, in the list.
  */
 internal class PhoneSettings(private val f: Family) {
+    /** The highest sequence number whose report was taken from each device, by device ID (§7.6). */
+    private val seqs = HashMap<String, ULong>()
+
     /**
      * The app read [flags] and [zone] on this phone. Keeps them for the heartbeats, and returns the
      * events to send at once: each flag that has just come on, battery saver going off, and a new
@@ -109,13 +112,16 @@ internal class PhoneSettings(private val f: Family) {
     }
 
     /**
-     * Takes a report from [d] made at [ts] into the device's record, unless one made later is
-     * there already. Returns the record as it was before, or null if the report was older.
+     * Takes a report from [d] made at [ts] into the device's record, unless a later one is there
+     * already: by its envelope's number (§8.2), or by its time while this process hasn't heard from
+     * the device before. Returns the record as it was before, or null if the report was older.
      */
     private suspend fun report(d: Delivery, ts: Long, change: (DeviceReport) -> DeviceReport): DeviceReport? = f.lock.withLock {
         val dev = Family.b64(d.sender.id)
         val old = f.rec.phone.by[dev]
-        if (old != null && old.ts > ts) return@withLock null
+        val last = seqs[dev]
+        if (if (last != null) d.seq < last else old != null && old.ts > ts) return@withLock null
+        seqs[dev] = d.seq
         val was = old ?: DeviceReport(Family.b64(d.sender.accountId), ts, emptySet(), stopped = false, mock = false)
         f.rec.phone.by[dev] = change(was).copy(ts = ts)
         f.saveSoon()
@@ -140,15 +146,8 @@ internal class PhoneSettings(private val f: Family) {
         val forAll = kind == "stopped" || kind == "resume" || kind == "loc_off"
         if (!guardian && !forAll) return
         val key = Family.b64(account) + "/" + kind
-        val alert = f.lock.withLock {
-            val at = f.rec.phone.alertAt
-            at.entries.removeAll { nowMs - it.value >= ALERT_EVERY_MS }
-            val last = at[key]
-            if (last != null && nowMs - last < ALERT_EVERY_MS) return@withLock false
-            at[key] = nowMs
-            f.save()
-            true
-        }
+        val wall = f.wallNow()
+        val alert = f.lock.withLock { Mend.tellAgain(f.rec.phone.alertAt, key, ALERT_EVERY_MS, wall).also { if (it) f.save() } }
         f.log("phone", "from" to Family.b64(d.sender.id), "k" to kind, "alerted" to alert)
         if (!alert) return
         val name = f.nameOrSomeone(account)
@@ -202,8 +201,13 @@ internal class PhoneRec {
     /** Every other phone's report, by device ID. */
     val by = HashMap<String, DeviceReport>()
 
-    /** When this phone last alerted for each person and kind ([PhoneSettings.ALERT_EVERY_MS]). */
+    /** When this phone last alerted for each person and kind ([PhoneSettings.ALERT_EVERY_MS]), by its own clock. */
     val alertAt = HashMap<String, Long>()
+
+    /** Puts right the reports dated ahead of now ([Mend]). */
+    fun mend(m: Mend) {
+        m.reports(by, { it.ts }) { r, t -> r.copy(ts = t) }
+    }
 
     fun encode(): Json = Json.Obj(
         linkedMapOf(

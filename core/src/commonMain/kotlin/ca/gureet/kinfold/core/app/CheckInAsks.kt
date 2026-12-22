@@ -155,6 +155,14 @@ class CheckInAsks internal constructor(private val f: Family) {
         }
     }
 
+    /** Puts right what lies ahead of now ([Family.mendTimes]): asks counted then no longer hold back others, and a mute lasts its day from now. */
+    internal suspend fun mend(m: Mend) = lock.withLock {
+        val before = rec.encode()
+        for (times in rec.sent.values + rec.shown.values) times.removeAll { it > m.now }
+        for ((k, until) in rec.mutes.entries.toList()) rec.mutes[k] = minOf(until, m.now + MUTE_MS)
+        if (!before.contentEquals(rec.encode())) save()
+    }
+
     /** Forgets every ask and mute: the phone left the family. */
     internal suspend fun forget() {
         lock.withLock {

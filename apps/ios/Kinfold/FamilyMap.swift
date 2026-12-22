@@ -328,7 +328,11 @@ struct FamilyMap: UIViewRepresentable {
             return s.isEmpty ? "?" : s
         }
 
+        /** What stands for how long ago a time was when it is more than a minute ahead, as when this phone's clock is behind. */
+        static let unclear = "at an unclear time"
+
         static func ago(_ ms: Double) -> String {
+            if ms < -60_000 { return unclear }
             let minutes = Int(ms / 60_000)
             if minutes < 1 { return "now" }
             if minutes < 60 { return "\(minutes) min" }

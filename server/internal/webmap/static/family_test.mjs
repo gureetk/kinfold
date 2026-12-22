@@ -29,8 +29,11 @@ function state(teenRules = rules(), pauses = new Map()) {
     ]),
   };
 }
-const d = (account, device, payload, seq = 1) => ({ circleId: circle, payload, sender: { accountId: account, deviceId: id(device) }, seq: BigInt(seq) });
-const ctx = (me, st = state(), now = NOW) => ({ state: st, me: toHex(me), now });
+let sent = 100;
+/** An envelope, sealed when its payload says unless sentAt says otherwise, each numbered after the last. */
+const d = (account, device, payload, seq = ++sent, sentAt = payload.ts ?? NOW) =>
+  ({ circleId: circle, payload, sender: { accountId: account, deviceId: id(device) }, seq: BigInt(seq), sentAt, receivedAt: sentAt });
+const ctx = (me, st = state(), now = NOW + 60_000) => ({ state: st, me: toHex(me), now });
 
 // Positions: the newest wins, a lower seq never replaces a higher one, and prev joins the history.
 {
@@ -107,6 +110,89 @@ const ctx = (me, st = state(), now = NOW) => ({ state: st, me: toHex(me), now })
   check('a zone nobody knows opens nothing', !F.windowOpen({ ...r, tz: 'Nowhere/Never' }, 1, NOW));
 }
 
+// Times that lie ahead (§8.2): one far ahead, from a tablet that isn't its owner's any more, holds nothing back.
+{
+  const f = F.emptyFamily();
+  const a = toHex(ADULT), far = Number.MAX_SAFE_INTEGER;
+  const at = (now, device, payload, sentAt = now) => F.deliver(f, d(ADULT, device, payload, undefined, sentAt), ctx(GUARDIAN, state(), now));
+  const pos = { lat: 1, lon: 1, acc: 5 };
+  const mine = { lat: 492_000_000, lon: 1, acc: 5 };
+  const shown = now => F.people(f, [state()], toHex(GUARDIAN), now).find(p => p.account === a);
+  at(NOW, 12, { t: 'sos', ts: far, state: 'cancel', ...pos });
+  at(NOW, 12, { t: 'loc', ts: far, ...pos, prec: 'exact' });
+  at(NOW, 12, { t: 'hb', ts: far, flags: ['paused'] });
+  check('a time far ahead counts as when it was sent', f.seen[a].ts === NOW && f.heard[a] === NOW && f.status[a].ts === NOW);
+  let now = NOW + 30 * DAY;
+  at(now, 11, { t: 'loc', ts: now, ...mine, prec: 'exact' });
+  at(now, 11, { t: 'hb', ts: now, flags: ['sharing'] });
+  check('the person\'s own phone is heard', f.seen[a].lat === mine.lat && f.status[a].mode === 'sharing');
+  at(now + 1000, 11, { t: 'sos', ts: now + 1000, state: 'start', ...mine });
+  check('and so is its SOS', shown(now + 1000).sos?.lat === mine.lat);
+  now += DAY;
+  at(now, 12, { t: 'sos', ts: far, state: 'start', ...pos });
+  at(now + 5000, 11, { t: 'sos', ts: now + 5000, state: 'cancel', ...pos });
+  check('an SOS dated far ahead ends', shown(now + 5000).sos === null && f.events[0].k === 'sos_end');
+
+  // A clock 20 seconds ahead, start and end opened in the same millisecond.
+  now += DAY;
+  at(now, 11, { t: 'sos', ts: now + 14_000, state: 'start', ...mine }, now + 14_000);
+  at(now, 11, { t: 'sos', ts: now + 19_000, state: 'cancel', ...mine }, now + 19_000);
+  check('an end opened with its start ends it', shown(now).sos === null);
+  // Again within a minute, with a position from before the end, and then an update that was sealed late.
+  at(now + 40_000, 11, { t: 'sos', ts: now - 5000, state: 'start', ...mine, note: 'Help' });
+  check('a second SOS counts, whatever its position\'s time', shown(now + 40_000).sos?.at === now + 40_000 && f.events[0].k === 'sos');
+  at(now + 50_000, 11, { t: 'sos', ts: now + 50_000, state: 'update', ...mine });
+  check('an update keeps its note', shown(now + 50_000).sos?.note === 'Help' && f.events[0].k === 'sos' && f.events[0].ts === now + 40_000);
+  check('it is over 12 hours after its last message', shown(now + 50_000 + 12 * 3_600_000).sos === null);
+  at(now + 60_000, 11, { t: 'sos', ts: now + 60_000, state: 'cancel', ...mine });
+  at(now + 60_010, 11, { t: 'sos', ts: now + 59_990, state: 'update', ...mine });
+  check('an update with a position from before the end doesn\'t start it again', shown(now + 60_010).sos === null);
+  F.deliver(f, d(ADULT, 11, { t: 'sos', ts: now + 55_000, state: 'start', ...mine }, 1, now + 55_000), ctx(GUARDIAN, state(), now + 70_000));
+  check('nor does a start sent before the end that arrives after it', shown(now + 70_000).sos === null);
+  at(now + 80_000, 12, { t: 'sos', ts: now, state: 'start', ...mine });
+  check('one from another device after the end does', shown(now + 80_000).sos !== null);
+
+  // A phone whose clock was put right goes on from an earlier time.
+  const g = F.emptyFamily();
+  F.deliver(g, d(ADULT, 11, { t: 'loc', ts: NOW, ...pos, prec: 'exact' }), ctx(GUARDIAN));
+  F.deliver(g, d(ADULT, 11, { t: 'loc', ts: NOW - 50_000, ...mine, prec: 'exact' }), ctx(GUARDIAN));
+  check('what a phone sent later counts, whatever its time', g.seen[a].lat === mine.lat);
+  F.deliver(g, d(ADULT, 12, { t: 'loc', ts: NOW - 55_000, ...pos, prec: 'exact' }), ctx(GUARDIAN));
+  check('between two devices the later time does', g.seen[a].lat === mine.lat);
+
+  // Two reports of one drive, from a clock ahead of this browser's: lowered by different amounts, they are still one drive.
+  for (const s of [30_000, 40_000]) {
+    F.deliver(g, d(ADULT, 11, { t: 'evt', k: 'drive_end', ts: NOW + 20_000, start: NOW - 600_000, dist: 100 }, undefined, NOW + s), ctx(GUARDIAN, state(), NOW));
+  }
+  check('a drive goes by its start as sent', g.drives[a].length === 1 && g.drives[a][0].ts - g.drives[a][0].start === 620_000);
+}
+
+// Times kept from a page that took any (§8.4): up to a day ahead they count as now, and further ahead they are forgotten.
+{
+  const f = F.emptyFamily();
+  const a = toHex(ADULT), t = toHex(TEEN), far = NOW + 400 * DAY, hour = 3_600_000;
+  f.seen = { [a]: { ts: NOW + hour, lat: 1, lon: 1 }, [t]: { ts: far, lat: 1, lon: 1 } };
+  f.heard = { [a]: NOW + hour, [t]: far };
+  f.sos = { [a]: { ts: NOW + hour, lat: 1, lon: 1 }, [t]: { ts: far, lat: 1, lon: 1 } };
+  f.stopped = { [a]: NOW + hour, [t]: far };
+  f.walks = { [a]: { id: 'w', ts: NOW + hour, until: NOW + 3 * hour } };
+  f.drives = { [a]: [{ start: NOW, ts: NOW + hour }, { start: far - hour, ts: far }] };
+  f.events = [{ id: 2, ts: far, account: a, k: 'arrive' }, { id: 1, ts: NOW + hour, account: a, k: 'arrive' }];
+  F.putRight(f, NOW, NOW);
+  check('kept times up to a day ahead count as now', f.seen[a].ts === NOW && f.heard[a] === NOW && f.sos[a].ts === NOW && f.stopped[a].ts === NOW);
+  check('what goes with them moves as far', f.walks[a].until === NOW + 2 * hour && f.drives[a].length === 1 && f.drives[a][0].start === NOW - hour);
+  check('and further ahead they are forgotten', ![f.seen, f.heard, f.sos, f.stopped].some(m => t in m) && f.events.length === 1);
+  check('an SOS kept without its envelope ends', !!F.sosOn(f, a, NOW));
+  F.deliver(f, d(ADULT, 11, { t: 'sos', ts: NOW + 1000, state: 'cancel', lat: 1, lon: 1, acc: 1 }), ctx(GUARDIAN));
+  check('as it should', !F.sosOn(f, a, NOW + 1000) && f.events[0].k === 'sos_end');
+  // A server that went back a month: the computer's own clock says these times aren't ahead.
+  const g = F.emptyFamily();
+  g.seen = { [a]: { ts: NOW, lat: 1, lon: 1 } };
+  g.history = { [a]: [[NOW - 1000, 1, 1, 1, 0]] };
+  F.putRight(g, NOW - 30 * DAY, NOW);
+  check('a clock set back a month empties nothing', !!g.seen[a] && g.history[a].length === 1);
+}
+
 // Places, walks, SOS and check-ins.
 {
   const f = F.emptyFamily();
@@ -133,7 +219,7 @@ const ctx = (me, st = state(), now = NOW) => ({ state: st, me: toHex(me), now })
   F.deliver(f, d(OTHER, 41, { t: 'sos', ts: NOW + 1, state: 'update', lat: 2, lon: 2, acc: 5, cause: 'crash' }), ctx(GUARDIAN));
   check('updated', f.sos[toHex(OTHER)].lat === 2 && f.sos[toHex(OTHER)].cause === 'crash');
   F.deliver(f, d(OTHER, 41, { t: 'sos', ts: NOW + 2, state: 'cancel' }), ctx(GUARDIAN));
-  check('and ended', !f.sos[toHex(OTHER)] && f.events[0].k === 'sos_end');
+  check('and ended', !F.sosOn(f, toHex(OTHER), NOW + 2) && f.events[0].k === 'sos_end');
   F.deliver(f, d(OTHER, 41, { t: 'profile', name: '  Sam  ', color: '#AABBCC', devices: { [b64uEncode(id(41))]: 'Sam\'s phone', [b64uEncode(id(11))]: 'Not Sam\'s' } }), ctx(GUARDIAN));
   check('a profile names the person', f.names[toHex(OTHER)] === 'Sam' && f.colors[toHex(OTHER)] === '#aabbcc');
   check('and only their own phones', f.deviceNames[toHex(id(41))] === 'Sam\'s phone' && !f.deviceNames[toHex(id(11))]);
@@ -173,7 +259,7 @@ const ctx = (me, st = state(), now = NOW) => ({ state: st, me: toHex(me), now })
   F.deliver(f, d(TEEN, 21, { t: 'loc', ts: NOW - 120 * 60_000, lat: 1, lon: 1, acc: 5, prec: 'exact', mock: true }, 1), ctx(GUARDIAN));
   check('a simulated position is marked', f.seen[t].mock === true);
   F.deliver(f, d(TEEN, 21, { t: 'evt', k: 'stopped', ts: NOW - 110 * 60_000 }, 2), ctx(GUARDIAN));
-  check('sharing turned off is kept', f.stopped[t] === NOW - 110 * 60_000);
+  check('sharing turned off is kept', f.stopped[t].ts === NOW - 110 * 60_000);
   let list = F.people(f, [state()], toHex(GUARDIAN), NOW);
   const teen = list.find(p => p.account === t);
   check('a teen quiet past their silence time, for their guardian', teen.quiet === 60 && teen.stopped === NOW - 110 * 60_000);
@@ -190,7 +276,7 @@ const ctx = (me, st = state(), now = NOW) => ({ state: st, me: toHex(me), now })
   delete old.stopped;
   F.deliver(old, d(TEEN, 21, { t: 'evt', k: 'stopped', ts: NOW }, 1), ctx(GUARDIAN));
   F.prune(old, [state()], toHex(GUARDIAN), NOW);
-  check('an older record takes it', old.stopped[t] === NOW);
+  check('an older record takes it', old.stopped[t].ts === NOW);
 }
 
 // A `downgraded` refusal (§7.6) names its sender once a day for each sender device in each family, and
