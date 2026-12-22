@@ -61,6 +61,7 @@ import ca.gureet.kinfold.core.app.Family
 import ca.gureet.kinfold.core.app.FamilyState
 import ca.gureet.kinfold.core.app.Person
 import ca.gureet.kinfold.core.app.PostQuantumWords
+import ca.gureet.kinfold.core.app.SosWords
 import ca.gureet.kinfold.core.app.Precision
 import ca.gureet.kinfold.core.app.SafetyCodeWords
 import ca.gureet.kinfold.core.app.WaitWords
@@ -94,6 +95,7 @@ fun SosScreen(family: FamilyState, onBack: () -> Unit) {
     val started = family.mySos
     Page(if (started != null) "SOS is on" else "SOS", onBack) {
         if (started == null) {
+            if (family.mySosEndOwed) EndOwed(family)
             Text(
                 "Hold the button for $HOLD_SECONDS seconds. Everyone in your family is alerted at once with where you are, " +
                     "and sees you move until you end the SOS. Kinfold doesn't call emergency services for you.",
@@ -141,6 +143,7 @@ fun SosScreen(family: FamilyState, onBack: () -> Unit) {
                             fontWeight = FontWeight.Bold,
                         )
                         family.postQuantum == PostQuantum.LOST -> Text(PostQuantumWords.sos(family.mySosSent), fontWeight = FontWeight.Bold)
+                        family.mySosUnwoken -> Text(SosWords.UNWOKEN, fontWeight = FontWeight.Bold)
                         family.mySosSent -> Text("Your family has been told, and sees where you are as you move.")
                         else -> Text(
                             "Your family hasn't been told yet: Kinfold can't reach your server. It keeps trying with each new position.",
@@ -193,6 +196,24 @@ fun SosScreen(family: FamilyState, onBack: () -> Unit) {
             },
             dismissButton = { TextButton(onClick = { confirmEnd = false }) { Text("Keep it on") } },
         )
+    }
+}
+
+/** The person's SOS ended, and the family doesn't know: they can be told by a text message meanwhile. */
+@Composable
+private fun EndOwed(family: FamilyState) {
+    val context = LocalContext.current
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(SosWords.END_OWED_TITLE, style = MaterialTheme.typography.titleMedium)
+            Text(SosWords.END_OWED)
+            Button(onClick = { startOther(context, Safety.okIntent(family.emergencyContacts.map { it.number })) }, modifier = Modifier.fillMaxWidth()) {
+                Text("Text that you're OK")
+            }
+        }
     }
 }
 
@@ -326,10 +347,23 @@ fun SosBanners(family: FamilyState, nowMs: Long, onMine: () -> Unit) {
                     when {
                         family.stopped -> "This phone has stopped sending to your family. Tap to reach someone another way."
                         family.postQuantum == PostQuantum.LOST -> PostQuantumWords.SOS_BANNER
+                        family.mySosUnwoken -> SosWords.UNWOKEN_BANNER
                         family.mySosSent -> "Your family has been told. Tap to end it or to call for help."
                         else -> "Your family hasn't been told yet. Tap to reach someone another way."
                     },
                 )
+            }
+        }
+    }
+    if (mine == null && family.mySosEndOwed) {
+        Card(
+            onClick = onMine,
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer),
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(SosWords.END_OWED_TITLE, style = MaterialTheme.typography.titleMedium)
+                Text("${SosWords.END_OWED} ${SosWords.END_OWED_TAP}")
             }
         }
     }

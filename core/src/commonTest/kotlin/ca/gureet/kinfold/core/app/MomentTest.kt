@@ -92,7 +92,7 @@ class MomentTest {
     @Test
     fun walksKeepWhenTheyWereHeard() {
         val r = WalkRecords()
-        r.mine = Walks.Mine(Bytes.zero(8), 1, 2, null, null, ended = false, asked = false, from = Moment(3, 4))
+        r.mine = Walks.Mine(Bytes.zero(8), 1, 2, null, null, asked = false, from = Moment(3, 4))
         r.theirs.add(Walks.Theirs(Bytes.zero(16), Bytes.zero(8), 1, 2, null, null, alerted = false, device = null, seq = 5UL, from = Moment(6)))
         val back = WalkRecords.decode(r.encode())!!
         assertEquals(r.mine, back.mine)

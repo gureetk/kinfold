@@ -7,6 +7,7 @@ import android.net.Uri
 import android.telephony.TelephonyManager
 import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.app.Seen
+import ca.gureet.kinfold.core.app.SosWords
 import ca.gureet.kinfold.share.Here
 import ca.gureet.kinfold.share.SharingService
 import kotlinx.coroutines.Dispatchers
@@ -82,6 +83,10 @@ object Safety {
         // Numbers are only `+` and digits (EmergencyContacts.cleanNumber); messaging apps split recipients at `;`.
         return Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + numbers.joinToString(";"))).putExtra("sms_body", body)
     }
+
+    /** A text message to [numbers], or to recipients the person chooses, that they are OK: for when the family can't be told that an SOS ended. */
+    fun okIntent(numbers: List<String>): Intent =
+        Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + numbers.joinToString(";"))).putExtra("sms_body", SosWords.OK_TEXT)
 
     /** The phone's dialer with [number] filled in, for the person to call. */
     fun callIntent(number: String): Intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(number)))

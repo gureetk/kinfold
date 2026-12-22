@@ -559,12 +559,18 @@ class Teens internal constructor(private val f: Family) {
             return
         }
         // An ask for a day well ahead would read as one for today: the alert gives only times.
-        if (h.me !in teen.guardians || end <= nowMs || id in teen.pauses || start - nowMs > ASK_AHEAD_MS) return
+        if (h.me !in teen.guardians || id in teen.pauses || start - nowMs > ASK_AHEAD_MS) return
+        val name = f.nameOrSomeone(teen.accountId)
+        val what = if (kind == TeenRules.PAUSE) "pause sharing" else "share an approximate location"
+        if (end <= nowMs) {
+            // Nothing is left to answer, so it doesn't ring. The guardian still learns that they were asked.
+            f.addAlert(AlertKind.PAUSE_ASK, teen.accountId, "$name asked to $what", "It was for a time that has passed. This phone got it too late." + (note?.let { "\n$it" } ?: ""), ring = false)
+            f.refresh()
+            return
+        }
         val added = f.lock.withLock { keep(key, ask) }
         f.log("pause", "state" to "asked_of_me", "kind" to kind, "from" to Family.b64(d.sender.id))
         if (!added) return
-        val name = f.nameOrSomeone(teen.accountId)
-        val what = if (kind == TeenRules.PAUSE) "pause sharing" else "share an approximate location"
         f.addAlert(AlertKind.PAUSE_ASK, teen.accountId, "$name asks to $what", span(start, end, nowMs) + (note?.let { "\n$it" } ?: ""))
         f.refresh()
     }
@@ -604,7 +610,7 @@ class Teens internal constructor(private val f: Family) {
         val name = f.nameOrSomeone(d.sender.accountId)
         val note = Family.cleanText(p.string("note"))
         val what = if (ask.kind == TeenRules.PAUSE) "pause" else "approximate location"
-        f.addAlert(AlertKind.PAUSE_ANSWER, d.sender.accountId, "$name didn't allow your $what", note ?: span(ask.start, ask.end, now()))
+        f.addAlert(AlertKind.PAUSE_ANSWER, d.sender.accountId, "$name didn't allow your $what", note ?: span(ask.start, ask.end, now()), ring = ask.end > now())
         f.refresh()
     }
 

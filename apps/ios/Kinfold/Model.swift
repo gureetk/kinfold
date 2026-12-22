@@ -125,7 +125,7 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
     /** At launch, with a screen or without one: sharing goes on where it was. */
     func launched(byLocation: Bool) {
         app.log(event: "launch", keys: ["by_location", "sharing", "sos"], values: [KotlinBoolean(value: byLocation), KotlinBoolean(value: sharingOn), KotlinBoolean(value: app.sosOn)])
-        if sharingOn || app.sosOn {
+        if sharingOn || app.sosOn || app.sosEndOwed {
             locator.start()
             app.connect()
         }
@@ -157,7 +157,7 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
             showCheckIn = false
             // Sharing keeps the app running in the background; without it, iOS suspends the app
             // soon, and the stream would only die there.
-            if !sharingOn && !app.sosOn { app.disconnect() }
+            if !sharingOn && !app.sosOn && !app.sosEndOwed { app.disconnect() }
         default:
             break
         }
@@ -392,14 +392,22 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
         }
     }
 
-    /** Ends this phone's SOS; location stops again unless the person shares. */
+    /**
+     * Ends this phone's SOS; location stops again unless the person shares, once the family has
+     * been told: without it iOS stops the app, and nothing would go on trying.
+     */
     func endSos(done: @escaping (Bool) -> Void) {
         app.endSos { [weak self] told in
             guard let self else { return }
             self.locator.endLive()
-            if !self.sharingOn { self.locator.stop() }
+            self.stopIfDone()
             done(told.boolValue)
         }
+    }
+
+    /** Stops the location that ran for an SOS alone, once nothing is left to say of it. */
+    private func stopIfDone() {
+        if !sharingOn && !app.sosOn && !app.sosEndOwed { locator.stop() }
     }
 
     func setPrecision(_ wire: String) {
@@ -647,8 +655,8 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
         notify(id: "silence-\(id)", title: title, text: text, urgent: true)
     }
 
-    func alert(tag: String, kind: String, title: String, text: String, urgent: Bool) {
-        notify(id: tag, title: title, text: text, urgent: urgent, thread: tag)
+    func alert(tag: String, kind: String, title: String, text: String, urgent: Bool, quiet: Bool) {
+        notify(id: tag, title: title, text: text, urgent: urgent, quiet: quiet, thread: tag)
     }
 
     func joinRequest(name: String) {
@@ -662,6 +670,7 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
     }
 
     func familyChanged(state: FamilyState) {
+        if family?.mySosEndOwed == true && !state.mySosEndOwed { stopIfDone() }
         family = state
         let widget = Self.widget(state)
         if widget != widgetShown, WidgetFile.write(widget) { widgetShown = widget }
@@ -788,13 +797,13 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
     /**
      * Shows a notification; one with the same [id] replaces it. An [urgent] one is time-sensitive,
      * so a Focus that allows those lets it through. Critical alerts, which sound through silent
-     * mode, wait for Apple's answer on the entitlement.
+     * mode, wait for Apple's answer on the entitlement. A [quiet] one makes no sound.
      */
-    private func notify(id: String, title: String, text: String, urgent: Bool = false, thread: String? = nil) {
+    private func notify(id: String, title: String, text: String, urgent: Bool = false, quiet: Bool = false, thread: String? = nil) {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = text
-        content.sound = .default
+        content.sound = quiet ? nil : .default
         if urgent { content.interruptionLevel = .timeSensitive }
         if let thread { content.threadIdentifier = thread }
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil))

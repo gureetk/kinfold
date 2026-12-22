@@ -39,6 +39,7 @@ export function emptyFamily() {
     events: [],    // { id, ts, family, account, k, … }, newest first
     drives: {},    // account → [{ start, ts, dist, top, brakes, accels, phone, as, sent }], newest first; sent: `start` as sent, which names the drive
     walks: {},     // account → { id, ts, until, place, note, family, device, seq }
+    walksEnded: [],    // { account, id, at }: walks that ended in the last day, so that a start that comes late begins none of them again
     sos: {},       // account → the last message: { on, at, ts, lat, lon, acc, note, cause, family, device, seq }; at: when it was sent, ts: when its position was taken
     stopped: {},   // account → { ts, device, family, seq }: when their phone said it stopped sharing (§8.2 `stopped`), until it shares again
     downgradedAt: {},  // family/device → when a `downgraded` refusal from it was last shown, so it is shown once a day
@@ -243,7 +244,7 @@ export function deliver(f, d, ctx) {
     case 'evt': alert(f, p, account, by, family, ctx, d.payload.start); break;
     case 'checkin': checkin(f, p, account, family); break;
     case 'sos': sos(f, p, account, by, family, sentAt); break;
-    case 'walk': walk(f, p, account, by, family); break;
+    case 'walk': walk(f, p, account, by, family, ctx.now); break;
     default: break; // §8.1: ignore what isn't known, or isn't for the map
   }
   return f;
@@ -393,6 +394,15 @@ function profile(f, p, account, by, state) {
   }
 }
 
+/** The events that one thing on a phone makes, and that are shown once however often they come. */
+const REPEATED = new Set(['arrive', 'leave', 'speed', 'phone_use']);
+
+/** The place a payload names, as hex; null if it names none. */
+function placeId(p) {
+  if (typeof p.place !== 'string') return null;
+  try { return hex(b64uDecode(p.place)); } catch { return null; }
+}
+
 function alert(f, p, account, by, family, ctx, sent) {
   const ts = int(p.ts);
   if (ts === null || !ALERT_KINDS.has(p.k)) return;
@@ -402,6 +412,8 @@ function alert(f, p, account, by, family, ctx, sent) {
   const driving = k === 'speed' || k === 'phone_use' || (k === 'drive_end' && hasReport(p));
   if (driving && teen && !seesDriving(ctx.state, account, ctx.me)) return; // §8.2: discarded unseen
   const as = p.as === 'passenger' ? 'passenger' : null;
+  // A phone whose upload's answer got lost sends the same again, in an envelope of its own (§8.2).
+  if (REPEATED.has(k) && f.events.some(e => e.k === k && e.account === account && e.ts === ts && (e.place ?? null) === placeId(p))) return;
   switch (k) {
     case 'speed': {
       const rules = member(ctx.state, account)?.rules;
@@ -430,11 +442,7 @@ function alert(f, p, account, by, family, ctx, sent) {
     }
     case 'arrive':
     case 'leave': {
-      let place = null;
-      if (typeof p.place === 'string') {
-        try { place = hex(b64uDecode(p.place)); } catch { place = null; }
-      }
-      event(f, { ts, family, account, k, place });
+      event(f, { ts, family, account, k, place: placeId(p) });
       return;
     }
     default:
@@ -504,21 +512,25 @@ export function sosOn(f, account, now) {
   return s && s.on !== false && (now === null || now - (s.at ?? s.ts) < SOS_LASTS) ? s : null;
 }
 
-function walk(f, p, account, by, family) {
+const WALK_OVER = 12 * 3_600_000;
+const MAX_WALKS_ENDED = 100;
+
+function walk(f, p, account, by, family, now) {
   const ts = int(p.ts);
   if (ts === null || typeof p.id !== 'string') return;
   const old = f.walks[account];
   if (p.state === 'start') {
     // §8.2: until is after ts and at most 12 hours after it.
     if (!Number.isSafeInteger(p.until) || p.until <= ts || p.until - ts > 12 * 3_600_000) return;
+    // Nor does one that comes after its walk's end, or once the walk is long over, begin it again.
+    if (now >= p.until + WALK_OVER || f.walksEnded?.some(w => w.account === account && w.id === p.id)) return;
     if (old && !isAfter(old, by, ts)) return;
-    let place = null;
-    if (typeof p.place === 'string') {
-      try { place = hex(b64uDecode(p.place)); } catch { place = null; }
-    }
+    const place = placeId(p);
     if (!old || old.id !== p.id) event(f, { ts, family, account, k: 'walk_start', until: p.until, place });
     f.walks[account] = { id: p.id, ts, until: p.until, place, note: str(p.note, MAX_NOTE), family, ...by };
   } else if (p.state === 'end') {
+    // Kept also for a walk this browser doesn't know: its start may still come.
+    f.walksEnded = [...(f.walksEnded ?? []).filter(w => now - w.at < DAY && !(w.account === account && w.id === p.id)), { account, id: p.id, at: now }].slice(-MAX_WALKS_ENDED);
     if (old?.id === p.id) {
       delete f.walks[account];
       event(f, { ts, family, account, k: 'walk_end' });
@@ -528,7 +540,7 @@ function walk(f, p, account, by, family) {
 
 /** A walk is late once until has passed without an end, and over 12 hours after it (§8.2). */
 export function walkLate(w, now) {
-  return now > w.until && now <= w.until + 12 * 3_600_000;
+  return now > w.until && now <= w.until + WALK_OVER;
 }
 
 /**
@@ -589,6 +601,7 @@ export function putRight(f, now, wall = Date.now()) {
   for (const k of Object.keys(f.history)) f.history[k] = f.history[k].filter(x => x[0] <= Math.max(now, wall));
   for (const k of Object.keys(f.drives)) f.drives[k] = f.drives[k].filter(x => put(x));
   f.events = f.events.filter(e => put(e));
+  f.walksEnded = (f.walksEnded ?? []).filter(w => put(w, 'at'));
 }
 
 /**

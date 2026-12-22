@@ -45,6 +45,9 @@ interface Platform {
 class Home(val p: Primitives, val transport: Transport, val storage: Storage, private val platform: Platform, hooks: FamilyHooks) {
     private val lock = Mutex()
 
+    /** Reads the device set up before from its files. Tests give it clocks of their own. */
+    internal var load: suspend () -> Client? = { Client.load(p, transport, storage) }
+
     /** The device's client, once loaded or set up. */
     @Volatile
     var client: Client? = null
@@ -89,7 +92,7 @@ class Home(val p: Primitives, val transport: Transport, val storage: Storage, pr
 
     /** The device set up before, or null if this phone hasn't been set up. Not started yet. */
     suspend fun loadClient(): Client? = lock.withLock {
-        client ?: Client.load(p, transport, storage)?.also {
+        client ?: load()?.also {
             it.listener = listener
             client = it
         }
@@ -158,7 +161,7 @@ class Home(val p: Primitives, val transport: Transport, val storage: Storage, pr
     suspend fun forInvite(invite: Invite): Client {
         var loaded = false
         val c = lock.withLock {
-            var c = client ?: Client.load(p, transport, storage)?.also { loaded = true }
+            var c = client ?: load()?.also { loaded = true }
             if (c == null) {
                 check(!platform.hasDevice()) { "this phone is set up already" }
                 c = Client.forInvite(p, transport, storage, invite)

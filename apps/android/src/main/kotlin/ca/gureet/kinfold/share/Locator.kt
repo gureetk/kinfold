@@ -58,12 +58,17 @@ class Locator(private val context: Context, private val onFix: (Fix, Step, Locat
         handler.post { apply("start") }
     }
 
-    /** Fixes every 5 seconds for [forMs], each one uploaded: the answer to a live-view request. */
-    fun live(forMs: Long) {
+    /** Fixes every 5 seconds for [forMs], with an upload every [everyMs]: the answer to a live-view request, or a safe walk that runs late. */
+    fun live(forMs: Long, everyMs: Long) {
         handler.post {
-            if (motion.live(SystemClock.elapsedRealtime(), forMs)) apply("live")
+            if (motion.live(SystemClock.elapsedRealtime(), forMs, everyMs)) apply("live")
             handler.postDelayed({ tick() }, forMs + 500)
         }
+    }
+
+    /** [fix], given out with [step], didn't reach the server: it goes with a later one ([Motion.giveBack]). */
+    fun giveBack(fix: Fix, step: Step) {
+        handler.post { motion.giveBack(fix, step.prev) }
     }
 
     /** A safe walk started or ended: during one the engine never stops, so fixes go up at a moving phone's rate. */

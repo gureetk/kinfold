@@ -79,9 +79,9 @@ interface IosHooks {
      * Shows an alert about the family as a notification: an SOS, its end, a check-in or a low
      * battery. [tag] is the same for alerts that replace each other's notification, such as one
      * person's SOS and its end; [kind] is [AlertKind.wire]; an [urgent] one should reach the
-     * person through Focus where iOS allows.
+     * person through Focus where iOS allows, and a [quiet] one makes no sound.
      */
-    fun alert(tag: String, kind: String, title: String, text: String, urgent: Boolean)
+    fun alert(tag: String, kind: String, title: String, text: String, urgent: Boolean, quiet: Boolean)
 
     fun joinRequest(name: String)
 
@@ -141,8 +141,8 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
     private val familyHooks: FamilyHooks = object : FamilyHooks {
         override fun sharing(): Boolean = hooks.sharing()
 
-        override fun live(forMs: Long) {
-            scope.launch { startLive(forMs) }
+        override fun live(forMs: Long, everyMs: Long) {
+            scope.launch { startLive(forMs, everyMs) }
         }
 
         override fun silenceAlert(id: Int, title: String, text: String) {
@@ -150,7 +150,13 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
         }
 
         override fun alert(alert: Alert) {
-            scope.launch { hooks.alert(alert.tag, alert.kind.wire, alert.title, alert.text, alert.kind.urgent) }
+            scope.launch { hooks.alert(alert.tag, alert.kind.wire, alert.title, alert.text, alert.kind.urgent, quiet = false) }
+        }
+
+        override fun quiet(alert: Alert) {
+            // Old news is in the list. A message takes the place of the person's last one.
+            if (alert.kind != AlertKind.CHAT) return
+            scope.launch { hooks.alert(alert.tag, alert.kind.wire, alert.title, alert.text, urgent = false, quiet = true) }
         }
 
         override fun joinRequest(name: String) {
@@ -977,6 +983,9 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
     /** Whether this phone's SOS is on: the app keeps the location going for it, sharing or not. */
     val sosOn: Boolean get() = family.sosOn()
 
+    /** Whether the family hasn't been told that it ended ([Owed]): the location goes on until then, since iOS would stop the app without it. No fix goes up. */
+    val sosEndOwed: Boolean get() = family.owed.sosEnd
+
     /** The person chose how precisely to share: `exact`, `approx` or `paused` ([Precision.wire]). [batPct] is -1 when unknown. */
     fun setPrecision(wire: String, batPct: Int, charging: Boolean) {
         scope.launch {
@@ -1298,7 +1307,7 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
 
     /** Live updates for an SOS on this phone, if one is on and they aren't already. */
     private fun sosLive() {
-        if (family.sosOn() && motion.mode != Mode.LIVE) startLive(Family.SOS_LASTS_MS)
+        if (family.sosOn() && motion.mode != Mode.LIVE) startLive(Family.SOS_LASTS_MS, Motion.LIVE_UPLOAD_MS)
     }
 
     /** A fix taken at [atMs] on the phone's clock, by trusted time. */
@@ -1360,6 +1369,8 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
     fun fix(atMs: Long, latE7: Long, lonE7: Long, accM: Long, spdCms: Long, headingDeg: Long, batPct: Int, charging: Boolean, mock: Boolean) {
         // A fix can be the first the app hears of iOS waking it after an extension ran.
         if (readAgainIfChanged("fix", reconnect = false)) return
+        // Nobody is to see where the phone is: it only stays awake to say that an SOS ended.
+        if (!hooks.sharing() && !family.sosOn()) return
         val interval = motion.mode.intervalMs
         if (interval > 0 && takenAtMs != 0L && atMs >= takenAtMs && atMs - takenAtMs < interval * 9 / 10) return
         takenAtMs = atMs
@@ -1384,7 +1395,8 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
         if (!step.upload) return
         val details = FixDetails(headingDeg.takeIf { it >= 0 }, if (batPct >= 0) Battery(batPct, charging) else null, activityOf(step.mode, f.spdCms), mock)
         scope.launch {
-            if (home.sendFix(f, step.prev, wallMillis(), details, via())) sentMs = monotonicMillis()
+            // Back on the main thread, as everything here is.
+            if (home.sendFix(f, step.prev, wallMillis(), details, via())) sentMs = monotonicMillis() else motion.giveBack(f, step.prev)
         }
     }
 
@@ -1394,8 +1406,8 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
         if (on) connect()
     }
 
-    private fun startLive(forMs: Long) {
-        motion.live(wallMillis(), forMs)
+    private fun startLive(forMs: Long, everyMs: Long) {
+        motion.live(wallMillis(), forMs, everyMs)
         log("engine", "mode" to "live", "why" to "live", "for_ms" to forMs)
         hooks.live(forMs)
         scope.launch {

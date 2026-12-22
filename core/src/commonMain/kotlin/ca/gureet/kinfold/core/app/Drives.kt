@@ -10,6 +10,8 @@ import ca.gureet.kinfold.core.log.Role
 import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * A drive as the screens show it: this phone's own, or one someone shared (PROTOCOL.md §8.2
@@ -150,7 +152,7 @@ class Drives internal constructor(private val f: Family) {
         val c = f.client() ?: return
         val news = lock.withLock { restore() + trips.tick(f.host.now().toLong()) }
         handle(c, news)
-        resend(c)
+        if (f.host.now().toLong() - lastResendMs !in 0 until RESEND_MS) sendWaiting()
     }
 
     /** The screen was unlocked or locked, at [atMs] by trusted time, or now. */
@@ -190,10 +192,7 @@ class Drives internal constructor(private val f: Family) {
             rec.mine[i]
         } ?: return false
         f.log("drive", "state" to "passenger", "on" to passenger, "sent" to d.sent)
-        if (d.sent) {
-            val id = c.circles().firstOrNull()
-            if (id != null) send(c, id, report(d.drive, phone(c)), wake = false, keep = true)
-        }
+        if (d.sent) send(report(d.drive, phone(c)), wake = false)
         f.refresh()
         return true
     }
@@ -212,7 +211,6 @@ class Drives internal constructor(private val f: Family) {
 
     private suspend fun handle(c: Client, news: List<TripNews>) {
         if (news.isEmpty()) return
-        val id = c.circles().firstOrNull() ?: return
         val me = here(c) ?: return
         val teen = me.role == Role.TEEN
         val exactNow = f.teens.sharingNow().precision == Precision.EXACT
@@ -229,7 +227,7 @@ class Drives internal constructor(private val f: Family) {
                     val sends = share && exactNow && n.drive.exact
                     f.log("drive", "state" to "ended", "dist_m" to n.drive.distM, "min" to (n.drive.endMs - n.drive.startMs) / 60_000, "exact" to n.drive.exact, "reported" to sends)
                     var sent = false
-                    if (sends) sent = send(c, id, report(n.drive, teen || lock.withLock { rec.sharePhone }), wake = false, keep = true)
+                    if (sends) sent = send(report(n.drive, teen || lock.withLock { rec.sharePhone }), wake = false)
                     lock.withLock {
                         rec.mine.add(Mine(n.drive, sent))
                         trim(historyDays(me))
@@ -251,7 +249,7 @@ class Drives internal constructor(private val f: Family) {
                     val limit = me.rules?.speedAlertKmh ?: 0
                     if (!teen || limit <= 0 || !exactNow) continue
                     val p = event("speed", n.atMs, "spd" to Json.Num(n.topCms), "limit" to Json.Num(limit.toLong()))
-                    val sent = send(c, id, p, wake = true, keep = true)
+                    val sent = send(p, wake = true)
                     f.log("drive", "state" to "speeding", "sent" to sent)
                     run {
                         val units = f.unitsNow()
@@ -261,7 +259,7 @@ class Drives internal constructor(private val f: Family) {
                 is TripNews.PhoneUse -> {
                     if (!teen || me.rules?.phoneUseAlerts != 1 || !exactNow) continue
                     val p = event("phone_use", n.atMs, "dur" to Json.Num(n.durS))
-                    val sent = send(c, id, p, wake = true, keep = true)
+                    val sent = send(p, wake = true)
                     f.log("drive", "state" to "phone_use", "sent" to sent)
                     run {
                         told("Your guardians were told you used your phone while moving", "For " + DriveWords.duration(n.durS * 1000) + ". A map on the screen counts too. " + OTHERS_DISCARD)
@@ -273,46 +271,44 @@ class Drives internal constructor(private val f: Family) {
     }
 
     /**
-     * Sends [p], with a wake-up if [wake]. One that doesn't go, as in a garage with no signal, is
-     * kept if [keep] and sent again later ([resend]); true once the server has it.
+     * Sends [p], with a wake-up if [wake]; true once the server has it. It is kept from before it
+     * goes until then: a phone in a garage has no signal, and may be stopped before it has one.
      */
-    private suspend fun send(c: Client, id: Bytes, p: Json.Obj, wake: Boolean, keep: Boolean): Boolean {
-        val sent = f.attemptSend("telling of a drive") { c.send(id, p, wake = if (wake) Wake.NOTIFY else null) }
-        if (sent) {
-            resend(c)
-        } else if (keep) {
-            lock.withLock {
-                rec.outbox.add(Waiting(p, wake))
-                while (rec.outbox.size > OUTBOX_MAX) rec.outbox.removeAt(0)
-                save()
-            }
+    private suspend fun send(p: Json.Obj, wake: Boolean): Boolean {
+        lock.withLock {
+            rec.outbox.add(Waiting(p, wake))
+            while (rec.outbox.size > OUTBOX_MAX) rec.outbox.removeAt(0)
+            save()
         }
-        return sent
+        sendWaiting()
+        return lock.withLock { rec.outbox.none { it.payload == p } }
     }
 
-    /** Sends again what didn't go, at most every [RESEND_MS] unless something just went; a report waits a day, an alert an hour. */
-    private suspend fun resend(c: Client) {
-        val now = f.host.now().toLong()
-        val waiting = lock.withLock {
-            if (rec.outbox.isEmpty() || now - lastResendMs < RESEND_MS) return@withLock null
-            lastResendMs = now
-            rec.outbox.toList().also {
-                rec.outbox.clear()
+    /** Held while reports and alerts go up, so that none goes twice. */
+    private val sending = Mutex()
+
+    /** Sends the reports and alerts that wait, oldest first, until one doesn't go. A report waits a day at most, an alert an hour. */
+    internal suspend fun sendWaiting() = sending.withLock {
+        while (true) {
+            val w = lock.withLock {
+                val now = f.host.now().toLong()
+                lastResendMs = now
+                if (rec.outbox.removeAll { now - (it.payload.long("ts") ?: 0) > if (it.wake) ALERT_KEEP_MS else REPORT_KEEP_MS }) save()
+                rec.outbox.firstOrNull()
+            } ?: return@withLock
+            val c = f.client() ?: return@withLock
+            val id = c.circles().firstOrNull() ?: return@withLock
+            val tried = f.trySend("telling of a drive") { c.send(id, w.payload, wake = if (w.wake) Wake.NOTIFY else null) }
+            if (!tried.sent && !tried.never) return@withLock
+            lock.withLock {
+                rec.outbox.removeAll { it.payload == w.payload }
+                // The drive's own card says that its report went, however late.
+                val start = w.payload.long("start")
+                val i = rec.mine.indexOfFirst { it.drive.startMs == start }
+                if (tried.sent && i >= 0) rec.mine[i] = rec.mine[i].copy(sent = true)
                 save()
             }
-        } ?: return
-        val id = c.circles().firstOrNull() ?: return
-        for (w in waiting) {
-            val age = now - (w.payload.long("ts") ?: 0)
-            if (age > if (w.wake) ALERT_KEEP_MS else REPORT_KEEP_MS) continue
-            if (!f.attemptSend("telling of a drive again") { c.send(id, w.payload, wake = if (w.wake) Wake.NOTIFY else null) }) {
-                lock.withLock {
-                    rec.outbox.add(w)
-                    save()
-                }
-            }
         }
-        f.log("drive", "state" to "resent", "waiting" to waiting.size)
     }
 
     /** Before a teen's phone sends anything about their driving, it tells the teen what goes and to whom (§8.2). */
@@ -417,7 +413,7 @@ class Drives internal constructor(private val f: Family) {
                 val units = f.unitsNow()
                 f.addAlert(
                     AlertKind.SPEED, d.sender.accountId, "$who's phone moved at " + units.speed(DriveWords.kmh(spd)),
-                    "Over the " + units.speed(said.toInt()) + " limit in $who's rules, at ${f.host.timeOfDay(ts)}." + passengerNote(who, passenger),
+                    "Over the " + units.speed(said.toInt()) + " limit in $who's rules, ${f.whenIt(ts)}." + passengerNote(who, passenger), ring = f.fresh(ts),
                 )
                 f.refresh()
             }
@@ -426,7 +422,7 @@ class Drives internal constructor(private val f: Family) {
                 if (!teen || sender.rules?.phoneUseAlerts != 1 || dur !in 0..86_400) return
                 f.addAlert(
                     AlertKind.PHONE_USE, d.sender.accountId, "$who's phone was unlocked while moving",
-                    "For " + DriveWords.duration(dur * 1000) + ", at ${f.host.timeOfDay(ts)}. A map on the screen counts too." + passengerNote(who, passenger),
+                    "For " + DriveWords.duration(dur * 1000) + ", ${f.whenIt(ts)}. A map on the screen counts too." + passengerNote(who, passenger), ring = f.fresh(ts),
                 )
                 f.refresh()
             }

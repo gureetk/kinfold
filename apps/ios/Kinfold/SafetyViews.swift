@@ -21,8 +21,14 @@ struct SosView: View {
     @State private var starting = false
     @State private var noPosition = false
     @State private var confirmEnd = false
-    @State private var composing: [String]?
+    @State private var composing: Draft?
     @State private var addingContact = false
+
+    /** A text message for the person to send: to whom, or to nobody yet, and what it says. */
+    private struct Draft {
+        let numbers: [String]
+        let body: String
+    }
 
     var body: some View {
         let state = model.family
@@ -37,6 +43,8 @@ struct SosView: View {
                             : "Your family hasn't been told: this phone has stopped sending to your family (see the red card on the home screen). Call them.").bold()
                     } else if state?.postQuantum == PostQuantum.lost {
                         Text(PostQuantumWords.shared.sos(sent: state?.mySosSent == true)).bold()
+                    } else if state?.mySosUnwoken == true {
+                        Text(SosWords.shared.UNWOKEN).bold()
                     } else if state?.mySosSent == true {
                         Text("Your family has been told, and sees where you are as you move.")
                     } else {
@@ -45,6 +53,14 @@ struct SosView: View {
                 }
                 .listRowBackground(Color.red.opacity(0.15))
             } else {
+                if state?.mySosEndOwed == true {
+                    Section {
+                        Text(SosWords.shared.END_OWED_TITLE).font(.headline)
+                        Text(SosWords.shared.END_OWED)
+                        Button("Text That You're OK") { text(state?.emergencyContacts.map { $0.number } ?? [], SosWords.shared.OK_TEXT) }
+                    }
+                    .listRowBackground(Color.red.opacity(0.15))
+                }
                 Section {
                     Text("Hold the button for \(holdSeconds) seconds. Everyone in your family is alerted at once with where you are, and sees you move until you end the SOS. Kinfold doesn't call emergency services for you.")
                     HStack {
@@ -135,7 +151,7 @@ struct SosView: View {
             }
         }
         .sheet(isPresented: Binding(get: { composing != nil }, set: { if !$0 { composing = nil } })) {
-            MessageComposer(recipients: composing ?? [], body: Safety.textBody(state?.myPosition, units: state?.units ?? Units.metric)) { composing = nil }
+            MessageComposer(recipients: composing?.numbers ?? [], body: composing?.body ?? "") { composing = nil }
                 .ignoresSafeArea()
         }
         .sheet(isPresented: $addingContact) { ContactSheet() }
@@ -154,11 +170,13 @@ struct SosView: View {
     }
 
     /** Messages' compose sheet to [numbers], where the phone can send texts; otherwise Messages itself, choosing recipients there. */
-    private func text(_ numbers: [String]) {
+    /** A text to [numbers] with [body], or with where the phone was last. */
+    private func text(_ numbers: [String], _ body: String? = nil) {
+        let body = body ?? Safety.textBody(model.family?.myPosition, units: model.family?.units ?? Units.metric)
         if MFMessageComposeViewController.canSendText() {
-            composing = numbers
+            composing = Draft(numbers: numbers, body: body)
         } else {
-            open(Safety.textUrl(model.family?.myPosition, units: model.family?.units ?? Units.metric))
+            open(Safety.textUrl(body))
         }
     }
 }
@@ -501,6 +519,7 @@ struct SosBanners: View {
                     Text("Your SOS Is On").font(.headline)
                     Text(state.stopped ? "Started at \(Shared.timeOfDay(started)). This phone has stopped sending to your family. Tap to reach someone another way."
                         : state.postQuantum == PostQuantum.lost ? "Started at \(Shared.timeOfDay(started)). \(PostQuantumWords.shared.SOS_BANNER)"
+                        : state.mySosUnwoken ? "Started at \(Shared.timeOfDay(started)). \(SosWords.shared.UNWOKEN_BANNER)"
                         : state.mySosSent ? "Started at \(Shared.timeOfDay(started)). Your family has been told. Tap to end it or to call for help." : "Your family hasn't been told yet. Tap to reach someone another way.")
                         .font(.subheadline)
                 }
@@ -508,6 +527,18 @@ struct SosBanners: View {
                 .padding()
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color.red, in: RoundedRectangle(cornerRadius: 12))
+            }
+            .buttonStyle(.plain)
+        }
+        if state.mySos == nil && state.mySosEndOwed {
+            Button(action: onMine) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(SosWords.shared.END_OWED_TITLE).font(.headline)
+                    Text("\(SosWords.shared.END_OWED) \(SosWords.shared.END_OWED_TAP)").font(.subheadline)
+                }
+                .padding()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.red.opacity(0.15), in: RoundedRectangle(cornerRadius: 12))
             }
             .buttonStyle(.plain)
         }
@@ -713,9 +744,8 @@ enum Safety {
     /** The Phone app with [number] filled in; numbers are only `+` and digits (EmergencyContacts.cleanNumber). */
     static func callUrl(_ number: String) -> URL? { URL(string: "tel:" + number) }
 
-    /** Messages with a text to choose recipients for, and where the phone was last. Nothing is sent until the person sends it. */
-    static func textUrl(_ seen: Seen?, units: Units) -> URL? {
-        let body = textBody(seen, units: units)
+    /** Messages with [body] to choose recipients for. Nothing is sent until the person sends it. */
+    static func textUrl(_ body: String) -> URL? {
         var c = URLComponents()
         c.scheme = "sms"
         c.path = ""

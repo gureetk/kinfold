@@ -18,13 +18,14 @@ import kotlinx.coroutines.launch
 class FamilyEvents(private val family: Family, private val host: FamilyHost, private val hooks: FamilyHooks, private val reach: Reach) : ClientListener {
     init {
         family.onAlert = { hooks.alert(it) }
-        family.onLive = { hooks.live(it) }
+        family.onQuiet = { hooks.quiet(it) }
+        family.onLive = { forMs, everyMs -> hooks.live(forMs, everyMs) }
         family.onCrash = { hooks.crashSos() }
     }
 
     override suspend fun delivered(delivery: Delivery) {
         val live = family.onDelivery(delivery, sharing = hooks.sharing())
-        if (live != null) hooks.live(live)
+        if (live != null) hooks.live(live, Motion.LIVE_UPLOAD_MS)
     }
 
     override suspend fun refused(circleId: Bytes?, reason: Reason, sender: Device?) {
@@ -73,7 +74,13 @@ class FamilyEvents(private val family: Family, private val host: FamilyHost, pri
         hooks.stream(change)
     }
 
-    override suspend fun caughtUp() = family.teens.caughtUp()
+    override suspend fun caughtUp() {
+        family.teens.caughtUp()
+        // Not on the stream's own coroutine, which the answers to these uploads come through.
+        family.background.launch { family.attempt("sending what is owed") { family.catchUp() } }
+    }
+
+    override suspend fun unwoken(circleId: Bytes) = log("wake", "state" to "none_left")
 
     override suspend fun logChanged(circleId: Bytes, seq: Long) {
         log("log", "seq" to seq)
@@ -125,7 +132,11 @@ class FamilyEvents(private val family: Family, private val host: FamilyHost, pri
     override suspend fun uploaded(circleId: Bytes) {
         // Not on the uploading coroutine, which may hold the family's records (§8.2 *When it goes*).
         val sharing = hooks.sharing()
-        family.background.launch { family.attempt("telling Home Assistant") { family.homeAssistant.uploaded(circleId, sharing) } }
+        family.background.launch {
+            family.attempt("telling Home Assistant") { family.homeAssistant.uploaded(circleId, sharing) }
+            // The server takes messages: whatever waited for that goes too.
+            family.attempt("sending what is owed") { family.catchUp() }
+        }
     }
 
     override suspend fun pushDropped(reason: PushReceipt.Drop) {

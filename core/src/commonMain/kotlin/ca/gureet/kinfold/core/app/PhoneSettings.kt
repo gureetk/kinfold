@@ -134,8 +134,10 @@ internal class PhoneSettings(private val f: Family) {
 
     /** Alerts for [kind] from [d]'s phone, made at [ts], if it is news here. */
     private suspend fun notice(d: Delivery, kind: String, detail: String?, ts: Long) {
-        val nowMs = f.host.now().toLong()
-        if (nowMs - ts >= Family.FRESH_MS) return
+        // What a setting did hours ago is no news. That someone turned sharing off is, however late
+        // it gets here: until then they looked like a phone without signal.
+        val fresh = f.fresh(ts)
+        if (!fresh && kind != "stopped" && kind != "resume") return
         val account = d.sender.accountId
         val guardian = f.teens.guards(account)
         val forAll = kind == "stopped" || kind == "resume" || kind == "loc_off"
@@ -147,6 +149,7 @@ internal class PhoneSettings(private val f: Family) {
         if (!alert) return
         val name = f.nameOrSomeone(account)
         val time = f.host.timeOfDay(ts)
+        val at = f.whenIt(ts).replaceFirstChar { it.uppercase() }
         val (title, text) = when (kind) {
             "loc_off" -> "$name's phone has Location off" to "Since $time. Kinfold can't tell where they are until it's on again."
             "perm_low" -> "$name's phone limits Kinfold's location" to "Since $time, Kinfold may use location only while it's open, so their position may stop updating."
@@ -157,11 +160,11 @@ internal class PhoneSettings(private val f: Family) {
             "clock" -> "$name's phone clock is wrong" to "It is more than 10 minutes off. Pauses and schedules still go by the server's time."
             "tz" -> "$name's phone changed its time zone" to (detail?.let { "To $it, at $time." } ?: "At $time.")
             "mock" -> "$name's phone reports a simulated location" to "Since $time. Its positions may not be where the phone is: an app on it may be making them up."
-            "stopped" -> "$name turned sharing off" to "At $time. Their phone has stopped sending its location."
-            else -> "$name turned sharing on again" to "At $time."
+            "stopped" -> "$name turned sharing off" to "$at. Their phone has stopped sending its location."
+            else -> "$name turned sharing on again" to "$at."
         }
         val listOnly = !guardian || kind == "saver_on" || kind == "saver_off" || kind == "tz" || kind == "resume"
-        f.addAlert(if (listOnly) AlertKind.PHONE else AlertKind.TEEN_PHONE, account, title, text)
+        f.addAlert(if (listOnly) AlertKind.PHONE else AlertKind.TEEN_PHONE, account, title, text, ring = fresh)
         f.refresh()
     }
 

@@ -118,10 +118,10 @@ Default rate limits. The operator can change them (`kinfold limits`, §16); clie
 | Login challenges | 10 a minute per device ID from each address, 60 a minute per address: someone who knows a device's ID can't keep it from logging in elsewhere | `challenges_per_device`, `challenges_per_address` |
 | Log appends | 30 an hour per device; 500 a day per circle, counting the entries the log takes. A full circle still takes a removal or a rekey | `appends_per_device`, `appends_per_circle` |
 | Object writes | 600 an hour per device; 10,000 a day per circle, counting the writes stored, the repair path included. A phone that puts back a removed device's objects (spec §8.7) writes one for each of them at once | `objects_per_device`, `objects_per_circle` |
-| Envelopes | 20 a minute and 600 an hour per device | `envelopes_per_minute`, `envelopes_per_hour` |
+| Envelopes | 20 a minute and 600 an hour per device. The server refuses an SOS past it like anything else, so a phone sends its positions further apart as its hour fills, and leaves the last hundred uploads for alerts | `envelopes_per_minute`, `envelopes_per_hour` |
 | Envelopes to presence devices | 60 an hour per sending device, counted apart from the envelope limit above, so that a phone telling Home Assistant is never slowed in an SOS | `presence_per_hour` |
 | Stream connections | 10 a minute per device; the next is closed with 4429 | `streams_per_minute` |
-| `Kinfold-Wake: notify` | 60 an hour per device | `wake_notify` |
+| `Kinfold-Wake: notify` | 60 an hour per device. An upload past it is refused whole and nothing of it is kept, so a device posts the same envelope again without the header (spec §14.3) | `wake_notify` |
 | `Kinfold-Wake: locate` | 6 an hour per sender and recipient | `wake_locate` |
 | Location pushes | 12 an hour per recipient device, whoever asks: an iPhone takes about 360 a day. A `locate` upload that would send one past it is refused. The recipient's own account may use at most half of it, rounded down, so that its other devices can't leave a guardian without any; with a limit of 1 it can't use any. A recipient on its stream, or without a location route, costs nothing; the server's own wake-up before a silence alert (§8) counts but is never refused | `wake_locate_device` |
 | Pending invites | 16 per circle; 3 waiting requests per invite | `pending_invites`, `waiting_requests` |

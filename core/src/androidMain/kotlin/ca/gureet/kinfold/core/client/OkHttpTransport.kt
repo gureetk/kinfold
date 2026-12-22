@@ -62,7 +62,18 @@ class OkHttpTransport(trustManager: X509TrustManager = systemTrust()) : Transpor
             .readTimeout(0, TimeUnit.SECONDS)
             .writeTimeout(0, TimeUnit.SECONDS)
             .webSocketCloseTimeout(CLOSE_WAIT_S, TimeUnit.SECONDS)
+            // OkHttp asks its network interceptors once it has a connection, before it writes the request.
+            .addNetworkInterceptor { chain ->
+                chain.request().tag(Leaving::class.java)?.now = true
+                chain.proceed(chain.request())
+            }
             .build()
+    }
+
+    /** Whether a request has a connection it is about to be written to, on this try or one before it. */
+    private class Leaving {
+        @Volatile
+        var now = false
     }
 
     override suspend fun exchange(request: HttpRequest): HttpResponse {
@@ -72,6 +83,8 @@ class OkHttpTransport(trustManager: X509TrustManager = systemTrust()) : Transpor
         if (request.headers.keys.none { it.equals("Accept-Encoding", ignoreCase = true) }) b.header("Accept-Encoding", "identity")
         val body = request.body ?: if (request.method in NEEDS_BODY) ByteArray(0) else null
         b.method(request.method, body?.toRequestBody(null))
+        val leaving = Leaving()
+        b.tag(Leaving::class.java, leaving)
         val call = client.newCall(b.build())
         call.timeout().timeout(request.timeoutMs, TimeUnit.MILLISECONDS)
         return suspendCancellableCoroutine { cont ->
@@ -79,7 +92,7 @@ class OkHttpTransport(trustManager: X509TrustManager = systemTrust()) : Transpor
             call.enqueue(
                 object : Callback {
                     override fun onFailure(call: Call, e: IOException) {
-                        cont.resumeWithException(TransportException("${request.method} failed: ${describe(e)}", e))
+                        cont.resumeWithException(TransportException("${request.method} failed: ${describe(e)}", e, unsent = !leaving.now))
                     }
 
                     override fun onResponse(call: Call, response: Response) {
@@ -279,13 +292,13 @@ class OkHttpTransport(trustManager: X509TrustManager = systemTrust()) : Transpor
         override suspend fun receive(): ByteArray = incoming.receive()
 
         override suspend fun send(message: ByteArray) {
-            closedWith?.let { throw WebSocketClosed(it) }
-            val w = ws ?: throw WebSocketClosed(WebSocketClosed.ABNORMAL)
+            closedWith?.let { throw WebSocketClosed(it, unsent = true) }
+            val w = ws ?: throw WebSocketClosed(WebSocketClosed.ABNORMAL, unsent = true)
             // OkHttp queues the message; false means the socket is closing or its queue is full.
             if (!w.send(message.toByteString())) {
                 end(WebSocketClosed.ABNORMAL)
                 w.cancel()
-                throw WebSocketClosed(closedWith ?: WebSocketClosed.ABNORMAL)
+                throw WebSocketClosed(closedWith ?: WebSocketClosed.ABNORMAL, unsent = true)
             }
         }
 

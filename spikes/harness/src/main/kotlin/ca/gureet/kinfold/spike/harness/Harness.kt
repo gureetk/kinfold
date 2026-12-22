@@ -93,11 +93,11 @@ class Harness(
      */
     suspend fun askForLocations() {
         for (d in phones()) {
-            val receivedAt = client.send(circleId, Payloads.liveRequest(), to = listOf(d.id), wake = Wake.LOCATE) ?: continue
+            val receivedAt = client.send(circleId, Payloads.liveRequest(), to = listOf(d.id), wake = Wake.LOCATE)?.at ?: continue
             asked[d.id] = receivedAt
             log.write(now(), "live_req", "device" to id(d.id), "received_at" to receivedAt)
             if ((d.bundle?.features ?: 0L) and KeyBundle.FEATURE_CHECKIN_ASK != 0L && d.id !in checkInAsked) {
-                val at = client.send(circleId, Payloads.checkInRequest(), to = listOf(d.id), wake = Wake.NOTIFY, ttlS = 900) ?: continue
+                val at = client.send(circleId, Payloads.checkInRequest(), to = listOf(d.id), wake = Wake.NOTIFY, ttlS = 900)?.at ?: continue
                 checkInAsked.add(d.id)
                 log.write(now(), "checkin_req", "device" to id(d.id), "received_at" to at)
             }
@@ -112,7 +112,7 @@ class Harness(
         } else {
             Json.Obj(linkedMapOf("t" to Json.Str("evt"), "ts" to Json.Num(t.toLong()), "k" to Json.Str("arrive"), "detail" to Json.Str("spike test alert")))
         }
-        val receivedAt = client.send(circleId, payload, wake = Wake.NOTIFY) ?: return
+        val receivedAt = client.send(circleId, payload, wake = Wake.NOTIFY)?.at ?: return
         log.write(now(), "alert", "type" to schedule.alertType, "sent_at" to t, "received_at" to receivedAt)
     }
 

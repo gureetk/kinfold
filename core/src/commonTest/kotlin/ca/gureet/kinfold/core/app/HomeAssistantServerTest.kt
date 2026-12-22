@@ -69,7 +69,7 @@ class HomeAssistantServerTest {
 
         override fun sharing(): Boolean = true
 
-        override fun live(forMs: Long) {}
+        override fun live(forMs: Long, everyMs: Long) {}
 
         override fun silenceAlert(id: Int, title: String, text: String) {}
 

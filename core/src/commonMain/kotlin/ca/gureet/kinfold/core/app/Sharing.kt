@@ -36,7 +36,7 @@ suspend fun Home.driveFix(fix: Fix, mode: Mode, elapsedNowMs: Long, mock: Boolea
  * upload as its `prev`, and keeps it as this phone's own position. Open share links get it too
  * ([Family.linkFix]). [Fix.atMs] is measured on the phone's elapsed clock, which reads
  * [elapsedNowMs] now. [via] is what the log says it went by. True once the server has the family's
- * copy.
+ * copy; if not, the app gives the fixes back to the engine ([Motion.giveBack]), to go with a later one.
  */
 suspend fun Home.sendFix(fix: Fix, prev: List<Fix>, elapsedNowMs: Long, details: FixDetails, via: String): Boolean {
     val c = loadClient() ?: return false
@@ -63,6 +63,14 @@ suspend fun Home.sendFix(fix: Fix, prev: List<Fix>, elapsedNowMs: Long, details:
     if (precision != Precision.PAUSED && !gate.allows(seen.ts)) {
         log("upload", listOf("type" to "loc", "sent" to false, "why" to "before_change"))
         family.mine(seen)
+        return false
+    }
+    // The hour's last uploads are kept for what matters more than one position of many (API.md §3).
+    // An open link has its own limit, so its viewer doesn't wait.
+    if (precision == Precision.EXACT && !family.positionTurn(c)) {
+        log("upload", listOf("type" to "loc", "sent" to false, "why" to "server_limit"))
+        family.mine(seen)
+        family.linkFix(seen, null)
         return false
     }
     when (precision) {
@@ -137,7 +145,7 @@ suspend fun Home.sendHeartbeat(battery: Battery?, why: String, via: String): Boo
                 sendLatest(c, id, taken, battery, via)
             } else if (family.onLive != null && family.teens.askForFix()) {
                 log("position", listOf("state" to "wanted"))
-                family.onLive?.invoke(Teens.FRESH_FIX_MS)
+                family.onLive?.invoke(Teens.FRESH_FIX_MS, Motion.LIVE_UPLOAD_MS)
             }
         }
     }
@@ -219,11 +227,16 @@ suspend fun Home.sharingStopped(via: String): Boolean = sharingEvent("stopped", 
 /** The person turned sharing on again (§8.2 `resume`). True once the server has it. */
 suspend fun Home.sharingResumed(via: String): Boolean = sharingEvent("resume", via)
 
+/** Until the server has the newest of the two it is owed ([Owed]): the family would take someone who stopped sharing for a phone without signal. */
 private suspend fun Home.sharingEvent(k: String, via: String): Boolean {
     val c = loadClient() ?: return false
-    val id = c.circles().firstOrNull() ?: return false
-    if (family.joining) return false
-    return upload(c, id, "evt", Payloads.event(c.clock.now(), k, null), via, listOf("k" to k), if (k == "stopped") Wake.NOTIFY else null)
+    if (c.circles().isEmpty() || family.joining) return false
+    val now = c.clock.now()
+    family.owed.add(Owed.Item(Owed.SHARING, Payloads.event(now, k, null), wake = k == "stopped", since = now.toLong()))
+    family.owed.send(now = true)
+    val sent = !family.owed.owes(Owed.SHARING)
+    log("upload", listOf("type" to "evt", "k" to k, "via" to via, "sent" to sent))
+    return sent
 }
 
 /** A fix went up: when it is the first from a mock provider, the family hears of it at once (§8.2 `mock`). */
@@ -235,8 +248,8 @@ private suspend fun Home.mocked(c: Client, id: Bytes, mock: Boolean, via: String
 private suspend fun Home.upload(c: Client, id: Bytes, type: String, payload: Json.Obj, via: String, fields: List<Pair<String, Any?>>, wake: Wake? = null): Boolean {
     val started = TimeSource.Monotonic.markNow()
     return try {
-        val receivedAt = c.send(id, payload, wake = wake)
-        log("upload", listOf("type" to type, "via" to via, "took_ms" to started.elapsedNow().inWholeMilliseconds, "stored" to (receivedAt != null)) + fields)
+        val sent = c.send(id, payload, wake = wake)
+        log("upload", listOf("type" to type, "via" to via, "took_ms" to started.elapsedNow().inWholeMilliseconds, "stored" to (sent != null)) + fields)
         true
     } catch (e: CancellationException) {
         throw e

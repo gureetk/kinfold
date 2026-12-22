@@ -38,6 +38,7 @@ final class NotificationService: UNNotificationServiceExtension {
                 // An SOS or a silence alert is time-sensitive, so a Focus that allows those lets it
                 // through; one person's SOS and its end group together.
                 if outcome.urgent { self.content.interruptionLevel = .timeSensitive }
+                if outcome.quiet { self.content.sound = nil }
                 if let group = outcome.group { self.content.threadIdentifier = group }
                 // A safe walk that ended takes back the app's notification for when it was due.
                 if let deadlines = outcome.deadlines {

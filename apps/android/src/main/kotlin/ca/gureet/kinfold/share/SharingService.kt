@@ -124,6 +124,7 @@ class SharingService : Service() {
         watcher = Probes.Watcher(this) { why -> scope.launch { settings(why) } }
         driving = Driving(this, scope).also { it.start() }
         walks()
+        endOnceTold()
         locator = Locator(this, ::onFix).also {
             it.start()
             if (Kinfold.sosActive) it.liveUntilEnded(Family.SOS_LASTS_MS)
@@ -148,6 +149,8 @@ class SharingService : Service() {
     // ---- what goes up ----
 
     private fun onFix(fix: Fix, step: Step, location: Location) {
+        // Nobody is to see where the phone is: the service is only here to say that an SOS ended.
+        if (!Kinfold.sharing && !Kinfold.sosActive) return
         fixMs = SystemClock.elapsedRealtime()
         log.write(
             "fix",
@@ -191,6 +194,19 @@ class SharingService : Service() {
 
     private var walkTicks: Job? = null
 
+    /** While sharing is off, the service that ran for an SOS stays until the family has been told that it ended ([sos]). */
+    private fun endOnceTold() {
+        scope.launch {
+            Kinfold.family.ui.map { it.mySosEndOwed }.distinctUntilChanged().collect { owed ->
+                if (!owed && !Kinfold.sharing && !Kinfold.sosActive) {
+                    log.write("service", "state" to "told")
+                    Watchdog.cancel(this@SharingService)
+                    stopSelf()
+                }
+            }
+        }
+    }
+
     private fun upload(fix: Fix, step: Step, location: Location) {
         val wake = Wakelocks.hold(this, "upload", 30_000)
         scope.launch {
@@ -202,7 +218,11 @@ class SharingService : Service() {
                     activityOf(step.mode, fix.spdCms),
                     Locator.isMock(location),
                 )
-                if (Kinfold.home.sendFix(fix, step.prev, SystemClock.elapsedRealtime(), details, via())) sentMs = SystemClock.elapsedRealtime()
+                if (Kinfold.home.sendFix(fix, step.prev, SystemClock.elapsedRealtime(), details, via())) {
+                    sentMs = SystemClock.elapsedRealtime()
+                } else {
+                    locator?.giveBack(fix, step)
+                }
             } finally {
                 Wakelocks.release(wake)
             }
@@ -269,7 +289,8 @@ class SharingService : Service() {
 
     private fun notification() = Kinfold.family.ui.value.let { ui ->
         // The family's name stays out of it while the person hides names in notifications.
-        Notifications.sharing(this, ui.circleName.takeUnless { ui.hideNames }, Kinfold.family.precision(), Kinfold.sosActive, status)
+        val telling = !Kinfold.sharing && !Kinfold.sosActive && Kinfold.family.owed.sosEnd
+        Notifications.sharing(this, ui.circleName.takeUnless { ui.hideNames }, Kinfold.family.precision(), Kinfold.sosActive, telling, status)
     }
 
     companion object {
@@ -292,16 +313,17 @@ class SharingService : Service() {
         var status: String = "Starting"
             private set
 
-        /** Fixes every 5 seconds for [forMs], each uploaded: the answer to a live-view request. */
-        fun live(forMs: Long) {
+        /** Fixes every 5 seconds for [forMs], with an upload every [everyMs] ([Locator.live]). */
+        fun live(forMs: Long, everyMs: Long) {
             val s = instance ?: return
             Wakelocks.hold(s, "live", forMs + 15_000)
-            s.locator?.live(forMs)
+            s.locator?.live(forMs, everyMs)
         }
 
         /**
          * An SOS started or ended: live updates until it ends, with the service running for it
-         * even while sharing is off; once it ends, the service stops again unless sharing is on.
+         * even while sharing is off; once it ends and the family has been told, the service stops
+         * again unless sharing is on.
          */
         fun sos(context: Context, on: Boolean) {
             val s = instance
@@ -317,7 +339,7 @@ class SharingService : Service() {
             } else {
                 s?.locator?.endLive()
                 s?.update()
-                if (!Kinfold.sharing) {
+                if (!Kinfold.sharing && !Kinfold.family.owed.sosEnd) {
                     Watchdog.cancel(context)
                     context.stopService(Intent(context, SharingService::class.java))
                 }

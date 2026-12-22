@@ -33,6 +33,8 @@ class PushOutcome(
      * didn't open.
      */
     val deadlines: List<Deadline>? = null,
+    /** Whether the alert is old news, or one more of messages that rang already: it makes no sound. */
+    val quiet: Boolean = false,
 )
 
 /**
@@ -53,6 +55,7 @@ class IosExtension(dir: String, sealer: IosSealer, private val ios: IosPlatform,
     private val startedMs = monotonicMillis()
     private var alert: Pair<String, String>? = null
     private var urgent = false
+    private var quiet = false
     private var group: String? = null
 
     private val platform: Platform = IosPlatformAdapter(storage, ios) { home.now() }
@@ -61,11 +64,12 @@ class IosExtension(dir: String, sealer: IosSealer, private val ios: IosPlatform,
         override fun sharing(): Boolean = sharing
 
         // A location push gets one fix whatever it held (wantsFix); there is no live mode here.
-        override fun live(forMs: Long) {}
+        override fun live(forMs: Long, everyMs: Long) {}
 
         override fun silenceAlert(id: Int, title: String, text: String) {
             alert = title to text
             urgent = true
+            quiet = false
             group = "silence:$id"
         }
 
@@ -75,6 +79,15 @@ class IosExtension(dir: String, sealer: IosSealer, private val ios: IosPlatform,
             if (urgent && !alert.kind.urgent) return
             this@IosExtension.alert = alert.title to alert.text
             urgent = alert.kind.urgent
+            quiet = false
+            group = alert.tag
+        }
+
+        // iOS shows something for each push whatever the extension does: this, then, but without a sound.
+        override fun quiet(alert: Alert) {
+            if (this@IosExtension.alert != null && !quiet) return
+            this@IosExtension.alert = alert.title to alert.text
+            quiet = true
             group = alert.tag
         }
 
@@ -135,7 +148,7 @@ class IosExtension(dir: String, sealer: IosSealer, private val ios: IosPlatform,
         val sentAt = (receipt as? PushReceipt.Opened)?.message?.sentAt
         log("push", "route" to route, "kind" to kind, "age_ms" to sentAt?.let { home.now().toLong() - it.toLong() }, "took_ms" to ranMs())
         val opened = receipt is PushReceipt.Opened
-        return PushOutcome(kind, alert?.first, alert?.second, opened && sharing, urgent, group, if (opened) home.family.deadlines() else null)
+        return PushOutcome(kind, alert?.first, alert?.second, opened && sharing, urgent, group, if (opened) home.family.deadlines() else null, quiet)
     }
 
     /**
