@@ -102,7 +102,7 @@ func (s *Server) status(q *request) error {
 	if !acc.Operator {
 		return errForbidden
 	}
-	out := map[string]any{"uptime_ms": q.now - s.start, "clock_synced": s.cfg.Clock.Synced(), "repair": repairing(st, q.now),
+	out := map[string]any{"uptime_ms": s.uptime(), "clock_synced": s.cfg.Clock.Synced(), "repair": repairing(st, q.now),
 		"free_disk": nil, "last_backup_at": nil}
 	if free, ok := diskFree(s.cfg.DataDir); ok {
 		out["free_disk"] = free
@@ -113,6 +113,9 @@ func (s *Server) status(q *request) error {
 	writeJSON(q.w, http.StatusOK, out)
 	return nil
 }
+
+// uptime is how long the server has run, in milliseconds.
+func (s *Server) uptime() uint64 { return uint64(time.Since(s.start).Milliseconds()) }
 
 // Health is what the operator's status shows of the running server (API.md §16).
 type Health struct {
@@ -139,7 +142,7 @@ type AppleHealth struct {
 // Health reports the server's state. With a relay, it asks whether the relay answers, which
 // takes up to 5 seconds.
 func (s *Server) Health(ctx context.Context) Health {
-	h := Health{UptimeMS: s.cfg.Clock.Now() - s.start, ClockSynced: s.cfg.Clock.Synced(), Streams: len(s.streams.all()),
+	h := Health{UptimeMS: s.uptime(), ClockSynced: s.cfg.Clock.Synced(), Streams: len(s.streams.all()),
 		PushesInFlight: len(s.sending) + len(s.silencing), LinkMailboxes: s.links.count()}
 	if free, ok := diskFree(s.cfg.DataDir); ok {
 		h.FreeDisk = &free

@@ -111,6 +111,10 @@ cmd=$(echo "$line" | cut -d ' ' -f 7- | sed 's#\\%#%#g')
 sudo -u kinfold sh -c "$cmd"
 sudo sh -c "ls /var/backups/kinfold/kinfold-*.tar" > /dev/null 2>&1 || fail "the backup wasn't written"
 echo "backup: $(sudo ls /var/backups/kinfold)"
+# A second server on the same directory stops at once and leaves the first one its admin socket.
+if sudo -u kinfold kinfold serve --url https://$host:8443 --listen 127.0.0.1:8099 > "$work/second.log" 2>&1; then fail "a second server started"; fi
+grep -q "is running on this data directory" "$work/second.log" || { cat "$work/second.log"; fail "the second server doesn't say why it stopped"; }
+sudo -u kinfold kinfold status > /dev/null || fail "the first server lost its admin socket"
 
 # 6. The web console, under its own unit: a link from the command line opens it, it turns away
 #    another Host and another origin, and a backup asked for from it is written by the server.

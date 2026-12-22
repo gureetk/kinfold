@@ -67,7 +67,7 @@ func newEnv(t *testing.T, limits api.Limits, opts ...func(*api.Config)) *env {
 	}
 	e := &env{t: t, clk: clk, srv: api.New(cfg), st: st}
 	e.adm = (&admin.Admin{Store: st, Clock: clk, Key: key, URL: url, Notify: e.srv.Notice, API: e.srv}).Handler()
-	t.Cleanup(func() { e.srv.CloseStreams(5 * time.Second) })
+	t.Cleanup(func() { e.srv.Stop(5 * time.Second) })
 	e.admin("PATCH", "/settings", `{"member_tokens": true, "web_devices": true, "presence_devices": true}`)
 	return e
 }

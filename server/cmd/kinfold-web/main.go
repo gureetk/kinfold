@@ -50,10 +50,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/gureetk/kinfold/server/internal/certs"
 	"github.com/gureetk/kinfold/server/internal/console"
 	"github.com/gureetk/kinfold/server/internal/httplog"
 	"github.com/gureetk/kinfold/server/internal/webmap"
 )
+
+// stopTime is how long calls under way get at a stop: less than Docker and systemd allow.
+const stopTime = 5 * time.Second
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -104,7 +108,7 @@ func run(args []string) error {
 	case err = <-errs:
 	case <-stop:
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), stopTime)
 	defer cancel()
 	srv.Shutdown(ctx)
 	if errors.Is(err, http.ErrServerClosed) {
@@ -170,6 +174,13 @@ func runMap(args []string) error {
 		return err
 	}
 	srv := mapServer(*listen, m.Handler())
+	if *cert != "" {
+		pair, err := certs.Load(*cert, *key)
+		if err != nil {
+			return err
+		}
+		srv.TLSConfig.GetCertificate = pair.Get
+	}
 	l, err := net.Listen("tcp", *listen)
 	if err != nil {
 		return err
@@ -182,7 +193,7 @@ func runMap(args []string) error {
 	errs := make(chan error, 1)
 	go func() {
 		if *cert != "" {
-			errs <- srv.ServeTLS(l, *cert, *key)
+			errs <- srv.ServeTLS(l, "", "")
 		} else {
 			errs <- srv.Serve(l)
 		}
@@ -193,7 +204,7 @@ func runMap(args []string) error {
 	case err = <-errs:
 	case <-stop:
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), stopTime)
 	defer cancel()
 	srv.Shutdown(ctx)
 	if errors.Is(err, http.ErrServerClosed) {

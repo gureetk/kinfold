@@ -22,6 +22,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/gureetk/kinfold/server/internal/datadir"
 )
 
 const (
@@ -308,10 +310,7 @@ func (l *Library) copyIn(src string, check func(Header) error) (Region, error) {
 		return Region{}, err
 	}
 	sum := hex.EncodeToString(h.Sum(nil))
-	if err := os.Rename(tmp.Name(), l.path(sum)); err != nil {
-		return Region{}, err
-	}
-	if err := syncDir(l.dir); err != nil {
+	if err := datadir.Rename(tmp.Name(), l.path(sum)); err != nil {
 		return Region{}, err
 	}
 	return Region{Bounds: hdr.Bounds, MinZoom: hdr.MinZoom, MaxZoom: hdr.MaxZoom, Size: size, SHA256: sum}, nil
@@ -324,26 +323,7 @@ func (l *Library) save(ix *index) error {
 	if err != nil {
 		return err
 	}
-	tmp := filepath.Join(l.dir, indexName+".new")
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	_, err = f.Write(b)
-	if err == nil {
-		err = f.Sync()
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(tmp, filepath.Join(l.dir, indexName))
-	}
-	if err == nil {
-		err = syncDir(l.dir)
-	}
-	if err != nil {
-		os.Remove(tmp)
+	if err := datadir.WriteFile(filepath.Join(l.dir, indexName), b); err != nil {
 		return err
 	}
 	l.idx.Store(ix)
@@ -371,15 +351,6 @@ func (l *Library) collect() {
 			os.Remove(filepath.Join(l.dir, n))
 		}
 	}
-}
-
-func syncDir(dir string) error {
-	d, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
 }
 
 // validText is UTF-8 without control characters.

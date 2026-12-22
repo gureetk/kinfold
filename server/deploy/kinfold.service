@@ -30,6 +30,8 @@ ExecStart=/usr/local/bin/kinfold serve \
 #   --apple-team TEAM_ID --apple-app BUNDLE_ID --apple-sandbox /etc/kinfold/AuthKey_KEYID.p8
 Restart=on-failure
 RestartSec=5
+# The server stops within 8 seconds: calls under way finish and pushes go out.
+TimeoutStopSec=20
 UMask=0077
 
 # What the server may touch

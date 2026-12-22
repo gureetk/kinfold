@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -353,6 +354,94 @@ func TestBackup(t *testing.T) {
 		httptest.NewRequest("POST", "/backup", strings.NewReader(string(js))))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("memory store: %d", rec.Code)
+	}
+}
+
+// Night after night into one folder: each backup has a name of its own, only the newest stay, and
+// what the operator put there does too, as does the rest of a backup that was cut short not.
+func TestNightlyBackups(t *testing.T) {
+	dir, folder := t.TempDir(), t.TempDir()
+	st, err := sqlstore.Open(filepath.Join(dir, "kinfold.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	os.WriteFile(filepath.Join(dir, "server.key"), make([]byte, 32), 0o600)
+	clk := clock.NewFake(1_793_635_200_000) // 2026-11-02 16:00 UTC
+	h := (&admin.Admin{Store: st, Clock: clk, DataDir: dir}).Handler()
+	call := func(file string, keep, want int) string {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{"file": file, "keep": keep})
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("POST", "/backup", bytes.NewReader(body)))
+		if rec.Code != want {
+			t.Fatalf("backup to %s: %d %s, want %d", file, rec.Code, rec.Body, want)
+		}
+		return rec.Body.String()
+	}
+	for _, name := range []string{"mine.tar", "kinfold-2026-11-01.tar", "kinfold-2026-11-01-1600.tar.part"} {
+		os.WriteFile(filepath.Join(folder, name), []byte("x"), 0o600)
+	}
+	for range 4 {
+		call(folder, 3, http.StatusOK)
+		clk.Advance(24 * 3_600_000)
+	}
+	var left []string
+	entries, _ := os.ReadDir(folder)
+	for _, e := range entries {
+		left = append(left, e.Name())
+	}
+	if want := "[kinfold-2026-11-03-1600.tar kinfold-2026-11-04-1600.tar kinfold-2026-11-05-1600.tar mine.tar]"; fmt.Sprint(left) != want {
+		t.Fatalf("after four nights: %v, want %s", left, want)
+	}
+	call(folder, 0, http.StatusOK) // keeps them all
+	if entries, _ := os.ReadDir(folder); len(entries) != 5 {
+		t.Errorf("without keep: %d files", len(entries))
+	}
+	call(folder, 0, http.StatusConflict) // in the same minute
+	call(filepath.Join(folder, "one.tar"), 3, http.StatusBadRequest)
+	call(folder, -1, http.StatusBadRequest)
+
+	// A backup that can't be finished says why, and leaves nothing under the archive's name.
+	os.Remove(filepath.Join(dir, "server.key"))
+	if said := call(filepath.Join(folder, "failed.tar"), 0, http.StatusBadRequest); !strings.Contains(said, "server.key") {
+		t.Errorf("it doesn't say what failed: %s", said)
+	}
+	if left, _ := filepath.Glob(filepath.Join(folder, "failed.tar*")); len(left) != 0 {
+		t.Errorf("left behind: %q", left)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, "backup-*")); len(left) != 0 {
+		t.Errorf("left in the data directory: %q", left)
+	}
+}
+
+// What the server didn't expect is told to the operator, who reads it on their own machine; and a
+// setting that is misspelt is refused rather than passed over.
+func TestWhatFailedIsSaid(t *testing.T) {
+	st, err := sqlstore.Open(filepath.Join(t.TempDir(), "kinfold.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := (&admin.Admin{Store: st, Clock: clock.NewFake(1_793_635_200_000)}).Handler()
+	call := func(method, path, body string) (int, string) {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(body)))
+		return rec.Code, rec.Body.String()
+	}
+	if code, said := call("PATCH", "/settings", `{"member_token": true}`); code != http.StatusBadRequest || !strings.Contains(said, "member_token") {
+		t.Errorf("a misspelt setting: %d %s", code, said)
+	}
+	for _, body := range []string{`{"member_tokens": true} {}`, `{"member_tokens": 1}`, `[`} {
+		if code, said := call("PATCH", "/settings", body); code != http.StatusBadRequest {
+			t.Errorf("%s: %d %s", body, code, said)
+		}
+	}
+	if code, said := call("PATCH", "/settings", `{"member_tokens": true}`); code != http.StatusOK {
+		t.Errorf("a setting: %d %s", code, said)
+	}
+	st.Close()
+	if code, said := call("GET", "/accounts", ""); code != http.StatusInternalServerError || !strings.Contains(said, "the server failed: ") || !strings.Contains(said, "closed") {
+		t.Errorf("with the database gone: %d %s", code, said)
 	}
 }
 

@@ -23,6 +23,7 @@ import (
 
 	"github.com/gureetk/kinfold/server/internal/apns"
 	"github.com/gureetk/kinfold/server/internal/clock"
+	"github.com/gureetk/kinfold/server/internal/httplog"
 	"github.com/gureetk/kinfold/server/internal/identity"
 	"github.com/gureetk/kinfold/server/internal/store"
 	"github.com/gureetk/kinfold/server/internal/tiles"
@@ -112,7 +113,10 @@ type Server struct {
 	webPush   *http.Client
 	searcher  *http.Client
 	apple     map[string]*apns.Client // by environment
-	start     uint64
+	start     time.Time               // by the machine's own count, which no change of the clock moves
+	stopping  chan struct{}           // closed once the server stops: see Stop
+	stopOnce  sync.Once
+	failures  httplog.Failures
 
 	appleMu   sync.Mutex
 	appleLast map[string]appleAnswer // by environment
@@ -131,7 +135,7 @@ func New(cfg Config) *Server {
 	cfg.Push = cfg.Push.withDefaults()
 	s := &Server{cfg: cfg, mux: http.NewServeMux(), limiter: newLimiter(cfg.Limits.withDefaults()), waits: newHub(),
 		streams: newStreams(), wakes: newWakeUps(), silences: newSilences(), links: newMailboxes(), sending: make(chan struct{}, maxSending),
-		silencing: make(chan struct{}, maxSilencing), start: cfg.Clock.Now()}
+		silencing: make(chan struct{}, maxSilencing), start: time.Now(), stopping: make(chan struct{})}
 	s.webPush, s.searcher = s.webPushClient(), searchClient()
 	s.apple, s.appleLast = appleClients(cfg.Push.Apple, cfg.Clock), map[string]appleAnswer{}
 	s.routes()
@@ -294,7 +298,27 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, fn func(*request)
 	}()
 	if err != nil {
 		s.stampTime(w)
+		s.noteFailure(r.Pattern, err)
 		writeError(w, err)
+	}
+}
+
+// stopped says whether the server is on its way out.
+func (s *Server) stopped() bool {
+	select {
+	case <-s.stopping:
+		return true
+	default:
+		return false
+	}
+}
+
+// noteFailure logs an error that the answer calls only a failure of the server's. Nothing about
+// the request is logged (API.md §1), only which call it was.
+func (s *Server) noteFailure(call string, err error) {
+	var e *apiError
+	if !errors.As(err, &e) {
+		s.failures.Log(call, err)
 	}
 }
 
@@ -376,7 +400,7 @@ func writeError(w http.ResponseWriter, err error) {
 func errorBody(err error) (*apiError, map[string]any) {
 	var e *apiError
 	if !errors.As(err, &e) {
-		// Nothing about the request is logged (API.md §1); the error text is generic.
+		// The error's own text goes in the log (noteFailure), not to a device.
 		e = &apiError{status: http.StatusInternalServerError, code: "internal", msg: "the server failed"}
 	}
 	body := map[string]any{"error": e.code, "message": e.msg}
@@ -773,7 +797,8 @@ func (h *hub) wake(key string) {
 
 // longPoll answers a call that may wait up to wait seconds (API.md §9). Each round it waits
 // on key before it reads, so no write between the read and the wait is missed. read answers
-// the call itself and says so, or returns an error; at the deadline the answer is 204.
+// the call itself and says so, or returns an error; at the deadline, or once the server stops,
+// the answer is 204.
 func (s *Server) longPoll(q *request, key string, wait int, read func() (answered bool, err error)) error {
 	deadline := time.Now().Add(time.Duration(min(wait, MaxWaitSeconds)) * time.Second)
 	for {
@@ -784,7 +809,7 @@ func (s *Server) longPoll(q *request, key string, wait int, read func() (answere
 			return err
 		}
 		left := time.Until(deadline)
-		if left <= 0 {
+		if left <= 0 || s.stopped() {
 			release()
 			s.stampTime(q.w)
 			q.w.WriteHeader(http.StatusNoContent)
@@ -794,6 +819,7 @@ func (s *Server) longPoll(q *request, key string, wait int, read func() (answere
 		select {
 		case <-woken:
 		case <-timer.C:
+		case <-s.stopping:
 		case <-q.r.Context().Done():
 		}
 		timer.Stop()
