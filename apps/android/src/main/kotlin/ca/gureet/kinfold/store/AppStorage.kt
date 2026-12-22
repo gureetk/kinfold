@@ -59,8 +59,11 @@ class AppStorage(private val dir: File, private val sealer: Sealer, override val
         file(name).delete()
     }
 
-    /** Whether a device has been set up here. */
-    fun hasDevice(): Boolean = file(DEVICE).exists()
+    /**
+     * Whether a device has been set up here: its keys, and the server they are for, which a new
+     * device writes last. Keys alone are what a recovery that stopped before its end left.
+     */
+    fun hasDevice(): Boolean = file(DEVICE).exists() && file(SERVER).exists()
 
     private fun file(name: String): File {
         require(NAME.matches(name)) { "a storage name is lower-case letters, digits and hyphens" }
@@ -70,6 +73,7 @@ class AppStorage(private val dir: File, private val sealer: Sealer, override val
     companion object {
         private val NAME = Regex("[a-z0-9-]{1,80}")
         private const val DEVICE = "device"
+        private const val SERVER = "server"
         private const val SHARES = "shares"
         private const val PENDING_TOKEN = "pending-token"
 

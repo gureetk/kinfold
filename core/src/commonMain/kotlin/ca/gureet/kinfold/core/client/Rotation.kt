@@ -14,6 +14,12 @@ import ca.gureet.kinfold.core.wire.encode
 import ca.gureet.kinfold.core.wire.readAll
 import kotlinx.coroutines.sync.withLock
 
+/**
+ * The account's key can't be replaced yet: a device its person removed from this phone, or said was
+ * lost, is still in a circle, and would get the new key ([Client.rotateIdentity]).
+ */
+class DeviceStillInException : ClientException("a device you removed is still in your family, and would get the new key. This phone keeps trying to take it out")
+
 /** What [Client.finishRotation] did. */
 class RotationProgress(
     /** The circles whose log now shows this device's identity key, having lagged behind it. */
@@ -32,15 +38,24 @@ class RotationProgress(
  * gives the new key and chain to the account's other phones and tablets (`ik`, §8.2); and the
  * account's recovery kit is taken out, since it holds the old key and can no longer add a device.
  * Only a phone or tablet rotates, and an account rotates at most eight times (§4.3).
+ *
+ * It doesn't start while a device this phone was asked to take out is still in a circle
+ * ([takeOut], [removeLost]): the new key goes to every phone and tablet of the account that the
+ * log lists, from this phone and from each that gets it, a lost one included.
  */
 suspend fun Client.rotateIdentity(): RotationProgress {
+    if (devicesStillIn().isNotEmpty()) {
+        removeLost()
+        if (devicesStillIn().isNotEmpty()) throw DeviceStillInException()
+    }
     val seed = rotateHere()
     val progress = try {
         finishRotation(seed)
     } finally {
         seed.fill(0)
     }
-    attempt { removeRecoveryDevice() }.exceptionOrNull()?.let { listener.failed("removing the recovery kit after replacing the account's key", it) }
+    // The kit holds the old key, so it is worth nothing now: if taking it out fails, each round tries again.
+    attempt { removeRecoveryDevice(keepTrying = true) }.exceptionOrNull()?.let { listener.failed("removing the recovery kit after replacing the account's key", it) }
     return progress
 }
 
@@ -86,7 +101,9 @@ internal suspend fun Client.rotateHere(): ByteArray {
  * Sending the key needs its seed: [opened], where the caller has it open, or the key as it is
  * kept on a device without a lock. A sealed key isn't opened for this, since nobody may be there
  * to ask: the other phones are then owed the key ([Names.IDENTITY_OWED]), and get it the next
- * time the person opens it for something (adding a device, making a kit).
+ * time the person opens it for something (adding a device, making a kit). They are owed it too
+ * while a device this phone was asked to take out is still in a circle: whoever gets the key gives
+ * it to every phone and tablet the log lists.
  */
 suspend fun Client.finishRotation(opened: ByteArray? = null): RotationProgress {
     val serverBehind = attempt { tellServer() }.onFailure { listener.failed("giving the server the account's new key", it) }.isFailure
@@ -117,7 +134,7 @@ suspend fun Client.finishRotation(opened: ByteArray? = null): RotationProgress {
     val owed = lock.withLock { storageRead(Names.IDENTITY_OWED) != null }
     val sendTo = if (owed) circles() else caughtUp
     if (sendTo.isNotEmpty()) {
-        val seed = opened?.copyOf() ?: keys.plainIdentity()
+        val seed = if (devicesStillIn().isNotEmpty()) null else opened?.copyOf() ?: keys.plainIdentity()
         var sent = false
         if (seed != null) {
             try {
@@ -166,7 +183,8 @@ private suspend fun Client.sendIdentity(circleId: Bytes, seed: ByteArray) {
     val st = state(circleId) ?: return
     val k = keys
     if (!p.crypto.ed25519(seed).publicKey.contentEquals(k.identityPub)) throw ClientException("the key to send isn't this device's current one")
-    val mine = st.receivingDevices().filter { it.accountId == k.accountId && it.id != k.deviceId && it.kind.isPhoneOrTablet }
+    val out = stillIn(circleId)
+    val mine = st.receivingDevices().filter { it.accountId == k.accountId && it.id != k.deviceId && it.kind.isPhoneOrTablet && it.id !in out }
     if (mine.isEmpty()) return
     send(circleId, Payloads.identity(seed, k.chain), to = mine.map { it.id }, ttlS = IDENTITY_TTL_S)
 }

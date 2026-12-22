@@ -38,7 +38,7 @@ Make a recovery kit while you still have your phone: Your family › **Make a re
 
 On a new phone, choose **Use a recovery kit** and scan it with the camera: a kit can't be typed in. The phone asks whether your old phones are lost. If you say yes, they are taken out of the family. Everyone is told.
 
-After a phone is lost or a kit was used, replace your account's key: Your family › **Replace your account's key**. The lost phone and the old kit stop working, and your safety code changes. The family is told.
+After a phone is lost or a kit was used, replace your account's key: Your family › **Replace your account's key**. The lost phone and the old kit stop working, and your safety code changes. The family is told. If the lost phone is still in the family, because your phone couldn't take it out yet, Your family says so, and the key can be replaced once it is gone.
 
 ## Sharing your location
 

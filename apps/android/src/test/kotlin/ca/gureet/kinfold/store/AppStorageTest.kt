@@ -14,6 +14,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class AppStorageTest {
     /** The Keystore's AES-GCM, played by the JDK's, with the same file format. */
@@ -49,6 +50,10 @@ class AppStorageTest {
         s.write("device", byteArrayOf(1, 2))
         s.write("device", byteArrayOf(3))
         assertContentEquals(byteArrayOf(3), s.read("device"))
+        assertFalse(s.hasDevice(), "keys without a server are what a recovery that stopped left")
+        s.write("server", byteArrayOf(4))
+        assertTrue(s.hasDevice())
+        s.delete("server")
         s.append("replay-ab", byteArrayOf(1))
         s.append("replay-ab", byteArrayOf(2))
         assertContentEquals(byteArrayOf(1, 2), s.read("replay-ab"))
