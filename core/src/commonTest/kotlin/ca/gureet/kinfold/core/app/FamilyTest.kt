@@ -305,7 +305,8 @@ class FamilyTest {
         r.teens.choiceAt = 42
         r.teens.shared = "approx"
         r.teens.told = "approx,tz_unknown"
-        r.teens.lastFrom["d"] = 7
+        r.teens.lastFrom["d"] = Moment(7, 8, 9)
+        r.teens.posFrom["d"] = Moment(5)
         r.teens.quietFor["d"] = 6
         r.teens.tamperAt["a"] = 3
         r.teens.guarded.add("a")
@@ -315,7 +316,8 @@ class FamilyTest {
         assertEquals(42, back.teens.choiceAt)
         assertEquals("approx", back.teens.shared)
         assertEquals("approx,tz_unknown", back.teens.told)
-        assertEquals(mapOf("d" to 7L), back.teens.lastFrom)
+        assertEquals(mapOf("d" to Moment(7, 8)), back.teens.lastFrom, "but the monotonic clock's reading, which means nothing after a restart")
+        assertEquals(mapOf("d" to Moment(5)), back.teens.posFrom)
         assertEquals(mapOf("d" to 6L), back.teens.quietFor)
         assertEquals(mapOf("a" to 3L), back.teens.tamperAt)
         assertEquals(setOf("a"), back.teens.guarded)

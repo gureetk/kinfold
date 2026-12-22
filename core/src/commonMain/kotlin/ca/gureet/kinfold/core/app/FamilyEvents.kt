@@ -63,6 +63,8 @@ class FamilyEvents(private val family: Family, private val host: FamilyHost, pri
         hooks.stream(change)
     }
 
+    override suspend fun caughtUp() = family.teens.caughtUp()
+
     override suspend fun logChanged(circleId: Bytes, seq: Long) {
         log("log", "seq" to seq)
         family.logChanged()
@@ -129,7 +131,7 @@ class FamilyEvents(private val family: Family, private val host: FamilyHost, pri
     }
 
     override suspend fun objectRefused(circleId: Bytes, objectId: Bytes?, author: Bytes?, reason: Reason) {
-        family.places.refused(author, reason, repair = family.client()?.discovery?.repair == true)
+        family.places.refused(author, reason, repair = family.client()?.repairExcuses() == true)
     }
 
     override suspend fun failed(what: String, error: Throwable) {

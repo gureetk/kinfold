@@ -213,6 +213,9 @@ class TrustedClock(
      */
     fun wallNow(): ULong = wall().coerceAtLeast(0).toULong()
 
+    /** The monotonic clock now, in milliseconds from nowhere in particular: only another reading in this process means anything beside it. */
+    fun monotonicNow(): Long = monotonic()
+
     /** The phone's own clock less trusted time, once a server time has been taken since this clock was made; null before. */
     fun wallDriftMs(): Long? {
         val h = heard.load() ?: return null

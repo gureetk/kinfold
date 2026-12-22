@@ -162,15 +162,18 @@ class TeenRulesTest {
     fun aSharingPhoneWithoutPositionsIsNoticed() {
         val hour = 3_600_000L
         val grace = Teens.POSITION_GRACE_MS
-        val pos = 1_000_000L
-        val overdue = pos + hour + grace + 1
-        assertTrue(Teens.sendsNoPosition("sharing", overdue, pos, overdue, hour, null))
-        assertTrue(Teens.sendsNoPosition("approx", overdue, pos, overdue + hour, hour, null))
-        assertFalse(Teens.sendsNoPosition("sharing", overdue - 1, pos, overdue, hour, null), "not yet")
-        assertFalse(Teens.sendsNoPosition("paused", pos + 3 * hour, pos, pos + 3 * hour, hour, null), "a pause sends none")
-        assertFalse(Teens.sendsNoPosition("sharing", pos, pos, pos + 3 * hour, hour, null), "nothing since: the silence alert covers it")
-        assertFalse(Teens.sendsNoPosition("sharing", pos + 1_000, pos, pos + 3 * hour, hour, null), "a heartbeat with the last position, then nothing")
-        assertFalse(Teens.sendsNoPosition("sharing", pos + 3 * hour, pos, pos + 3 * hour, hour, pos), "once for each position")
+        val pos = Moment(1_000_000L, 5_000_000L, 1_000L)
+        fun later(ms: Long) = pos.before(-ms)
+        val overdue = hour + grace + 1
+        assertTrue(Teens.sendsNoPosition("sharing", later(overdue), pos, hour, null))
+        assertTrue(Teens.sendsNoPosition("approx", later(overdue), pos, hour, null))
+        assertFalse(Teens.sendsNoPosition("sharing", later(overdue - 1), pos, hour, null), "not yet")
+        assertFalse(Teens.sendsNoPosition("paused", later(3 * hour), pos, hour, null), "a pause sends none")
+        assertFalse(Teens.sendsNoPosition("sharing", pos, pos, hour, null), "nothing since: the silence alert covers it")
+        assertFalse(Teens.sendsNoPosition("sharing", later(1_000), pos, hour, null), "a heartbeat with the last position, then nothing")
+        assertFalse(Teens.sendsNoPosition("sharing", later(3 * hour), pos, hour, pos.at), "once for each position")
+        // A server that says it got everything at one time holds up trusted time, not the phone's own clocks.
+        assertTrue(Teens.sendsNoPosition("sharing", later(overdue).copy(at = pos.at), pos, hour, null))
     }
 
     /**

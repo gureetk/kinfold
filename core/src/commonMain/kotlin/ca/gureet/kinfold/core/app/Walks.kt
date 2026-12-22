@@ -71,8 +71,9 @@ class Walks internal constructor(private val f: Family) {
         if (forMin !in 1..MAX_MIN) return false
         val c = f.client() ?: return false
         val id = c.circles().firstOrNull() ?: return false
-        val now = f.host.now().toLong()
-        val w = Mine(Bytes.of(Random.nextBytes(ID_BYTES)), now, now + forMin * minuteMs, place, note?.let(::cleanNote), ended = false, asked = false)
+        val moment = f.moment()
+        val now = moment.at
+        val w = Mine(Bytes.of(Random.nextBytes(ID_BYTES)), now, now + forMin * minuteMs, place, note?.let(::cleanNote), ended = false, asked = false, from = moment)
         val sent = send(c, id, w, "start")
         if (!sent) return false
         lock.withLock {
@@ -90,9 +91,10 @@ class Walks internal constructor(private val f: Family) {
         val c = f.client() ?: return false
         val id = c.circles().firstOrNull() ?: return false
         val w = lock.withLock { rec.mine?.takeIf { !it.ended } } ?: return false
-        val now = f.host.now().toLong()
+        val moment = f.moment()
+        val now = moment.at
         val until = maxOf(now, w.untilMs) + byMin * minuteMs
-        val next = w.copy(untilMs = until, asked = false)
+        val next = w.copy(untilMs = until, asked = false, from = moment)
         // `until` at most 12 hours after `ts` (§8.2).
         if (until - now > MAX_MIN * 60_000L) return false
         if (!send(c, id, next, "start")) return false
@@ -146,20 +148,29 @@ class Walks internal constructor(private val f: Family) {
     }
 
     /** Puts right what lies ahead of now ([Family.mendTimes]): a walk goes back whole, as long as it was. */
-    internal suspend fun mend(m: Mend) = lock.withLock {
-        if (liveUntil - m.now > LIVE_STEP_MS) liveUntil = 0
-        val before = rec.encode()
-        rec.mine = rec.mine?.let { w -> m.atMost(w.startedMs).let { w.copy(startedMs = it, untilMs = w.untilMs - (w.startedMs - it)) } }
-        val theirs = rec.theirs.mapNotNull { t -> m.report(t.ts)?.let { t.copy(ts = it, untilMs = t.untilMs - (t.ts - it)) } }
-        rec.theirs.clear()
-        rec.theirs.addAll(theirs)
-        if (!before.contentEquals(rec.encode())) save()
+    internal suspend fun mend(m: Mend) {
+        val now = f.moment()
+        lock.withLock {
+            if (liveUntil - m.now > LIVE_STEP_MS) liveUntil = 0
+            val before = rec.encode()
+            rec.mine = rec.mine?.let { w ->
+                val back = w.startedMs - m.atMost(w.startedMs)
+                w.copy(startedMs = w.startedMs - back, untilMs = w.untilMs - back, from = w.from?.back(back)?.mended(now))
+            }
+            val theirs = rec.theirs.mapNotNull { t ->
+                val back = t.ts - (m.report(t.ts) ?: return@mapNotNull null)
+                t.copy(ts = t.ts - back, untilMs = t.untilMs - back, from = t.from?.back(back)?.mended(now))
+            }
+            rec.theirs.clear()
+            rec.theirs.addAll(theirs)
+            if (!before.contentEquals(rec.encode())) save()
+        }
     }
 
-    /** Whether the person's own walk is under way, so that the phone shares exactly (§8.2). */
-    internal fun sharingExactly(nowMs: Long): Boolean {
+    /** Whether the person's own walk is under way at [now], so that the phone shares exactly (§8.2). */
+    internal fun sharingExactly(now: Moment): Boolean {
         val w = rec.mine ?: return false
-        return !w.ended && nowMs < w.untilMs + OVER_AFTER_MS
+        return !w.ended && now.past(w.untilMs, w.from ?: now) < OVER_AFTER_MS
     }
 
     /** When the person's own walk started, if one is under way. */
@@ -169,16 +180,24 @@ class Walks internal constructor(private val f: Family) {
      * What the clock brings: the person's own walk past its end asks them whether they are there,
      * and shares at the live rate; someone else's walk past its end, once the inbox has been fetched
      * and it still hasn't ended, alerts this phone's person. The apps call it about once a minute
-     * while a walk is under way, and at each [Deadline]; the family's maintenance calls it too.
+     * while a walk is under way, and at each [Deadline]; the family's maintenance calls it too. A
+     * walk is past its end once any of the phone's clocks has counted that far ([Moment]).
      */
     suspend fun tick() {
         val c = f.client() ?: return
-        val now = f.host.now().toLong()
+        val now = f.moment()
+        lock.withLock {
+            val before = rec.encode()
+            rec.mine = rec.mine?.let { w -> w.copy(from = (w.from ?: now).kept(now)) }
+            for (i in rec.theirs.indices) rec.theirs[i] = rec.theirs[i].let { t -> t.copy(from = (t.from ?: now).kept(now)) }
+            if (!before.contentEquals(rec.encode())) save()
+        }
         mine(c, now)
         theirs(c, now)
     }
 
-    private suspend fun mine(c: Client, now: Long) {
+    private suspend fun mine(c: Client, moment: Moment) {
+        val now = moment.at
         val w = lock.withLock { rec.mine } ?: return
         if (lock.withLock { rec.endOwed }) {
             val id = c.circles().firstOrNull()
@@ -189,11 +208,12 @@ class Walks internal constructor(private val f: Family) {
                 }
             }
         }
-        val over = now >= w.untilMs + OVER_AFTER_MS
+        val past = moment.past(w.untilMs, w.from ?: moment)
+        val over = past >= OVER_AFTER_MS
         if (w.ended || over) {
             lock.withLock {
                 // An ended walk goes once the family has heard of its end; any walk 12 hours past its end.
-                if (rec.mine === w && (over || !rec.endOwed)) {
+                if (rec.mine == w && (over || !rec.endOwed)) {
                     rec.mine = null
                     rec.endOwed = false
                     save()
@@ -201,7 +221,7 @@ class Walks internal constructor(private val f: Family) {
             }
             return
         }
-        if (now < w.untilMs) return
+        if (past < 0) return
         if (!w.asked) {
             lock.withLock {
                 rec.mine = w.copy(asked = true)
@@ -219,11 +239,12 @@ class Walks internal constructor(private val f: Family) {
         }
     }
 
-    private suspend fun theirs(c: Client, now: Long) {
+    private suspend fun theirs(c: Client, now: Moment) {
         val due = lock.withLock {
-            val gone = rec.theirs.removeAll { now >= it.untilMs + OVER_AFTER_MS }
+            // One this phone's person hasn't been told of goes only by trusted time: the phone's own clocks may be what says it is late.
+            val gone = rec.theirs.removeAll { now.at >= it.untilMs + OVER_AFTER_MS || it.alerted && it.past(now) >= OVER_AFTER_MS }
             if (gone) save()
-            rec.theirs.filter { !it.alerted && now >= it.untilMs + lateAfterMs }
+            rec.theirs.filter { !it.alerted && it.past(now) >= lateAfterMs }
         }
         if (due.isEmpty()) return
         // The walk's end may be waiting on the server, as for a phone that slept (§8.2).
@@ -253,6 +274,7 @@ class Walks internal constructor(private val f: Family) {
         val p = d.payload
         val c = f.client() ?: return
         if (d.sender.accountId == c.keys.accountId) return
+        val now = f.moment()
         val walkId = p.string("id")?.let { Base64Url.decode(it) }?.takeIf { it.size == ID_BYTES }?.let { Bytes.of(it) } ?: return
         val ts = p.long("ts") ?: return
         val who = f.nameOrSomeone(d.sender.accountId)
@@ -271,7 +293,7 @@ class Walks internal constructor(private val f: Family) {
                     if (known != null && (if (known.device == d.sender.id) known.seq >= d.seq else known.ts >= ts)) return
                     val before = known?.takeIf { it.id == walkId }
                     rec.theirs.removeAll { it.account == d.sender.accountId }
-                    rec.theirs.add(Theirs(d.sender.accountId, walkId, ts, until, place, note, alerted = false, d.sender.id, d.seq))
+                    rec.theirs.add(Theirs(d.sender.accountId, walkId, ts, until, place, note, alerted = false, d.sender.id, d.seq, from = now))
                     save()
                     before
                 }
@@ -308,14 +330,14 @@ class Walks internal constructor(private val f: Family) {
     /** The walks to show, this person's own first, and the names of those whose phones won't alert if the walker is late. */
     internal suspend fun shown(c: Client, st: CircleState?, places: List<Place>, nameOf: (Bytes) -> String): Triple<WalkView?, List<WalkView>, List<String>> {
         val me = c.keys.accountId
-        val now = f.host.now().toLong()
+        val now = f.moment()
         val (mine, theirs) = lock.withLock {
             rec.theirs.removeAll { st?.members?.containsKey(it.account) == false }
             rec.mine?.takeIf { !it.ended } to rec.theirs.toList()
         }
         fun placeOf(id: Bytes?): String? = id?.let { p -> places.firstOrNull { it.id == p }?.name }
-        val own = mine?.let { WalkView(me, nameOf(me), true, it.startedMs, it.untilMs, placeOf(it.place), it.note, now >= it.untilMs) }
-        val others = theirs.map { WalkView(it.account, nameOf(it.account), false, it.ts, it.untilMs, placeOf(it.place), it.note, now >= it.untilMs + lateAfterMs) }
+        val own = mine?.let { WalkView(me, nameOf(me), true, it.startedMs, it.untilMs, placeOf(it.place), it.note, now.past(it.untilMs, it.from ?: now) >= 0) }
+        val others = theirs.map { WalkView(it.account, nameOf(it.account), false, it.ts, it.untilMs, placeOf(it.place), it.note, it.past(now) >= lateAfterMs) }
             .sortedBy { it.untilMs }
         val unfollowed = st?.members?.values?.filter { m ->
             m.accountId != me && st.receivingDevices().none { it.accountId == m.accountId && (it.bundle?.features ?: 0L) and KeyBundle.FEATURE_WALK != 0L }
@@ -357,12 +379,22 @@ class Walks internal constructor(private val f: Family) {
         f.host.storage.write(FILE, rec.encode())
     }
 
-    internal data class Mine(val id: Bytes, val startedMs: Long, val untilMs: Long, val place: Bytes?, val note: String?, val ended: Boolean, val asked: Boolean)
+    /** The person's own walk. [from] is when this phone last set [untilMs], by its clocks; null in records from before it was kept. */
+    internal data class Mine(
+        val id: Bytes, val startedMs: Long, val untilMs: Long, val place: Bytes?, val note: String?, val ended: Boolean, val asked: Boolean, val from: Moment? = null,
+    )
 
-    /** Someone's walk, and the envelope that last told of it: the [device] it came from (null in records from before it was kept) and its `seq`. */
+    /**
+     * Someone's walk, and the envelope that last told of it: the [device] it came from (null in records
+     * from before it was kept), its `seq`, and when this phone heard it, by its clocks ([from]; null as before).
+     */
     internal data class Theirs(
         val account: Bytes, val id: Bytes, val ts: Long, val untilMs: Long, val place: Bytes?, val note: String?, val alerted: Boolean, val device: Bytes?, val seq: ULong,
-    )
+        val from: Moment? = null,
+    ) {
+        /** How far [now] is past the walk's end. */
+        fun past(now: Moment): Long = now.past(untilMs, from ?: now)
+    }
 
     companion object {
         const val FILE = "app-walks"
@@ -401,6 +433,7 @@ internal class WalkRecords {
                         listOf(
                             b64(t.account), b64(t.id), Json.Num(t.ts), Json.Num(t.untilMs), t.place?.let { b64(it) } ?: Json.Null,
                             t.note?.let { Json.Str(it) } ?: Json.Null, Json.Bool(t.alerted), t.device?.let { b64(it) } ?: Json.Null, Json.Str(t.seq.toString()),
+                            Moment.toJson(t.from),
                         ),
                     )
                 },
@@ -410,7 +443,7 @@ internal class WalkRecords {
                 m["mine"] = Json.Arr(
                     listOf(
                         b64(w.id), Json.Num(w.startedMs), Json.Num(w.untilMs), w.place?.let { b64(it) } ?: Json.Null,
-                        w.note?.let { Json.Str(it) } ?: Json.Null, Json.Bool(w.ended), Json.Bool(w.asked),
+                        w.note?.let { Json.Str(it) } ?: Json.Null, Json.Bool(w.ended), Json.Bool(w.asked), Moment.toJson(w.from),
                     ),
                 )
             }
@@ -437,7 +470,7 @@ internal class WalkRecords {
                 val started = num(a.getOrNull(1))
                 val until = num(a.getOrNull(2))
                 if (id != null && started != null && until != null) {
-                    r.mine = Walks.Mine(id, started, until, bytes(a.getOrNull(3)), str(a.getOrNull(4)), bool(a.getOrNull(5)), bool(a.getOrNull(6)))
+                    r.mine = Walks.Mine(id, started, until, bytes(a.getOrNull(3)), str(a.getOrNull(4)), bool(a.getOrNull(5)), bool(a.getOrNull(6)), Moment.of(a.getOrNull(7)))
                 }
             }
             (o["theirs"] as? Json.Arr)?.items?.forEach { j ->
@@ -446,7 +479,12 @@ internal class WalkRecords {
                 val id = bytes(a.getOrNull(1)) ?: return@forEach
                 val ts = num(a.getOrNull(2)) ?: return@forEach
                 val until = num(a.getOrNull(3)) ?: return@forEach
-                r.theirs.add(Walks.Theirs(account, id, ts, until, bytes(a.getOrNull(4)), str(a.getOrNull(5)), bool(a.getOrNull(6)), bytes(a.getOrNull(7)), str(a.getOrNull(8))?.toULongOrNull() ?: 0UL))
+                r.theirs.add(
+                    Walks.Theirs(
+                        account, id, ts, until, bytes(a.getOrNull(4)), str(a.getOrNull(5)), bool(a.getOrNull(6)), bytes(a.getOrNull(7)),
+                        str(a.getOrNull(8))?.toULongOrNull() ?: 0UL, Moment.of(a.getOrNull(9)),
+                    ),
+                )
             }
             return r
         }
