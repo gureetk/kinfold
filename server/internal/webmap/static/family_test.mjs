@@ -54,6 +54,72 @@ const ctx = (me, st = state(), now = NOW + 60_000) => ({ state: st, me: toHex(me
   check('an unknown type is ignored', Object.keys(f.seen).length === 1);
 }
 
+// An older envelope changes neither a name nor a status, however late it comes (§7.6).
+{
+  const f = F.emptyFamily();
+  const a = toHex(ADULT);
+  const profile = name => ({ t: 'profile', name, devices: { [b64uEncode(id(11))]: `${name}'s phone` } });
+  F.deliver(f, d(ADULT, 11, profile('Alice Smith'), 20), ctx(GUARDIAN));
+  F.deliver(f, d(ADULT, 11, profile('Old name'), 5), ctx(GUARDIAN));
+  check('an older profile names nothing', f.names[a] === 'Alice Smith' && f.deviceNames[toHex(id(11))] === 'Alice Smith\'s phone');
+  F.deliver(f, d(ADULT, 11, profile('Alice Jones'), 21), ctx(GUARDIAN));
+  check('a later one does', f.names[a] === 'Alice Jones');
+  F.deliver(f, d(ADULT, 13, profile('Alice J.'), 3), ctx(GUARDIAN));
+  check('the numbers of another device of theirs say nothing about this one\'s', f.names[a] === 'Alice J.');
+  // A family stored before the numbers were has none of them.
+  const old = F.emptyFamily();
+  delete old.profileSeqs;
+  F.deliver(old, d(ADULT, 11, profile('Alice'), 1), ctx(GUARDIAN));
+  check('an older record takes it', old.names[a] === 'Alice' && Object.keys(old.profileSeqs).length === 1);
+}
+
+// A phone counts its envelopes in each family apart (§7.1), so its numbers in one say nothing about another.
+{
+  const f = F.emptyFamily();
+  const a = toHex(ADULT), other = id(8);
+  const loc = (ts, lat) => ({ t: 'loc', ts, lat, lon: 1, acc: 5, prec: 'exact' });
+  const hb = (ts, mode) => ({ t: 'hb', ts, flags: [mode] });
+  const sos = (ts, state) => ({ t: 'sos', ts, state, lat: 1, lon: 1, acc: 5 });
+  const there = x => ({ ...x, circleId: other });
+  const both = [state(), { ...state(), circle_id: other }];
+  F.deliver(f, d(ADULT, 11, loc(NOW - 9000, 1), 500), ctx(GUARDIAN));
+  F.deliver(f, there(d(ADULT, 11, loc(NOW - 8000, 2), 7)), ctx(GUARDIAN));
+  check('a later position from another family is taken, whatever its number', f.seen[a].lat === 2 && f.history[a].length === 2);
+  F.deliver(f, d(ADULT, 11, loc(NOW - 8500, 3), 501), ctx(GUARDIAN));
+  check('between two families the time decides', f.seen[a].lat === 2);
+  F.deliver(f, there(d(ADULT, 11, loc(NOW - 9500, 4), 8)), ctx(GUARDIAN));
+  check('within one the number does', f.seen[a].lat === 4);
+  F.deliver(f, there(d(ADULT, 11, loc(NOW - 1000, 5), 6)), ctx(GUARDIAN));
+  check('and a lower one is ignored there', f.seen[a].lat === 4);
+  F.deliver(f, d(ADULT, 11, hb(NOW - 7000, 'sharing'), 502), ctx(GUARDIAN));
+  F.deliver(f, there(d(ADULT, 11, hb(NOW - 6000, 'paused'), 9)), ctx(GUARDIAN));
+  check('so with how they share', f.status[a].mode === 'paused');
+  F.deliver(f, d(ADULT, 11, sos(NOW - 5000, 'start'), 503), ctx(GUARDIAN));
+  F.deliver(f, there(d(ADULT, 11, sos(NOW - 4000, 'cancel'), 10)), ctx(GUARDIAN));
+  check('and with an SOS', !F.sosOn(f, a, NOW));
+  F.deliver(f, d(ADULT, 11, { t: 'profile', name: 'Ann' }, 504), ctx(GUARDIAN));
+  F.deliver(f, there(d(ADULT, 11, { t: 'profile', name: 'Anne' }, 11)), ctx(GUARDIAN));
+  check('and with a name', f.names[a] === 'Anne');
+
+  const kept = JSON.stringify(f.seqs);
+  F.prune(f, both, toHex(GUARDIAN), NOW);
+  check('pruning keeps the numbers of the families\' devices', JSON.stringify(f.seqs) === kept && Object.keys(f.seqs).length === 2);
+  F.prune(f, [both[0]], toHex(GUARDIAN), NOW);
+  check('and forgets another family\'s', Object.keys(f.seqs).join() === `${toHex(circle)}/${toHex(id(11))}` && Object.keys(f.profileSeqs).length === 1);
+
+  // What a page before this one kept: phones numbered over all their families then, and go on from there in each.
+  const old = F.emptyFamily();
+  old.seqs[toHex(id(11))] = '40';
+  old.seen[a] = { ts: NOW - 5000, lat: 1, lon: 1, acc: 5, device: toHex(id(11)) };
+  old.status[a] = { ts: NOW - 5000, mode: 'sharing', flags: ['sharing'], honest: true, device: toHex(id(11)), seq: '41' };
+  F.deliver(old, there(d(ADULT, 11, loc(NOW - 4000, 2), 39)), ctx(GUARDIAN));
+  F.deliver(old, there(d(ADULT, 11, hb(NOW - 4000, 'paused'), 38)), ctx(GUARDIAN));
+  check('an older envelope is still older than what an older page kept', old.seen[a].lat === 1 && old.status[a].mode === 'sharing');
+  F.deliver(old, there(d(ADULT, 11, loc(NOW - 6000, 3), 42)), ctx(GUARDIAN));
+  F.deliver(old, d(ADULT, 11, hb(NOW - 6000, 'paused'), 42), ctx(GUARDIAN));
+  check('and a later one later', old.seen[a].lat === 3 && old.status[a].mode === 'paused');
+}
+
 // Drive reports and teen alerts (§8.2).
 {
   const report = { t: 'evt', k: 'drive_end', ts: NOW, start: NOW - 1_800_000, dist: 12_000, top: 2_500, brakes: 1, accels: 0, phone: 30 };

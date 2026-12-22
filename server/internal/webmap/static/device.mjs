@@ -453,6 +453,19 @@ function current(c, now) {
   return { ...rest, pending: within(pending) };
 }
 
+/**
+ * The replay record as this version keeps it, each key naming its family. An older one left the
+ * family out: phones numbered over all of theirs then, so what it holds counts in each of families.
+ */
+function withFamilies(replay, families) {
+  const all = new Map();
+  for (const [key, v] of replay) {
+    if (key.split(':').length === 3) all.set(key, v);
+    else for (const family of families) all.set(`${family}:${key}`, v);
+  }
+  return all;
+}
+
 /** pending within the limits, once for each envelope, the oldest going first. */
 function within(pending) {
   const kept = [], bySender = new Map(), seen = new Set();
@@ -523,7 +536,7 @@ export class WebDevice {
       const c = await store.get(key);
       if (c) d.circles.set(hex(c.id), current(c, d.wallNow()));
     }
-    d.replay = (await store.get('replay')) ?? new Map();
+    d.replay = withFamilies((await store.get('replay')) ?? new Map(), [...d.circles.keys()]);
     d.cursor = (await store.get('cursor')) ?? null;
     return d;
   }

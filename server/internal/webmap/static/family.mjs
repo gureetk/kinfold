@@ -28,9 +28,11 @@ const MODES = ['sharing', 'paused', 'approx'];
 export function emptyFamily() {
   return {
     names: {}, colors: {}, deviceNames: {},
-    seen: {},      // account → { ts, lat, lon, acc, approx, bat, chg, act, device }: the newest position
-    seqs: {},      // device → the highest seq a position came with, as a string (§7.6)
-    status: {},    // account → { ts, mode, flags, bat, chg, honest, device, seq }: the newest heartbeat
+    // A phone counts its envelopes in each family apart (§7.1), so a seq here goes with its family.
+    seen: {},      // account → { ts, lat, lon, acc, approx, bat, chg, act, device, family }: the newest position
+    seqs: {},      // family/device → the highest seq a position came with, as a string (§7.6)
+    profileSeqs: {},   // family/device → the highest seq a profile came with
+    status: {},    // account → { ts, mode, flags, bat, chg, honest, device, family, seq }: the newest heartbeat
     heard: {},     // account → when anything was last heard from them
     history: {},   // account → [[ts, lat, lon, acc, approx], …], oldest first
     places: {},    // family → place → { id, name, lat, lon, r, creator }
@@ -38,7 +40,7 @@ export function emptyFamily() {
     drives: {},    // account → [{ start, ts, dist, top, brakes, accels, phone, as, sent }], newest first; sent: `start` as sent, which names the drive
     walks: {},     // account → { id, ts, until, place, note, family, device, seq }
     sos: {},       // account → the last message: { on, at, ts, lat, lon, acc, note, cause, family, device, seq }; at: when it was sent, ts: when its position was taken
-    stopped: {},   // account → { ts, device, seq }: when their phone said it stopped sharing (§8.2 `stopped`), until it shares again
+    stopped: {},   // account → { ts, device, family, seq }: when their phone said it stopped sharing (§8.2 `stopped`), until it shares again
     downgradedAt: {},  // family/device → when a `downgraded` refusal from it was last shown, so it is shown once a day
     nextEvent: 1,
   };
@@ -146,11 +148,11 @@ export function deliver(f, d, ctx) {
   const { payload: p, sentAt } = countTimes(d.payload, Number(d.sentAt), Number(d.receivedAt), ctx.now);
   const account = hex(d.sender.accountId);
   const family = hex(d.circleId);
-  const by = { device: hex(d.sender.deviceId), seq: String(d.seq) };
+  const by = { device: hex(d.sender.deviceId), family, seq: String(d.seq) };
   switch (p.t) {
     case 'loc': position(f, p, account, by, ctx); break;
     case 'hb': heartbeat(f, p, account, by, ctx); break;
-    case 'profile': profile(f, p, account, ctx.state); break;
+    case 'profile': profile(f, p, account, by, ctx.state); break;
     case 'evt': alert(f, p, account, by, family, ctx, d.payload.start); break;
     case 'checkin': checkin(f, p, account, family); break;
     case 'sos': sos(f, p, account, by, family, sentAt); break;
@@ -162,31 +164,45 @@ export function deliver(f, d, ctx) {
 
 /**
  * Whether what came in envelope by.seq from by.device, at the time ts, comes after what is kept,
- * old, from the time was (§8.2): by the envelopes' numbers from the same device, whatever its clock
- * did, and by the times from another, or for what was kept before its number was.
+ * old, from the time was (§8.2): by the envelopes' numbers from the same device in the same family,
+ * whatever its clock did, and by the times otherwise, or for what was kept before its number was.
  */
 function isAfter(old, by, ts, was = old.ts) {
-  return old.device === by.device && old.seq !== undefined ? BigInt(by.seq) > BigInt(old.seq) : ts > was;
+  return sameSender(old, by) && old.seq !== undefined ? BigInt(by.seq) > BigInt(old.seq) : ts > was;
 }
 
-function position(f, p, account, { device, seq }, ctx) {
+/** Whether old came from the same device as by, in the same family. What a page before this one kept names no family: phones numbered over all of theirs then. */
+const sameSender = (old, by) => old.device === by.device && (old.family === undefined || old.family === by.family);
+
+/**
+ * The highest number kept in seqs for by's device in by's family, or undefined; and keeps by's if
+ * it is higher. A page before this one kept them by device alone, from when phones numbered over
+ * all their families, so a phone's numbers in each go on from there.
+ */
+function lastSeq(seqs, by) {
+  const key = `${by.family}/${by.device}`;
+  const last = seqs[key] ?? seqs[by.device];
+  if (last === undefined || BigInt(by.seq) > BigInt(last)) seqs[key] = by.seq;
+  return last;
+}
+
+function position(f, p, account, by, ctx) {
   const ts = int(p.ts);
   if (ts === null || !latOk(p.lat) || !lonOk(p.lon) || !(int(p.acc) >= 0)) return;
   // A lower seq never replaces what a higher one set (§7.6).
-  const last = f.seqs[device];
-  if (last !== undefined && BigInt(seq) <= BigInt(last)) return;
-  f.seqs[device] = seq;
+  const last = lastSeq(f.seqs, by);
+  if (last !== undefined && BigInt(by.seq) <= BigInt(last)) return;
   const approx = p.prec === 'approx';
   heard(f, account, ts);
-  sharesAgain(f, account, { device, seq }, ts);
+  sharesAgain(f, account, by, ts);
   const old = f.seen[account];
   // Between two positions from one device the one sent later is the later one (§8.2), as it is here.
-  if (!old || old.ts < ts || (last !== undefined && old.device === device)) {
+  if (!old || old.ts < ts || (last !== undefined && sameSender(old, by))) {
     f.seen[account] = {
       ts, lat: p.lat, lon: p.lon, acc: p.acc, approx,
       bat: inRange(p.bat, 0, 100) ? p.bat : old?.bat ?? null,
       chg: typeof p.chg === 'boolean' ? p.chg : old?.chg ?? null,
-      act: typeof p.act === 'string' ? p.act : null, device, mock: p.mock === true,
+      act: typeof p.act === 'string' ? p.act : null, device: by.device, family: by.family, mock: p.mock === true,
     };
   }
   const points = [[ts, p.lat, p.lon, p.acc, approx ? 1 : 0]];
@@ -269,9 +285,12 @@ export function windowOpen(rules, kind, now) {
   return rules.schedule.some(w => w.kind === kind && (w.days >> day) & 1 && minute >= w.start_min && minute < w.end_min);
 }
 
-function profile(f, p, account, state) {
+function profile(f, p, account, by, state) {
   const name = str(p.name);
   if (!name) return;
+  // One that a later profile from the same device overtook names nothing any more (§7.6).
+  const last = lastSeq(f.profileSeqs ??= {}, by);
+  if (last !== undefined && BigInt(by.seq) < BigInt(last)) return;
   f.names[account] = name;
   if (typeof p.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(p.color)) f.colors[account] = p.color.toLowerCase();
   if (p.devices && typeof p.devices === 'object' && !Array.isArray(p.devices)) {
@@ -508,6 +527,11 @@ export function prune(f, states, me, now, mine = HISTORY_DAYS) {
     for (const k of Object.keys(map)) if (!members.has(k)) delete map[k];
   }
   for (const k of Object.keys(f.places)) if (!states.some(st => hex(st.circle_id) === k)) delete f.places[k];
+  const devices = new Set();
+  for (const st of states) {
+    for (const m of st.members.values()) for (const k of m.devices.keys()) devices.add(k).add(`${hex(st.circle_id)}/${k}`);
+  }
+  for (const map of [f.seqs, f.profileSeqs ?? {}]) for (const k of Object.keys(map)) if (!devices.has(k)) delete map[k];
   dropStaleDowngrades(f, now);
   return f;
 }

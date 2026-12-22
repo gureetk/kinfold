@@ -1909,7 +1909,7 @@ async function envelopeSteps1to10(ctx, raw) {
   const now = BigInt(ctx.now ?? Date.now());                                                                          // 8
   if (now - v.sent_at > MAX_ENVELOPE_AGE_MS) return { error: 'expired', sender };
   if (v.sent_at - now > MAX_CLOCK_AHEAD_MS) return { error: 'bad_time', sender };
-  const replayKey = `${toHex(v.sender_device_id)}:${v.seq}`;                                                          // 9
+  const replayKey = `${toHex(v.circle_id)}:${toHex(v.sender_device_id)}:${v.seq}`;                                    // 9: seq counts per circle (§7.1)
   if (ctx.replay.has(replayKey)) return { error: 'replay', v, replayKey, sender };
   // 10: the count comes from the length, so the list is built only once it is known to be short
   if (v.recipientCount < 1 || v.recipientCount > MAX_RECIPIENTS) return { error: 'bad_wraps', sender };

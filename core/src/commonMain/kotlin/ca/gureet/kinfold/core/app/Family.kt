@@ -367,12 +367,6 @@ class Family(internal val host: FamilyHost) {
     private val state = MutableStateFlow(FamilyState())
     internal var rec = Records()
 
-    /** When each sending device's newest accepted position was sent, by its envelope's sequence number (§7.6). */
-    private val seqs = HashMap<Bytes, ULong>()
-
-    /** The same for each sending device's newest battery and sharing report ([status]), which a `loc` or an `hb` may carry. */
-    private val statusSeqs = HashMap<Bytes, ULong>()
-
     /** Everyone's positions, this phone's own included, for the days the history keeps. */
     private val history = History(host.storage) { host.now().toLong() }
 
@@ -1206,7 +1200,6 @@ class Family(internal val host: FamilyHost) {
                 it.alertSeq = old.alertSeq
                 it.alertsSeen = old.alertSeq
             }
-            seqs.clear()
             save()
         }
         val days = lock.withLock { rec.historyDays }
@@ -1709,6 +1702,10 @@ class Family(internal val host: FamilyHost) {
                     dn?.let { k to it }
                 } ?: emptyList()
                 val learned = lock.withLock {
+                    // One that a later profile from the same device overtook names nothing any more (§7.6).
+                    val last = rec.profileSeqs[b64(d.sender.id)]
+                    if (last != null && d.seq < last) return@withLock null
+                    rec.profileSeqs[b64(d.sender.id)] = d.seq
                     rec.names[b64(from)] = name
                     devices.forEach { (k, dn) -> rec.deviceNames[k] = dn }
                     // A phone just added to its person's account (§10) learns their name from their other one.
@@ -1718,6 +1715,7 @@ class Family(internal val host: FamilyHost) {
                     learned
                 }
                 homeAssistant.profile(d, st)
+                if (learned == null) return null
                 log("profile", "state" to "received", "from" to b64(d.sender.id), "named" to devices.size)
                 refresh()
                 // ...and sends its own profile, which names it, now that it can.
@@ -1765,9 +1763,9 @@ class Family(internal val host: FamilyHost) {
         val (newer, changed) = lock.withLock {
             // A lower sequence number never replaces what a higher one set (§7.6). Each device
             // keeps its own latest position, and across a person's devices the newest one wins.
-            val last = seqs[d.sender.id]
+            val last = rec.seqs[b64(d.sender.id)]
             if (last != null && d.seq <= last) return@withLock false to false
-            seqs[d.sender.id] = d.seq
+            rec.seqs[b64(d.sender.id)] = d.seq
             val pos = Seen(ts, lat, lon, acc, p.long("bat"), (p.fields["chg"] as? Json.Bool)?.value, p.string("act"), mock)
             val ownNewer = keepFromDevice(d.sender.id, pos, inOrder = last != null)
             val key = b64(from)
@@ -1800,8 +1798,8 @@ class Family(internal val host: FamilyHost) {
     /**
      * Whether a position from [device], taken at [ts], is later than the one kept for the person
      * [key]. Between two from the same device the higher sequence number is the later one (§8.2),
-     * which the caller has checked if [inOrder]; their times decide between two devices, and while
-     * this process hasn't heard from the device before.
+     * which the caller has checked if [inOrder]; their times decide between two devices, and for a
+     * position kept from before its number was ([Records.seqs]).
      */
     private fun isNewer(key: String, device: Bytes, ts: Long, inOrder: Boolean): Boolean {
         val old = rec.seen[key] ?: return true
@@ -1874,7 +1872,7 @@ class Family(internal val host: FamilyHost) {
                 gone = true
             }
         }
-        for (map in listOf(rec.seenBy, rec.heardBy, rec.batteryBy, rec.deviceNames)) {
+        for (map in listOf(rec.seenBy, rec.heardBy, rec.batteryBy, rec.deviceNames, rec.seqs, rec.statusSeqs, rec.profileSeqs)) {
             if (map.keys.retainAll(ids)) gone = true
         }
         if (rec.seenFrom.values.retainAll(ids)) gone = true
@@ -1918,9 +1916,9 @@ class Family(internal val host: FamilyHost) {
         val fresh = host.now().toLong() - ts < FRESH_MS
         val alerts = ArrayList<Pair<AlertKind, String>>()
         lock.withLock {
-            val last = statusSeqs[d.sender.id]
+            val last = rec.statusSeqs[device]
             if (last != null && d.seq <= last) return
-            statusSeqs[d.sender.id] = d.seq
+            rec.statusSeqs[device] = d.seq
             if (pct != null) rec.batteryBy[device] = Bat(pct, charging, ts, device)
             if (pct != null) {
                 val old = rec.battery[key]
@@ -2009,6 +2007,8 @@ class Family(internal val host: FamilyHost) {
         val device = b64(d.sender.id)
         val change = lock.withLock {
             val old = rec.sos[key]
+            // Handed over once more, since the app was stopped or failed after it kept this (§7.6): the person may not have been told yet.
+            if (old != null && old.device == device && old.seq == d.seq) return@withLock if (!old.active) "ended" else if (old.startedAt == at) "started" else "updated"
             if (old != null && !old.isBefore(device, d.seq, at)) return@withLock null
             if (state == "update" && old?.active == false && pos.ts <= old.at) return@withLock null
             val active = old?.takeIf { it.goesOn(at) }
@@ -2060,9 +2060,9 @@ class Family(internal val host: FamilyHost) {
         history.add(d.sender.accountId.hex, listOf(Point(pos.ts, pos.latE7, pos.lonE7, pos.accM, false)))
         lock.withLock {
             val key = b64(d.sender.accountId)
-            val last = seqs[d.sender.id]
+            val last = rec.seqs[b64(d.sender.id)]
             if (last != null && d.seq <= last) return@withLock
-            seqs[d.sender.id] = d.seq
+            rec.seqs[b64(d.sender.id)] = d.seq
             keepFromDevice(d.sender.id, pos, inOrder = last != null)
             val old = rec.seen[key]
             if (isNewer(key, d.sender.id, pos.ts, inOrder = last != null)) {
@@ -2902,6 +2902,17 @@ internal class Records {
     val batteryBy = HashMap<String, Bat>()
     val seenFrom = HashMap<String, String>()
     val deviceNames = HashMap<String, String>()
+
+    /**
+     * The highest `seq` taken from each phone or tablet, by device ID, for a position ([seen],
+     * [seenBy]), for its battery and how it shares ([battery], [sharing]), which a `loc` or an `hb`
+     * may carry, and for a profile ([names], [deviceNames]): no lower one replaces what it set
+     * (§7.6). In the file with what they guard, since the app starts again often, and on an iPhone
+     * a push may start a process of its own.
+     */
+    val seqs = HashMap<String, ULong>()
+    val statusSeqs = HashMap<String, ULong>()
+    val profileSeqs = HashMap<String, ULong>()
     var profileAt = 0L
     var profileFor: Set<String> = emptySet()
 
@@ -3038,6 +3049,9 @@ internal class Records {
         o["battery_by"] = Json.Obj(batteryBy.mapValues { batJson(it.value) })
         o["seen_from"] = Json.Obj(seenFrom.mapValues { Json.Str(it.value) })
         o["device_names"] = Json.Obj(deviceNames.mapValues { Json.Str(it.value) })
+        o["seqs"] = seqsJson(seqs)
+        o["status_seqs"] = seqsJson(statusSeqs)
+        o["profile_seqs"] = seqsJson(profileSeqs)
         o["profile_at"] = Json.Num(profileAt)
         o["profile_for"] = Json.Arr(profileFor.sorted().map { Json.Str(it) })
         o["grants"] = Json.Obj(grants.mapValues { Json.Num(it.value) })
@@ -3100,6 +3114,9 @@ internal class Records {
             (o.fields["battery_by"] as? Json.Obj)?.fields?.forEach { (k, v) -> batOf(v)?.let { r.batteryBy[k] = it } }
             (o.fields["seen_from"] as? Json.Obj)?.fields?.forEach { (k, v) -> (v as? Json.Str)?.let { r.seenFrom[k] = it.value } }
             (o.fields["device_names"] as? Json.Obj)?.fields?.forEach { (k, v) -> (v as? Json.Str)?.let { r.deviceNames[k] = it.value } }
+            seqsOf(o.fields["seqs"], r.seqs)
+            seqsOf(o.fields["status_seqs"], r.statusSeqs)
+            seqsOf(o.fields["profile_seqs"], r.profileSeqs)
             r.profileAt = o.long("profile_at") ?: 0
             r.profileFor = ((o.fields["profile_for"] as? Json.Arr)?.items ?: emptyList()).mapNotNull { (it as? Json.Str)?.value }.toSet()
             (o.fields["grants"] as? Json.Obj)?.fields?.forEach { (k, v) -> (v as? Json.Num)?.let { r.grants[k] = it.value } }
@@ -3196,6 +3213,13 @@ internal class Records {
                 s.string("act"),
                 (s.fields["mock"] as? Json.Bool)?.value == true,
             )
+        }
+
+        /** As strings: a number in JSON holds no more than 63 bits here. */
+        private fun seqsJson(seqs: Map<String, ULong>): Json = Json.Obj(seqs.mapValues { Json.Str(it.value.toString()) })
+
+        private fun seqsOf(j: Json?, to: MutableMap<String, ULong>) {
+            (j as? Json.Obj)?.fields?.forEach { (k, v) -> (v as? Json.Str)?.value?.toULongOrNull()?.let { to[k] = it } }
         }
 
         private fun batJson(b: Bat): Json =

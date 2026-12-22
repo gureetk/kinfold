@@ -33,9 +33,6 @@ enum class PhoneFlag(val wire: String, val turnedOn: String, val words: String) 
  * sharing or Location off, in the list.
  */
 internal class PhoneSettings(private val f: Family) {
-    /** The highest sequence number whose report was taken from each device, by device ID (§7.6). */
-    private val seqs = HashMap<String, ULong>()
-
     /**
      * The app read [flags] and [zone] on this phone. Keeps them for the heartbeats, and returns the
      * events to send at once: each flag that has just come on, battery saver going off, and a new
@@ -113,17 +110,15 @@ internal class PhoneSettings(private val f: Family) {
 
     /**
      * Takes a report from [d] made at [ts] into the device's record, unless a later one is there
-     * already: by its envelope's number (§8.2), or by its time while this process hasn't heard from
-     * the device before. Returns the record as it was before, or null if the report was older.
+     * already: by its envelope's number (§8.2), or by its time where the record is from before
+     * those were kept. Returns the record as it was before, or null if the report was older.
      */
     private suspend fun report(d: Delivery, ts: Long, change: (DeviceReport) -> DeviceReport): DeviceReport? = f.lock.withLock {
         val dev = Family.b64(d.sender.id)
         val old = f.rec.phone.by[dev]
-        val last = seqs[dev]
-        if (if (last != null) d.seq < last else old != null && old.ts > ts) return@withLock null
-        seqs[dev] = d.seq
+        if (old != null && if (old.seq != null) d.seq < old.seq else old.ts > ts) return@withLock null
         val was = old ?: DeviceReport(Family.b64(d.sender.accountId), ts, emptySet(), stopped = false, mock = false)
-        f.rec.phone.by[dev] = change(was).copy(ts = ts)
+        f.rec.phone.by[dev] = change(was).copy(ts = ts, seq = d.seq)
         f.saveSoon()
         was
     }
@@ -188,8 +183,11 @@ internal class PhoneSettings(private val f: Family) {
     }
 }
 
-/** What one phone or tablet last said about its own settings, by its own trusted time. */
-internal data class DeviceReport(val account: String, val ts: Long, val flags: Set<String>, val stopped: Boolean, val mock: Boolean)
+/**
+ * What one phone or tablet last said about its own settings, by its own trusted time, and the
+ * number of the envelope that said it (null in records from before it was kept).
+ */
+internal data class DeviceReport(val account: String, val ts: Long, val flags: Set<String>, val stopped: Boolean, val mock: Boolean, val seq: ULong? = null)
 
 /** The record [PhoneSettings] keeps, inside the family's file. */
 internal class PhoneRec {
@@ -216,7 +214,12 @@ internal class PhoneRec {
             "mock" to Json.Bool(mockOn),
             "by" to Json.Obj(
                 by.mapValues { (_, r) ->
-                    Json.Arr(listOf(Json.Str(r.account), Json.Num(r.ts), Json.Arr(r.flags.sorted().map { Json.Str(it) }), Json.Bool(r.stopped), Json.Bool(r.mock)))
+                    Json.Arr(
+                        listOfNotNull(
+                            Json.Str(r.account), Json.Num(r.ts), Json.Arr(r.flags.sorted().map { Json.Str(it) }), Json.Bool(r.stopped), Json.Bool(r.mock),
+                            r.seq?.let { Json.Str(it.toString()) },
+                        ),
+                    )
                 },
             ),
             "alert_at" to Json.Obj(alertAt.mapValues { Json.Num(it.value) }),
@@ -235,7 +238,10 @@ internal class PhoneRec {
                 val a = (v as? Json.Arr)?.items ?: return@forEach
                 val account = (a.getOrNull(0) as? Json.Str)?.value ?: return@forEach
                 val ts = (a.getOrNull(1) as? Json.Num)?.value ?: return@forEach
-                r.by[k] = DeviceReport(account, ts, strs(a.getOrNull(2)), (a.getOrNull(3) as? Json.Bool)?.value == true, (a.getOrNull(4) as? Json.Bool)?.value == true)
+                r.by[k] = DeviceReport(
+                    account, ts, strs(a.getOrNull(2)), (a.getOrNull(3) as? Json.Bool)?.value == true, (a.getOrNull(4) as? Json.Bool)?.value == true,
+                    (a.getOrNull(5) as? Json.Str)?.value?.toULongOrNull(),
+                )
             }
             (o.fields["alert_at"] as? Json.Obj)?.fields?.forEach { (k, v) -> (v as? Json.Num)?.let { r.alertAt[k] = it.value } }
             return r

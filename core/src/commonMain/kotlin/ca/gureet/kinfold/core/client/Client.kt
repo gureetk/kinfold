@@ -1066,9 +1066,10 @@ class Client private constructor(
     }
 
     /**
-     * Forgets [id] and everything kept for it but the replay record, which stays for as long as an
-     * envelope from before could be sent to this device again (§7.6): it may come back to the
-     * circle. False if this device held nothing for it.
+     * Forgets [id] and everything kept for it but what counts if the device comes back to the
+     * circle: the replay record, for as long as an envelope from before could be sent to it again
+     * (§7.6), and the number of the next envelope it sends there (§7.1). False if this device held
+     * nothing for it.
      */
     internal suspend fun dropCircle(id: Bytes): Boolean {
         lock.withLock {
@@ -1562,7 +1563,7 @@ class Client private constructor(
         }
         if (recipients.isEmpty()) return null
         val kind = if (to == null) EnvelopeHeader.CIRCLE else EnvelopeHeader.DIRECT
-        val header = EnvelopeHeader(kind, circleId, keys.deviceId, nextSeq(), clock.now(), ttlS, v.state.head)
+        val header = EnvelopeHeader(kind, circleId, keys.deviceId, nextSeq(circleId), clock.now(), ttlS, v.state.head)
         // The suite of each body follows from the bundles in this device's verified log (§4.6).
         val senderPq = v.state.device(keys.deviceId)?.pq == true
         return Envelope.seal(p, keys.signing, header, recipients, withStateHash(payload, v.state).encode(), senderPq)
@@ -1595,11 +1596,13 @@ class Client private constructor(
     }
 
     /**
-     * The next envelope sequence number, stored as used before it is (§7.1). Through
+     * The next envelope sequence number in [circleId], stored as used before it is (§7.1). Through
      * [Storage.next], so that an iPhone's app extensions, which send as the same device, never
-     * take a number the app took.
+     * take a number the app took. A device that counted over all its circles before goes on in each
+     * from the number it had reached, so that none is used twice.
      */
-    private fun nextSeq(): ULong = storage.next(Names.SEQ, 1UL)
+    private fun nextSeq(circleId: Bytes): ULong =
+        storage.next(Names.seq(circleId), storage.read(Names.SEQ)?.let { raw -> readAll(raw) { u64() } } ?: 1UL)
 
     /** Uploads on the stream where the server takes that (`stream_post`), otherwise by HTTP. */
     private suspend fun upload(circleId: Bytes, raw: ByteArray, wake: Wake?): ULong {
@@ -2570,6 +2573,8 @@ internal object Names {
     const val DEVICE = "device"
     const val PENDING_TOKEN = "pending-token"
     const val CLOCK = "clock"
+
+    /** The next envelope number of a device that counted over all its circles, before each had a counter of its own ([seq]). Never written now. */
     const val SEQ = "seq"
     const val CURSOR = "cursor"
     const val CIRCLES = "circles"
@@ -2590,7 +2595,10 @@ internal object Names {
 
     fun log(circleId: Bytes): String = "log-" + circleId.hex
 
-    /** Everything kept for one circle, which goes when the device forgets it: all but its [replay] record ([LEFT]). */
+    /** The number of the next envelope this device sends in a circle (§7.1). Never deleted: the device may come back to the circle, and goes on from there. */
+    fun seq(circleId: Bytes): String = "seq-" + circleId.hex
+
+    /** Everything kept for one circle, which goes when the device forgets it: all but its [replay] record ([LEFT]) and its counter ([seq]). */
     fun ofCircle(id: Bytes): List<String> =
         listOf(log(id), logTop(id), forked(id), branched(id), letThrough(id), secrets(id), pending(id), objects(id), objectState(id), pqSince(id), olderDay(id), waiting(id))
 
