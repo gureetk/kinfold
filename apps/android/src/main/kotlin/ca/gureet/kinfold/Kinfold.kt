@@ -25,6 +25,7 @@ import ca.gureet.kinfold.share.Deadlines
 import ca.gureet.kinfold.share.Notifications
 import ca.gureet.kinfold.share.Probes
 import ca.gureet.kinfold.store.AppStorage
+import ca.gureet.kinfold.store.Erase
 import ca.gureet.kinfold.store.KeystoreIdentityVault
 import ca.gureet.kinfold.store.KeystoreSealer
 import ca.gureet.kinfold.widget.FamilyWidget
@@ -104,11 +105,14 @@ object Kinfold {
 
     fun init(app: Application) {
         context = app
+        // Before anything reads the files: those an erase left can't be opened.
+        val erased = Erase.finish(app)
         // Before any activity starts, so that the vault knows which one is in front.
         identityVault = KeystoreIdentityVault(app, needsLock = !isTestBuild)
         prefs = app.getSharedPreferences("kinfold", Context.MODE_PRIVATE)
         log = EventLog(File(app.filesDir, "logs"), if (isTestBuild) { line -> Log.i("kinfold", line) } else null) { now() }
         Notifications.channels(app)
+        if (erased) log.write("account", "state" to "erased")
         log.write("process", "state" to "start", "sdk" to Build.VERSION.SDK_INT, "set_up" to storage.hasDevice())
         Probes.logExits(app)
         Deadlines.watch(app)
