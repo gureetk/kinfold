@@ -733,6 +733,23 @@ for (const ev of V.envelopes.server_rejects) {
     }
   });
 }
+for (const ev of V.envelopes.tells) {
+  await attempt(`tells ${ev.name}`, async () => {
+    const ctx = await receiverCtx(ev.log_seq, ev.receiver_device_id, ev.receiver_keys);
+    ctx.changesSeen = new Map(ev.changes_seen.map(c => [Number(c.seq), c.at]));
+    ctx.wallNow = ev.wall_now;
+    const res = await K.receiveEnvelope(ctx, X(ev.copy));
+    if (!check(`tells ${ev.name} (${ev.description}): opened`, res.ok, res.error)) return;
+    checkEq(`tells ${ev.name}: payload`, res.payload, ev.payload);
+    checkEq(`tells ${ev.name}: unheard`, res.unheard, ev.unheard.map(Number));
+    checkEq(`tells ${ev.name}: left out`, res.leftOut.map(d => toHex(d.device.device_id)).sort(), ev.left_out);
+    // A state kept from before every change was listed knows of the last alone.
+    const old = { ...ctx.state };
+    delete old.receivingChanges;
+    checkEq(`tells ${ev.name}: from an older state`, (await K.receiveEnvelope({ ...ctx, state: old, replay: K.newReplayRecord() }, X(ev.copy))).unheard,
+      ev.unheard.map(Number).filter(s => BigInt(s) === ctx.state.receivingChangedSeq));
+  });
+}
 await attempt('payload limits', async () => {
   // §8.1, by hand: the edges on both sides, independent of the vectors.
   const ok = o => K.parsePayloadJSON(utf8(typeof o === 'string' ? o : JSON.stringify(o))) !== null;

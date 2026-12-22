@@ -190,6 +190,22 @@ interface ClientListener {
      */
     suspend fun downgraded(circleId: Bytes, sender: Device, receivers: List<Device>) {}
 
+    /**
+     * An envelope from [sender] in [circleId], which this device goes on to deliver, was built on a
+     * log from before a change to who receives the circle's envelopes that this device has known for
+     * more than a day (PROTOCOL.md §7.6): a server may be keeping it from [sender]. What it sends
+     * still goes to [goes], devices the log no longer holds, and not to [misses], which it does. The
+     * app tells its person, naming [sender].
+     */
+    suspend fun unheard(circleId: Bytes, sender: Device, goes: List<FormerDevice>, misses: List<Device>) {}
+
+    /**
+     * An envelope from [sender] in [circleId], which this device goes on to deliver, doesn't name
+     * [devices], though it was built on a log that has them (PROTOCOL.md §7.2). No server that
+     * follows the protocol takes such an envelope. The app tells its person, naming [sender].
+     */
+    suspend fun leftOut(circleId: Bytes, sender: Device, devices: List<Device>) {}
+
     suspend fun silence(alert: SilenceAlert) {}
 
     suspend fun event(event: ServerEvent) {}
@@ -428,6 +444,9 @@ class Client private constructor(
 
         /** When each entry that opened a day for older devices, by its `seq`, first stood in this log, by this device's own clock (§16.7); see [noteDay]. */
         var daysSeen: Map<Long, ULong> = emptyMap()
+
+        /** When each entry that changed the set of receiving devices, by its `seq`, first stood in this log, by this device's own clock (§7.6); see [noteChanges]. */
+        var changesSeen: Map<Long, ULong> = emptyMap()
 
         /** How far [noteDay] has read the log, and the entry it found opening a day there, if any. */
         var dayReadTo = -2L
@@ -794,6 +813,7 @@ class Client private constructor(
                 writeTop(v.id, top)
             }
             notePq(v)
+            noteChanges(v)
             noteDay(v)
         }
         val top = v.top
@@ -869,6 +889,25 @@ class Client private constructor(
     private fun <K> noted(had: Map<K, ULong>, want: List<K>, wall: ULong): Map<K, ULong> =
         want.associateWith { wall } + had.mapValues { (_, at) -> minOf(at, wall) }
 
+    /**
+     * Notes the time, by this device's own wall clock, at which each entry that changed the set of
+     * receiving devices first stood in this device's verified log of [v]'s circle, by the rules of
+     * [notePq]. A sender whose head is from before one that has stood there for more than a day
+     * hasn't heard of it (§7.6, [Receipt.Accepted.unheard]). Kept on the device only. Under [lock].
+     */
+    private fun noteChanges(v: CircleView) {
+        val wall = clock.wallNow()
+        val want = v.state.receivingChanges
+        if (want.all { stands(v.changesSeen[it], wall) }) return
+        var kept = v.changesSeen
+        storage.update(Names.changesSeen(v.id)) { stored ->
+            val had = stored?.let { decodeSeqTimes(it) } ?: emptyMap()
+            kept = noted(had, want, wall)
+            if (kept == had) null else encodeSeqTimes(kept)
+        }
+        v.changesSeen = kept
+    }
+
     private fun encodePqSince(records: Map<Envelopes.PqEntry, ULong>): ByteArray = encode {
         u8(PQ_SINCE_VERSION)
         for ((entry, at) in records.entries.sortedWith(compareBy({ it.key.device }, { it.key.seq }))) {
@@ -909,27 +948,28 @@ class Client private constructor(
         if (stands(v.daysSeen[opened], wall)) return
         var kept = v.daysSeen
         storage.update(Names.olderDay(v.id)) { stored ->
-            val had = stored?.let { decodeDaysSeen(it) } ?: emptyMap()
+            val had = stored?.let { decodeSeqTimes(it) } ?: emptyMap()
             kept = noted(had, listOf(opened), wall)
-            if (kept == had) null else encodeDaysSeen(kept)
+            if (kept == had) null else encodeSeqTimes(kept)
         }
         v.daysSeen = kept
     }
 
-    private fun encodeDaysSeen(records: Map<Long, ULong>): ByteArray = encode {
-        u8(DAY_SEEN_VERSION)
+    /** Records of when entries first stood in the log, each by the entry's `seq`. */
+    private fun encodeSeqTimes(records: Map<Long, ULong>): ByteArray = encode {
+        u8(SEQ_TIMES_VERSION)
         for ((seq, at) in records.entries.sortedBy { it.key }) {
             u64(seq.toULong())
             u64(at)
         }
     }
 
-    /** The records [encodeDaysSeen] wrote; none from anything else, which only makes [noteDay] note them again. */
-    private fun decodeDaysSeen(raw: ByteArray): Map<Long, ULong>? = attempt {
+    /** The records [encodeSeqTimes] wrote; none from anything else, which only makes this device note them again. */
+    private fun decodeSeqTimes(raw: ByteArray): Map<Long, ULong>? = attempt {
         readAll(raw) {
-            require(u8() == DAY_SEEN_VERSION)
+            require(u8() == SEQ_TIMES_VERSION)
             val out = HashMap<Long, ULong>()
-            repeat((raw.size - 1) / DAY_SEEN_RECORD) { out[u64().toLong()] = u64() }
+            repeat((raw.size - 1) / SEQ_TIMES_RECORD) { out[u64().toLong()] = u64() }
             out
         }
     }.getOrNull()
@@ -949,13 +989,14 @@ class Client private constructor(
     }
 
     /**
-     * This device's own records and wall clock for [v]'s circle, for §7.6 step 11. An envelope
-     * that passed that step at [passedAt], and was kept since, is judged by that time and not by
-     * how long it then waited here. Under [lock].
+     * This device's own records and wall clock for [v]'s circle, for §7.6. An envelope that passed
+     * step 11 at [passedAt], and was kept since, is judged by that time and not by how long it then
+     * waited here. Under [lock].
      */
     private fun ownClock(v: CircleView, passedAt: ULong?): Envelopes.OwnClock {
         notePq(v)
-        return Envelopes.OwnClock(v.pqSince, passedAt ?: clock.wallNow())
+        noteChanges(v)
+        return Envelopes.OwnClock(v.pqSince, passedAt ?: clock.wallNow(), v.changesSeen)
     }
 
     private fun decodeTop(raw: ByteArray): Top? = attempt { readAll(raw) { Top(u64().toLong(), Bytes.of(bytes(32))) } }.getOrNull()
@@ -1072,6 +1113,7 @@ class Client private constructor(
                 v.top = top
                 writeTop(id, top)
                 notePq(v)
+                noteChanges(v)
             }
             storage.write(Names.CIRCLES, frames(*views.keys.map { it.toByteArray() }.toTypedArray()))
         }
@@ -1884,6 +1926,8 @@ class Client private constructor(
         }
         try {
             if (receipt.downgradedFor.isNotEmpty()) listener.downgraded(circleId, receipt.sender, receipt.downgradedFor)
+            if (receipt.unheard.isNotEmpty()) tellUnheard(circleId, receipt)
+            if (receipt.leftOut.isNotEmpty()) listener.leftOut(circleId, receipt.sender, receipt.leftOut)
             if (t == "welcome" || t == "refresh") {
                 attempt { takeEpochSecrets(circleId, receipt.payload) }.exceptionOrNull()?.let { throw NoLogException(it) }
             }
@@ -1907,6 +1951,17 @@ class Client private constructor(
         attempt {
             heardFrom(circleId, receipt.sender, t, h.logHead)?.let { listener.confirmed(circleId, over = it.over) }
         }.exceptionOrNull()?.let { listener.failed("counting who has confirmed this phone", it) }
+    }
+
+    /** Tells the app whose device sent [receipt]'s envelope by an old log, and what that means for who gets it. */
+    private suspend fun tellUnheard(circleId: Bytes, receipt: Receipt.Accepted) {
+        val (entries, state) = lock.withLock { views[circleId]?.let { it.entries.toList() to it.state.copy() } } ?: return
+        val named = receipt.envelope.recipients.map { it.id }.toSet()
+        listener.unheard(
+            circleId, receipt.sender,
+            goes = formerDevices(p, entries, named.filter { state.device(it) == null }.toSet()),
+            misses = Envelopes.circleRecipients(state, receipt.sender.id).filter { it.id !in named && it.id != keys.deviceId },
+        )
     }
 
     // ---- what is kept to be tried again (§7.6) ----
@@ -2335,7 +2390,8 @@ class Client private constructor(
             storage.read(Names.secrets(id))?.let { v.secrets.putAll(decodeSecrets(it)) }
             v.branched = storage.read(Names.branched(id)) != null
             v.pqSince = storage.read(Names.pqSince(id))?.let { decodePqSince(it) } ?: emptyMap()
-            v.daysSeen = storage.read(Names.olderDay(id))?.let { decodeDaysSeen(it) } ?: emptyMap()
+            v.daysSeen = storage.read(Names.olderDay(id))?.let { decodeSeqTimes(it) } ?: emptyMap()
+            v.changesSeen = storage.read(Names.changesSeen(id))?.let { decodeSeqTimes(it) } ?: emptyMap()
             readLetThrough(v)
             // An entry that contradicts this log, and the device that signed it.
             var conflict: Pair<Bytes, Bytes>? = null
@@ -2448,9 +2504,9 @@ class Client private constructor(
         private const val PQ_SINCE_VERSION = 1
         private const val PQ_SINCE_RECORD = 32
 
-        /** The same for the days for older devices (§16.7): this byte, then a `seq` and a time for each. */
-        private const val DAY_SEEN_VERSION = 1
-        private const val DAY_SEEN_RECORD = 16
+        /** The same for the days for older devices (§16.7) and the changes to who receives (§7.6): this byte, then a `seq` and a time for each. */
+        private const val SEQ_TIMES_VERSION = 1
+        private const val SEQ_TIMES_RECORD = 16
         private const val APPEND_TRIES = 3
 
         /** The most pages one listing of the inbox or of a circle's objects asks for; the rest comes with the next. */
@@ -2695,7 +2751,7 @@ internal object Names {
 
     /** Everything kept for one circle, which goes when the device forgets it: all but its [replay] record ([LEFT]) and its counter ([seq]). */
     fun ofCircle(id: Bytes): List<String> =
-        listOf(log(id), logTop(id), forked(id), branched(id), letThrough(id), secrets(id), pending(id), objects(id), objectState(id), pqSince(id), olderDay(id), waiting(id))
+        listOf(log(id), logTop(id), forked(id), branched(id), letThrough(id), secrets(id), pending(id), objects(id), objectState(id), pqSince(id), olderDay(id), changesSeen(id), waiting(id))
 
     /** The seq and hash of the highest entry of a circle's log this device has verified (§6.7). */
     fun logTop(circleId: Bytes): String = "logtop-" + circleId.hex
@@ -2729,6 +2785,12 @@ internal object Names {
      * ([Client.dayClocks]).
      */
     fun olderDay(circleId: Bytes): String = "olderday-" + circleId.hex
+
+    /**
+     * The `seq` of each entry that changed the set of receiving devices in a circle, and when by its
+     * own clock this device first verified it (§7.6), as [olderDay] holds them.
+     */
+    fun changesSeen(circleId: Bytes): String = "changesseen-" + circleId.hex
 
     /**
      * Present while the device's X-Wing key is missing from a circle's log after a round of publishing:

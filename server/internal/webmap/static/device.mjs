@@ -439,6 +439,9 @@ function newCircle(id, secrets = new Map()) {
     // Device ID hex -> { seq, at }: when, by this browser's own clock, the entry that first gave each
     // device an X-Wing key first stood in its verified log of the family (§7.6).
     pqRecords: new Map(),
+    // The seq of each entry that changed who receives the family's envelopes -> when, by the same clock,
+    // it first stood in that log (§7.6).
+    changesSeen: new Map(),
   };
 }
 
@@ -498,6 +501,10 @@ function leave(c) {
  * this device or its stream changed; onAlert(push) for a silence alert (§14.2); onRefused(what);
  * onDowngraded({ circleId, sender, receivers }) before the onDelivery of an envelope whose copies for
  * other devices the sender should have sealed with post-quantum encryption and didn't (§7.6);
+ * onUnheard({ circleId, sender, goes, misses }) before that of an envelope whose sender goes by the
+ * family as it was before a change that this browser has known for more than a day (§7.6): goes is how
+ * many devices it sent to that the log no longer holds, misses those of the log that it didn't;
+ * onLeftOut({ circleId, sender, devices }) before that of one that names everyone but devices (§7.2);
  * onLinkedClassical({ circleId, sender }) once, when the first sync shows that the phone that linked
  * this browser had an X-Wing key and answered with suite 0x0001 (§10.3).
  */
@@ -514,7 +521,7 @@ export class WebDevice {
     this.missed = false;
     /** The envelopes being handled now, so that a log fetched for one doesn't start on it again. */
     this.handling = new Set();
-    this.listeners = { onDelivery() {}, onObject() {}, onChange() {}, onAlert() {}, onRefused() {}, onDowngraded() {}, onLinkedClassical() {} };
+    this.listeners = { onDelivery() {}, onObject() {}, onChange() {}, onAlert() {}, onRefused() {}, onDowngraded() {}, onUnheard() {}, onLeftOut() {}, onLinkedClassical() {} };
     this.stream = null;
     this.streamState = 'closed';
     this.xwing = PQ;
@@ -702,7 +709,7 @@ export class WebDevice {
         await this.openEpochWrap(c, before, res);
         changed = true;
       }
-      noted = this.notePq(c) || noted;
+      noted = this.noteTimes(c) || noted;
       const seq = BigInt(r.headers.get('Kinfold-Seq') ?? '-1');
       const head = r.headers.get('Kinfold-Head');
       if (c.state.seq >= seq) {
@@ -766,6 +773,27 @@ export class WebDevice {
     }
     c.pqRecords = next;
     return changed || next.size !== had.size;
+  }
+
+  /**
+   * Notes the time, by this browser's own clock, at which each entry that changed the set of receiving
+   * devices first stood in c's verified log, by notePq's rules. A sender whose head is from before one
+   * that has stood there for more than a day hasn't heard of it (§7.6). The caller saves c. True if
+   * anything changed.
+   */
+  noteChanges(c) {
+    const wall = this.wallNow();
+    const had = c.changesSeen instanceof Map ? c.changesSeen : new Map();
+    const next = new Map(K.receivingChanges(c.state).map(Number).map(seq => [seq, Math.min(had.get(seq) ?? wall, wall)]));
+    const same = had === c.changesSeen && next.size === had.size && [...next].every(([seq, at]) => had.get(seq) === at);
+    c.changesSeen = next;
+    return !same;
+  }
+
+  /** Both kinds of this browser's own records for §7.6. The caller saves c. True if anything changed. */
+  noteTimes(c) {
+    const pq = this.notePq(c);
+    return this.noteChanges(c) || pq;
   }
 
   /** §5.6: the secret of a new epoch, from this device's wrap in the entry that started it. */
@@ -877,12 +905,12 @@ export class WebDevice {
 
   async handle(c, record, raw, receivedAt, kept) {
     const open = async () => {
-      // The records as they stand by the clock now, for step 11's day (§7.6). An envelope that was
-      // kept once it had passed that step is judged by when it did.
-      if (this.notePq(c)) await this.saveCircle(c);
+      // The records as they stand by the clock now, for the days of §7.6. An envelope that was kept
+      // once it had passed step 11 is judged by when it did.
+      if (this.noteTimes(c)) await this.saveOrMiss(c);
       return K.receiveEnvelope({
         state: c.state, now: this.api.clock.now(), deviceId: this.deviceId, keys: this.keys(), replay: this.replay,
-        pqRecords: c.pqRecords, wallNow: kept?.passedAt ?? this.wallNow(),
+        pqRecords: c.pqRecords, changesSeen: c.changesSeen, wallNow: kept?.passedAt ?? this.wallNow(),
       }, raw);
     };
     const later = async (why, what, e, passed = false) => {
@@ -918,6 +946,16 @@ export class WebDevice {
     if (r.downgradedFor.length) {
       this.listeners.onDowngraded({ circleId: c.id, sender: senderOf(sender), receivers: r.downgradedFor.map(senderOf) });
     }
+    // A sender that goes by the family as it was a day ago or more: a server may be keeping a removal from it.
+    if (r.unheard.length) {
+      const named = new Set([...v.recipients.map(x => x.device_id), v.sender_device_id, this.deviceId].map(hex));
+      this.listeners.onUnheard({
+        circleId: c.id, sender: senderOf(sender),
+        goes: v.recipients.filter(x => !K.findDevice(c.state, x.device_id)).length,
+        misses: K.receivingDevices(c.state).filter(d => !named.has(hex(d.device_id))).map(d => senderOf(K.findDevice(c.state, d.device_id))),
+      });
+    }
+    if (r.leftOut.length) this.listeners.onLeftOut({ circleId: c.id, sender: senderOf(sender), devices: r.leftOut.map(senderOf) });
     let step = 'log';
     try {
       if (t === 'welcome' || t === 'refresh') {
@@ -953,13 +991,18 @@ export class WebDevice {
       tries: (had?.tries ?? 0) + (why === 'held' ? 0 : 1), triedAt: now,
     };
     c.pending = within(had ? c.pending.map(p => (p === had ? next : p)) : [...c.pending, next]);
+    await this.saveOrMiss(c);
+    this.retryLater();
+  }
+
+  /** Saves c while a record is being handled. If it can't, the record isn't dealt with, and the cursor stays before it. */
+  async saveOrMiss(c) {
     try {
       await this.saveCircle(c);
     } catch (e) {
       this.missed = true;
       throw e;
     }
-    this.retryLater();
   }
 
   /** Nothing more is to be done with the envelope key names. */

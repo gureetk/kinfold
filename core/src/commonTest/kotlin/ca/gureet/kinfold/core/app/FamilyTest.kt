@@ -4,6 +4,7 @@ package ca.gureet.kinfold.core.app
 import ca.gureet.kinfold.core.blocking
 import ca.gureet.kinfold.core.client.Client
 import ca.gureet.kinfold.core.client.Delivery
+import ca.gureet.kinfold.core.client.FormerDevice
 import ca.gureet.kinfold.core.client.MemoryStorage
 import ca.gureet.kinfold.core.client.Moment
 import ca.gureet.kinfold.core.client.Storage
@@ -202,6 +203,54 @@ class FamilyTest {
         // One limit for a device, whichever way its downgrade was noticed.
         family.downgraded(circle, aliceDevice)
         assertEquals(2, shown.size)
+    }
+
+    /** A device that goes by the family as it was (§7.6): the person hears whose, who still gets what it sends and who gets nothing, once a day. */
+    @Test
+    fun aDeviceThatMissedAChangeIsNamed() = blocking {
+        val host = Host()
+        val family = Family(host)
+        val shown = ArrayList<Alert>()
+        family.onAlert = { shown.add(it) }
+        family.onDelivery(delivery(1, host.t, "t" to Json.Str("profile"), "name" to Json.Str("Alice")), sharing = false)
+
+        val gone = FormerDevice(Bytes.of(ByteArray(16) { 77 }), Bytes.of(ByteArray(16) { 78 }), DeviceKind.PHONE)
+        family.unheard(circle, aliceDevice, listOf(gone), listOf(aliceTablet))
+        assertEquals("Alice's phone hasn't heard of a change to your family", shown.single().title)
+        assertEquals(AlertKind.UNHEARD, shown[0].kind)
+        assertTrue(AlertKind.UNHEARD.notifies && AlertKind.UNHEARD.urgent)
+        assertTrue(
+            shown[0].text.startsWith(
+                "What it sends still goes to someone who is no longer in your family. It sends nothing to Alice's tablet. " +
+                    "Your server may be keeping your family's changes from that phone. Check with them in person",
+            ),
+            shown[0].text,
+        )
+        // Once a day for each device, by this phone's own clock, whatever the server delivers.
+        family.unheard(circle, aliceDevice, listOf(gone), emptyList())
+        assertEquals(1, shown.size)
+        family.unheard(circle, aliceTablet, emptyList(), emptyList())
+        assertTrue(shown[1].text.startsWith("Devices came and went more than a day ago, and it doesn't know."), shown[1].text)
+        assertTrue(host.lines.none { "Alice" in it }, "the log names nobody")
+    }
+
+    /** A device that leaves others out of what it sends (§7.2) is named once for each of them. */
+    @Test
+    fun aDeviceThatLeavesOthersOutIsNamedOnce() = blocking {
+        val host = Host()
+        val family = Family(host)
+        val shown = ArrayList<Alert>()
+        family.onAlert = { shown.add(it) }
+        family.leftOut(circle, aliceDevice, listOf(aliceTablet))
+        assertEquals(AlertKind.LEFT_OUT, shown.single().kind)
+        assertEquals("Someone in your family's phone leaves someone out", shown[0].title)
+        assertTrue(shown[0].text.startsWith("It sends nothing to someone's tablet. Kinfold always sends to everyone in the family"), shown[0].text)
+        family.leftOut(circle, aliceDevice, listOf(aliceTablet))
+        family.flush()
+        val again = Family(host)
+        again.onAlert = { shown.add(it) }
+        again.leftOut(circle, aliceDevice, listOf(aliceTablet))
+        assertEquals(1, shown.size, "nor after a restart")
     }
 
     /**

@@ -19,13 +19,18 @@ sealed class Receipt {
      * Every check passed: act on [payload]. The pair (sender, seq) is now in the replay record.
      * [downgradedFor] are the other devices whose copies [sender] sealed with the older suite where
      * the log no longer allowed it (§7.6): this device's own copy was sound, and its person is told
-     * all the same, since the server needn't have delivered those copies to anyone.
+     * all the same, since the server needn't have delivered those copies to anyone. [unheard] are the
+     * entries, each by its `seq`, that changed the set of receiving devices more than a day ago by
+     * this device's own clock, and that [sender] still hasn't heard of; [leftOut] are the receiving
+     * devices the envelope should name and doesn't (§7.2).
      */
     class Accepted(
         val envelope: Envelope,
         val sender: Device,
         val payload: Json.Obj,
         val downgradedFor: List<Device> = emptyList(),
+        val unheard: List<Long> = emptyList(),
+        val leftOut: List<Device> = emptyList(),
     ) : Receipt()
 
     /**
@@ -79,6 +84,12 @@ object Envelopes {
      * 0x0001 with that device (§7.6).
      */
     const val PQ_GRACE_MS: ULong = 86_400_000UL
+
+    /**
+     * How long this device knows of a change to the set of receiving devices before it tells its
+     * person of a sender that doesn't (§7.6).
+     */
+    const val UNHEARD_AFTER_MS: ULong = 86_400_000UL
 
     /**
      * The suite the log allows for the body sealed to [receiver], as this device judges it (§7.6):
@@ -152,15 +163,45 @@ object Envelopes {
             suiteRefusal(Protocol.SUITE, sender, it, env.header.sentAt, headSeq, own?.since(it), own?.since(sender), own?.now) == Reason.DOWNGRADED
         }
 
+    /**
+     * The changes to the set of receiving devices that the sender of [env] hasn't heard of though
+     * they are old news to this device (§7.6): the entries, each by its `seq`, that come after the
+     * head it signed, and that have stood in this device's own log for more than a day by its own
+     * wall clock. An honest server takes no circle envelope on a head from before such a change
+     * (§7.5), so what it still delivers it stored before, and a device that reads its inbox within
+     * the day never sees one this old. A server that holds a removal back keeps the sender sending
+     * to whoever was removed, and only the others can tell. They go by nothing the server moves:
+     * `sent_at` follows the time it signs the sender, and `received_at` it writes itself.
+     */
+    private fun unheard(env: Envelope, state: CircleState, headSeq: Long, own: OwnClock?): List<Long> {
+        if (env.header.kind != EnvelopeHeader.CIRCLE || own == null) return emptyList()
+        return state.receivingChanges.filter { seq ->
+            val seen = own.changes[seq]
+            seq > headSeq && seen != null && seen < own.now && own.now - seen > UNHEARD_AFTER_MS
+        }
+    }
+
+    /**
+     * The receiving devices that [env], a circle envelope, leaves out (§7.2), for its receiver,
+     * [me]. Judged only where the sender's head is at or after the last change to the set in this
+     * device's log, for then both know the same set.
+     */
+    private fun leftOut(env: Envelope, me: Bytes, state: CircleState, headSeq: Long): List<Device> {
+        if (env.header.kind != EnvelopeHeader.CIRCLE || headSeq < state.receivingChangedSeq) return emptyList()
+        val named = env.recipients.mapTo(HashSet()) { it.id }
+        return circleRecipients(state, env.header.sender).filter { it.id !in named && it.id != me }
+    }
+
     /** The entry at [seq] of a circle's log, which gave [device] its X-Wing key: the device's `pq_seq` (§6.1). */
     data class PqEntry(val device: Bytes, val seq: Long)
 
     /**
-     * What a receiver holds outside the log for step 11's day (§7.6): its own [records], each the
-     * time by its wall clock at which an entry first stood in its verified log, and that wall
-     * clock [now], which no server sets.
+     * What a receiver holds outside the log for §7.6: its own records, each the time by its wall
+     * clock at which an entry first stood in its verified log, and that wall clock [now], which no
+     * server sets. [records] are for step 11's day; [changes], by `seq`, for the entries that
+     * changed the set of receiving devices ([unheard]).
      */
-    class OwnClock(val records: Map<PqEntry, ULong>, val now: ULong) {
+    class OwnClock(val records: Map<PqEntry, ULong>, val now: ULong, val changes: Map<Long, ULong> = emptyMap()) {
         /** The record for the entry that gave [device] its current X-Wing key, if there is one. */
         fun since(device: Device?): ULong? = device?.pqSeq?.let { records[PqEntry(device.id, it)] }
     }
@@ -171,7 +212,8 @@ object Envelopes {
      * its encryption keys by key ID, and its [replay] record, which an accepted envelope joins.
      * `expired` is judged by [highest], the highest time the device has held on the server's
      * signature (§8.4), which the replay record forgets pairs by; `bad_time` by [now]. [own] is
-     * what the device keeps by its own wall clock for step 11's day (see [suiteRefusal]).
+     * what the device keeps by its own wall clock for step 11's day (see [suiteRefusal]) and for a
+     * sender that hasn't heard of a change (see [unheard]).
      *
      * `sender_not_active` and `unknown_log_head` can mean the log has moved on: the caller fetches
      * new entries and tries again before it treats them as final (§7.6, §7.7).
@@ -224,7 +266,10 @@ object Envelopes {
             SenderRules.Verdict.ALLOWED -> {}
         }
         replay.add(env.header.sender, env.header.seq, env.header.sentAt)
-        return Receipt.Accepted(env, sender, payload, downgradedFor(env, sender, me, state, headSeq, own))
+        return Receipt.Accepted(
+            env, sender, payload, downgradedFor(env, sender, me, state, headSeq, own),
+            unheard(env, state, headSeq, own), leftOut(env, me, state, headSeq),
+        )
     }
 
     /**

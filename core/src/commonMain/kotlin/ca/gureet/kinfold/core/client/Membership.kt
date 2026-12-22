@@ -290,6 +290,29 @@ const val OLDER_DEVICES_FOR_MS: Long = 24 * 60 * 60 * 1000L
  */
 const val OLDER_DEVICES_AHEAD_MS: Long = 600_000L
 
+/** A device that a circle's log once held and no longer does: whose it was, and what kind. */
+class FormerDevice(val id: Bytes, val accountId: Bytes, val kind: DeviceKind)
+
+/** Which of [ids] the log [entries] ever held, as the entry that added each last says. */
+internal suspend fun formerDevices(p: Primitives, entries: List<ByteArray>, ids: Set<Bytes>): List<FormerDevice> {
+    if (ids.isEmpty()) return emptyList()
+    val found = LinkedHashMap<Bytes, FormerDevice>()
+    for (raw in entries) {
+        // The type code is the header's fourth byte (§5.2).
+        val type = EntryType.of(raw[3].toInt() and 0xFF)
+        if (type != EntryType.GENESIS && type != EntryType.ADD_MEMBER && type != EntryType.ADD_DEVICE) continue
+        val cert = when (val body = Body.parse(type, LogEntry.parse(raw).body)) {
+            is Body.Genesis -> body.cert
+            is Body.AddMember -> body.cert
+            is Body.AddDevice -> body.cert
+            else -> continue
+        }
+        val id = cert.deviceId(p)
+        if (id in ids) cert.kind?.let { found[id] = FormerDevice(id, cert.accountId, it) }
+    }
+    return found.values.toList()
+}
+
 /** The `SET_OPTIONS` that last cleared option bit 3 (§16.7): its place in the log, when its author dated it, and which device wrote it. */
 internal class PostQuantumCleared(val seq: Long, val at: ULong, val by: Bytes)
 

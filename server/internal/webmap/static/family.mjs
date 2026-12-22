@@ -42,6 +42,8 @@ export function emptyFamily() {
     sos: {},       // account → the last message: { on, at, ts, lat, lon, acc, note, cause, family, device, seq }; at: when it was sent, ts: when its position was taken
     stopped: {},   // account → { ts, device, family, seq }: when their phone said it stopped sharing (§8.2 `stopped`), until it shares again
     downgradedAt: {},  // family/device → when a `downgraded` refusal from it was last shown, so it is shown once a day
+    unheardAt: {},     // family/device → when it was last shown to have missed a change to the family, the same way
+    leftOut: [],       // family/device/device → the second was shown to be left out by the first, so it is shown once
     nextEvent: 1,
   };
 }
@@ -82,15 +84,17 @@ function event(f, e) {
   if (f.events.length > MAX_EVENTS) f.events.length = MAX_EVENTS;
 }
 
-/** One sender device's `downgraded` refusals are shown at most this often in each family. */
-const DOWNGRADED_EVERY = DAY;
+/** One sender device's `downgraded` refusals, and its missed changes, are each shown at most this often in each family. */
+const TOLD_EVERY = DAY;
 
 /**
- * Forgets what is too old to count: a `downgraded` notice from more than a day ago, and one dated
- * more than a day ahead, which only a clock that was moved can have made.
+ * Forgets what is too old to count: a notice from more than a day ago, and one dated more than a
+ * day ahead, which only a clock that was moved can have made.
  */
-function dropStaleDowngrades(f, now) {
-  for (const [k, at] of Object.entries(f.downgradedAt ?? {})) if (Math.abs(now - at) >= DOWNGRADED_EVERY) delete f.downgradedAt[k];
+function dropStaleTold(f, now) {
+  for (const told of [f.downgradedAt ?? {}, f.unheardAt ?? {}]) {
+    for (const [k, at] of Object.entries(told)) if (Math.abs(now - at) >= TOLD_EVERY) delete told[k];
+  }
 }
 
 /**
@@ -105,13 +109,49 @@ function dropStaleDowngrades(f, now) {
  */
 export function downgraded(f, r, now) {
   const account = hex(r.sender.accountId), device = hex(r.sender.deviceId), family = hex(r.circleId);
-  dropStaleDowngrades(f, now);
+  dropStaleTold(f, now);
   const seen = f.downgradedAt ?? (f.downgradedAt = {});
   const key = `${family}/${device}`;
   if (key in seen) return false;
   seen[key] = now;
-  const to = r.receivers?.map(d => ({ account: hex(d.accountId), kind: d.kind }));
+  const to = r.receivers?.map(whose);
   event(f, { ts: now, family, account, k: 'downgraded', device, kind: r.sender.kind, ...(to ? { to } : {}) });
+  return true;
+}
+
+/** A device in an event: whose, and what kind. */
+const whose = d => ({ account: hex(d.accountId), kind: d.kind });
+
+/**
+ * A device sent by the family as it was before a change that this browser has known for more than a
+ * day (§7.6): a server may be keeping it from that device, and what it sends may still go to someone
+ * who was removed. Adds an event naming the sender, at most once a day for each sender device in each
+ * family; false if it was shown within the day. r = { circleId, sender, goes, misses } from the
+ * device's onUnheard, and now is trusted time.
+ */
+export function unheard(f, r, now) {
+  const account = hex(r.sender.accountId), device = hex(r.sender.deviceId), family = hex(r.circleId);
+  dropStaleTold(f, now);
+  const seen = f.unheardAt ?? (f.unheardAt = {});
+  const key = `${family}/${device}`;
+  if (key in seen) return false;
+  seen[key] = now;
+  event(f, { ts: now, family, account, k: 'unheard', device, kind: r.sender.kind, goes: r.goes, misses: r.misses.map(whose) });
+  return true;
+}
+
+/**
+ * A device sent to everyone in the family but r.devices, though its log had them (§7.2). Adds an event
+ * naming it, once for each device left out; false if all were shown. r = { circleId, sender, devices }
+ * from the device's onLeftOut, and now is trusted time.
+ */
+export function leftOut(f, r, now) {
+  const account = hex(r.sender.accountId), device = hex(r.sender.deviceId), family = hex(r.circleId);
+  const told = f.leftOut ?? (f.leftOut = []);
+  const fresh = r.devices.map(d => `${family}/${device}/${hex(d.deviceId)}`).filter(k => !told.includes(k));
+  if (!fresh.length) return false;
+  told.push(...fresh);
+  event(f, { ts: now, family, account, k: 'left_out', device, kind: r.sender.kind, misses: r.devices.map(whose) });
   return true;
 }
 
@@ -130,14 +170,14 @@ export function linkedClassical(f, r, now) {
 }
 
 /** The events the page's banner keeps in view for a day, because a person who isn't looking at the events tab would miss them. */
-const NOTICE_KINDS = new Set(['downgraded', 'linked_classical']);
+const NOTICE_KINDS = new Set(['downgraded', 'linked_classical', 'unheard', 'left_out']);
 
 /**
  * The events of those kinds from the last day by trusted time now, newest first: the banner's
  * notices. One dated more than a day ahead, which only a clock that was moved can have made, is
- * left out, as dropStaleDowngrades leaves it.
+ * left out, as dropStaleTold leaves it.
  */
-export function pqNotices(f, now) {
+export function bannerNotices(f, now) {
   return f.events.filter(e => NOTICE_KINDS.has(e.k) && Math.abs(now - e.ts) < DAY);
 }
 
@@ -534,7 +574,14 @@ export function prune(f, states, me, now, mine = HISTORY_DAYS) {
     for (const m of st.members.values()) for (const k of m.devices.keys()) devices.add(k).add(`${hex(st.circle_id)}/${k}`);
   }
   for (const map of [f.seqs, f.profileSeqs ?? {}]) for (const k of Object.keys(map)) if (!devices.has(k)) delete map[k];
-  dropStaleDowngrades(f, now);
+  dropStaleTold(f, now);
+  // A device that left the family has nobody to leave out, and nobody leaves it out.
+  if (f.leftOut) {
+    f.leftOut = f.leftOut.filter(k => {
+      const [family, by, of] = k.split('/');
+      return devices.has(`${family}/${by}`) && devices.has(`${family}/${of}`);
+    });
+  }
   return f;
 }
 

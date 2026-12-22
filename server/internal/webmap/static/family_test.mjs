@@ -389,6 +389,38 @@ const ctx = (me, st = state(), now = NOW + 60_000) => ({ state: st, me: toHex(me
   check('someone who left: their notice goes', g.events.length === 0);
 }
 
+// A device that goes by the family as it was (§7.6) is named once a day for each family, and one that
+// leaves others out (§7.2) once for each of them.
+{
+  const sender = { accountId: OTHER, deviceId: id(41), kind: 1 };
+  const mine = { accountId: ADULT, deviceId: id(11), kind: 1 }, teens = { accountId: TEEN, deviceId: id(21), kind: 1 };
+  const missed = (over = {}) => ({ circleId: circle, sender, goes: 1, misses: [mine], ...over });
+  const f = F.emptyFamily();
+  check('unheard: shown the first time', F.unheard(f, missed(), NOW) === true && f.events.length === 1);
+  const e = f.events[0];
+  check('unheard: whose device, how many it still sends to, and whom it misses', e.k === 'unheard' && e.account === toHex(OTHER) && e.device === toHex(id(41))
+    && e.kind === 1 && e.goes === 1 && JSON.stringify(e.misses) === JSON.stringify([{ account: toHex(ADULT), kind: 1 }]));
+  check('unheard: and nothing else', Object.keys(e).sort().join() === 'account,device,family,goes,id,k,kind,misses,ts');
+  check('unheard: not again within the day, nor after a reload', F.unheard(f, missed(), NOW + DAY - 1) === false && F.unheard(structuredClone(f), missed(), NOW + 1) === false);
+  check('unheard: another family is another notice', F.unheard(f, missed({ circleId: id(8) }), NOW) === true);
+  check('unheard: a `downgraded` one of the same device has its own limit', F.downgraded(f, { circleId: circle, sender }, NOW) === true && f.events.length === 3);
+  check('unheard: a day later it is shown again', F.unheard(f, missed(), NOW + DAY) === true && f.events.length === 4);
+
+  const g = F.emptyFamily();
+  delete g.unheardAt;
+  delete g.leftOut;   // a family stored before these existed
+  const out = (...devices) => ({ circleId: circle, sender, devices });
+  check('left out: shown the first time', F.leftOut(g, out(mine), NOW) === true && g.events[0].k === 'left_out' && g.events[0].misses.length === 1);
+  check('left out: not again, however long it goes on', F.leftOut(g, out(mine), NOW + 30 * DAY) === false && g.events.length === 1);
+  check('left out: one more is news', F.leftOut(g, out(mine, teens), NOW) === true && g.events[0].misses.length === 2);
+  check('left out: and an older record takes the other', F.unheard(g, missed(), NOW + 1) === true);
+  check('banner: both are in it', F.bannerNotices(g, NOW + 2).map(x => x.k).join() === 'unheard,left_out,left_out');
+  F.prune(g, [state()], toHex(GUARDIAN), NOW);
+  check('left out: kept while both are in the family', g.leftOut.length === 2);
+  F.prune(g, [{ ...state(), members: new Map([...state().members].filter(([k]) => k !== toHex(ADULT))) }], toHex(GUARDIAN), NOW);
+  check('left out: forgotten with the one who was', g.leftOut.length === 1);
+}
+
 // A phone that linked this browser with suite 0x0001 though both had X-Wing keys (§10.3) is named once
 // for each family; the banner keeps it and the `downgraded` refusals for a day.
 {
@@ -407,10 +439,10 @@ const ctx = (me, st = state(), now = NOW + 60_000) => ({ state: st, me: toHex(me
 
   const g = F.emptyFamily();
   F.deliver(g, d(OTHER, 41, { t: 'hb', ts: NOW, mode: 'sharing', flags: 0, bat: 50, chg: false, honest: true }), ctx(GUARDIAN));
-  check('banner: nothing yet', F.pqNotices(g, NOW).length === 0);
+  check('banner: nothing yet', F.bannerNotices(g, NOW).length === 0);
   F.downgraded(g, { circleId: circle, sender: { accountId: OTHER, deviceId: id(41), kind: 1 } }, NOW);
   F.linkedClassical(g, linked(), NOW + 1000);
-  const kinds = at => F.pqNotices(g, at).map(x => x.k).join();
+  const kinds = at => F.bannerNotices(g, at).map(x => x.k).join();
   check('banner: both, newest first', kinds(NOW + 2000) === 'linked_classical,downgraded');
   check('banner: still there a day less a second on', kinds(NOW + DAY - 1) === 'linked_classical,downgraded');
   check('banner: gone a day on, though the events tab still has them', kinds(NOW + DAY + 1000) === '' && g.events.length === 2);

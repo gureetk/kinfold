@@ -86,18 +86,6 @@ class HeldBranchTest {
         }
     }
 
-    /** A third member, C, admitted by A; the test holds C's keys. */
-    private suspend fun third(t: Two): DeviceKeys {
-        val pending = t.a.invite(t.circle, "Family", "A")
-        val ik = p.random(32)
-        val c = DeviceKeys.create(p, DeviceKind.PHONE, t.a.clock.now(), ik)
-        val commit = pending.invite.termsCommit(p)
-        val consent = Joining.consent(p, p.crypto.ed25519(ik), t.circle, pending.inviteId, c.cert, c.bundle, commit)
-        t.server.joinRequest = Joining.request(p, pending.invite.secret, c.cert, c.chain, c.bundle, commit, consent, "C")
-        assertEquals(c.deviceId, assertNotNull(t.a.admit(pending)).deviceId)
-        return c
-    }
-
     /**
      * An entry by [by], an admin on [on]'s state, that removes [gone] and starts the next epoch
      * with [secret], wrapped to every device that stays: what a member who is, or was, an admin
@@ -133,7 +121,7 @@ class HeldBranchTest {
     @Test
     fun aDroppedBranchLeavesNoEpochSecret() = runBlocking<Unit> {
         val t = two(p)
-        val c = third(t)
+        val c = third(p, t)
         t.a.setAdmin(t.circle, t.b.accountId, true) // entry 3: B is an admin
         val base = t.a.entries(t.circle)
         assertEquals(4, base.size)
@@ -200,7 +188,7 @@ class HeldBranchTest {
     @Test
     fun onAnIphoneTheAppStoresNothingOfABranch() = runBlocking<Unit> {
         val t = two(p)
-        val c = third(t)
+        val c = third(p, t)
         t.a.setAdmin(t.circle, t.b.accountId, true)
         val base = t.a.entries(t.circle)
         val theirs = p.random(32)
@@ -255,7 +243,7 @@ class HeldBranchTest {
     @Test
     fun aBranchAServerStopsServingIsNotThePhonesState() = runBlocking<Unit> {
         val t = two(p)
-        val c = third(t)
+        val c = third(p, t)
         t.a.setAdmin(t.circle, t.b.accountId, true)
         val base = t.a.entries(t.circle)
         val theirs = p.random(32)
@@ -356,7 +344,7 @@ class HeldBranchTest {
     @Test
     fun sendAgainHoldsForTheHeadWhoeverNamesIt() = runBlocking<Unit> {
         val t = two(p)
-        val c = third(t)
+        val c = third(p, t)
         val family = Family(Host(t.a, t.storage))
         val alerts = ArrayList<Alert>()
         family.onAlert = { alerts.add(it) }

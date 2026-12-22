@@ -271,4 +271,16 @@ internal suspend fun two(p: Primitives, teenForMs: Long? = null, wall: (() -> Lo
     return Two(server, serverKey, storage, a, saw, circle, b, ik)
 }
 
+/** A third member, C, admitted by A; the test holds C's keys. */
+internal suspend fun third(p: Primitives, t: Two): DeviceKeys {
+    val pending = t.a.invite(t.circle, "Family", "A")
+    val ik = p.random(32)
+    val c = DeviceKeys.create(p, DeviceKind.PHONE, t.a.clock.now(), ik)
+    val commit = pending.invite.termsCommit(p)
+    val consent = Joining.consent(p, p.crypto.ed25519(ik), t.circle, pending.inviteId, c.cert, c.bundle, commit)
+    t.server.joinRequest = Joining.request(p, pending.invite.secret, c.cert, c.chain, c.bundle, commit, consent, "C")
+    assertEquals(c.deviceId, assertNotNull(t.a.admit(pending)).deviceId)
+    return c
+}
+
 const val TEST_URL = "https://kinfold.test"
