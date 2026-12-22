@@ -382,9 +382,14 @@ struct CheckInView: View {
                             switch outcome {
                             case .sent: dismiss()
                             case .noPosition: problem = "Kinfold couldn't tell where you are. Check that Location Services are on, and try again outside if you can."
-                            case .notSent: problem = model.family?.stopped == true
-                                ? "Not sent: this phone has stopped sending to your family. Call them."
-                                : "Couldn't reach your server. Try again in a moment."
+                            case .notSent:
+                                if model.family?.stopped == true {
+                                    problem = "Not sent: this phone has stopped sending to your family. Call them."
+                                } else if model.family?.waiting != nil {
+                                    problem = WaitWords.shared.NOT_YET
+                                } else {
+                                    problem = "Couldn't reach your server. Try again in a moment."
+                                }
                             }
                         }
                     }
@@ -446,6 +451,25 @@ struct ForkBanner: View {
             .padding()
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.red, in: RoundedRectangle(cornerRadius: 12))
+        } else if state.waiting != nil {
+            // §10.4: a phone recovered with a kit waits for its family's phones to confirm the list of people and devices the server gave it.
+            VStack(alignment: .leading, spacing: 8) {
+                Text(WaitWords.shared.TITLE).font(.headline)
+                Text(WaitWords.shared.text(f: state))
+                    .font(.subheadline)
+                Button(WaitWords.shared.SEND) { asking = true }
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+            }
+            .foregroundStyle(.white)
+            .padding()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.orange, in: RoundedRectangle(cornerRadius: 12))
+            .confirmationDialog(WaitWords.shared.ASK_TITLE, isPresented: $asking, titleVisibility: .visible) {
+                Button(WaitWords.shared.SEND, role: .destructive) { model.app.sendAnyway() }
+            } message: {
+                Text(WaitWords.shared.ASK)
+            }
         } else if state.postQuantum == PostQuantum.lost {
             // §4.4: a phone that had post-quantum keys and lost them can't renew its keys.
             VStack(alignment: .leading, spacing: 8) {
@@ -669,9 +693,13 @@ struct AskToCheckInSection: View {
                             } else if outcome == AskOutcome.cant {
                                 said = "Their phone can't show an ask yet."
                             } else if outcome == AskOutcome.notSent {
-                                said = model.family?.stopped == true
-                                    ? "Not sent: this phone has stopped sending to your family."
-                                    : "Couldn't reach your server. Try again in a moment."
+                                if model.family?.stopped == true {
+                                    said = "Not sent: this phone has stopped sending to your family."
+                                } else if model.family?.waiting != nil {
+                                    said = WaitWords.shared.NOT_YET
+                                } else {
+                                    said = "Couldn't reach your server. Try again in a moment."
+                                }
                             }
                         }
                     }

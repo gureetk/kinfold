@@ -284,11 +284,11 @@ class MainActivity : ComponentActivity() {
                 onCode = { replace(Screen.RecoverDetails(it)) },
             )
             is Screen.RecoverDetails -> RecoverScreen(
+                screen.kit,
                 flow,
                 family,
                 // Once it has started, recovering finishes: stopping half way would leave the account half changed.
-                onBack = { if (flow !is Flows.Progress.Working) { Flows.reset(); back() } },
-                onRecover = { name, lost -> Flows.recover(screen.kit, name, lost) },
+                onBack = { if (flow !is Flows.Progress.Working || !Flows.recovering) { Flows.reset(); back() } },
                 onDone = { home(); go(Screen.Health) },
             )
             Screen.Home -> HomeScreen(

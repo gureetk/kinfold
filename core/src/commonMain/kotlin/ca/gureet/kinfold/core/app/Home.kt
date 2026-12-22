@@ -3,13 +3,16 @@ package ca.gureet.kinfold.core.app
 
 import ca.gureet.kinfold.core.client.Client
 import ca.gureet.kinfold.core.client.DeviceLink
+import ca.gureet.kinfold.core.client.KitLook
 import ca.gureet.kinfold.core.client.Recovered
 import ca.gureet.kinfold.core.client.Storage
 import ca.gureet.kinfold.core.client.Transport
+import ca.gureet.kinfold.core.client.lookIntoKit
 import ca.gureet.kinfold.core.client.recover
 import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.rendezvous.Invite
+import ca.gureet.kinfold.core.wire.Bytes
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.concurrent.Volatile
@@ -136,10 +139,19 @@ class Home(val p: Primitives, val transport: Transport, val storage: Storage, pr
     /** The phone as its person's, once the other phone confirmed: null if it didn't in time. */
     suspend fun finishLink(link: DeviceLink): Client? = link.finish(listener) { adopt(it) }
 
-    /** This phone as its person's, from a recovery kit (PROTOCOL.md §10.4); see [Client.Companion.recover]. */
-    suspend fun recover(code: String, othersLost: Boolean, kind: DeviceKind): Recovered {
+    /** What a recovery kit opens (PROTOCOL.md §10.4), for the person to see before [recover]; see [Client.Companion.lookIntoKit]. */
+    suspend fun lookIntoKit(code: String): KitLook {
         lock.withLock { check(client == null && !platform.hasDevice()) { "this phone is set up already" } }
-        return Client.recover(p, transport, storage, code, othersLost, kind, listener) { adopt(it) }
+        return Client.lookIntoKit(p, transport, storage, code)
+    }
+
+    /**
+     * This phone as its person's, from a recovery kit they looked into (PROTOCOL.md §10.4), in the
+     * families [only]; see [Client.Companion.recover].
+     */
+    suspend fun recover(look: KitLook, othersLost: Boolean, kind: DeviceKind, only: Collection<Bytes> = look.families.map { it.circleId }): Recovered {
+        lock.withLock { check(client == null && !platform.hasDevice()) { "this phone is set up already" } }
+        return Client.recover(p, transport, storage, look, othersLost, only, kind, listener) { adopt(it) }
     }
 
     /** Sets the phone up from an invite, registering with the token it carries (PROTOCOL.md §9.2), or loads the device set up before. */

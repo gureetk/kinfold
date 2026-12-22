@@ -13,9 +13,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -25,6 +27,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -47,10 +50,12 @@ import androidx.compose.ui.unit.dp
 import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.app.FamilyState
 import ca.gureet.kinfold.core.app.KeyWords
+import ca.gureet.kinfold.core.app.KitWords
 import ca.gureet.kinfold.core.app.OlderDevice
 import ca.gureet.kinfold.core.app.PostQuantumWords
 import ca.gureet.kinfold.core.client.ClientException
 import ca.gureet.kinfold.core.client.IdentityLockedException
+import ca.gureet.kinfold.core.client.KitFamily
 import ca.gureet.kinfold.core.client.LinkAsk
 import ca.gureet.kinfold.core.client.LinkOffer
 import ca.gureet.kinfold.core.client.PostQuantumLostException
@@ -115,19 +120,28 @@ fun LinkingScreen(flow: Flows.Progress, onCancel: () -> Unit, onDone: () -> Unit
 }
 
 /**
- * On a new phone, with a recovery kit just scanned (PROTOCOL.md §10.4): the person's name, and
- * whether their old phones and tablets are lost, before anything is sent.
+ * On a new phone, with a recovery kit just scanned (PROTOCOL.md §10.4): each family it opens, as
+ * the server shows it, with the person's name and whether their old phones and tablets are lost,
+ * before anything is written.
  */
 @Composable
-fun RecoverScreen(flow: Flows.Progress, family: FamilyState, onBack: () -> Unit, onRecover: (String, Boolean) -> Unit, onDone: () -> Unit) {
+fun RecoverScreen(kit: String, flow: Flows.Progress, family: FamilyState, onBack: () -> Unit, onDone: () -> Unit) {
     var name by rememberSaveable { mutableStateOf(family.myName ?: "") }
     var lost by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    val read by Flows.kit.collectAsState()
     val done = flow as? Flows.Progress.Done
+    LaunchedEffect(kit) { if (done == null && !Flows.recovering && Flows.kit.value?.code != kit) Flows.look(kit) }
     LaunchedEffect(flow) { if (done != null && done.note == null && !done.newKey) onDone() }
     Page("Recover your account", onBack) {
-        if (done == null) {
-            RecoverForm(flow, name, { name = it }, lost, { lost = it }, onRecover)
-        } else {
+        val opened = read?.takeIf { it.code == kit }
+        if (done == null && opened == null) {
+            Progress(flow)
+            if (flow is Flows.Progress.Failed) {
+                Button(onClick = { Flows.look(kit) }, modifier = Modifier.fillMaxWidth()) { Text("Try again") }
+            }
+        } else if (done == null && opened != null) {
+            RecoverForm(flow, opened, name, { name = it }, lost, { lost = it })
+        } else if (done != null) {
             done.note?.let { Text(it) }
             if (done.newKey) {
                 NewKeyOffer(family, onDone)
@@ -141,8 +155,8 @@ fun RecoverScreen(flow: Flows.Progress, family: FamilyState, onBack: () -> Unit,
 /**
  * After a recovery, the offer §10.4 asks for: the kit and any lost phone still know the account's
  * identity key, so the person can replace it here, after the passcode or biometric check, and then
- * make a new kit. While a lost phone is still in the family, which would get the new key, it says
- * so instead.
+ * make a new kit. While this phone waits for its family's phones to confirm it, or a lost phone is
+ * still in the family and would get the new key, it says so instead.
  */
 @Composable
 private fun NewKeyOffer(family: FamilyState, onDone: () -> Unit) {
@@ -207,14 +221,25 @@ private fun NewKeyOffer(family: FamilyState, onDone: () -> Unit) {
 @Composable
 private fun RecoverForm(
     flow: Flows.Progress,
+    kit: Flows.KitRead,
     name: String,
     onName: (String) -> Unit,
     lost: Boolean?,
     onLost: (Boolean) -> Unit,
-    onRecover: (String, Boolean) -> Unit,
 ) {
+    val families = kit.look.families
+    // The families the person leaves out, by their place in the list; none to begin with.
+    var out by remember(kit) { mutableStateOf(emptySet<Int>()) }
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Text("This ${Kinfold.deviceKind.word} becomes yours, in your family. Everyone in the family is told that your recovery kit was used.")
+        if (families.isEmpty()) {
+            Text(KitWords.NONE)
+        } else {
+            Text(KitWords.INTRO + if (families.size > 1) " " + KitWords.LEAVE_OUT else "")
+            families.forEachIndexed { i, f ->
+                KitFamilyCard(KitWords.title(i, families.size), f, joins = i !in out, onJoins = if (families.size > 1) ({ on -> out = if (on) out - i else out + i }) else null)
+            }
+            Text("This ${Kinfold.deviceKind.word} becomes yours, in your family. Everyone in the family is told that your recovery kit was used.")
+        }
         NameField(name, onName, "Your name")
         Text("Are your old phones and tablets lost?", style = MaterialTheme.typography.titleMedium)
         Column(Modifier.selectableGroup()) {
@@ -223,10 +248,32 @@ private fun RecoverForm(
         }
         Progress(flow)
         Button(
-            onClick = { onRecover(name.trim(), lost == true) },
+            onClick = { Flows.recover(kit, name.trim(), lost == true, families.filterIndexed { i, _ -> i !in out }.map { it.circleId }) },
             enabled = name.isNotBlank() && lost != null && flow !is Flows.Progress.Working,
             modifier = Modifier.fillMaxWidth(),
         ) { Text("Recover") }
+    }
+}
+
+/** A family a kit opens, as the server shows it (§10.4); with a box to leave it out where [onJoins] is given. */
+@Composable
+private fun KitFamilyCard(title: String, f: KitFamily, joins: Boolean, onJoins: ((Boolean) -> Unit)?) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(KitWords.people(f, ::dateText))
+            Text(KitWords.devices(f, ::dateText))
+            KitWords.warning(f, System.currentTimeMillis(), ::dateText)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            if (onJoins != null) {
+                Row(
+                    Modifier.fillMaxWidth().toggleable(value = joins, role = Role.Checkbox, onValueChange = onJoins),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(checked = joins, onCheckedChange = null)
+                    Text("Join this family", Modifier.padding(start = 12.dp))
+                }
+            }
+        }
     }
 }
 

@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.app.FamilyState
 import ca.gureet.kinfold.core.app.KeyWords
+import ca.gureet.kinfold.core.app.KitWords
 import ca.gureet.kinfold.core.app.MyDevice
 import ca.gureet.kinfold.core.app.MyInstall
 import ca.gureet.kinfold.core.app.Person
@@ -295,7 +296,9 @@ fun FamilyScreen(
         Text("Recovery kit", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
         val hasKit = family.myDevices.any { it.kind == DeviceKind.RECOVERY }
         Text(
-            if (hasKit) {
+            if (family.kitOld) {
+                KitWords.OLD
+            } else if (hasKit) {
                 "You have a recovery kit. If you've lost the paper, make a new one: the old one then stops working."
             } else {
                 "A printed kit gets you back into your account on a new phone if you lose all of yours. Anyone who has it can add a phone to your account, and the family would be told."
