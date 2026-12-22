@@ -285,7 +285,7 @@ class MainActivity : ComponentActivity() {
             )
             is Screen.RecoverDetails -> RecoverScreen(
                 flow,
-                family.myName,
+                family,
                 // Once it has started, recovering finishes: stopping half way would leave the account half changed.
                 onBack = { if (flow !is Flows.Progress.Working) { Flows.reset(); back() } },
                 onRecover = { name, lost -> Flows.recover(screen.kit, name, lost) },

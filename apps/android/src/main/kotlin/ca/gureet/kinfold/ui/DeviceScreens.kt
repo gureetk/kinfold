@@ -45,6 +45,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import ca.gureet.kinfold.Kinfold
+import ca.gureet.kinfold.core.app.FamilyState
+import ca.gureet.kinfold.core.app.KeyWords
 import ca.gureet.kinfold.core.app.OlderDevice
 import ca.gureet.kinfold.core.app.PostQuantumWords
 import ca.gureet.kinfold.core.client.ClientException
@@ -117,8 +119,8 @@ fun LinkingScreen(flow: Flows.Progress, onCancel: () -> Unit, onDone: () -> Unit
  * whether their old phones and tablets are lost, before anything is sent.
  */
 @Composable
-fun RecoverScreen(flow: Flows.Progress, myName: String?, onBack: () -> Unit, onRecover: (String, Boolean) -> Unit, onDone: () -> Unit) {
-    var name by rememberSaveable { mutableStateOf(myName ?: "") }
+fun RecoverScreen(flow: Flows.Progress, family: FamilyState, onBack: () -> Unit, onRecover: (String, Boolean) -> Unit, onDone: () -> Unit) {
+    var name by rememberSaveable { mutableStateOf(family.myName ?: "") }
     var lost by rememberSaveable { mutableStateOf<Boolean?>(null) }
     val done = flow as? Flows.Progress.Done
     LaunchedEffect(flow) { if (done != null && done.note == null && !done.newKey) onDone() }
@@ -128,7 +130,7 @@ fun RecoverScreen(flow: Flows.Progress, myName: String?, onBack: () -> Unit, onR
         } else {
             done.note?.let { Text(it) }
             if (done.newKey) {
-                NewKeyOffer(onDone)
+                NewKeyOffer(family, onDone)
             } else {
                 Button(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text("Continue") }
             }
@@ -139,10 +141,11 @@ fun RecoverScreen(flow: Flows.Progress, myName: String?, onBack: () -> Unit, onR
 /**
  * After a recovery, the offer §10.4 asks for: the kit and any lost phone still know the account's
  * identity key, so the person can replace it here, after the passcode or biometric check, and then
- * make a new kit.
+ * make a new kit. While a lost phone is still in the family, which would get the new key, it says
+ * so instead.
  */
 @Composable
-private fun NewKeyOffer(onDone: () -> Unit) {
+private fun NewKeyOffer(family: FamilyState, onDone: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
@@ -187,26 +190,18 @@ private fun NewKeyOffer(onDone: () -> Unit) {
         Button(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text("Continue") }
     } else {
         Text("Replace your account's key", style = MaterialTheme.typography.titleMedium)
-        Text(newKeyText(hasKit = true))
+        val waits = KeyWords.waits(family)
+        Text(waits ?: KeyWords.why(family, hasKit = true))
         failed?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (busy) {
             CircularProgressIndicator()
+        } else if (waits != null) {
+            Button(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text("Continue") }
         } else {
             Button(onClick = { replace() }, modifier = Modifier.fillMaxWidth()) { Text("Replace the key") }
             OutlinedButton(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text("Not now") }
         }
     }
-}
-
-/** Why a new identity key, wherever it is offered (PROTOCOL.md §4.1 and §10.4); [hasKit] if the account has a recovery kit. */
-fun newKeyText(hasKit: Boolean): String = if (hasKit) {
-    "Your recovery kit, and any phone you lost, still know your account's key, and with it can add a device to your account. " +
-        "Replacing the key makes their copies useless. Your other phones and tablets get the new one. " +
-        "Your safety code changes and your family is told. Your kit stops working, so make a new one afterwards."
-} else {
-    "A phone you lost still knows your account's key, and with it can add a device to your account. " +
-        "Replacing the key makes its copy useless. Your other phones and tablets get the new one. " +
-        "Your safety code changes and your family is told."
 }
 
 @Composable

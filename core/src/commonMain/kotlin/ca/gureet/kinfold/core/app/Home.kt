@@ -146,7 +146,11 @@ class Home(val p: Primitives, val transport: Transport, val storage: Storage, pr
     suspend fun forInvite(invite: Invite): Client {
         var loaded = false
         val c = lock.withLock {
-            val c = client ?: Client.load(p, transport, storage)?.also { loaded = true } ?: Client.forInvite(p, transport, storage, invite)
+            var c = client ?: Client.load(p, transport, storage)?.also { loaded = true }
+            if (c == null) {
+                check(!platform.hasDevice()) { "this phone is set up already" }
+                c = Client.forInvite(p, transport, storage, invite)
+            }
             c.listener = listener
             client = c
             c

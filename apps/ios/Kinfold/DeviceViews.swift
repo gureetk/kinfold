@@ -50,11 +50,10 @@ enum Presence {
     }
 }
 
-/** Why a new identity key, wherever it is offered (PROTOCOL.md §4.1 and §10.4); [hasKit] if the account has a recovery kit. */
-func newKeyText(hasKit: Bool) -> String {
-    hasKit
-        ? "Your recovery kit, and any phone you lost, still know your account's key, and with it can add a device to your account. Replacing the key makes their copies useless. Your other phones and tablets get the new one. Your safety code changes and your family is told. Your kit stops working, so make a new one afterwards."
-        : "A phone you lost still knows your account's key, and with it can add a device to your account. Replacing the key makes its copy useless. Your other phones and tablets get the new one. Your safety code changes and your family is told."
+/** Why a new identity key, wherever it is offered (PROTOCOL.md §4.1 and §10.4), and who gets it, or why it has to wait; [hasKit] if the account has a recovery kit. */
+func newKeyText(_ family: FamilyState?, hasKit: Bool) -> String {
+    guard let family else { return "" }
+    return KeyWords.shared.waits(f: family) ?? KeyWords.shared.why(f: family, hasKit: hasKit)
 }
 
 /** How the app names a device of a kind, by its DeviceKind name, in a sentence. */
@@ -287,7 +286,8 @@ struct RecoverView: View {
 /**
  * After a recovery, the offer §10.4 asks for: the kit and any lost phone still know the account's
  * identity key, so the person can replace it here, after the passcode, Face ID or Touch ID, and then
- * make a new kit.
+ * make a new kit. While a lost phone is still in the family, which would get the new key, it says
+ * so instead.
  */
 private struct NewKeyOffer: View {
     @EnvironmentObject private var model: Model
@@ -302,12 +302,14 @@ private struct NewKeyOffer: View {
                 Text("Your account has a new key. Make a new recovery kit from Your family, in the menu, and destroy the old paper.")
                 Button("Continue", action: done)
             } else {
-                Text(newKeyText(hasKit: true))
+                Text(newKeyText(model.family, hasKit: true))
                 if let failed {
                     Text(failed).foregroundStyle(.red)
                 }
                 if busy {
                     ProgressView()
+                } else if model.family.flatMap({ KeyWords.shared.waits(f: $0) }) != nil {
+                    Button("Continue", action: done)
                 } else {
                     Button("Replace the key") { replace() }
                     Button("Not now", action: done)

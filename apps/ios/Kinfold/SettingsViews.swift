@@ -364,7 +364,7 @@ struct FamilyView: View {
         let installs = state?.presence.mine ?? []
         let admin = people.first { $0.isMe }?.admin == true
         let devices = state?.myDevices ?? []
-        let spare = devices.contains { !$0.thisPhone && ($0.kind.isPhoneOrTablet || $0.kind.name == "RECOVERY") }
+        let spare = devices.contains { !$0.thisPhone && !$0.leaving && ($0.kind.isPhoneOrTablet || $0.kind.name == "RECOVERY") }
         let hasKit = devices.contains { $0.kind.name == "RECOVERY" }
         let kitText = hasKit
             ? "You have a recovery kit. If you've lost the paper, make a new one: the old one then stops working."
@@ -427,6 +427,11 @@ struct FamilyView: View {
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
                             Text((d.label ?? Self.deviceName(d.kind.name)) + (d.thisPhone ? " · this one" : ""))
+                            if let leaving = KeyWords.shared.leaving(d: d) {
+                                Text(leaving)
+                                    .font(.caption)
+                                    .foregroundStyle(.red)
+                            }
                             // A Home Assistant install: the place it hears about (§8.2).
                             if let install = installs.first(where: { $0.installId == d.id }) {
                                 Text(install.keyRanOut
@@ -647,13 +652,18 @@ struct FamilyView: View {
                 : "It hears whether each person who says yes is at this place. Everyone in the family is asked again when you change it.")
         }
         .alert("Replace your account's key?", isPresented: $offerNewKey) {
-            Button("Replace the key") {
-                // The key's vault asks for the passcode, Face ID or Touch ID itself.
-                if hasLock() { go { model.app.rotateIdentity(done: $0) } }
+            // A device on its way out that is still in the family would get the new key.
+            if state.flatMap({ KeyWords.shared.waits(f: $0) }) == nil {
+                Button("Replace the key") {
+                    // The key's vault asks for the passcode, Face ID or Touch ID itself.
+                    if hasLock() { go { model.app.rotateIdentity(done: $0) } }
+                }
+                Button("Not now", role: .cancel) {}
+            } else {
+                Button("Close", role: .cancel) {}
             }
-            Button("Not now", role: .cancel) {}
         } message: {
-            Text(newKeyText(hasKit: hasKit))
+            Text(newKeyText(state, hasKit: hasKit))
         }
     }
 

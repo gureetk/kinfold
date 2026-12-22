@@ -184,8 +184,13 @@ class FileStorage(private val dir: String, private val sealer: IosSealer, vault:
         }
     }
 
-    /** Whether a device has been set up here. */
-    fun hasDevice(): Boolean = fm.fileExistsAtPath(path(DEVICE))
+    /**
+     * Whether a device has been set up here: its keys, and the server they are for, which a new
+     * device writes last. Keys alone are what a recovery that stopped before its end left. It asks
+     * whether the files are there and not what they hold, which can't be read before the phone is
+     * first unlocked.
+     */
+    fun hasDevice(): Boolean = fm.fileExistsAtPath(path(DEVICE)) && fm.fileExistsAtPath(path(SERVER))
 
     private fun path(name: String): String {
         require(NAME.matches(name)) { "a storage name is lower-case letters, digits and hyphens" }
@@ -198,6 +203,7 @@ class FileStorage(private val dir: String, private val sealer: IosSealer, vault:
         /** Read and write for this app alone (0600). */
         private const val LOCK_MODE = 0x180
         private const val DEVICE = "device"
+        private const val SERVER = "server"
         private const val SHARES = "shares"
         private const val PENDING_TOKEN = "pending-token"
 

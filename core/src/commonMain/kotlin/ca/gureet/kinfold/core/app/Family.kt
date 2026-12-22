@@ -51,7 +51,8 @@ import ca.gureet.kinfold.core.client.pendingInvites
 import ca.gureet.kinfold.core.client.postShare
 import ca.gureet.kinfold.core.client.registerWatch
 import ca.gureet.kinfold.core.client.rekey
-import ca.gureet.kinfold.core.client.deregisterDevice
+import ca.gureet.kinfold.core.client.takeOut
+import ca.gureet.kinfold.core.client.stillIn
 import ca.gureet.kinfold.core.client.removeDevice
 import ca.gureet.kinfold.core.client.removeMember
 import ca.gureet.kinfold.core.client.removeRecoveryDevice
@@ -195,6 +196,8 @@ data class MyDevice(
     val thisPhone: Boolean,
     /** A phone's or tablet's name as its profile gave it, numbered when two are alike; null for other kinds. */
     val label: String? = null,
+    /** Its person took it out, or said it was lost, and it is still in the family: this phone keeps trying. */
+    val leaving: Boolean = false,
 )
 
 /** What the screens show. */
@@ -493,6 +496,9 @@ class Family(internal val host: FamilyHost) {
         attempt("sealing the account's key") {
             if (c.sealIdentity()) log("identity", "state" to "sealed", "why" to why)
         }
+        // Devices its person said were lost when recovering this phone, or removed since, that it
+        // couldn't take out then (§10.4): before anything gives the account's other phones its key.
+        attempt("removing lost devices") { c.removeLost() }
         // A replaced identity key that some circle didn't take yet (§6.4).
         attempt("replacing the account's key") {
             val r = c.finishRotation()
@@ -504,8 +510,6 @@ class Family(internal val host: FamilyHost) {
             outOfFamily(c)
             return
         }
-        // Devices its person said were lost when recovering this phone, which it couldn't take out then (§10.4).
-        attempt("removing lost devices") { c.removeLost() }
         if (st.rekeyPending && st.members[c.keys.accountId]?.admin == true) rekeySoon(c, id)
         // Every device can use post-quantum encryption: an admin's phone that uses it too makes the
         // family require it (§16.7), unless an admin let older devices in less than a day ago. One
@@ -828,7 +832,8 @@ class Family(internal val host: FamilyHost) {
      * person's other devices stay. A person's only device can't be removed: remove the person.
      * One of this person's own other devices, such as a web browser, leaves every family this
      * phone is in that lists it, and the server too: it can't log in again, and no longer takes
-     * one of the account's places.
+     * one of the account's places. What of that fails is tried again on each round ([maintain]),
+     * and the device shows as still to go ([MyDevice.leaving]).
      */
     suspend fun removeDevice(deviceId: Bytes) {
         val c = client() ?: return
@@ -836,11 +841,13 @@ class Family(internal val host: FamilyHost) {
         val first = ids.firstOrNull() ?: return
         val self = deviceId == c.keys.deviceId
         val own = !self && ids.any { c.state(it)?.device(deviceId)?.accountId == c.keys.accountId }
-        for (id in if (own) ids else listOf(first)) {
-            if (id == first || c.state(id)?.device(deviceId) != null) c.removeDevice(id, deviceId)
+        try {
+            if (own) c.takeOut(deviceId) else c.removeDevice(first, deviceId)
+        } catch (e: Exception) {
+            if (own && e !is CancellationException) refresh()
+            throw e
         }
         log("device", "state" to "removed", "device" to b64(deviceId))
-        if (own) attempt("deregistering a removed device") { c.deregisterDevice(deviceId) }
         if (self) forgetFamily(c)
         refresh()
     }
@@ -994,7 +1001,12 @@ class Family(internal val host: FamilyHost) {
     /** Takes the account's recovery kit out, after the same check: the printed one stops working. */
     suspend fun removeRecoveryKit() {
         val c = client() ?: return
-        c.removeRecoveryDevice()
+        try {
+            c.removeRecoveryDevice(keepTrying = true)
+        } catch (e: Exception) {
+            if (e !is CancellationException) refresh()
+            throw e
+        }
         log("recovery", "state" to "removed")
         refresh()
     }
@@ -2478,6 +2490,7 @@ class Family(internal val host: FamilyHost) {
         val mine = st?.members?.get(me)
         val pq = c.postQuantum()
         val olderUntil = id?.let { c.olderDevicesUntil(it) }
+        val leaving = c.stillIn(id)
         // A teen's phone shares as their rules allow, which can change with the clock alone.
         val precision = if (walks.sharingExactly(nowMs)) {
             Precision.EXACT
@@ -2577,7 +2590,7 @@ class Family(internal val host: FamilyHost) {
                 rec.seenBy[b64(c.keys.deviceId)] ?: rec.seen[b64(me)]?.takeIf { rec.seenFrom[b64(me)] == null }
             },
             myDevices = mine?.devices?.values?.map { d ->
-                MyDevice(d.id, d.kind, d.id == c.keys.deviceId, people.firstOrNull { it.isMe }?.byDevice?.firstOrNull { it.id == d.id }?.label)
+                MyDevice(d.id, d.kind, d.id == c.keys.deviceId, people.firstOrNull { it.isMe }?.byDevice?.firstOrNull { it.id == d.id }?.label, d.id in leaving)
             }
                 ?.sortedBy { !it.thisPhone } ?: emptyList(),
             canLeave = st == null || mine?.admin != true || st.members.size == 1 || st.members.values.count { it.admin } > 1,

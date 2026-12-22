@@ -403,6 +403,7 @@ class DeviceLink private constructor(
         adopted(client)
         client.start()
         client.takeLinkedCircles((obj["circles"] as? Json.Arr)?.items ?: emptyList())
+        client.takeOutHalfAdded()
         // Suite 0x0001 though this device's request had an X-Wing key (§10.3): the other phone
         // couldn't use X-Wing. Only the log tells whether it should have.
         if (suite == Protocol.SUITE && half.bundle.pq) client.checkLinkedSuite(sender.deviceId(p))
@@ -429,6 +430,7 @@ class DeviceLink private constructor(
          * posts its request (§10.2 steps 2 to 4). [name] is what the other phone shows for it.
          */
         suspend fun start(p: Primitives, transport: Transport, storage: Storage, code: String, name: String, kind: DeviceKind = DeviceKind.PHONE): DeviceLink {
+            Client.forgetUnadopted(p, storage)
             check(storage.read(Names.DEVICE) == null) { "this storage already holds a device" }
             storage.identityVault.requireLock()
             val link = try {
@@ -447,6 +449,9 @@ class DeviceLink private constructor(
             DeviceLinks.checkLife(link.direction, link.expiresAt, clock.now())
             val accountId = checkNotNull(link.accountId)
             val half = DeviceKeys.half(p, accountId, clock.now())
+            // The other phone adds this device before its answer gets here, so it may be in the
+            // family without its keys if this phone stops waiting.
+            HalfAdded.note(storage, Ids.device(p, half.dskPub))
             val body = Linking.requestBody(Bytes.of(half.dskPub), kind, half.bundle, name)
             val rNew = p.random(32)
             val linkId = Linking.linkId(p, link.secret)
@@ -553,13 +558,22 @@ suspend fun Client.makeRecoveryKit(): RecoveryKit {
 
 /**
  * Takes the account's recovery device out (§10.4), once the person has passed the same check:
- * from every circle, then from the server, so that its kit adds nothing any more.
+ * from every circle, then from the server, so that its kit adds nothing any more. With
+ * [keepTrying], what doesn't work now is tried again on each round ([keepRemoving]): for a kit
+ * that is worth nothing any more. Without, as before making a new kit, a try that fails leaves
+ * the old one good until the person tries again.
  */
-suspend fun Client.removeRecoveryDevice() {
+suspend fun Client.removeRecoveryDevice(keepTrying: Boolean = false) {
+    val old = LinkedHashSet<Bytes>()
     for (id in circles()) {
-        val st = state(id) ?: continue
-        val old = st.members[keys.accountId]?.devices?.values?.filter { it.kind == DeviceKind.RECOVERY } ?: continue
-        for (d in old) removeDevice(id, d.id)
+        state(id)?.members?.get(keys.accountId)?.devices?.values?.filter { it.kind == DeviceKind.RECOVERY }?.forEach { old.add(it.id) }
+    }
+    if (keepTrying) {
+        lock.withLock { storageDelete(Names.RECOVERY) }
+        keepRemoving(old)
+    }
+    for (id in circles()) {
+        for (d in old) if (state(id)?.device(d) != null) removeDevice(id, d)
     }
     for (d in authed { api.devices() }) {
         if (d.kind == DeviceKind.RECOVERY.code) authed { api.deleteDevice(d.deviceId) }
@@ -606,8 +620,12 @@ private suspend fun Client.appendRecovery(circleId: Bytes, cert: DeviceCert) {
     }
 }
 
-/** What recovering with a kit did in each circle. */
-class Recovered(val client: Client, val circles: List<Bytes>, val missed: List<Bytes>)
+/**
+ * What recovering with a kit did: [circles] are those it opened, and [missed] those it couldn't.
+ * [lostOut] is whether every device the person said was lost is out of every circle; until then,
+ * the account's key can't be replaced ([rotateIdentity]).
+ */
+class Recovered(val client: Client, val circles: List<Bytes>, val missed: List<Bytes>, val lostOut: Boolean)
 
 /**
  * A new phone or tablet for the account in a recovery kit (§10.4), when its phones are gone. It
@@ -638,8 +656,7 @@ suspend fun Client.Companion.recover(
     listener: ClientListener = ClientListener.NONE,
     adopted: suspend (Client) -> Unit = {},
 ): Recovered {
-    // Keys without a server are what a recovery that stopped before it finished left (below).
-    if (storage.read(Names.SERVER) == null) forgetUnadopted(storage)
+    forgetUnadopted(p, storage)
     check(storage.read(Names.DEVICE) == null) { "this storage already holds a device" }
     if (!kind.isPhoneOrTablet) throw ClientException("only a phone or tablet recovers an account")
     storage.identityVault.requireLock()
@@ -692,6 +709,7 @@ suspend fun Client.Companion.recover(
     val done = LinkedHashMap<Bytes, List<ByteArray>>()
     val missed = ArrayList<Bytes>()
     val lost = ArrayList<Pair<Bytes, Bytes>>()
+    val half = HalfAdded.read(storage) - keys.deviceId
     val client = try {
         if (keys.bundle.pq && !Client.keepsPqKey(p, storage, keys)) {
             p.xwingFailed()
@@ -711,17 +729,21 @@ suspend fun Client.Companion.recover(
                 missed.add(head.circleId)
             } else {
                 done[head.circleId] = added.log
-                if (othersLost) added.others.forEach { lost.add(head.circleId to it) }
+                // With them, what an earlier try on this phone added and has no keys for any more.
+                added.others.filter { othersLost || it in half }.forEach { lost.add(head.circleId to it) }
             }
         }
+        // Then off the server too, once each is out of every circle.
+        (lost.map { it.second } + half).distinct().forEach { lost.add(ON_SERVER to it) }
         // The circles, each with the log just verified, and the person's choice of what is lost are
         // kept before the phone is one a later start loads: whatever the server serves it from here
         // on, and wherever it stops, it holds itself and the lost devices in every circle, and the
         // list of exactly those to take out.
         adoptRecovered(p, transport, storage, clock, kit.serverUrl, kit.serverKey, keys, done, lost)
     } catch (e: Throwable) {
-        // Nothing to keep: the next try makes new keys.
-        forgetUnadopted(storage)
+        // Nothing to keep: the next try makes new keys, and takes this device out where it was added.
+        HalfAdded.note(storage, keys.deviceId)
+        wipeUnadopted(storage)
         throw e
     } finally {
         attempt { api.endSession() }
@@ -731,6 +753,7 @@ suspend fun Client.Companion.recover(
     client.listener = listener
     // Until this returns, the app's own rounds leave the lost devices, and everything they would send, to it.
     client.recovering = true
+    val lostOut: Boolean
     try {
         adopted(client)
         // As [Client.start] does for a device with no circle yet; then each circle's log alone.
@@ -739,14 +762,14 @@ suspend fun Client.Companion.recover(
             attempt { client.sync(id) }.exceptionOrNull()?.let { client.listener.failed("catching up a recovered circle", it) }
         }
         // The lost devices go before this phone sends anything to the family, the refresh requests included.
-        client.removeLost(tries = LOST_TRIES, recovery = true)
+        lostOut = client.removeLost(tries = LOST_TRIES, recovery = true)
         for (id in circles) {
             attempt { client.askForMissingSecrets(id) }.exceptionOrNull()?.let { client.listener.failed("catching up a recovered circle", it) }
         }
     } finally {
         client.recovering = false
     }
-    return Recovered(client, circles, missed)
+    return Recovered(client, circles, missed, lostOut)
 }
 
 /** How many times [Client.Companion.recover] tries to take out the lost devices before telling the person. */
@@ -754,6 +777,9 @@ private const val LOST_TRIES = 3
 
 /** The wait before each further try, times the number of tries so far. */
 private const val LOST_RETRY_MS = 2_000L
+
+/** Stands where a circle's ID does in [Names.LOST], for a device to take off the server. No circle has this ID. */
+private val ON_SERVER = Bytes.of(ByteArray(16))
 
 /**
  * Keeps [devices], pairs of circle and device ID, as the ones its person said were lost when
@@ -767,19 +793,78 @@ internal suspend fun Client.keepLost(devices: List<Pair<Bytes, Bytes>>) {
 }
 
 /**
+ * Adds [devices] of this account to those to take out ([keepLost]): from each circle that lists
+ * them now, and then from the server. [removeLost] does it, on this call's heels or on a later
+ * round. Whoever calls this tells the person how the first try went, so no alert follows for it.
+ */
+internal suspend fun Client.keepRemoving(devices: Collection<Bytes>) {
+    if (devices.isEmpty()) return
+    val pairs = ArrayList<Pair<Bytes, Bytes>>()
+    for (id in circles()) {
+        val st = state(id) ?: continue
+        for (d in devices) if (st.device(d)?.accountId == keys.accountId) pairs.add(id to d)
+    }
+    devices.forEach { pairs.add(ON_SERVER to it) }
+    lock.withLock {
+        val kept = storageRead(Names.LOST)?.let { decodeLost(it) }
+        storageWrite(Names.LOST, encodeLost(kept?.first ?: true, (kept?.second.orEmpty() + pairs).distinct()))
+    }
+}
+
+/**
+ * Takes another device of this account out of every circle this phone holds that lists it, and
+ * off the server, so that it can't log in again. What fails is tried again on each round until it
+ * is done ([removeLost]), and until then the account's key can't be replaced, which would give
+ * the new one to a phone still in ([rotateIdentity]). Throws what went wrong when the device is
+ * still in a circle.
+ */
+suspend fun Client.takeOut(deviceId: Bytes) {
+    if (deviceId == keys.deviceId) throw ClientException("this device can't take itself out here")
+    keepRemoving(listOf(deviceId))
+    var failed: Throwable? = null
+    for (id in circles()) {
+        if (state(id)?.device(deviceId)?.accountId != keys.accountId) continue
+        attempt { removeDevice(id, deviceId) }.exceptionOrNull()?.let { if (failed == null) failed = it }
+    }
+    failed?.let { throw it }
+    removeLostOnce()
+}
+
+/** Which devices are still to be taken out of [circleId], or of any circle when null, and still in it. */
+internal suspend fun Client.stillIn(circleId: Bytes? = null): Set<Bytes> {
+    val kept = lock.withLock { storageRead(Names.LOST)?.let { decodeLost(it) } } ?: return emptySet()
+    return kept.second.filter { (circle, device) ->
+        if (circle == ON_SERVER || circleId != null && circle != circleId) return@filter false
+        val st = state(circle) ?: return@filter false
+        // A log without this phone in it says nothing about anyone else ([removeLostOnce]).
+        st.seq < 0 || st.device(keys.deviceId) == null || st.device(device) != null
+    }.mapTo(HashSet()) { it.second }
+}
+
+/** [stillIn] in any circle, without a recovery device: only a phone or another device its person uses. */
+internal suspend fun Client.devicesStillIn(): Set<Bytes> {
+    val kits = HashSet<Bytes>()
+    for (id in circles()) state(id)?.members?.get(keys.accountId)?.devices?.values?.forEach { if (it.kind == DeviceKind.RECOVERY) kits.add(it.id) }
+    return stillIn() - kits
+}
+
+/**
  * Takes out the devices its person said were lost when recovering this phone with a kit
- * ([keepLost], §10.4), from this phone, now that it is in each circle. The kit's recovery device
+ * ([keepLost], §10.4), from this phone, now that it is in each circle, and those a removal from
+ * this phone couldn't take out yet ([keepRemoving]). The kit's recovery device
  * has no bundle, so the new epoch of a removal it wrote would be wrapped with suite 0x0001 to
  * every device while the family doesn't require post-quantum encryption (§4.6), even where every
  * device has an X-Wing key. This phone's wraps follow its own bundle: with X-Wing to every device
  * that has a key for it. A device that is gone already, by another's hand, needs nothing more.
+ * Each one is also taken off the server once it is out of every circle.
  *
  * Each pass tries every removal still to make; up to [tries] passes, the later ones after a short
  * wait. What is left stays kept, and the app's next round tries again ([Family.maintain]). When a
- * call ends with some still in, the listener hears of it once for the whole recovery
+ * call ends with some still in a circle, the listener hears of it once for the whole recovery
  * ([ClientListener.lostNotRemoved]), so that the person can remove them another way. Whether
- * every one is out. While the recovery itself is still at work ([Client.recovering]) only its own
- * call, with [recovery], does anything: any other finds the devices still in, and tells nobody.
+ * every one is out of every circle. While the recovery itself is still at work
+ * ([Client.recovering]) only its own call, with [recovery], does anything: any other finds the
+ * devices still in, and tells nobody.
  */
 suspend fun Client.removeLost(tries: Int = 1): Boolean = removeLost(tries, recovery = false)
 
@@ -808,18 +893,19 @@ internal suspend fun Client.removeLost(tries: Int, recovery: Boolean): Boolean {
 }
 
 /**
- * One pass of [removeLost]: true once nothing is left to take out. A pair leaves the list only
- * when this phone knows there is nothing more to do for it: the device is out of a log that holds
- * this phone, or this phone no longer holds the circle. A log that doesn't hold this phone, as one
- * not fetched yet or served short, says nothing about anyone else, so the pair stays and the log
- * is fetched once more.
+ * One pass of [removeLost]: true once nothing is left to take out of a circle. A pair leaves the
+ * list only when this phone knows there is nothing more to do for it: the device is out of a log
+ * that holds this phone, or this phone no longer holds the circle. A log that doesn't hold this
+ * phone, as one not fetched yet or served short, says nothing about anyone else, so the pair stays
+ * and the log is fetched once more. A device goes off the server only after its last circle.
  */
 private suspend fun Client.removeLostOnce(): Boolean {
     val kept = lock.withLock { storageRead(Names.LOST)?.let { decodeLost(it) } } ?: return true
-    val settled = ArrayList<Pair<Bytes, Bytes>>()
+    val settled = HashSet<Pair<Bytes, Bytes>>()
     val fetched = HashSet<Bytes>()
     fun inLog(st: CircleState) = st.seq >= 0 && st.device(keys.deviceId) != null
-    for (pair in kept.second) {
+    val (onServer, inCircles) = kept.second.partition { it.first == ON_SERVER }
+    for (pair in inCircles) {
         val (circle, device) = pair
         // A circle this phone holds no longer, having left it or been taken out since, needs nothing more.
         var st = state(circle)
@@ -838,12 +924,51 @@ private suspend fun Client.removeLostOnce(): Boolean {
         }
         if (st == null || inLog(st) && st.device(device) == null) settled.add(pair)
     }
+    for (pair in onServer) {
+        if (inCircles.any { it.second == pair.second && it !in settled }) continue
+        attempt { deregisterDevice(pair.second) }
+            .onSuccess { settled.add(pair) }
+            .onFailure { listener.failed("taking a removed device off the server", it) }
+    }
     lock.withLock {
         // Kept again only as it shrank: the told mark stays with what is left.
         val now = storageRead(Names.LOST)?.let { decodeLost(it) } ?: return true
         val still = now.second.filter { it !in settled }
         if (still.isEmpty()) storageDelete(Names.LOST) else storageWrite(Names.LOST, encodeLost(now.first, still))
-        return still.isEmpty()
+        return still.all { it.first == ON_SERVER }
+    }
+}
+
+/**
+ * Takes out what earlier tries to recover or add this phone put in its account's circles and lost
+ * the keys of ([HalfAdded]), now that the phone is a device of an account: on the next round.
+ */
+internal suspend fun Client.takeOutHalfAdded() {
+    val half = HalfAdded.decode(lock.withLock { storageRead(Names.HALF_ADDED) }) - keys.deviceId
+    keepRemoving(half)
+    lock.withLock { storageDelete(Names.HALF_ADDED) }
+}
+
+/**
+ * The devices this phone made keys for and then forgot, in a recovery or a link that was cut
+ * short (§10): one may have been added to the account's circles by then, and nobody holds its
+ * keys. Kept in [Names.HALF_ADDED], device IDs one after another, until the phone is a device of
+ * an account and can take them out.
+ */
+internal object HalfAdded {
+    /** Tries that got nowhere note a device too, so only the latest are kept. */
+    private const val MOST = 32
+
+    fun read(storage: Storage): Set<Bytes> = decode(storage.read(Names.HALF_ADDED))
+
+    fun decode(raw: ByteArray?): Set<Bytes> {
+        raw ?: return emptySet()
+        return (0 until raw.size / 16).mapTo(LinkedHashSet()) { Bytes.of(raw.copyOfRange(it * 16, it * 16 + 16)) }
+    }
+
+    fun note(storage: Storage, deviceId: Bytes) {
+        val ids = (read(storage) - deviceId + deviceId).toList().takeLast(MOST)
+        storage.write(Names.HALF_ADDED, ids.fold(ByteArray(0)) { all, id -> all + id.toByteArray() })
     }
 }
 

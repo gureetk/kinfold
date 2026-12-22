@@ -2192,17 +2192,23 @@ class Client private constructor(
         }
 
         /**
-         * A device whose keys another device of its account registered with the server: linked
-         * (§10.3) or recovered with a kit (§10.4). It keeps the server and the keys, and needs no
-         * registration of its own.
+         * Names the server in [storage]. Always the last of what a new device writes: only storage
+         * that holds this too holds a device ([load], [forgetUnadopted]), so one that stops before
+         * it leaves a phone that can be set up, linked or recovered again.
          */
-        internal fun adopt(p: Primitives, transport: Transport, storage: Storage, clock: TrustedClock, url: String, key: Bytes, keys: DeviceKeys, stored: Boolean = false): Client {
-            if (!stored) check(storage.read(Names.DEVICE) == null) { "this storage already holds a device" }
-            storage.write(Names.SERVER, encode {
-                vec16(url.encodeToByteArray())
-                bytes(key)
-            })
-            if (!stored) storage.write(Names.DEVICE, keys.encode())
+        private fun writeServer(storage: Storage, url: String, key: Bytes) = storage.write(Names.SERVER, encode {
+            vec16(url.encodeToByteArray())
+            bytes(key)
+        })
+
+        /**
+         * A device whose keys another device of its account registered with the server, linking it
+         * (§10.3). It keeps the server and the keys, and needs no registration of its own.
+         */
+        internal fun adopt(p: Primitives, transport: Transport, storage: Storage, clock: TrustedClock, url: String, key: Bytes, keys: DeviceKeys): Client {
+            check(storage.read(Names.DEVICE) == null) { "this storage already holds a device" }
+            storage.write(Names.DEVICE, keys.encode())
+            writeServer(storage, url, key)
             return Client(p, transport, storage, clock, url, key, keys)
         }
 
@@ -2230,30 +2236,42 @@ class Client private constructor(
             val client = Client(p, transport, storage, clock, url, key, keys)
             for ((id, log) in logs) client.addCircle(id, log = log)
             client.keepLost(lost)
-            storage.write(Names.SERVER, encode {
-                vec16(url.encodeToByteArray())
-                bytes(key)
-            })
+            writeServer(storage, url, key)
+            // What earlier tries added is in the list now.
+            storage.delete(Names.HALF_ADDED)
             return client
         }
 
         /**
-         * Forgets what a recovery that stopped before [storage] named a server left there
-         * ([adoptRecovered]): its keys, the circles it kept and the devices to take out. None of it
-         * was a device yet, and the next try makes new keys.
+         * Forgets what a set-up, link or recovery that stopped before its end left in [storage],
+         * if it holds no device: a device's keys without the server they are for, or the other way
+         * round. None of it was a device yet, and the next try makes new keys. The device may have
+         * been added to its account's circles by then, with nobody left who has its keys, so its ID
+         * is noted, for the next try to take it out ([HalfAdded]).
          */
-        internal fun forgetUnadopted(storage: Storage) {
-            check(storage.read(Names.SERVER) == null) { "this storage holds a device" }
+        internal suspend fun forgetUnadopted(p: Primitives, storage: Storage) {
+            val named = storage.read(Names.SERVER) != null
+            val device = attempt { storage.read(Names.DEVICE) }
+            if (named && device.getOrThrow() != null) return
+            device.getOrNull()?.let { raw -> attempt { DeviceKeys.decode(p, raw).deviceId }.getOrNull() }?.let { HalfAdded.note(storage, it) }
+            wipeUnadopted(storage)
+        }
+
+        /** The rest of [forgetUnadopted], which nothing can interrupt: everything kept so far, and the keys last. */
+        internal fun wipeUnadopted(storage: Storage) {
+            storage.delete(Names.SERVER)
             val ids = storage.read(Names.CIRCLES)?.let { framesLenient(it) } ?: emptyList()
             for (id in ids.filter { it.size == 16 }.map { Bytes.of(it) }) {
                 for (name in Names.ofCircle(id)) storage.delete(name)
             }
             storage.delete(Names.CIRCLES)
             storage.delete(Names.LOST)
+            storage.delete(Names.PENDING_TOKEN)
             storage.delete(Names.DEVICE)
         }
 
         private suspend fun create(p: Primitives, transport: Transport, storage: Storage, url: String, key: Bytes, token: Bytes, kind: DeviceKind, ikSeed: ByteArray): Client {
+            forgetUnadopted(p, storage)
             check(storage.read(Names.DEVICE) == null) { "this storage already holds a device" }
             storage.identityVault.requireLock()
             if (!url.startsWith("https://") || url.endsWith("/")) throw ClientException("a server's address is https, without a trailing slash")
@@ -2261,10 +2279,7 @@ class Client private constructor(
             // The server's identity first, and its time with it: the new bundle must be current by the server's clock.
             ServerInfo.check(p, ServerApi(transport, url, clock).discovery().serverInfo, url, key)
             var keys = DeviceKeys.create(p, kind, clock.now(), ikSeed, storage.identityVault)
-            storage.write(Names.SERVER, encode {
-                vec16(url.encodeToByteArray())
-                bytes(key)
-            })
+            storage.write(Names.PENDING_TOKEN, token.toByteArray())
             storage.write(Names.DEVICE, keys.encode())
             // Nothing is published until [start] registers the device: an X-Wing key it can't read
             // back is replaced first by keys without one (§4.4), and the device says why.
@@ -2273,7 +2288,9 @@ class Client private constructor(
                 keys = DeviceKeys.create(p, kind, clock.now(), ikSeed, storage.identityVault)
                 storage.write(Names.DEVICE, keys.encode())
             }
-            storage.write(Names.PENDING_TOKEN, token.toByteArray())
+            writeServer(storage, url, key)
+            // A device of another account can't take out what a recovery cut short left in that one.
+            storage.delete(Names.HALF_ADDED)
             return Client(p, transport, storage, clock, url, key, keys)
         }
 
@@ -2360,8 +2377,15 @@ internal object Names {
      */
     const val PQ_UNPUBLISHED = "pq-unpublished"
 
-    /** The devices its person said were lost when recovering this phone with a kit, until it has taken them out (§10.4, [removeLost]). */
+    /**
+     * The devices of the account still to take out of its circles and off the server: those its
+     * person said were lost when recovering this phone with a kit, until it has taken them out
+     * (§10.4, [removeLost]), and those removed from this phone since that didn't go at once ([keepRemoving]).
+     */
     const val LOST = "lost"
+
+    /** Devices this phone was going to be, in recoveries and links that were cut short ([HalfAdded]). */
+    const val HALF_ADDED = "half-added"
 
     fun invite(inviteId: Bytes): String = "invite-" + inviteId.hex
 

@@ -31,6 +31,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.app.FamilyState
+import ca.gureet.kinfold.core.app.KeyWords
 import ca.gureet.kinfold.core.app.MyDevice
 import ca.gureet.kinfold.core.app.MyInstall
 import ca.gureet.kinfold.core.app.Person
@@ -146,7 +147,7 @@ fun FamilyScreen(
     Page("Your family", onBack) {
         failed?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         // §6.4: a family whose only admin has one phone and no recovery kit can be locked out for good.
-        val spare = family.myDevices.any { !it.thisPhone && (it.kind.isPhoneOrTablet || it.kind == DeviceKind.RECOVERY) }
+        val spare = family.myDevices.any { !it.thisPhone && !it.leaving && (it.kind.isPhoneOrTablet || it.kind == DeviceKind.RECOVERY) }
         if (admin && family.people.size > 1 && family.people.count { it.admin } == 1 && !spare) {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer), modifier = Modifier.fillMaxWidth()) {
                 Text(
@@ -338,7 +339,7 @@ fun FamilyScreen(
     }
 
     if (offerNewKey) {
-        NewKeyDialog(hasKit = family.myDevices.any { it.kind == DeviceKind.RECOVERY }, onReplace = {
+        NewKeyDialog(family, onReplace = {
             offerNewKey = false
             replaceKey()
         }, onDismiss = { offerNewKey = false })
@@ -368,15 +369,17 @@ fun FamilyScreen(
 }
 
 @Composable
-private fun NewKeyDialog(hasKit: Boolean, onReplace: () -> Unit, onDismiss: () -> Unit) {
+private fun NewKeyDialog(family: FamilyState, onReplace: () -> Unit, onDismiss: () -> Unit) {
+    // A device on its way out that is still in the family would get the new key.
+    val waits = KeyWords.waits(family)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Replace your account's key?") },
         text = {
-            Text(newKeyText(hasKit))
+            Text(waits ?: KeyWords.why(family, hasKit = family.myDevices.any { it.kind == DeviceKind.RECOVERY }))
         },
-        confirmButton = { Button(onClick = onReplace) { Text("Replace the key") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Not now") } },
+        confirmButton = { if (waits == null) Button(onClick = onReplace) { Text("Replace the key") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(if (waits == null) "Not now" else "Close") } },
     )
 }
 
@@ -411,6 +414,7 @@ private fun DeviceRow(d: MyDevice, install: MyInstall?, canRemove: Boolean, busy
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text((d.label ?: deviceName(d.kind)) + if (d.thisPhone) " · this one" else "")
+            KeyWords.leaving(d)?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             if (install != null) {
                 Text(
                     when {
