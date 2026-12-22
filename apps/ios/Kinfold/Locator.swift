@@ -112,6 +112,9 @@ final class Locator: NSObject, CLLocationManagerDelegate {
         liveTimer = nil
     }
 
+    /** The last fix the phone has, however old; nil if it has none, or the app may not have it. */
+    var known: CLLocation? { manager.location.flatMap { $0.horizontalAccuracy >= 0 ? $0 : nil } }
+
     /**
      * Where the phone is now, for a check-in or an SOS: the fix Core Location already has if it is
      * recent and accurate, otherwise the first new one within [timeout] seconds, otherwise the one

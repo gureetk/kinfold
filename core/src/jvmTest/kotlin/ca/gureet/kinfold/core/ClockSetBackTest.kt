@@ -14,6 +14,7 @@ import ca.gureet.kinfold.core.wire.Bytes
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlin.math.abs
@@ -184,6 +185,8 @@ class ClockSetBackTest {
         var ahead = 0L
         val a = phone(monotonic = { System.nanoTime() / 1_000_000 + ahead })
         assertTrue(a.family.startSos(a.at(school)))
+        // What the phone does after an upload is over first: with the clock moved on, it would send an update of its own.
+        a.family.background.coroutineContext.job.children.forEach { it.join() }
         ahead += Family.SOS_EVERY_MS
         a.host.meanwhile { assertTrue(a.family.endSos()) }
         a.family.sosFix(a.at(away))

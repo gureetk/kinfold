@@ -9,16 +9,13 @@ import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.app.Seen
 import ca.gureet.kinfold.core.app.SosWords
 import ca.gureet.kinfold.share.Here
-import ca.gureet.kinfold.share.SharingService
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /**
  * Check-ins and SOS as the screens start them (PROTOCOL.md §8.2): where the phone is now, then the
- * core's [ca.gureet.kinfold.core.app.Family] sends it. An SOS also keeps the location engine live
- * until it ends, sharing or not, and the screen offers ways to reach people that don't depend on
- * the family's server: a text message and the phone's dialer.
+ * core's [ca.gureet.kinfold.core.app.Family] sends it. An SOS doesn't wait for that, and keeps the
+ * location engine live until it ends, sharing or not ([Events.sos]). The screen offers ways to
+ * reach people that don't depend on the family's server: a text message and the phone's dialer.
  */
 object Safety {
     enum class Outcome {
@@ -28,7 +25,7 @@ object Safety {
         /** The phone couldn't tell where it is. */
         NO_POSITION,
 
-        /** It didn't reach the server; for an SOS, the next fix tries again. */
+        /** It didn't reach the server. */
         NOT_SENT,
     }
 
@@ -41,29 +38,11 @@ object Safety {
     }
 
     /**
-     * Starts an SOS from where the phone is now, or from the newest position it knows, however old:
-     * the family is better told late than not at all. The location engine goes live until the SOS ends.
+     * Starts an SOS at once, from the newest position the phone knows, however old, or from none:
+     * the family is better told without a place than later. Where the phone is now follows as soon
+     * as it is found ([Events.sos]). Whether the server has it; if not, each new position tries again.
      */
-    suspend fun startSos(context: Context): Outcome {
-        val seen = Here.seen(context, timeoutMs = 15_000, maxAgeMs = Long.MAX_VALUE) ?: myLatest()
-        if (seen == null) {
-            Kinfold.log.write("sos", "state" to "no_position")
-            return Outcome.NO_POSITION
-        }
-        Kinfold.sosActive = true
-        withContext(Dispatchers.Main) { SharingService.sos(context, true) }
-        return if (Kinfold.family.startSos(seen)) Outcome.SENT else Outcome.NOT_SENT
-    }
-
-    suspend fun endSos(context: Context): Boolean {
-        val told = Kinfold.family.endSos()
-        Kinfold.sosActive = false
-        withContext(Dispatchers.Main) { SharingService.sos(context, false) }
-        return told
-    }
-
-    /** This phone's own latest position, as the family's records hold it. */
-    private fun myLatest(): Seen? = Kinfold.family.ui.value.myPosition
+    suspend fun startSos(context: Context): Boolean = Kinfold.family.startSos(Here.known(context))
 
     /**
      * A text message with where the phone was last, to [numbers] (the person's emergency contacts)

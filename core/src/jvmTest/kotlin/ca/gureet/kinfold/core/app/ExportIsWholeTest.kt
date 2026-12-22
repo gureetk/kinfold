@@ -86,7 +86,7 @@ class ExportIsWholeTest {
     fun whatIsKnownOfEachPersonIsInIt() {
         val values = mapOf<String, Any?>(
             "accountId" to Bytes.zero(16),
-            "sos" to Sos(at, at, 1, 2, 3, null),
+            "sos" to Sos(at, null, null),
             "teen" to teen,
             "checkIn" to CheckInAsk(mutedUntil = at),
             "phone" to listOf("Location is off"),
@@ -117,6 +117,7 @@ class ExportIsWholeTest {
             "canChoosePrecision" to WORKED_OUT,
             "mySosSent" to STATE,
             "mySosUnwoken" to STATE,
+            "mySosNoPlace" to STATE,
             "mySosEndOwed" to STATE,
             "linkNotes" to STATE,
             "canChooseHistory" to WORKED_OUT,

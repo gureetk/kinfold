@@ -40,7 +40,7 @@ export function emptyFamily() {
     drives: {},    // account → [{ start, ts, dist, top, brakes, accels, phone, as, sent }], newest first; sent: `start` as sent, which names the drive
     walks: {},     // account → { id, ts, until, place, note, family, device, seq }
     walksEnded: [],    // { account, id, at }: walks that ended in the last day, so that a start that comes late begins none of them again
-    sos: {},       // account → the last message: { on, at, ts, lat, lon, acc, note, cause, family, device, seq }; at: when it was sent, ts: when its position was taken
+    sos: {},       // account → the last message: { on, at, ts, lat, lon, acc, note, cause, family, device, seq }; at: when it was sent, ts: when its position was taken; lat, lon and acc null while their phone doesn't know where it is
     stopped: {},   // account → { ts, device, family, seq }: when their phone said it stopped sharing (§8.2 `stopped`), until it shares again
     downgradedAt: {},  // family/device → when a `downgraded` refusal from it was last shown, so it is shown once a day
     unheardAt: {},     // family/device → when, by the browser's own clock, it was last shown to have missed a change to the family
@@ -479,8 +479,8 @@ function checkin(f, p, account, family) {
 /**
  * An SOS (§8.2 *SOS*): a person's messages count in the order they were sealed, by their envelopes
  * and not by the time of the position each carries. A start always starts one; an update does if
- * none was heard of, but once one ended, only with a position from after that. at: when this one
- * was sent.
+ * none was heard of, but once one ended, only with a position from after that. One without a
+ * position is an SOS all the same, and leaves the last one it had. at: when this one was sent.
  */
 function sos(f, p, account, by, family, at) {
   const ts = int(p.ts);
@@ -498,12 +498,13 @@ function sos(f, p, account, by, family, at) {
     f.sos[account] = { on: false, at, ts, family, ...by };
     return;
   }
-  if (!latOk(p.lat) || !lonOk(p.lon) || !(int(p.acc) >= 0)) return;
+  const there = latOk(p.lat) && lonOk(p.lon) && int(p.acc) >= 0 ? { ts, lat: p.lat, lon: p.lon, acc: p.acc }
+    : active ? { ts: active.ts, lat: active.lat, lon: active.lon, acc: active.acc } : { ts, lat: null, lon: null, acc: null };
   const starts = p.state === 'start' || !active;
   // §8.2: a cause this map doesn't know makes an ordinary SOS.
   const cause = p.cause === 'crash' ? 'crash' : p.state === 'start' ? null : active?.cause ?? null;
   if (starts) event(f, { ts: at, family, account, k: 'sos', cause });
-  f.sos[account] = { on: true, at, ts, lat: p.lat, lon: p.lon, acc: p.acc, note: str(p.note, MAX_NOTE) ?? active?.note ?? null, cause, family, ...by };
+  f.sos[account] = { on: true, at, ...there, note: str(p.note, MAX_NOTE) ?? active?.note ?? null, cause, family, ...by };
 }
 
 /** The SOS someone has going on, or null: over once they end it, or 12 hours after its last message. */

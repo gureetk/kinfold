@@ -185,7 +185,9 @@ object Kinfold {
 
     /**
      * Whether this phone's SOS is on: the sharing service runs for it, sharing or not, and the
-     * watchdog and a reboot keep it going until the person ends it.
+     * watchdog and a reboot keep it going until the person ends it. It is a mark of what the core
+     * knows, for when the phone's keys and the family can't be loaded, or not yet: only
+     * [ca.gureet.kinfold.family.Events.sos] sets it, and the service puts it right when it starts.
      */
     var sosActive: Boolean
         get() = prefs.getBoolean("sos", false)

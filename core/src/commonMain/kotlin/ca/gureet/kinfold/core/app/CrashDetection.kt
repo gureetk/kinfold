@@ -18,7 +18,7 @@ import kotlin.math.sqrt
  * within [STOP_WITHIN_MS] a fix shows the phone at walking pace or slower, or no fix comes at all,
  * the phone alerts its person ([AlertKind.CRASH_CHECK]) and counts down [COUNTDOWN_MS]. Unless they
  * say they're OK, it then starts an SOS from the last fix it took, with `cause: "crash"`, and the
- * app goes into its SOS mode ([FamilyHooks.crashSos]). A fix at driving speed [RESUMED_AFTER_MS]
+ * app goes into its SOS mode ([FamilyHooks.sos]). A fix at driving speed [RESUMED_AFTER_MS]
  * after the impact calls it off: the car kept going, as when a phone falls off its mount. Phones'
  * accelerometers top out at 8 to 16 g, so a hard impact reads as their top value.
  */
@@ -173,14 +173,9 @@ class CrashDetection internal constructor(private val f: Family) {
             }
         }
         if (!starts) return
-        val at = lock.withLock { last } ?: f.ui.value.myPosition
-        f.log("crash", "state" to "sos", "why" to why, "position" to (at != null))
-        if (at == null) {
-            f.addAlert(AlertKind.CRASH_CHECK, f.client()?.keys?.accountId, "Kinfold couldn't start the SOS", "It couldn't tell where you are. Start one yourself, or call for help.")
-        } else {
-            f.startSos(at, cause = CAUSE)
-            f.onCrash?.invoke()
-        }
+        val at = lock.withLock { last }
+        f.log("crash", "state" to "sos", "why" to why)
+        f.startSos(at, cause = CAUSE)
         f.refresh()
     }
 

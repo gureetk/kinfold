@@ -3,6 +3,16 @@ package ca.gureet.kinfold.core.app
 
 /** What both apps say of this phone's SOS when the family may not know what the person thinks they do. */
 object SosWords {
+    /** On the SOS screen: the server has the SOS. */
+    const val TOLD = "Your family has been told, and sees where you are as you move."
+
+    /** The same from a phone that doesn't know where it is ([FamilyState.mySosNoPlace]). */
+    const val TOLD_NO_PLACE =
+        "Your family has been told, but this phone doesn't know where you are. Check that location is on: Kinfold tells them as soon as it knows. Call them."
+
+    /** Of someone else, whose SOS came without a position ([Sos.position]). */
+    const val NO_PLACE = "their phone doesn't know where they are"
+
     /** On the SOS screen: the server has the SOS and woke no phone for it ([FamilyState.mySosUnwoken]). */
     const val UNWOKEN =
         "Your family has been told, but a phone that is asleep may not have rung: your server has woken their phones as often as it may this hour. Kinfold asks again as soon as it can. Call them."

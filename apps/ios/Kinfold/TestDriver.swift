@@ -125,8 +125,8 @@
         private static func runSafety(_ model: Model) {
             model.checkIn(note: "Test check-in") { outcome in
                 model.app.log(event: "test", keys: ["state", "outcome"], values: ["checkin", "\(outcome)"])
-                model.startSos { outcome in
-                    model.app.log(event: "test", keys: ["state", "outcome"], values: ["sos", "\(outcome)"])
+                model.startSos { sent in
+                    model.app.log(event: "test", keys: ["state", "outcome"], values: ["sos", sent ? "sent" : "notSent"])
                     DispatchQueue.main.asyncAfter(deadline: .now() + 40) {
                         model.endSos { told in
                             model.app.log(event: "test", keys: ["state", "told"], values: ["sos_ended", KotlinBoolean(value: told)])

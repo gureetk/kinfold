@@ -113,6 +113,82 @@ class SosTest {
         assertEquals("cancel", a.states().last())
     }
 
+    /** What went up of an SOS: its state, and where it said the person was. */
+    private suspend fun FamilyPhone.told() = sosSent().map { (what, p) -> what.removePrefix("sos ") to p.long("lat") }
+
+    /** Nobody waits for a position: the start goes without one, and the first follows as soon as there is one, not at the next turn. */
+    @Test
+    fun itStartsWithoutAPosition() = runBlocking<Unit> {
+        val a = phone()
+        assertTrue(a.family.startSos(null))
+        assertEquals(listOf<Pair<String, Long?>>("start" to null), a.told())
+        assertEquals(setOf("t", "ts", "state"), a.sosSent().single().second.fields.keys)
+        assertTrue(a.family.ui.value.mySosNoPlace)
+        ahead += 1_000
+        assertTrue(a.family.sosFix(a.at(school)))
+        assertFalse(a.family.ui.value.mySosNoPlace)
+        ahead += 1_000
+        assertFalse(a.family.sosFix(a.at(school + 1)), "the ones after it take their turns")
+        ahead += Family.SOS_EVERY_MS
+        assertTrue(a.family.sosFix(a.at(school + 2)))
+        assertEquals(listOf("start" to null, "update" to school, "update" to school + 2), a.told())
+        assertEquals(1, a.sent().count { it.first == "sos start" })
+    }
+
+    /** One that says where the person was an hour ago is followed by where they are as soon as the phone knows, one that is a few seconds old isn't. */
+    @Test
+    fun theFirstNewPositionDoesntWaitItsTurn() = runBlocking<Unit> {
+        for (ageMs in listOf(3_600_000L, 5_000L)) {
+            val a = phone()
+            assertTrue(a.family.startSos(a.at(school, a.now() - ageMs)))
+            ahead += 1_000
+            assertEquals(ageMs > 60_000, a.family.sosFix(a.at(school + 1)))
+            a.family.endSos()
+        }
+    }
+
+    /** The newest position the app took itself is better than an older one of the phone's, or none. */
+    @Test
+    fun itStartsWithTheLastPositionTheAppTook() = runBlocking<Unit> {
+        val a = phone()
+        a.family.mine(a.at(school, a.now() - 600_000))
+        a.family.refresh()
+        assertTrue(a.family.startSos(a.at(1, a.now() - 3_600_000)))
+        assertTrue(a.family.endSos())
+        assertTrue(a.family.startSos(null))
+        assertEquals(listOf("start" to school, "cancel" to school, "start" to school), a.told())
+    }
+
+    /** A position that comes while the start is on its way doesn't start the SOS twice, and goes right after it. */
+    @Test
+    fun aPositionWhileTheStartIsOnItsWay() = runBlocking<Unit> {
+        val a = phone()
+        var once = true
+        a.t.server.before = { path, _ ->
+            if (path.endsWith("/envelopes") && once) {
+                once = false
+                assertFalse(runBlocking { a.family.sosFix(a.at(school)) })
+            }
+            null
+        }
+        assertTrue(a.family.startSos(null))
+        assertEquals(listOf("start" to null, "update" to school), a.told())
+    }
+
+    /** The app hears when its SOS starts and when it is over, by its person or because the family is gone. */
+    @Test
+    fun theAppHearsWhenItStartsAndWhenItIsOver() = runBlocking<Unit> {
+        val a = phone()
+        assertTrue(a.family.startSos(null))
+        assertTrue(a.family.endSos())
+        assertEquals(listOf(true, false), a.hooks.sos)
+        a.family.remove(a.t.b.accountId)
+        assertTrue(a.family.startSos(a.at(school)))
+        a.family.leave()
+        assertEquals(listOf(true, false, true, false), a.hooks.sos)
+        assertFalse(a.family.sosOn())
+    }
+
     @Test
     fun itKeepsTryingWhileTheServerTakesNothing() = runBlocking<Unit> {
         val a = phone()

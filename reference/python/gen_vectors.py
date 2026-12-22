@@ -1770,6 +1770,8 @@ DRIVE_END = {"t": "evt", "ts": T0 + 2 * DAY - 120000, "k": "drive_end", "start":
 SPEED = {"t": "evt", "ts": T0 + 2 * DAY - 90000, "k": "speed", "spd": 3450, "limit": 110}
 SOS_CRASH = {"t": "sos", "ts": T0 + 2 * DAY - 4000, "state": "update", "lat": 436532100, "lon": -793832100, "acc": 6,
              "cause": "crash"}
+# A phone that doesn't know where it is starts an SOS all the same (8.2): no `lat`, `lon` or `acc`
+SOS_NOWHERE = {"t": "sos", "ts": T0 + 2 * DAY - 3000, "state": "start"}
 WALK = {"t": "walk", "id": b64u(rnd("walk/1", 8)), "ts": T0 + 2 * DAY - 60000, "state": "start",
         "until": T0 + 2 * DAY + 20 * MIN, "place": PLACE["id"], "note": "Walking home from the library"}
 EPOCHS = [b64u(B.secrets[e]) for e in sorted(B.secrets)]
@@ -1858,6 +1860,8 @@ VALID = [
      [jh], PRESENCE_UNKNOWN, None, FINAL, None),
     ("f26", "`presence` that reaches phones is a type they don't use: it passes, and the app ignores it", jp,
      ev.CIRCLE, others(jp), PRESENCE_HOME, None, FINAL, None),
+    ("f27", "Maya starts an SOS from a phone that doesn't know where it is: without a position, it counts like any other",
+     mp, ev.CIRCLE, others(mp), SOS_NOWHERE, None, FINAL, None),
 ]
 # Envelopes kept for less than the usual week (section 8.2: a request to check in).
 TTL = {"f22": 900, "f23": 86_400, "f24": 86_400, "f25": 86_400}

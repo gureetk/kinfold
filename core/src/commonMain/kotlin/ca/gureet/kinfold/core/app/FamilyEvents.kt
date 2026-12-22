@@ -20,7 +20,7 @@ class FamilyEvents(private val family: Family, private val host: FamilyHost, pri
         family.onAlert = { hooks.alert(it) }
         family.onQuiet = { hooks.quiet(it) }
         family.onLive = { forMs, everyMs -> hooks.live(forMs, everyMs) }
-        family.onCrash = { hooks.crashSos() }
+        family.onSos = hooks::sos
         family.showsEach = hooks.showsEach
     }
 

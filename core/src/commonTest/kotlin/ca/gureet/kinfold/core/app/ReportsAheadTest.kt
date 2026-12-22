@@ -88,7 +88,7 @@ class ReportsAheadTest {
         host.t += 30UL * day
         f.hears(said(phone, host.t, host.t, *sos("start", host.t.toLong(), 492_000_000)))
         assertEquals(listOf(AlertKind.SOS), told.kinds)
-        assertEquals(492_000_000L, f.rec.sos[key]?.latE7)
+        assertEquals(492_000_000L, f.rec.sos[key]?.position?.latE7)
     }
 
     @Test
@@ -156,7 +156,44 @@ class ReportsAheadTest {
         val on = assertNotNull(f.rec.sos[key])
         assertTrue(on.active)
         assertEquals(host.t.toLong(), on.startedAt, "it started when it was sent")
-        assertEquals(t.toLong() + 8_000, on.ts, "its position is as old as it is")
+        assertEquals(t.toLong() + 8_000, on.position?.ts, "its position is as old as it is")
+    }
+
+    /** A phone that doesn't know where it is says so by leaving it out, and what it said before stays as it was. */
+    @Test
+    fun anSosWithoutAPositionRings() = blocking {
+        val host = Host()
+        val (f, told) = family(host)
+        val t = host.t
+        fun nowhere(state: String, ts: Long) = arrayOf("t" to Json.Str("sos"), "state" to Json.Str(state), "ts" to Json.Num(ts))
+        f.hears(said(phone, t, t, *loc(t.toLong(), 492_000_000), seq = 1))
+        host.t = t + 600_000UL
+        f.hears(said(phone, host.t, host.t, *nowhere("start", host.t.toLong()), seq = 2))
+        val alert = told.single()
+        assertEquals(AlertKind.SOS, alert.kind)
+        assertTrue("doesn't know where they are" in alert.text && "Open Kinfold to see" !in alert.text, alert.text)
+        assertTrue(assertNotNull(f.rec.sos[key]).active)
+        assertNull(f.rec.sos[key]?.position)
+        assertEquals(t.toLong(), f.rec.seen[key]?.ts, "where they were last is still from before")
+        assertEquals(host.t.toLong(), f.rec.heard[key])
+        assertEquals(1, f.history(alice, 0, host.t.toLong() + 1).size, "nor is there anything new in the history")
+        // It finds itself, loses itself again, and ends the SOS without knowing where.
+        host.t += 20_000UL
+        f.hears(said(phone, host.t, host.t, *sos("update", host.t.toLong(), 493_000_000), seq = 3))
+        assertEquals(493_000_000L, f.rec.seen[key]?.latE7)
+        host.t += 20_000UL
+        f.hears(said(phone, host.t, host.t, *nowhere("update", host.t.toLong()), seq = 4))
+        assertEquals(493_000_000L, f.rec.sos[key]?.position?.latE7, "the last it knew")
+        // Half a position is none.
+        host.t += 20_000UL
+        f.hears(said(phone, host.t, host.t, *nowhere("update", host.t.toLong()), "lat" to Json.Num(1), seq = 5))
+        assertEquals(493_000_000L, f.rec.sos[key]?.position?.latE7)
+        val kept = assertNotNull(SosRec.decode(f.rec.sos[key]!!.encode()))
+        assertEquals(493_000_000L, kept.position?.latE7)
+        host.t += 20_000UL
+        f.hears(said(phone, host.t, host.t, *nowhere("cancel", host.t.toLong()), seq = 6))
+        assertEquals(listOf(AlertKind.SOS, AlertKind.SOS_ENDED), told.kinds)
+        assertNull(assertNotNull(SosRec.decode(f.rec.sos[key]!!.encode())).position)
     }
 
     @Test

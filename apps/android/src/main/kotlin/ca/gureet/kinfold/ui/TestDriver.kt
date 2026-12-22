@@ -139,7 +139,7 @@ object TestDriver {
                 if (sos) {
                     Log.i(TAG, "sos ${Safety.startSos(activity.applicationContext)}")
                     delay(SOS_TEST_MS)
-                    Log.i(TAG, "sos ended ${Safety.endSos(activity.applicationContext)}")
+                    Log.i(TAG, "sos ended ${Kinfold.family.endSos()}")
                 }
                 if (precision != null) {
                     val b = Probes.battery(activity)
