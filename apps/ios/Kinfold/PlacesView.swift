@@ -8,19 +8,16 @@ import SwiftUI
 
 /** What the screens need for places besides the core: the radii and the name's length, and a radius in words. */
 enum PlaceLimits {
-    /** The smallest radius, the core's Places.MIN_RADIUS_M. The screen offers up to 1 km, though the core takes 5 km. */
-    static let minRadius = 50.0
+    static let minRadius = Double(Places.companion.MIN_RADIUS_M)
+    /** What the screen offers, though the core takes up to 5 km. */
     static let maxRadius = 1_000.0
-    /** The core's Places.DEFAULT_RADIUS_M. */
-    static let defaultRadius: Int64 = 150
-    /** The core's Places.MAX_NAME. */
-    static let maxName = 60
+    static let defaultRadius = Places.companion.DEFAULT_RADIUS_M
+    static let maxName = Int(Places.companion.MAX_NAME)
 
     /** "150 m", "1.2 km", or "490 ft", "0.7 mi" (plan §11). */
     static func radius(_ m: Int64, _ units: Units) -> String { units.distance(m: m) }
 
-    /** The core's ArrivalChecks.MAX_CHECKS. */
-    static let maxChecks = 20
+    static let maxChecks = Int(ArrivalChecks.companion.MAX_CHECKS)
 }
 
 /** A place being made at a point, or one being changed. */
@@ -45,6 +42,8 @@ struct PlacesView: View {
     @State private var searching = false
     /** The address picked in the search, made into a place once the search sheet has gone. */
     @State private var picked: PlaceEdit?
+    @StateObject private var alerts = Act()
+    @StateObject private var arrivals = Act()
 
     var body: some View {
         Form {
@@ -70,12 +69,14 @@ struct PlacesView: View {
                             .buttonStyle(.plain)
                             Toggle("Alerts", isOn: Binding(
                                 get: { place.alerts },
-                                set: { model.app.setPlaceAlerts(place: place, on: $0) }
+                                set: { on in alerts.run { model.app.setPlaceAlerts(place: place, on: on, done: $0) } }
                             ))
                             .labelsHidden()
+                            .disabled(alerts.busy)
                             .accessibilityLabel("Alerts for \(place.name)")
                         }
                     }
+                    Failed(act: alerts)
                     let seen = state.myPosition
                     Button("Add a place where you are") {
                         if let seen { editing = PlaceEdit(place: nil, latE7: seen.latE7, lonE7: seen.lonE7) }
@@ -92,7 +93,7 @@ struct PlacesView: View {
                     if state.canChoosePlaceArrivals {
                         Toggle(isOn: Binding(
                             get: { state.placeArrivals },
-                            set: { model.app.setPlaceSharing(arrivals: $0, whileApprox: state.placeArrivalsWhileApprox) }
+                            set: { on in arrivals.run { model.app.setPlaceSharing(arrivals: on, whileApprox: state.placeArrivalsWhileApprox, done: $0) } }
                         )) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Tell the family when you arrive or leave")
@@ -101,12 +102,13 @@ struct PlacesView: View {
                                     .foregroundStyle(.secondary)
                             }
                         }
+                        .disabled(arrivals.busy)
                     } else {
                         Text("As a teen, your family is told when you arrive at a place or leave it.")
                     }
                     Toggle(isOn: Binding(
                         get: { state.placeArrivalsWhileApprox },
-                        set: { model.app.setPlaceSharing(arrivals: state.placeArrivals, whileApprox: $0) }
+                        set: { on in arrivals.run { model.app.setPlaceSharing(arrivals: state.placeArrivals, whileApprox: on, done: $0) } }
                     )) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Also while sharing approximately")
@@ -115,14 +117,15 @@ struct PlacesView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    .disabled(!state.placeArrivals)
+                    .disabled(!state.placeArrivals || arrivals.busy)
+                    Failed(act: arrivals)
                 } header: {
                     Text("Your arrivals")
                 }
             }
         }
         .navigationTitle("Places")
-        .sheet(item: $editing) { PlaceSheet(edit: $0) }
+        .sheet(item: $editing) { PlaceSheet(edit: $0).closesForNotification() }
         .sheet(isPresented: $searching, onDismiss: {
             if let picked { editing = picked }
             picked = nil
@@ -131,6 +134,7 @@ struct PlacesView: View {
                 picked = PlaceEdit(place: nil, latE7: found.latE7, lonE7: found.lonE7, name: String(found.name.prefix(PlaceLimits.maxName)))
                 searching = false
             }
+            .closesForNotification()
         }
     }
 }
@@ -145,6 +149,7 @@ struct ArrivalChecksSection: View {
     @EnvironmentObject private var model: Model
     @State private var adding = false
     @State private var failed = false
+    @StateObject private var removing = Act()
 
     var body: some View {
         let others = state.people.filter { !$0.isMe }
@@ -158,10 +163,12 @@ struct ArrivalChecksSection: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("Remove", role: .destructive) { model.app.removeArrivalCheck(id: k.id) }
+                    Button("Remove", role: .destructive) { removing.run { model.app.removeArrivalCheck(id: k.id, done: $0) } }
                         .buttonStyle(.borderless)
+                        .disabled(removing.busy)
                 }
             }
+            Failed(act: removing)
             if others.isEmpty || state.places.isEmpty {
                 Text("A check needs a place and someone else in the family.").font(.footnote).foregroundStyle(.secondary)
             } else if adding {
@@ -260,6 +267,8 @@ struct PlaceSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var name: String
     @State private var radius: Double
+    /** Whether the person moved the slider: a place made elsewhere may be larger than the slider goes, or between its steps, and keeps its radius otherwise. */
+    @State private var moved = false
     @State private var busy = false
     @State private var failed = false
     @State private var deleting = false
@@ -272,8 +281,11 @@ struct PlaceSheet: View {
 
     private var canChange: Bool { edit.place?.canChange ?? true }
 
-    /** The radius in steps of 25 m. */
-    private var metres: Int64 { Int64((radius / 25).rounded()) * 25 }
+    /** The radius to save: the slider's, in steps of 25 m, or the place's own until the slider is moved. */
+    private var metres: Int64 {
+        if let own = edit.place?.radiusM, !moved { return own }
+        return Int64((radius / 25).rounded()) * 25
+    }
 
     private var units: Units { model.family?.units ?? Units.metric }
 
@@ -289,7 +301,10 @@ struct PlaceSheet: View {
                     }
                     Section {
                         Text("Radius: " + PlaceLimits.radius(metres, units))
-                        Slider(value: $radius, in: PlaceLimits.minRadius ... PlaceLimits.maxRadius, step: 25)
+                        Slider(value: Binding(get: { radius }, set: { new in
+                            if new != radius { moved = true }
+                            radius = new
+                        }), in: PlaceLimits.minRadius ... PlaceLimits.maxRadius, step: 25)
                             .accessibilityValue(PlaceLimits.radius(metres, units))
                     } footer: {
                         Text("Someone is at the place while their phone is inside this circle.")

@@ -254,7 +254,7 @@ struct JoinWaitingView: View {
                     .font(.system(.title3, design: .monospaced).weight(.medium))
                     .padding()
                     .frame(maxWidth: .infinity)
-                    .background(Brand.cream, in: RoundedRectangle(cornerRadius: 12))
+                    .background(Brand.card, in: RoundedRectangle(cornerRadius: 12))
                 Text("If the codes differ, someone else made this invite: cancel, and don't join.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)

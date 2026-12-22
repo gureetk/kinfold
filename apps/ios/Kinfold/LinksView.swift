@@ -23,9 +23,38 @@ struct LinksView: View {
     static let maxOpen = 5
 
     var body: some View {
+        // A link that ran out goes from the list by itself.
+        Ticking { now in list(now) }
+            .navigationTitle("Share by Link")
+            .onAppear { model.refreshLinks() }
+            .sheet(isPresented: Binding(get: { shareUrl != nil }, set: { if !$0 { shareUrl = nil } })) {
+                if let shareUrl {
+                    ActivitySheet(items: [shareUrl])
+                        .presentationDetents([.medium, .large])
+                        .closesForNotification()
+                }
+            }
+            .confirmationDialog(
+                "End this link?",
+                isPresented: Binding(get: { ending != nil }, set: { if !$0 { ending = nil } }),
+                titleVisibility: .visible
+            ) {
+                Button("End It", role: .destructive) {
+                    if let link = ending {
+                        model.endLink(link) { end in problem = LinkWords.shared.ended(end: end) }
+                    }
+                    ending = nil
+                }
+                Button("Keep It", role: .cancel) { ending = nil }
+            } message: {
+                Text("Whoever has it sees that it has ended, and no longer sees where you are.")
+            }
+    }
+
+    private func list(_ now: Int64) -> some View {
         let state = model.family
-        let links = LinksView.open(state, now: model.app.now())
-        List {
+        let links = LinksView.open(state, now: now)
+        return List {
             Section {
                 Text("Send a link to someone without Kinfold, such as a friend who is picking you up. They see where you are on a web page until the link ends, or until you end it.")
                 Text("The link shows what your family sees: your exact location, or only the area you're in while you share approximately. While you've paused, or while Kinfold isn't sharing, it shows where you were last.")
@@ -78,7 +107,7 @@ struct LinksView: View {
                     ForEach(Array(links.reversed()), id: \.url) { link in
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Until \(LinksView.until(link.expiresAt))").font(.headline)
-                            Text(LinksView.views(link)).font(.subheadline)
+                            Text(LinksView.views(link, now)).font(.subheadline)
                             Text("Made at \(Shared.timeOfDay(link.createdAt))").font(.caption).foregroundStyle(.secondary)
                             HStack {
                                 Button {
@@ -97,29 +126,6 @@ struct LinksView: View {
                     Text("Open Links")
                 }
             }
-        }
-        .navigationTitle("Share by Link")
-        .onAppear { model.refreshLinks() }
-        .sheet(isPresented: Binding(get: { shareUrl != nil }, set: { if !$0 { shareUrl = nil } })) {
-            if let shareUrl {
-                ActivitySheet(items: [shareUrl])
-                    .presentationDetents([.medium, .large])
-            }
-        }
-        .confirmationDialog(
-            "End this link?",
-            isPresented: Binding(get: { ending != nil }, set: { if !$0 { ending = nil } }),
-            titleVisibility: .visible
-        ) {
-            Button("End It", role: .destructive) {
-                if let link = ending {
-                    model.endLink(link) { end in problem = LinkWords.shared.ended(end: end) }
-                }
-                ending = nil
-            }
-            Button("Keep It", role: .cancel) { ending = nil }
-        } message: {
-            Text("Whoever has it sees that it has ended, and no longer sees where you are.")
         }
     }
 
@@ -154,8 +160,8 @@ struct LinksView: View {
         return date.formatted(date: .abbreviated, time: .omitted) + ", " + time
     }
 
-    private static func views(_ link: SharedLink) -> String {
-        let last = link.lastViewAt > 0 ? Safety.ago(link.lastViewAt) : nil
+    private static func views(_ link: SharedLink, _ now: Int64) -> String {
+        let last = link.lastViewAt > 0 ? Safety.ago(link.lastViewAt, now: now) : nil
         switch link.views {
         case 0: return "Not opened yet"
         case 1: return "Opened once" + (last.map { ", \($0)" } ?? "")
@@ -171,7 +177,10 @@ struct LinksBanner: View {
     let onTap: () -> Void
 
     var body: some View {
-        let links = LinksView.open(state, now: model.app.now())
+        Ticking { now in banner(LinksView.open(state, now: now)) }
+    }
+
+    @ViewBuilder private func banner(_ links: [SharedLink]) -> some View {
         if let last = links.map(\.expiresAt).max() {
             Button(action: onTap) {
                 VStack(alignment: .leading, spacing: 4) {

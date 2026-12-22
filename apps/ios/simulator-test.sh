@@ -119,7 +119,7 @@ run_harness() {
 }
 
 launch() {
-    xcrun simctl launch "$sim" "$bundle" -KinfoldTestName Test-iPhone -KinfoldTestWatch YES -KinfoldTestShare YES -KinfoldTestRegion YES -KinfoldTestExtension YES -KinfoldTestSafety YES -KinfoldTestLink YES -KinfoldTestHistory YES -KinfoldTestWidget YES "$@"
+    xcrun simctl launch "$sim" "$bundle" -KinfoldTestName Test-iPhone -KinfoldTestWatch YES -KinfoldTestShare YES -KinfoldTestRegion YES -KinfoldTestExtension YES -KinfoldTestSafety YES -KinfoldTestLink YES -KinfoldTestHistory YES -KinfoldTestWidget YES -KinfoldTestSheets YES "$@"
 }
 
 # The app carries both extensions, for the extension points iOS starts them for.
@@ -182,6 +182,11 @@ await journal '"e":"loc".*"answer_ms"' 240
 # shows the ask and sends nothing because of it.
 await journal '"e":"checkin_req"' 120
 await applog '"e":"checkin_ask".*"state":"shown"' 120
+
+# With a sheet open: the question after a possible crash shows over it, and a tapped notification
+# closes it for the screen it opens.
+touch "$container/Documents/run-sheets"
+await applog '"e":"test".*"state":"sheets","sheet":true,"question_over":true,"window_back":true,"sheet_after":false' 60
 
 # In the background: another app in front. Sharing keeps Kinfold running there, so the next
 # live-view request must still reach the phone on its stream, and be answered.

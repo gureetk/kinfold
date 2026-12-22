@@ -18,8 +18,7 @@ struct SafeWalkView: View {
 
     private static let lengths: [Int32] = [10, 15, 20, 30, 45, 60, 90]
 
-    /** The core's Walks.MAX_NOTE. */
-    private static let maxNote = 140
+    private static let maxNote = Int(Walks.companion.MAX_NOTE)
 
     var body: some View {
         Form {

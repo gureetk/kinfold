@@ -74,8 +74,7 @@ enum Teen {
 
     /** "now, for 1 hour", "from 3:00 PM, for 45 minutes", "from Sat 3:00 PM, for 2 hours". */
     static func span(_ start: Int64, _ end: Int64, _ app: IosApp) -> String {
-        let now = Int64(Date().timeIntervalSince1970 * 1000)
-        let from = start <= now + 60_000 ? "now" : "from " + dayAndTime(start)
+        let from = start <= app.now() + 60_000 ? "now" : "from " + dayAndTime(start)
         return from + ", for " + app.minutes(n: Int32((end - start) / 60_000))
     }
 
@@ -148,6 +147,7 @@ struct TeenCard: View {
     let onAsk: () -> Void
     let onRules: () -> Void
     @EnvironmentObject private var model: Model
+    @StateObject private var act = Act()
 
     var body: some View {
         if let teen = state.teen {
@@ -166,18 +166,22 @@ struct TeenCard: View {
                 }
                 HStack {
                     if now != "exact" {
-                        Button("Share exactly") { model.setPrecision("exact") }.prominentButton()
+                        Button("Share exactly") { choose("exact") }.prominentButton()
                     }
                     if teen.canPause && now != "paused" {
-                        Button("Pause") { model.setPrecision("paused") }.buttonStyle(.bordered)
+                        Button("Pause") { choose("paused") }.buttonStyle(.bordered)
                     }
                     if teen.canApprox && now != "approx" {
-                        Button("Approximate") { model.setPrecision("approx") }.buttonStyle(.bordered)
+                        Button("Approximate") { choose("approx") }.buttonStyle(.bordered)
                     }
                 }
+                .disabled(act.busy)
+                Failed(act: act)
                 ForEach(Array(teen.asks.prefix(3)), id: \.self) { a in
-                    Text("\(TeenWords.shared.ask(kind: a.kind)), \(Teen.span(a.start, a.end, model.app)): \(TeenWords.shared.answer(a: a.answer))")
-                        .font(.caption)
+                    Ticking { _ in
+                        Text("\(TeenWords.shared.ask(kind: a.kind)), \(Teen.span(a.start, a.end, model.app)): \(TeenWords.shared.answer(a: a.answer))")
+                            .font(.caption)
+                    }
                 }
                 HStack {
                     if teen.mayAskPause || teen.mayAskApprox {
@@ -188,6 +192,8 @@ struct TeenCard: View {
             }
         }
     }
+
+    private func choose(_ wire: String) { act.run { model.setPrecision(wire, done: $0) } }
 }
 
 /** On a guardian's home screen: each teen's ask waiting for an answer, to allow, or decline with a note. */
@@ -196,7 +202,7 @@ struct PauseAsksCards: View {
     @EnvironmentObject private var model: Model
     @State private var declining: PauseAsk?
     @State private var note = ""
-    @State private var busy = false
+    @StateObject private var act = Act()
 
     var body: some View {
         if !state.pauseAsks.isEmpty || declining != nil {
@@ -209,15 +215,12 @@ struct PauseAsksCards: View {
             ForEach(state.pauseAsks, id: \.self) { ask in
                 Card {
                     Text("\(name(ask)) asks to \(Teen.lowerFirst(TeenWords.shared.ask(kind: ask.kind)))").font(.headline)
-                    Text(Teen.upperFirst(Teen.span(ask.start, ask.end, model.app)) + ".")
+                    Ticking { _ in Text(Teen.upperFirst(Teen.span(ask.start, ask.end, model.app)) + ".") }
                     if let n = ask.note {
                         Text("“\(n)”")
                     }
                     HStack {
-                        Button("Allow") {
-                            busy = true
-                            model.app.allowPause(ask: ask) { _ in busy = false }
-                        }
+                        Button("Allow") { act.run { model.app.allowPause(ask: ask, done: $0) } }
                         .prominentButton()
                         Button("Decline") {
                             note = ""
@@ -225,14 +228,15 @@ struct PauseAsksCards: View {
                         }
                         .buttonStyle(.bordered)
                     }
-                    .disabled(busy)
+                    .disabled(act.busy)
                 }
             }
+            Failed(act: act)
         }
         .alert("Decline", isPresented: Binding(get: { declining != nil }, set: { if !$0 { declining = nil } }), presenting: declining) { ask in
             TextField("A note for them (optional)", text: $note)
             Button("Decline", role: .destructive) {
-                model.app.declinePause(ask: ask, note: String(note.prefix(Safety.maxNote))) { _ in }
+                act.run { model.app.declinePause(ask: ask, note: String(note.prefix(Safety.maxNote)), done: $0) }
             }
             Button("Back", role: .cancel) {}
         }
@@ -251,8 +255,7 @@ struct AskPauseView: View {
     @State private var startIn: Int32 = 0
     @State private var forMin: Int32 = 60
     @State private var note = ""
-    @State private var busy = false
-    @State private var failed = false
+    @StateObject private var act = Act()
 
     private static let starts: [Int32] = [0, 15, 30, 60, 120, 180, 240, 480, 720]
     private static let lengths: [Int32] = [15, 30, 60, 90, 120, 180, 240, 360, 480, 720, 1440]
@@ -290,17 +293,10 @@ struct AskPauseView: View {
                 }
                 Section {
                     Button("Ask") {
-                        busy = true
-                        failed = false
-                        model.app.askToPause(kind: kind, startInMin: startIn, forMin: forMin, note: note) { ok in
-                            busy = false
-                            if ok.boolValue { dismiss() } else { failed = true }
-                        }
+                        act.run { model.app.askToPause(kind: kind, startInMin: startIn, forMin: forMin, note: note, done: $0) } then: { dismiss() }
                     }
-                    .disabled(busy)
-                    if failed {
-                        Text("The ask didn't go. Check that you're connected, and try again.").foregroundStyle(.red)
-                    }
+                    .disabled(act.busy)
+                    Failed(act: act)
                 }
                 .onAppear {
                     if !teen.mayAskPause { kind = Teen.approx }
@@ -322,6 +318,11 @@ struct TeenRulesView: View {
     let account: Bytes
     @EnvironmentObject private var model: Model
     @State private var ending = false
+    /** Kept here: the editors start again from what they saved once it is in the family's log. */
+    @State private var savedRules = false
+    @State private var savedGuardians = false
+    @StateObject private var revoking = Act()
+    @StateObject private var act = Act()
 
     var body: some View {
         let state = model.family
@@ -339,18 +340,20 @@ struct TeenRulesView: View {
                                 Text("\(TeenWords.shared.ask(kind: p.kind)), \(Teen.span(p.start, p.end, model.app))")
                                 Spacer()
                                 if info.guardedByMe {
-                                    Button("End it") { model.app.revokePause(teen: account, pauseId: p.id) { _ in } }
+                                    Button("End it") { revoking.run { model.app.revokePause(teen: account, pauseId: p.id, done: $0) } }
                                         .buttonStyle(.borderless)
+                                        .disabled(revoking.busy)
                                 }
                             }
                         }
+                        Failed(act: revoking)
                     }
                 }
                 if info.guardedByMe {
                     // Rules changed elsewhere start the editor again from them.
-                    RulesEditor(account: account, rules: info.rules)
+                    RulesEditor(account: account, rules: info.rules, saved: $savedRules)
                         .id(model.app.ruleLines(rules: info.rules).map { $0.label + "=" + $0.value }.joined(separator: "\n"))
-                    GuardiansEditor(state: state, account: account, current: info.guardians)
+                    GuardiansEditor(state: state, account: account, current: info.guardians, saved: $savedGuardians)
                         .id(info.guardians.map { $0.hex }.joined(separator: ","))
                 } else {
                     RulesSection(title: "Rules", rules: info.rules, footer: person.isMe ? nil : "Only their guardians can change these.")
@@ -358,6 +361,8 @@ struct TeenRulesView: View {
                 if info.guardedByMe || (person.isMe && state.teen?.canEnd == true) {
                     Section {
                         Button(person.isMe ? "End my teen settings" : "End their teen settings", role: .destructive) { ending = true }
+                            .disabled(act.busy)
+                        Failed(act: act)
                     }
                 }
             } else {
@@ -366,7 +371,7 @@ struct TeenRulesView: View {
         }
         .navigationTitle(person?.isMe == true ? "Your rules" : (person?.name ?? "Teen") + "'s rules")
         .confirmationDialog("End the teen settings?", isPresented: $ending, titleVisibility: .visible) {
-            Button("End them", role: .destructive) { model.app.endTeen(teen: account) { _ in } }
+            Button("End them", role: .destructive) { act.run { model.app.endTeen(teen: account, done: $0) } }
             Button("Back", role: .cancel) {}
         } message: {
             Text("They become an adult in the family: they choose how they share, and no rules or guardians apply. This can't be undone.")
@@ -395,12 +400,14 @@ struct RulesEditor: View {
     @State private var tz: String
     @State private var windows: [KinfoldCore.Window]
     @State private var adding = false
-    @State private var saving: String? = nil
+    @Binding private var saved: Bool
+    @StateObject private var act = Act()
 
     private static let silences: [Int32] = [0, 15, 30, 60, 120, 240, 480, 720, 1440]
 
-    init(account: Bytes, rules: Rules) {
+    init(account: Bytes, rules: Rules, saved: Binding<Bool>) {
         self.account = account
+        _saved = saved
         _pauseMode = State(initialValue: rules.pauseMode)
         _approxMode = State(initialValue: rules.approxMode)
         _historyDays = State(initialValue: rules.historyDays)
@@ -464,14 +471,13 @@ struct RulesEditor: View {
         }
         Section {
             let next = model.app.rules(pauseMode: pauseMode, approxMode: approxMode, historyDays: historyDays, silenceMin: silenceMin, speedKmh: speedKmh, phoneUse: phoneUse, tz: tz, schedule: windows)
-            Button("Save the rules") {
-                saving = "Saving…"
-                model.app.setTeenRules(teen: account, rules: next) { ok in
-                    saving = ok.boolValue ? "Saved. Their phone follows the new rules once it hears of them." : "Not saved. Check that you're connected, and try again."
-                }
+            Button(act.busy ? "Saving…" : "Save the rules") {
+                saved = false
+                act.run { model.app.setTeenRules(teen: account, rules: next, done: $0) } then: { saved = true }
             }
-            .disabled(!next.isValid)
-            if let saving { Text(saving).font(.footnote) }
+            .disabled(!next.isValid || act.busy)
+            if saved { Text("Saved. Their phone follows the new rules once it hears of them.").font(.footnote) }
+            Failed(act: act)
         }
     }
 
@@ -580,9 +586,11 @@ struct GuardiansEditor: View {
     let current: [Bytes]
     @EnvironmentObject private var model: Model
     @State private var chosen: [Bytes]
-    @State private var saving: String? = nil
+    @Binding private var saved: Bool
+    @StateObject private var act = Act()
 
-    init(state: FamilyState, account: Bytes, current: [Bytes]) {
+    init(state: FamilyState, account: Bytes, current: [Bytes], saved: Binding<Bool>) {
+        _saved = saved
         self.state = state
         self.account = account
         self.current = current
@@ -600,15 +608,14 @@ struct GuardiansEditor: View {
                 ))
             }
             if Set(chosen) != Set(current) {
-                Button("Save the guardians") {
-                    saving = "Saving…"
-                    model.app.setGuardians(teen: account, guardians: chosen) { ok in
-                        saving = ok.boolValue ? "Saved." : "Not saved. Check that you're connected, and try again."
-                    }
+                Button(act.busy ? "Saving…" : "Save the guardians") {
+                    saved = false
+                    act.run { model.app.setGuardians(teen: account, guardians: chosen, done: $0) } then: { saved = true }
                 }
-                .disabled(!(1...8).contains(chosen.count))
+                .disabled(act.busy || !(1...8).contains(chosen.count))
             }
-            if let saving { Text(saving).font(.footnote) }
+            if saved { Text("Saved.").font(.footnote) }
+            Failed(act: act)
         }
     }
 }

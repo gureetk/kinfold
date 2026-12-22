@@ -27,6 +27,11 @@
 		4B1F0E000000000000000087 /* ChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B1F0E000000000000000086 /* ChatView.swift */; };
 		4B1F0E000000000000000089 /* Driving.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B1F0E000000000000000088 /* Driving.swift */; };
 		4B1F0E00000000000000008B /* DrivesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B1F0E00000000000000008A /* DrivesView.swift */; };
+		4B1F0E000000000000000184 /* Act.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B1F0E000000000000000183 /* Act.swift */; };
+		4B1F0E000000000000000186 /* Permissions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B1F0E000000000000000185 /* Permissions.swift */; };
+		4B1F0E000000000000000188 /* CrashWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B1F0E000000000000000187 /* CrashWindow.swift */; };
+		4B1F0E00000000000000018A /* PhoneFix.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B1F0E000000000000000189 /* PhoneFix.swift */; };
+		4B1F0E00000000000000018B /* PhoneFix.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B1F0E000000000000000189 /* PhoneFix.swift */; };
 		4B1F0E00000000000000008D /* SafeWalkView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B1F0E00000000000000008C /* SafeWalkView.swift */; };
 		4B1F0E000000000000000085 /* DeviceViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B1F0E000000000000000084 /* DeviceViews.swift */; };
 		4B1F0E00000000000000002D /* KinfoldCore.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 4B1F0E00000000000000000F /* KinfoldCore.xcframework */; };
@@ -126,6 +131,10 @@
 		4B1F0E000000000000000086 /* ChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatView.swift; sourceTree = "<group>"; };
 		4B1F0E000000000000000088 /* Driving.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Driving.swift; sourceTree = "<group>"; };
 		4B1F0E00000000000000008A /* DrivesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DrivesView.swift; sourceTree = "<group>"; };
+		4B1F0E000000000000000183 /* Act.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Act.swift; sourceTree = "<group>"; };
+		4B1F0E000000000000000185 /* Permissions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Permissions.swift; sourceTree = "<group>"; };
+		4B1F0E000000000000000187 /* CrashWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrashWindow.swift; sourceTree = "<group>"; };
+		4B1F0E000000000000000189 /* PhoneFix.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneFix.swift; sourceTree = "<group>"; };
 		4B1F0E00000000000000008C /* SafeWalkView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafeWalkView.swift; sourceTree = "<group>"; };
 		4B1F0E000000000000000084 /* DeviceViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceViews.swift; sourceTree = "<group>"; };
 		4B1F0E00000000000000000D /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -207,6 +216,9 @@
 				4B1F0E000000000000000086 /* ChatView.swift */,
 				4B1F0E000000000000000088 /* Driving.swift */,
 				4B1F0E00000000000000008A /* DrivesView.swift */,
+				4B1F0E000000000000000183 /* Act.swift */,
+				4B1F0E000000000000000185 /* Permissions.swift */,
+				4B1F0E000000000000000187 /* CrashWindow.swift */,
 				4B1F0E00000000000000008C /* SafeWalkView.swift */,
 				4B1F0E000000000000000084 /* DeviceViews.swift */,
 				4B1F0E00000000000000000C /* TestDriver.swift */,
@@ -223,6 +235,7 @@
 				4B1F0E000000000000000003 /* Sealer.swift */,
 				4B1F0E000000000000000004 /* EventLog.swift */,
 				4B1F0E000000000000000173 /* WidgetFile.swift */,
+				4B1F0E000000000000000189 /* PhoneFix.swift */,
 				4B1F0E000000000000000102 /* Localizable.strings */,
 			);
 			path = Shared;
@@ -463,6 +476,10 @@
 				4B1F0E000000000000000087 /* ChatView.swift in Sources */,
 				4B1F0E000000000000000089 /* Driving.swift in Sources */,
 				4B1F0E00000000000000008B /* DrivesView.swift in Sources */,
+				4B1F0E000000000000000184 /* Act.swift in Sources */,
+				4B1F0E000000000000000186 /* Permissions.swift in Sources */,
+				4B1F0E000000000000000188 /* CrashWindow.swift in Sources */,
+				4B1F0E00000000000000018A /* PhoneFix.swift in Sources */,
 				4B1F0E00000000000000008D /* SafeWalkView.swift in Sources */,
 				4B1F0E000000000000000085 /* DeviceViews.swift in Sources */,
 				4B1F0E00000000000000002C /* TestDriver.swift in Sources */,
@@ -490,6 +507,7 @@
 				4B1F0E00000000000000011C /* Shared.swift in Sources */,
 				4B1F0E00000000000000011D /* Sealer.swift in Sources */,
 				4B1F0E00000000000000011E /* EventLog.swift in Sources */,
+				4B1F0E00000000000000018B /* PhoneFix.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

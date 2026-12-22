@@ -61,6 +61,7 @@ struct ChatView: View {
                     let answering = replyTo?.id
                     text = ""
                     replyTo = nil
+                    // The message shows at once, with whether it went.
                     model.app.sendChat(text: sending, replyTo: answering) { _ in }
                 }
                 .prominentButton()
@@ -81,6 +82,7 @@ private struct Bubble: View {
     let message: ChatMessage
     let onReply: () -> Void
     @EnvironmentObject private var model: Model
+    @StateObject private var deleting = Act()
 
     var body: some View {
         let m = message
@@ -103,15 +105,16 @@ private struct Bubble: View {
                     HStack {
                         Text("Not sent").font(.caption2).foregroundStyle(.red)
                         Button("Try again") { model.app.resendChat(id: m.id) { _ in } }.font(.caption2).buttonStyle(.borderless)
-                        Button("Delete", role: .destructive) { model.app.discardChat(id: m.id) }.font(.caption2).buttonStyle(.borderless)
+                        Button("Delete", role: .destructive) { deleting.run { model.app.discardChat(id: m.id, done: $0) } }.font(.caption2).buttonStyle(.borderless)
                     }
+                    Failed(act: deleting)
                 } else {
                     Text(SettingsView.when(m.at)).font(.caption2).foregroundStyle(.secondary)
                 }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(m.mine ? Brand.ownBubble : Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 16))
+            .background(m.mine ? Brand.card : Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 16))
             .contextMenu { Button("Answer", action: onReply) }
             .accessibilityElement(children: .combine)
             .accessibilityAction(named: "Answer", onReply)

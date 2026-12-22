@@ -658,8 +658,8 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
     }
 
     /** What to show for [e]; empty when the person cancelled the check for the account's key, which needs no word. */
-    private fun explain(e: Exception): String {
-        if (e !is IdentityLockedException) return FailureWords.of(e)
+    private fun explain(e: Exception, otherwise: String? = null): String {
+        if (e !is IdentityLockedException) return FailureWords.of(e, otherwise)
         return when (e.why) {
             IdentityLockedException.Why.CANCELLED -> ""
             IdentityLockedException.Why.NO_LOCK -> "Set a passcode on this phone first, in Settings › Face ID & Passcode. Then try again."
@@ -692,9 +692,8 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
 
     fun closeInvite() = family.closeInvite()
 
-    fun endInvite(pending: PendingInvite) {
-        act("ending an invite", {}) { family.endInvite(pending) }
-    }
+    /** Ends an invite nobody used; [done] gets null, or what went wrong: its code works until then. */
+    fun endInvite(pending: PendingInvite, done: (String?) -> Unit) = choose("ending an invite", done) { family.endInvite(pending) }
 
     /** Looks for people waiting on this phone's invites; the family's state lists them. */
     fun pollAsks() {
@@ -920,9 +919,8 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
         scope.cancel()
     }
 
-    fun askForLive(account: Bytes) {
-        scope.launch { family.askForLive(account) }
-    }
+    /** Asks [account]'s phones for live updates ([Family.askForLive]); [done] gets null once the server has the ask, or what went wrong. */
+    fun askForLive(account: Bytes, done: (String?) -> Unit) = choose("asking where someone is", done) { family.askForLive(account) }
 
     /** Asks [account] to check in (PROTOCOL.md §8.2 `checkin_req`); [done] gets what came of it. */
     fun askToCheckIn(account: Bytes, done: (AskOutcome) -> Unit) {
@@ -941,17 +939,11 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
     }
 
     /** Mutes [account]'s asks to check in for a day, or, with [on] false, hears them again. */
-    fun muteAsks(account: Bytes, on: Boolean) {
-        scope.launch { family.checkInAsks.mute(account, on) }
-    }
+    fun muteAsks(account: Bytes, on: Boolean, done: (String?) -> Unit) = act("muting asks to check in", done) { family.checkInAsks.mute(account, on) }
 
-    fun setWatchConsent(on: Boolean) {
-        scope.launch { family.setWatchConsent(on) }
-    }
+    fun setWatchConsent(on: Boolean, done: (String?) -> Unit) = act("changing the silence alerts", done) { family.setWatchConsent(on) }
 
-    fun setMyName(name: String) {
-        scope.launch { family.setMyName(name) }
-    }
+    fun setMyName(name: String, done: (String?) -> Unit) = act("changing the name", done) { family.setMyName(name) }
 
     // ---- check-in, SOS and precision ----
 
@@ -996,10 +988,8 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
     val sosEndOwed: Boolean get() = family.owed.sosEnd
 
     /** The person chose how precisely to share: `exact`, `approx` or `paused` ([Precision.wire]). [batPct] is -1 when unknown. */
-    fun setPrecision(wire: String, batPct: Int, charging: Boolean) {
-        scope.launch {
-            attempt("changing the precision") { family.setPrecision(Precision.of(wire), if (batPct >= 0) Battery(batPct, charging) else null) }
-        }
+    fun setPrecision(wire: String, batPct: Int, charging: Boolean, done: (String?) -> Unit) = choose("changing the precision", done) {
+        family.setPrecision(Precision.of(wire), if (batPct >= 0) Battery(batPct, charging) else null)
     }
 
     /** The person has seen the alerts list. */
@@ -1008,14 +998,10 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
     }
 
     /** Lets the phone send to the family again after a fork (PROTOCOL.md §7.7), once the person has checked. */
-    fun sendAgain() {
-        scope.launch { family.attempt("sending again") { family.sendAgain() } }
-    }
+    fun sendAgain(done: (String?) -> Unit) = act("sending again", done) { family.sendAgain() }
 
     /** Lets a phone recovered with a kit send to its family without waiting for them to confirm it (PROTOCOL.md §10.4), once the person has checked. */
-    fun sendAnyway() {
-        scope.launch { family.attempt("sending without waiting") { family.sendAnyway() } }
-    }
+    fun sendAnyway(done: (String?) -> Unit) = act("sending without waiting", done) { family.sendAnyway() }
 
     // ---- share links ----
 
@@ -1061,18 +1047,11 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
         scope.launch { done(family.timeline(account, fromMs, toMs)) }
     }
 
-    /** The person chose how many days of history to keep; [done] gets false if a teen's rules decide. */
-    fun setHistoryDays(days: Int, done: (Boolean) -> Unit) {
-        scope.launch { done(family.setHistoryDays(days.coerceIn(1, History.MAX_DAYS))) }
-    }
+    /** The person chose how many days of history to keep. */
+    fun setHistoryDays(days: Int, done: (String?) -> Unit) = choose("changing the history", done) { family.setHistoryDays(days.coerceIn(1, History.MAX_DAYS)) }
 
     /** How distances and speeds read ([Family.setUnits]): `imperial`, or metric for anything else. */
-    fun setUnits(wire: String, done: () -> Unit) {
-        scope.launch {
-            family.setUnits(Units.of(wire))
-            done()
-        }
-    }
+    fun setUnits(wire: String, done: (String?) -> Unit) = act("changing the units", done) { family.setUnits(Units.of(wire)) }
 
     /**
      * Sets this adult's own schedule ([Family.setSchedule]): its windows, read in [tz]. [done] gets
@@ -1104,9 +1083,7 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
     }
 
     /** Drops a message that didn't reach the server ([Chat.discard]). */
-    fun discardChat(id: Bytes) {
-        scope.launch { family.chat.discard(id) }
-    }
+    fun discardChat(id: Bytes, done: (String?) -> Unit) = act("deleting a message", done) { family.chat.discard(id) }
 
     /** The app came to the front, or left it ([Platform.inFront]). */
     fun inFront(on: Boolean) {
@@ -1128,12 +1105,7 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
     fun chatMaxChars(): Int = Chat.MAX_CHARS
 
     /** Makes notifications leave out names, places and notes, or put them back ([Family.setHideNames]). */
-    fun setHideNames(on: Boolean, done: () -> Unit) {
-        scope.launch {
-            family.setHideNames(on)
-            done()
-        }
-    }
+    fun setHideNames(on: Boolean, done: (String?) -> Unit) = act("changing what notifications show", done) { family.setHideNames(on) }
 
     // ---- address search ----
 
@@ -1162,19 +1134,13 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
     }
 
     /** Turns crash detection on or off: the person's own choice, off by default ([CrashDetection]). */
-    fun setCrashDetection(on: Boolean) {
-        scope.launch { attempt("changing crash detection") { family.crashes.setEnabled(on); true } }
-    }
+    fun setCrashDetection(on: Boolean, done: (String?) -> Unit) = act("changing crash detection", done) { family.crashes.setEnabled(on) }
 
     /** The person is OK after a possible crash: the countdown stops. */
-    fun crashOk() {
-        scope.launch { attempt("calling off the crash SOS") { family.crashes.ok(); true } }
-    }
+    fun crashOk(done: (String?) -> Unit) = act("calling off the crash SOS", done) { family.crashes.ok() }
 
     /** The person wants help now after a possible crash: the SOS starts at once. */
-    fun crashHelpNow() {
-        scope.launch { attempt("starting the crash SOS") { family.crashes.helpNow(); true } }
-    }
+    fun crashHelpNow(done: (String?) -> Unit) = act("starting the crash SOS", done) { family.crashes.helpNow() }
 
     /** The phone was unlocked, or locked: phone use while moving counts from it ([Drives.screen]). */
     fun screen(unlocked: Boolean) {
@@ -1182,14 +1148,10 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
     }
 
     /** An adult's choice: drive reports to the family, and with them phone use ([Drives.setSharing]). */
-    fun setDriveSharing(share: Boolean, phone: Boolean) {
-        scope.launch { attempt("changing drive sharing") { family.drives.setSharing(share, phone); true } }
-    }
+    fun setDriveSharing(share: Boolean, phone: Boolean, done: (String?) -> Unit) = act("changing drive sharing", done) { family.drives.setSharing(share, phone) }
 
-    /** Marks one of this phone's drives as ridden as a passenger, or not; [done] gets whether that went. */
-    fun setPassenger(startMs: Long, passenger: Boolean, done: (Boolean) -> Unit) {
-        scope.launch { done(attempt("marking a drive") { family.drives.setPassenger(startMs, passenger) }) }
-    }
+    /** Marks one of this phone's drives as ridden as a passenger, or not. */
+    fun setPassenger(startMs: Long, passenger: Boolean, done: (String?) -> Unit) = choose("marking a drive", done) { family.drives.setPassenger(startMs, passenger) }
 
     // ---- safe walks ----
 
@@ -1209,9 +1171,7 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
     }
 
     /** Takes one of this phone's drives off it. */
-    fun deleteDrive(startMs: Long) {
-        scope.launch { attempt("deleting a drive") { family.drives.delete(startMs); true } }
-    }
+    fun deleteDrive(startMs: Long, done: (String?) -> Unit) = act("deleting a drive", done) { family.drives.delete(startMs) }
 
     /** "Last 7 days: …" for [account]'s drives among [cards] ([DriveWords.week]). */
     fun driveWeek(cards: List<DriveCard>, account: Bytes): String? = DriveWords.week(cards, account, wallMillis(), family.unitsNow())
@@ -1234,14 +1194,11 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
     }
 
     /** Whether this phone tells its person when someone arrives at [place] or leaves it. */
-    fun setPlaceAlerts(place: Place, on: Boolean) {
-        scope.launch { attempt("changing a place's alerts") { family.places.setAlerts(place, on); true } }
-    }
+    fun setPlaceAlerts(place: Place, on: Boolean, done: (String?) -> Unit) = act("changing a place's alerts", done) { family.places.setAlerts(place, on) }
 
     /** Whether this phone tells the family when its person arrives somewhere or leaves, and whether it does so while approximate. */
-    fun setPlaceSharing(arrivals: Boolean, whileApprox: Boolean) {
-        scope.launch { attempt("changing place sharing") { family.places.setSharing(arrivals, whileApprox); true } }
-    }
+    fun setPlaceSharing(arrivals: Boolean, whileApprox: Boolean, done: (String?) -> Unit) =
+        act("changing place sharing", done) { family.places.setSharing(arrivals, whileApprox) }
 
     /**
      * Adds a "not there by" check on [account] at the family's place [place], by [atMin] on [days]
@@ -1252,9 +1209,7 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
     }
 
     /** Removes the "not there by" check [id]. */
-    fun removeArrivalCheck(id: String) {
-        scope.launch { attempt("removing a check") { family.arrivalChecks.remove(id); true } }
-    }
+    fun removeArrivalCheck(id: String, done: (String?) -> Unit) = act("removing a check", done) { family.arrivalChecks.remove(id) }
 
     /** Adds an emergency contact; [done] gets whether it was added (a name and number that do, not already there, not past five). */
     fun addEmergencyContact(name: String, number: String, done: (Boolean) -> Unit) {
@@ -1262,9 +1217,7 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
     }
 
     /** Removes an emergency contact. */
-    fun removeEmergencyContact(contact: EmergencyContact) {
-        scope.launch { attempt("removing an emergency contact") { family.contacts.remove(contact); true } }
-    }
+    fun removeEmergencyContact(contact: EmergencyContact, done: (String?) -> Unit) = act("removing an emergency contact", done) { family.contacts.remove(contact) }
 
     /** Whether [name] and [number] would do as an emergency contact, for the screen to enable its button. */
     fun emergencyContactValid(name: String, number: String): Boolean =
@@ -1275,37 +1228,32 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
     /**
      * As a teen: asks the guardians to pause ([TeenRules.PAUSE]) or share approximately
      * ([TeenRules.APPROX]), [startInMin] minutes from now for [forMin] minutes (§8.4). [done] gets
-     * whether the ask went.
+     * null once the ask went, or what went wrong.
      */
-    fun askToPause(kind: Int, startInMin: Int, forMin: Int, note: String, done: (Boolean) -> Unit) {
-        scope.launch {
+    fun askToPause(kind: Int, startInMin: Int, forMin: Int, note: String, done: (String?) -> Unit) =
+        choose("asking to pause", done, "The ask didn't go. Check that you're connected, and try again.") {
             val start = now() + startInMin * 60_000L
-            done(attempt("asking to pause") { family.teens.askToPause(kind, start, start + forMin * 60_000L, note) })
+            family.teens.askToPause(kind, start, start + forMin * 60_000L, note)
         }
-    }
 
-    /** As a guardian: allows a teen's ask; [done] gets whether the grant is in the circle's log. */
-    fun allowPause(ask: PauseAsk, done: (Boolean) -> Unit) = teenAct("allowing a pause", done) { family.teens.allow(ask) }
+    /** As a guardian: allows a teen's ask; [done] gets null once the grant is in the circle's log, or what went wrong. */
+    fun allowPause(ask: PauseAsk, done: (String?) -> Unit) = choose("allowing a pause", done) { family.teens.allow(ask) }
 
     /** As a guardian: declines a teen's ask, with a [note] for them if it isn't blank. */
-    fun declinePause(ask: PauseAsk, note: String, done: (Boolean) -> Unit) = teenAct("declining a pause", done) { family.teens.decline(ask, note) }
+    fun declinePause(ask: PauseAsk, note: String, done: (String?) -> Unit) = choose("declining a pause", done) { family.teens.decline(ask, note) }
 
     /** As a guardian: ends a granted pause early, or takes back one that hasn't started. */
-    fun revokePause(teen: Bytes, pauseId: Bytes, done: (Boolean) -> Unit) = teenAct("ending a pause", done) { family.teens.revoke(teen, pauseId) }
+    fun revokePause(teen: Bytes, pauseId: Bytes, done: (String?) -> Unit) = choose("ending a pause", done) { family.teens.revoke(teen, pauseId) }
 
     /** As a guardian: replaces a teen's rules ([rules] makes them). */
-    fun setTeenRules(teen: Bytes, rules: Rules, done: (Boolean) -> Unit) = teenAct("changing a teen's rules", done) { family.teens.setRules(teen, rules) }
+    fun setTeenRules(teen: Bytes, rules: Rules, done: (String?) -> Unit) = choose("changing a teen's rules", done, FailureWords.NOT_SAVED) { family.teens.setRules(teen, rules) }
 
     /** As a guardian: replaces a teen's guardians, 1 to 8 adults in the family. */
-    fun setGuardians(teen: Bytes, guardians: List<Bytes>, done: (Boolean) -> Unit) =
-        teenAct("changing a teen's guardians", done) { family.teens.setGuardians(teen, guardians) }
+    fun setGuardians(teen: Bytes, guardians: List<Bytes>, done: (String?) -> Unit) =
+        choose("changing a teen's guardians", done, FailureWords.NOT_SAVED) { family.teens.setGuardians(teen, guardians) }
 
     /** Ends a teen's teen settings: as one of their guardians, or as the teen once their date has come. */
-    fun endTeen(teen: Bytes, done: (Boolean) -> Unit) = teenAct("ending teen settings", done) { family.teens.end(teen) }
-
-    private fun teenAct(what: String, done: (Boolean) -> Unit, block: suspend () -> Boolean) {
-        scope.launch { done(attempt(what, block)) }
-    }
+    fun endTeen(teen: Bytes, done: (String?) -> Unit) = choose("ending teen settings", done) { family.teens.end(teen) }
 
     /** A teen's rules as the rules screen has them. */
     fun rules(pauseMode: Int, approxMode: Int, historyDays: Int, silenceMin: Int, speedKmh: Int, phoneUse: Boolean, tz: String, schedule: List<Window>): Rules =
@@ -1353,17 +1301,28 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
         null
     }
 
-    private fun act(what: String, done: (String?) -> Unit, block: suspend () -> Unit) {
+    /** Something the person did: [done] gets null once it worked, or what to tell them. */
+    private fun act(what: String, done: (String?) -> Unit, block: suspend () -> Unit) = choose(what, done) {
+        block()
+        true
+    }
+
+    /**
+     * [act], for what answers whether it worked. [otherwise] is what to say when it didn't, or
+     * failed for no reason that has better words ([FailureWords.of]). An empty text says only that
+     * the person cancelled the check for the account's key.
+     */
+    private fun choose(what: String, done: (String?) -> Unit, otherwise: String? = null, block: suspend () -> Boolean) {
         scope.launch {
-            try {
-                block()
-                done(null)
+            val words = try {
+                if (block()) null else otherwise ?: FailureWords.TRY_AGAIN
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 log("failed", "what" to what, "error" to describe(e))
-                done(explain(e))
+                explain(e, otherwise)
             }
+            done(words)
         }
     }
 

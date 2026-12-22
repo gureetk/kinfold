@@ -52,17 +52,11 @@ final class LocationPushService: NSObject, CLLocationPushServiceExtension, CLLoc
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard !answered, let location = locations.last, location.horizontalAccuracy >= 0 else { return }
         answered = true
+        let fix = PhoneFix(location)
         let battery = Shared.battery()
         core?.fix(
-            atMs: Int64(location.timestamp.timeIntervalSince1970 * 1000),
-            latE7: Int64((location.coordinate.latitude * 1e7).rounded()),
-            lonE7: Int64((location.coordinate.longitude * 1e7).rounded()),
-            accM: max(1, Int64(location.horizontalAccuracy.rounded())),
-            spdCms: location.speed >= 0 ? Int64((location.speed * 100).rounded()) : -1,
-            headingDeg: location.course >= 0 ? Int64(location.course.rounded()) : -1,
-            batPct: battery.pct,
-            charging: battery.charging,
-            mock: location.sourceInformation?.isSimulatedBySoftware ?? false
+            atMs: fix.atMs, latE7: fix.latE7, lonE7: fix.lonE7, accM: fix.accM, spdCms: fix.spdCms, headingDeg: fix.headingDeg,
+            batPct: battery.pct, charging: battery.charging, mock: fix.mock
         ) { [weak self] sent in
             if sent.boolValue {
                 self?.finish("fix_sent")
