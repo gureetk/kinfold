@@ -68,4 +68,19 @@ class FileStorageTest {
         assertNull(s.read("cursor"))
         NSFileManager.defaultManager.removeItemAtPath(d, null)
     }
+
+    /** What the app's replay record gained while an extension ran. */
+    @Test
+    fun whatTheOtherProcessAddedIsReadAlone() {
+        val d = dir()
+        val app = FileStorage(d, Plain)
+        val ext = FileStorage(d, Plain)
+        assertNull(app.readFrom("replay-ab", 0))
+        app.append("replay-ab", byteArrayOf(1, 2, 3))
+        ext.append("replay-ab", byteArrayOf(4))
+        assertContentEquals(byteArrayOf(3, 4), app.readFrom("replay-ab", 2))
+        assertContentEquals(byteArrayOf(), app.readFrom("replay-ab", 4))
+        assertNull(app.readFrom("replay-ab", 5), "shorter than that")
+        NSFileManager.defaultManager.removeItemAtPath(d, null)
+    }
 }

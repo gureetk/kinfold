@@ -7,6 +7,8 @@
 // and opened a round trip, and opens a suite 0x0002 wrap with the key it kept, also in a store
 // that, as IndexedDB in Chromium did, loses a record holding an X-Wing CryptoKey. Then that a
 // save that fails publishes nothing, and that linking that can't save says so and keeps nothing.
+// Then that a message whose log can't be fetched, or that the page fails on, is kept and comes
+// later, once (§7.6).
 // Run: node device_test.mjs (internal/webmap runs it when node is found). Opening a real X-Wing
 // wrap needs Node 26.10 or later; an older Node skips that part, unless KINFOLD_REQUIRE_XWING=1.
 
@@ -22,6 +24,7 @@ let failed = 0;
 const check = (what, ok) => { if (!ok) { failed++; console.error('FAIL', what); } };
 
 const DAY = 86_400_000;
+const HOUR_MS = 3_600_000;
 const NOW = 1_793_635_200_000;
 
 /** A device last used at usedAt, whose server says it is serverNow, or says nothing for null. */
@@ -355,7 +358,7 @@ async function logOf(d, { key = 'current', xwing: withPq = true, pqSeq = 5n, pqA
 
 /** A family the device is in, its log as logOf says. */
 async function inFamily(d, how) {
-  const c = { id: K.randomBytes(16), removed: false, state: await logOf(d, how), pqRecords: new Map() };
+  const c = { id: K.randomBytes(16), removed: false, state: await logOf(d, how), pending: [], pqRecords: new Map() };
   d.circles.set(K.toHex(c.id), c);
   return c;
 }
@@ -625,6 +628,232 @@ check('state: lost wins over the logs', postQuantumState(true, 'ready', true, fa
     check(`${late}: and a month later`, (await delivery({ ...held, wall: KEY_AT + 30 * DAY })).downgraded);
     // A record ahead of the clock means the clock was set back since: the day counts from the clock.
     check(`${late}: a record ahead of the clock is lowered to it`, (await delivery({ late, record: SENT + 5 * DAY, wall: SENT })).opened);
+  }
+}
+
+// ---- what can't be handled at once (§7.6) ----
+
+{
+  const enc = new TextEncoder();
+  const empty = new Uint8Array(0);
+  const frame = (type, bytes) => K.concat(new Uint8Array([type]), bytes);
+  const framed = records => K.concat(...records.flatMap(r => [K.u32(r.length), r]));
+
+  async function phone() {
+    const dsk = await K.generateSigningKey(), dek = await K.generateDecryptionKey();
+    return {
+      dsk, account: K.randomBytes(16),
+      device: { device_id: await K.deviceIdOf(dsk.pub), dsk_pub: dsk.pub, kind: K.KIND.PHONE, dek_pub: dek.pub, pq_pub: empty, key_id: await K.keyIdOf(dek.pub, empty), pq_seq: null, pq_at: null },
+    };
+  }
+
+  /**
+   * The browser d in a family of its own with each of phones, whose verified log is made up: the server has
+   * the entry at `next`, which the browser gets with its next fetch of the log, once fetching works.
+   */
+  async function family(d, phones, teen = false) {
+    const c = await inFamily(d, { xwing: false });
+    const head = K.randomBytes(32);
+    Object.assign(c, { heldObjects: [], secrets: new Map(), objects: new Map(), objectsCursor: null, seq: 0, askedAt: 0 });
+    Object.assign(c.state, { empty: false, circle_id: c.id, seq: 4n, head, hashes: new Map([[K.toHex(head), 4n]]) });
+    for (const p of phones) {
+      c.state.members.set(K.toHex(p.account), { account_id: p.account, admin: true, role: teen ? 'teen' : 'adult', guardians: [], pauses: new Map(), rules: null, devices: new Map([[K.toHex(p.device.device_id), p.device]]) });
+    }
+    c.next = K.randomBytes(32);
+    await d.saveCircle(c);
+    return c;
+  }
+
+  /** A delivery record: p's envelope in c on the log's head, or on another. */
+  async function record(d, p, c, seq, { payload = { t: 'hb', ts: NOW, flags: [] }, head = c.state.head } = {}) {
+    const b = bundleOf(d);
+    const me = { device_id: d.deviceId, key_id: K.fromHex(d.rec.deks.at(-1).keyId), dek_pub: b.dek_pub, pq_pub: b.pq_pub, suite: K.SUITE };
+    const header = { kind: 1, circle_id: c.id, sender_device_id: p.device.device_id, seq: BigInt(seq), sent_at: BigInt(NOW), ttl_s: 3600, log_head: head };
+    const { upload } = await K.sealEnvelope({ header, recipients: [me], payload: enc.encode(JSON.stringify(payload)), signer: p.dsk, senderPq: false });
+    return K.concat(K.u64(BigInt(NOW)), K.copyFor(upload, d.deviceId));
+  }
+
+  /** The browser, its clock for the test to set, and a server with an inbox that gives what is past the cursor, whose log fails for net.fail. */
+  async function browser(store) {
+    const { d } = await linked(false, store);
+    d.xwing = xwing('unsupported');
+    const net = { inbox: [], fail: new Set(), gets: 0 };
+    d.wall = NOW;
+    d.wallNow = () => d.wall;
+    d.api.token = 'session';
+    d.api.tokenEnds = NOW + 60 * DAY;
+    serve(d, net);
+    return { d, net, got: listen(d) };
+  }
+
+  function serve(d, net) {
+    d.api.call = async (method, path) => {
+      const headers = h => new Map(Object.entries(h));
+      if (path.startsWith('/v1/inbox')) {
+        const since = Number(new URLSearchParams(path.split('?')[1] ?? '').get('since') ?? 0);
+        return { status: 200, headers: headers({ 'Kinfold-Cursor': String(net.inbox.length) }), bytes: framed(net.inbox.slice(since)) };
+      }
+      const c = [...d.circles.values()].find(x => path.startsWith(`/v1/circles/${K.b64uEncode(x.id)}/log`));
+      if (!c) return { status: 200, headers: headers({}), bytes: empty };
+      net.gets++;
+      if (net.fail.has(K.toHex(c.id))) throw new TypeError('Failed to fetch');
+      // The entry the browser lacked: its state is moved on by hand, since the log here is made up.
+      if (c.next && !net.hides) {
+        c.state = { ...c.state, seq: c.state.seq + 1n, head: c.next, hashes: new Map([...c.state.hashes, [K.toHex(c.next), c.state.seq + 1n]]) };
+        c.next = null;
+      }
+      return { status: 200, headers: headers({ 'Kinfold-Seq': String(c.state.seq), 'Kinfold-Head': K.b64uEncode(c.state.head) }), bytes: empty };
+    };
+  }
+
+  function listen(d) {
+    const got = { seqs: [], refused: [], fail: 0 };
+    d.listeners.onDelivery = x => {
+      if (got.fail) { got.fail--; throw new Error('the page failed on it'); }
+      got.seqs.push(Number(x.seq));
+    };
+    d.listeners.onRefused = x => got.refused.push(x);
+    return got;
+  }
+
+  // On the stream: the log can't be fetched for a moment, and the cursor goes on.
+  {
+    const { d, net, got } = await browser();
+    const p = await phone(), c = await family(d, [p]);
+    const rec = await record(d, p, c, 1, { head: c.next });
+    net.fail.add(K.toHex(c.id));
+    await d.onStreamMessage(frame(1, rec));
+    await d.onStreamMessage(frame(2, enc.encode('1')));
+    check('a log that can\'t be fetched: the message waits', got.seqs.length === 0 && c.pending.length === 1 && c.pending[0].why === 'log'
+      && got.refused.length === 1 && got.refused[0].what === 'log' && await d.store.get('cursor') === '1');
+    await d.onStreamMessage(frame(1, rec));
+    check('and is kept once, however often it comes', c.pending.length === 1);
+
+    // The page is closed and opened again, and the server gives nothing twice.
+    clearTimeout(d.retryTimer);
+    const next = await WebDevice.load(d.api, d.store, d.xwing);
+    next.wallNow = () => d.wall;
+    next.circles.get(K.toHex(c.id)).next = c.next;
+    const again = listen(next);
+    serve(next, net);
+    net.fail.clear();
+    await next.queue.run(() => next.sync(next.circles.get(K.toHex(c.id))));
+    check('the next fetch of the log that works brings it, after a reload too', again.seqs.join() === '1'
+      && (await d.store.get('circle:' + K.toHex(c.id))).pending.length === 0);
+    await next.receive(rec);
+    check('and once', again.seqs.join() === '1');
+  }
+
+  // One family's trouble holds up no other, and the waits grow.
+  {
+    const { d, net, got } = await browser();
+    const p = await phone(), bad = await family(d, [p]), good = await family(d, [p]);
+    net.inbox.push(await record(d, p, bad, 1, { head: bad.next }), await record(d, p, bad, 2, { head: bad.next }), await record(d, p, good, 3));
+    net.fail.add(K.toHex(bad.id));
+    await d.fetchInbox();
+    check('the inbox goes on past them', got.seqs.join() === '3' && bad.pending.length === 2 && await d.store.get('cursor') === '3');
+    let gets = net.gets;
+    await d.fetchInbox();
+    check('not before their time', net.gets === gets);
+    gets = net.gets;
+    for (let s = 0; s < 600; s += 5) {
+      d.wall += 5_000;
+      await d.queue.run(() => d.retryPending());
+    }
+    check(`asked less and less: ${net.gets - gets} times in ten minutes`, net.gets - gets >= 5 && net.gets - gets <= 8);
+    net.fail.clear();
+    d.wall += DAY;
+    gets = net.gets;
+    await d.queue.run(() => d.retryPending());
+    check('one fetch brings both', got.seqs.join() === '3,1,2' && net.gets - gets === 1 && bad.pending.length === 0);
+    clearTimeout(d.retryTimer);
+  }
+
+  // A head the server still doesn't show after a fetch that works is refused, naming the sender.
+  {
+    const { d, net, got } = await browser();
+    const p = await phone(), c = await family(d, [p]);
+    net.hides = true;
+    net.fail.add(K.toHex(c.id));
+    await d.receive(await record(d, p, c, 1, { head: c.next }));
+    check('nothing is said while the log can\'t be fetched', !got.refused.some(r => r.error === 'unknown_log_head') && c.pending.length === 1);
+    net.fail.clear();
+    await d.queue.run(() => d.sync(c));
+    check('and then it is', got.refused.at(-1).error === 'unknown_log_head' && got.refused.at(-1).sender && c.pending.length === 0);
+  }
+
+  // The page fails on it: it comes again after a minute, and its day (step 11) is the one it came in.
+  {
+    const { d, net, got } = await browser();
+    const p = await phone(), c = await family(d, [p]);
+    net.inbox.push(await record(d, p, c, 1));
+    got.fail = 1;
+    await d.fetchInbox();
+    check('a payload the page failed on is kept', got.seqs.length === 0 && c.pending[0]?.why === 'hand_over' && c.pending[0].passedAt === NOW);
+    await d.receive(net.inbox[0]);
+    check('and waits, however often it comes', got.seqs.length === 0 && c.pending[0].tries === 1);
+    d.wall += 61_000;
+    await d.fetchInbox();
+    check('then it comes, once', got.seqs.join() === '1' && c.pending.length === 0);
+    await d.receive(net.inbox[0]);
+    check('and not again', got.seqs.join() === '1');
+    clearTimeout(d.retryTimer);
+    clearTimeout(d.replayTimer);
+  }
+
+  // A teen's request waits for the family's secrets; an older version kept such envelopes apart.
+  {
+    const { d, got } = await browser();
+    const p = await phone(), c = await family(d, [p], true);
+    c.state.locked = true;
+    const ask = await record(d, p, c, 1, { payload: { t: 'pause_req', id: K.b64uEncode(K.randomBytes(8)), kind: 1, from: NOW, until: NOW + HOUR_MS } });
+    for (let i = 0; i < 20; i++) await d.receive(ask);
+    check('held for a secret: kept once', c.pending.length === 1 && c.pending[0].why === 'held' && got.refused.length === 0);
+    const { pending, ...old } = await d.store.get('circle:' + K.toHex(c.id));
+    await d.store.put('circle:' + K.toHex(c.id), { ...old, held: [pending[0].record, pending[0].record] });
+    const next = await WebDevice.load(d.api, d.store, d.xwing);
+    const k = next.circles.get(K.toHex(c.id));
+    check('taken over from an older version', k.pending.length === 1 && k.pending[0].key === pending[0].key && !('held' in k));
+    const again = listen(next);
+    k.state.locked = false;
+    await next.queue.run(() => next.nowReady(k));
+    check('and opened once the secret is there', again.seqs.join() === '1' && k.pending.length === 0);
+    clearTimeout(next.replayTimer);
+  }
+
+  // One device can't push out what another sent, and there is an end to it.
+  {
+    const { d } = await browser();
+    const phones = await Promise.all(Array.from({ length: 12 }, phone));
+    const c = await family(d, phones);
+    const fake = (p, seq) => K.concat(K.u64(1n), new Uint8Array(4), c.id, p.device.device_id, K.u64(BigInt(seq)));
+    d.saveCircle = async () => {};
+    await d.keep(c, fake(phones[0], 1), 'held', true);
+    for (let i = 1; i <= 200; i++) await d.keep(c, fake(phones[1], i), 'held', true);
+    check('a flood from one device leaves the other\'s', c.pending.length === 65 && c.pending[0].key.startsWith(K.toHex(phones[0].device.device_id)));
+    for (const p of phones.slice(2)) for (let i = 1; i <= 64; i++) await d.keep(c, fake(p, i), 'held', true);
+    check('512 at most, the oldest going first', c.pending.length === 512 && !c.pending.some(p => p.key.startsWith(K.toHex(phones[0].device.device_id))));
+  }
+
+  // A browser that can save nothing leaves the message on the server.
+  {
+    const { d, net, got } = await browser();
+    const p = await phone(), c = await family(d, [p]);
+    const rec = await record(d, p, c, 1, { head: c.next });
+    net.fail.add(K.toHex(c.id));
+    const save = d.saveCircle.bind(d);
+    d.saveCircle = async () => { throw new Error('the disk is full'); };
+    let threw = false;
+    try { await d.onStreamMessage(frame(1, rec)); } catch { threw = true; }
+    await d.onStreamMessage(frame(2, enc.encode('1')));
+    check('a message that can\'t be kept: the cursor stays before it', threw && d.cursor === null && await d.store.get('cursor') === undefined);
+    d.saveCircle = save;
+    net.fail.clear();
+    c.pending = [];
+    net.inbox.push(rec);
+    await d.fetchInbox();
+    check('and the inbox brings it again', got.seqs.join() === '1' && await d.store.get('cursor') === '1');
+    clearTimeout(d.replayTimer);
   }
 }
 

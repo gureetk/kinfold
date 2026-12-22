@@ -16,8 +16,11 @@ import platform.Foundation.NSFileProtectionCompleteUntilFirstUserAuthentication
 import platform.Foundation.NSFileProtectionKey
 import platform.Foundation.closeFile
 import platform.Foundation.dataWithContentsOfFile
+import platform.Foundation.fileHandleForReadingAtPath
 import platform.Foundation.fileHandleForWritingAtPath
+import platform.Foundation.readDataToEndOfFile
 import platform.Foundation.seekToEndOfFile
+import platform.Foundation.seekToFileOffset
 import platform.Foundation.synchronizeFile
 import platform.Foundation.writeData
 import platform.Foundation.writeToFile
@@ -97,8 +100,9 @@ interface IosSealer {
  * records (`app-…`), which hold names and the family's latest positions, open invites
  * (`invite-…`), a registration token not yet used (`pending-token`), and the objects being written
  * or held (`objstate-…`). Accepted objects (`objects-…`) are kept as they came, sealed under the
- * circle's secret. The rest (the verified logs, the replay record, the inbox cursor, the sequence
- * number) are what the server already holds or could work out, and stay plain.
+ * circle's secret. The rest (the verified logs, the replay record, the messages not finished with,
+ * which are kept as they came, the inbox cursor, the sequence number) are what the server already
+ * holds or could work out, and stay plain.
  *
  * The app's extensions open the same directory, in the app group's container, from processes of
  * their own; [next] is what keeps them from taking the same envelope sequence number.
@@ -120,6 +124,18 @@ class FileStorage(private val dir: String, private val sealer: IosSealer, vault:
         val data = NSData.dataWithContentsOfFile(path(name)) ?: return null
         val plain = if (sealed(name)) sealer.open(data, name) ?: throw IllegalStateException("can't open $name") else data
         return plain.toByteArray()
+    }
+
+    override fun readFrom(name: String, from: Int): ByteArray? {
+        require(!sealed(name)) { "a sealed file is read whole" }
+        val h = NSFileHandle.fileHandleForReadingAtPath(path(name)) ?: return null
+        try {
+            if (h.seekToEndOfFile() < from.toULong()) return null
+            h.seekToFileOffset(from.toULong())
+            return h.readDataToEndOfFile().toByteArray()
+        } finally {
+            h.closeFile()
+        }
     }
 
     override fun write(name: String, data: ByteArray) {

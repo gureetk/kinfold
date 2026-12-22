@@ -2014,7 +2014,7 @@ export async function receiveEnvelope(ctx, raw) {
   if (may === 'hold') return { ok: false, held: true };   // neither accepted nor refused: keep it and try again later
   if (!may) return fail('not_allowed');
   ctx.replay.set(replayKey, { sentAt: v.sent_at });
-  return { ok: true, payload, payloadBytes, padded, envelope: v };
+  return { ok: true, payload, payloadBytes, padded, envelope: v, replayKey };
 }
 
 /**

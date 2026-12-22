@@ -6,6 +6,7 @@ import ca.gureet.kinfold.core.client.Storage
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.RandomAccessFile
 
 /**
  * The client's [Storage], and the app's own files, in the app's private files: no other app can
@@ -18,8 +19,9 @@ import java.io.IOException
  * (`invite-…`), a registration token not yet used (`pending-token`), and the objects being written
  * or held (`objstate-…`). Copied off the phone, they are unreadable without the key in this
  * phone's Keystore (plan §8). Accepted objects (`objects-…`) are kept as they came, sealed under
- * the circle's secret. The rest (the verified logs, the replay record, the inbox cursor, the
- * sequence number) are what the server already holds or could work out, and stay plain.
+ * the circle's secret. The rest (the verified logs, the replay record, the messages not finished
+ * with, which are kept as they came, the inbox cursor, the sequence number) are what the server
+ * already holds or could work out, and stay plain.
  *
  * Inside `device`, the account's identity key is sealed once more, by [identityVault], under a key
  * that asks for the fingerprint, face or screen lock on every use (PROTOCOL.md §4.1).
@@ -34,6 +36,18 @@ class AppStorage(private val dir: File, private val sealer: Sealer, override val
         if (!f.exists()) return null
         val data = f.readBytes()
         return if (sealed(name)) sealer.open(data, name.encodeToByteArray()) else data
+    }
+
+    override fun readFrom(name: String, from: Int): ByteArray? {
+        require(!sealed(name)) { "a sealed file is read whole" }
+        val f = file(name)
+        if (!f.exists()) return null
+        RandomAccessFile(f, "r").use {
+            val n = it.length() - from
+            if (n < 0) return null
+            it.seek(from.toLong())
+            return ByteArray(n.toInt()).also(it::readFully)
+        }
     }
 
     override fun write(name: String, data: ByteArray) {
