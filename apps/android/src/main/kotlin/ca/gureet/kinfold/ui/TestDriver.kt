@@ -15,6 +15,7 @@ import ca.gureet.kinfold.map.Maps
 import ca.gureet.kinfold.share.Probes
 import ca.gureet.kinfold.share.SharingService
 import ca.gureet.kinfold.store.Erase
+import ca.gureet.kinfold.share.Watchdog
 import ca.gureet.kinfold.widget.FamilyWidget
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -34,7 +35,10 @@ import kotlinx.coroutines.withContext
  * - `--es name NAME` and `--es circle NAME`: the names to use;
  * - `--ez watch true`: agree to silence watches;
  * - `--ez region true`: download the first map region the server offers;
- * - `--ez share true`: turn sharing on;
+ * - `--ez share true`: turn sharing on; `--ez unshare true`: turn it off;
+ * - `--es stay yes|no`: stay connected while sharing is off, or don't;
+ * - `--ei visits SECONDS`: from then on, the watchdog comes that often, for a phone that doesn't
+ *   stay connected, instead of every 15 minutes;
  * - `--ez checkin true`: check in, with a note;
  * - `--ez sos true`: start an SOS, keep it on for [SOS_TEST_MS], then end it;
  * - `--es precision exact|approx|paused`: share that precisely;
@@ -46,7 +50,7 @@ import kotlinx.coroutines.withContext
  * - `--ez cuterase true`: on a phone not set up, keep files as one that is, begin to erase them, and
  *   end the app there, as if the phone went down.
  *
- * The last eight are sent to the running app (`am start` again), all but the last to a phone already in.
+ * All but the first two and the last work on a phone already in, sent to the running app (`am start` again).
  *
  * Once in, it shows the home screen, so that the map is drawn.
  *
@@ -62,6 +66,9 @@ object TestDriver {
         val admit = intent.getBooleanExtra("admit", false)
         val watch = intent.getBooleanExtra("watch", false)
         val share = intent.getBooleanExtra("share", false)
+        val unshare = intent.getBooleanExtra("unshare", false)
+        val stay = intent.getStringExtra("stay")
+        val visits = intent.getIntExtra("visits", 0)
         val region = intent.getBooleanExtra("region", false)
         val checkIn = intent.getBooleanExtra("checkin", false)
         val sos = intent.getBooleanExtra("sos", false)
@@ -74,7 +81,7 @@ object TestDriver {
         val cutErase = intent.getBooleanExtra("cuterase", false)
         // Read once: an intent handed to the activity again must not repeat its steps.
         intent.replaceExtras(android.os.Bundle())
-        if (setup == null && invite == null && !share && !checkIn && !sos && precision == null && !link && !endLinks && !history && !widget && !delete && !cutErase) return
+        if (setup == null && invite == null && !share && !unshare && stay == null && visits == 0 && !region && !checkIn && !sos && precision == null && !link && !endLinks && !history && !widget && !delete && !cutErase) return
         Kinfold.scope.launch {
             try {
                 if (setup != null) {
@@ -111,7 +118,12 @@ object TestDriver {
                     home(activity)
                     if (watch) Kinfold.family.setWatchConsent(true)
                 }
-                if (share) withContext(Dispatchers.Main) { SharingService.turnOn(activity) }
+                withContext(Dispatchers.Main) {
+                    if (stay != null) SharingService.stayConnected(activity, stay == "yes")
+                    if (share) SharingService.turnOn(activity)
+                    if (unshare) SharingService.turnOff(activity)
+                    if (visits > 0) Watchdog.visitsEvery(activity, visits * 1_000L)
+                }
                 if (region) {
                     var offer: Maps.State = Maps.State.Idle
                     for (attempt in 1..5) {

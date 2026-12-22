@@ -24,6 +24,7 @@ import ca.gureet.kinfold.log.EventLog
 import ca.gureet.kinfold.share.Deadlines
 import ca.gureet.kinfold.share.Notifications
 import ca.gureet.kinfold.share.Probes
+import ca.gureet.kinfold.share.Watchdog
 import ca.gureet.kinfold.store.AppStorage
 import ca.gureet.kinfold.store.Erase
 import ca.gureet.kinfold.store.KeystoreIdentityVault
@@ -117,6 +118,7 @@ object Kinfold {
         Probes.logExits(app)
         Deadlines.watch(app)
         FamilyWidget.watch(app)
+        if (storage.hasDevice()) Watchdog.ensure(app)
     }
 
     /** Trusted time once there is a client (PROTOCOL.md §8.4), the phone's clock before. */
@@ -171,6 +173,15 @@ object Kinfold {
     var sharing: Boolean
         get() = prefs.getBoolean("sharing", false)
         set(v) = prefs.edit().putBoolean("sharing", v).apply()
+
+    /**
+     * Whether the phone keeps its connection to the server while the person doesn't share, so that
+     * an SOS or a message still rings at once: null until they have answered. Otherwise it only
+     * looks for news every so often ([ca.gureet.kinfold.share.Visit]).
+     */
+    var stayConnected: Boolean?
+        get() = if (prefs.contains("stay_connected")) prefs.getBoolean("stay_connected", false) else null
+        set(v) = prefs.edit().apply { if (v == null) remove("stay_connected") else putBoolean("stay_connected", v) }.apply()
 
     /**
      * Whether this phone's SOS is on: the sharing service runs for it, sharing or not, and the

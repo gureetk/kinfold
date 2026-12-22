@@ -16,8 +16,8 @@ import ca.gureet.kinfold.core.app.Precision
 import ca.gureet.kinfold.ui.MainActivity
 
 /**
- * The sharing notification the foreground service needs, which also tells the person how their
- * location is being shared; SOS alerts, which sound as an alarm; check-ins, low batteries and a
+ * The notification the foreground service needs, which also tells the person how their location is
+ * being shared, or that Kinfold only stays connected; SOS alerts, which sound as an alarm; check-ins, low batteries and a
  * share link's first view; the
  * alerts that a family member's phone has gone quiet; and the notice that someone is asking to join.
  */
@@ -28,9 +28,11 @@ object Notifications {
     const val SOS = "sos"
     const val UPDATES = "updates"
     const val CHAT = "chat"
+    const val CONNECTED = "connected"
     const val SHARING_ID = 1
     private const val JOIN_ID = 2
     private const val FAMILY_ID = 3
+    const val CONNECTED_ID = 4
 
     /** What tapping a notification opens: the alerts list, or the chat. */
     const val OPEN = "open"
@@ -66,6 +68,11 @@ object Notifications {
         )
         nm.createNotificationChannel(NotificationChannel(UPDATES, "Check-ins, low batteries and share links", NotificationManager.IMPORTANCE_DEFAULT))
         nm.createNotificationChannel(NotificationChannel(CHAT, "Messages from your family", NotificationManager.IMPORTANCE_DEFAULT))
+        nm.createNotificationChannel(
+            NotificationChannel(CONNECTED, "Staying connected", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "While you don't share your location, but chose to hear from your family at once."
+            },
+        )
     }
 
     /** Whether an SOS can sound while Do Not Disturb is on: the person allowed the channel to, or Do Not Disturb lets alarms through. */
@@ -77,24 +84,35 @@ object Notifications {
         return runCatching { nm.notificationPolicy.priorityCategories and NotificationManager.Policy.PRIORITY_CATEGORY_ALARMS != 0 }.getOrDefault(false)
     }
 
-    /** [telling] while the service only runs to tell the family that an SOS ended. */
-    fun sharing(context: Context, circle: String?, precision: Precision, sos: Boolean, telling: Boolean, text: String): Notification {
+    /** The service shares where the phone is; [blind] while Android doesn't let it find that. */
+    fun sharing(context: Context, circle: String?, precision: Precision, sos: Boolean, blind: Boolean, text: String): Notification {
         val with = if (circle != null) " with $circle" else ""
         val title = when {
+            blind -> if (sos) "SOS is on, but Kinfold can't see where you are" else "Kinfold can't see where you are"
             sos -> "SOS is on: sharing your exact location$with"
-            telling -> "Telling your family that your SOS ended"
             precision == Precision.PAUSED -> "Your location is paused"
             precision == Precision.APPROX -> "Sharing an approximate location$with"
             else -> "Sharing your location$with"
         }
-        return Notification.Builder(context, SHARING)
+        return service(context, SHARING, title, if (blind) "Tap, then open Sharing health to allow it." else text)
+    }
+
+    /** The service only stays to tell the family that an SOS ended. */
+    fun telling(context: Context, up: Boolean): Notification =
+        service(context, SHARING, "Telling your family that your SOS ended", if (up) "Connected" else "Waiting for a connection to your server")
+
+    /** The service only keeps the connection, for someone who doesn't share: it says that their location goes nowhere. */
+    fun connected(context: Context, circle: String?, up: Boolean): Notification =
+        service(context, CONNECTED, (if (up) "Connected to " else "Connecting to ") + (circle ?: "your family"), "Your location isn't shared.")
+
+    private fun service(context: Context, channel: String, title: String, text: String): Notification =
+        Notification.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
             .setContentText(text)
             .setOngoing(true)
             .setContentIntent(openApp(context))
             .build()
-    }
 
     /**
      * An alert about the family: an SOS on the alarm channel, everything else on the quieter one.

@@ -30,10 +30,14 @@ Your family shows the safety code with each person at any time, and an alert abo
 
 **Sharing** is spike 2's design (`spikes/README.md`), now in the app:
 
-- a foreground service of type `location`, started by the person and again after a reboot or an update, with a notification saying the location is shared;
+- a foreground service (`share/SharingService.kt`), started by the person and again after a reboot or an update. It is of type `location` while it shares or an SOS is on, with a notification that says so (or that Android doesn't let Kinfold see where the phone is), and only then does the phone look for its position (`share/Sharer.kt`);
 - Android's own location service: its fused provider on Android 12 and later where the phone has one, GPS and network otherwise. An engine (the core's `Motion`, after plan §9's modes, which the iOS app shares) chooses how often: every 30 seconds while moving; every 10 seconds while driving, uploaded together once a minute (`prev`); nothing while still, with the significant-motion sensor to wake it; every 5 seconds for a live-view request;
 - one stream to the server (API.md §7), pinging every 4 minutes, which uploads go over while it is open (HTTPS otherwise). When the phone changes networks, the stream starts again on the new one at once, rather than waiting minutes for a ping to go unanswered on a connection that died quietly;
 - a watchdog alarm every 15 minutes that Android delivers in Doze: it sends a heartbeat (`hb`) after 25 minutes without an upload, restarts a stream that has been down for 10 minutes, and starts the service again if it was stopped.
+
+**While sharing is off**, the phone still has to hear of an SOS or a message. When the person turns sharing off, or on the home screen while it is off, the app asks once whether to stay connected; Sharing health has the switch. With a yes, the same service goes on with type `specialUse`: it keeps the stream open, never asks for a position, and its notification says that the location isn't shared. Without one, the watchdog's alarm goes on for as long as the phone is in a family, and each time the phone makes a visit of up to 45 seconds (`share/Visit.kt`): it opens the stream, everything that waited arrives and rings, it does what the family needs of it and sends what it owes them, and closes the stream. The home screen and Sharing health say which of these the phone does, and what a battery optimization that is still on costs. The service also stays, whatever the person chose, until the family has been told that this phone's SOS ended. The app doesn't use UnifiedPush yet.
+
+**A permission that Android no longer asks for.** After two refusals Android answers for the person without a dialog. The app then says what to switch on and opens its page in Android's settings.
 
 **Live-view requests.** **Refresh** on someone asks their phones for updates every few seconds for two minutes (`sig` with `live_req`, waking an iPhone's location extension where it has no stream). A phone answers at most one request a minute from each person, only while sharing, and lists every request it got under Settings › Who asked for live updates (§8.2).
 
@@ -96,7 +100,8 @@ JSON lines, a file per UTC day, kept for 30 days, in the format of the harness's
 | --- | --- |
 | `process`, `app`, `exit` | The process starting, the app opened and why, and why Android last ended the process (Android 11 and later) |
 | `setup`, `circle`, `join`, `joined`, `invite`, `join_request`, `admitted`, `declined` | Getting in |
-| `service`, `sharing`, `restart` | The sharing service and why it started or stopped |
+| `service`, `sharing`, `stay_connected`, `restart` | The service, what it is there for (`share`, `tell` or `listen`), and why it started or stopped |
+| `visit` | A visit to the server by a phone that keeps no connection: how it ended, how long it took and how late the alarm was |
 | `connection`, `stream`, `net`, `start_failed` | The connection: the stream's state, its drops and reconnects, and the network |
 | `engine`, `motion`, `fix`, `provider` | The location engine's mode, and each fix's age, accuracy, speed and distance moved |
 | `upload` | What went up, by stream or HTTPS, and how long it took |

@@ -11,6 +11,7 @@ import android.location.LocationManager
 import android.os.Build
 import android.os.PowerManager
 import ca.gureet.kinfold.Kinfold
+import ca.gureet.kinfold.core.app.HearingWords
 import ca.gureet.kinfold.core.app.PhoneFlag
 
 /**
@@ -50,7 +51,7 @@ object Health {
                 "Location all the time",
                 always,
                 if (always) "Sharing works with the app closed." else "In the next screen, choose Allow all the time, so sharing works with the app closed.",
-                if (fine) Fix.BACKGROUND_LOCATION else Fix.LOCATION,
+                if (fine || coarse) Fix.BACKGROUND_LOCATION else Fix.LOCATION,
             ),
             Check("Notifications", notifications, if (notifications) "Kinfold can tell you when a family member's phone goes quiet." else "Allow notifications, so Kinfold can show that it's sharing and tell you about your family.", Fix.NOTIFICATIONS),
             Check(
@@ -69,7 +70,7 @@ object Health {
                 },
                 Fix.APP_INFO,
             ),
-            Check("Sharing is on", Kinfold.sharing && SharingService.running, if (Kinfold.sharing) SharingService.status else "Sharing is off: your family doesn't see where you are.", Fix.SHARING),
+            Check("Sharing is on", Kinfold.sharing && SharingService.sharing, if (Kinfold.sharing) SharingService.status else "Sharing is off: your family doesn't see where you are.", Fix.SHARING),
             Check("Connected to your server", Connection.connected.value, if (Connection.connected.value) "Updates go to your family as they happen." else "Not connected right now. Kinfold keeps trying.", null),
             Check(
                 "SOS alerts sound in Do Not Disturb",
@@ -113,6 +114,25 @@ object Health {
             if (pm.isPowerSaveMode) add(PhoneFlag.SAVER)
         }
     }
+
+    /**
+     * What this phone hears of while its person doesn't share and Kinfold is closed: everything at
+     * once if they chose to stay connected; otherwise what a [Visit] finds, if Android lets the
+     * app make them.
+     */
+    fun hearing(context: Context): String {
+        val am = context.getSystemService(ActivityManager::class.java)
+        val free = context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName) && !am.isBackgroundRestricted
+        return when {
+            Kinfold.stayConnected == true -> if (free) HearingWords.CONNECTED else HearingWords.CONNECTED_LIGHTLY
+            free -> HearingWords.VISITS
+            else -> HearingWords.ONLY_OPEN
+        }
+    }
+
+    /** Whether Android lets Kinfold find where the phone is at all, roughly or exactly. */
+    fun mayLocate(context: Context): Boolean =
+        granted(context, Manifest.permission.ACCESS_FINE_LOCATION) || granted(context, Manifest.permission.ACCESS_COARSE_LOCATION)
 
     /** Whether every check that matters is green. */
     fun allGood(context: Context): Boolean = checks(context).all { it.ok || it.warningOnly }

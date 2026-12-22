@@ -52,10 +52,16 @@ internal class TestPhone : Platform, FamilyHooks {
         notified = notified + alert
     }
 
-    override fun joinRequest(name: String) {}
+    override fun joinRequest(name: String) {
+        asked = asked + name
+    }
 
     override fun stream(change: StreamChange) {
         if (change == StreamChange.Connected) connected = true
+    }
+
+    override fun caughtUp() {
+        caughtUp = true
     }
 
     // Written from the clients' coroutines, read from the test's.
@@ -66,8 +72,15 @@ internal class TestPhone : Platform, FamilyHooks {
     @Volatile
     var notified: List<Alert> = emptyList()
 
+    /** Who the phone said asks to join. */
+    @Volatile
+    var asked: List<String> = emptyList()
+
     @Volatile
     var connected = false
+
+    @Volatile
+    var caughtUp = false
 }
 
 /** A connection that can be away ([down]), or break off once it has sent the next upload, before the answer ([breaksNext]). */

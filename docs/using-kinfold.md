@@ -56,9 +56,16 @@ After a phone is lost or a kit was used, replace your account's key: Your family
 
 Kinfold asks for your location, to share it in the background. On Android, choose **Allow all the time**. On iPhone, choose **Allow While Using App**, and then **Change to Always Allow** when iOS asks.
 
-Settings › **Turn sharing off** and **Turn sharing on** stop and start it. While sharing is on, Android shows a notification that says so.
+On Android, Sharing health has **Turn sharing off** and **Turn sharing on**; on iPhone, Settings has **Share my location**. Your family is told when you turn it off. While sharing is on, Android shows a notification that says so.
 
 **Sharing health**, under More on Android, lists everything sharing needs, in green or red: location, precise location, notifications, battery optimization, battery saver, background activity and the connection to your server. Tap anything red to fix it. On some phones, notably Samsung's, Kinfold must also be kept out of "sleeping apps".
+
+### While you don't share
+
+Sharing is what keeps Kinfold running when you close it. With sharing off, whether an SOS or a message from your family reaches you while Kinfold is closed depends on your phone:
+
+- **On Android**, Kinfold asks whether to **stay connected**. If you say yes, it keeps a connection to your server, never sends your location over it, and everything still rings at once. Android shows a small notification that says you're connected and not sharing. If you say no, the phone looks for news about every 15 minutes, so you may hear of an SOS that much later, or not until you open Kinfold if battery optimization is still on for it. Sharing health says which of these your phone does, and has the switch.
+- **On iPhone**, Apple's notifications wake the phone, if whoever runs your server has set them up. If not, Kinfold says so on the home screen, and you hear of an SOS or a message when you next open it.
 
 ### How precisely you share
 

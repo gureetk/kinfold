@@ -14,8 +14,9 @@
 # hands the server) and draws the map from it; it answers the harness's live-view requests; it checks
 # in, keeps an SOS on for a while as it walks, then ends it, and shares approximately, then exactly
 # again; it reads its walk back from its history and draws the home-screen widget as a launcher
-# would; it makes a share link that a viewer opens, then ends it; and it answers a live-view
-# request in deep Doze. The harness's log must show all of it, and
+# would; it makes a share link that a viewer opens, then ends it; it answers a live-view request in
+# deep Doze; and with sharing off and the app closed it still hears from the harness, whether it
+# stays connected or only visits the server. The harness's log must show all of it, and
 # the phone's own log must hold no coordinate. Last, the joiner deletes its account, which erases
 # the app's data.
 #
@@ -216,6 +217,31 @@ adb shell input keyevent KEYCODE_SLEEP
 adb shell dumpsys deviceidle force-idle
 await applog '"e":"live_req".*"state":"received"' 200 $((asks + 1))
 echo "In Doze: $(adb shell dumpsys deviceidle get deep | tr -d '\r')"
+
+# Sharing off and the app closed. For someone who chose to stay connected the service stays, without
+# looking for where the phone is, and the next request reaches the phone at once. For someone who
+# didn't, the connection closes and the phone visits the server every so often: every 20 seconds
+# here, instead of 15 minutes. The request that waited there arrives with a visit.
+adb shell dumpsys deviceidle unforce > /dev/null
+adb shell dumpsys battery reset
+adb shell input keyevent KEYCODE_WAKEUP
+adb shell wm dismiss-keyguard
+adb shell am start -n "$activity" --es stay yes --ez unshare true
+await applog '"e":"service","state":"now","for":"listen"' 30
+adb shell input keyevent KEYCODE_HOME
+sleep 5
+asks=$(applog | grep -c '"e":"live_req".*"state":"received"' || true)
+fixes=$(applog | grep -c '"e":"fix"' || true)
+await applog '"e":"live_req".*"state":"received"' 200 $((asks + 1))
+[ "$(applog | grep -c '"e":"fix"' || true)" = "$fixes" ] || fail "the phone looked for where it is with sharing off"
+closed=$(applog | grep -c '"e":"connection","state":"closed"' || true)
+adb shell am start -n "$activity" --es stay no --ei visits 20
+await applog '"e":"stay_connected","on":false' 30
+adb shell input keyevent KEYCODE_HOME
+await applog '"e":"connection","state":"closed"' 60 $((closed + 1))
+asks=$(applog | grep -c '"e":"live_req".*"state":"received"' || true)
+await applog '"e":"visit","state":"done"' 180
+await applog '"e":"live_req".*"state":"received"' 240 $((asks + 1))
 
 # The engine sends no faster than the server takes: no upload was refused for its rate.
 if applog | grep -q '"e":"upload".*rate_limited'; then

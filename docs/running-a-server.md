@@ -120,7 +120,7 @@ A backup is the server as it was when you made it, so a restore also brings back
 
 ## iPhones and notifications
 
-Android phones keep their own connection to the server. iPhones need Apple's push service to be woken when iOS has suspended Kinfold. An App Store build of Kinfold will reach Apple through the project's relay, once it runs. Until then, a family that builds the iPhone app itself, with its own Apple developer account, gives the server its own Apple push key: see "Apple push keys" in `server/README.md`. The `.p8` key stays on your server only. Without either, iPhones still share while Kinfold runs in the background, but alerts reach a suspended iPhone only when it next opens Kinfold.
+Android phones keep their own connection to the server while they share their location, and while they don't if their person chose to stay connected; otherwise they look for news about every 15 minutes. iPhones need Apple's push service to be woken when iOS has suspended Kinfold. An App Store build of Kinfold will reach Apple through the project's relay, once it runs. Until then, a family that builds the iPhone app itself, with its own Apple developer account, gives the server its own Apple push key: see "Apple push keys" in `server/README.md`. The `.p8` key stays on your server only. Without either, iPhones still share while Kinfold runs in the background, but alerts reach a suspended iPhone only when it next opens Kinfold.
 
 ## Optional parts
 

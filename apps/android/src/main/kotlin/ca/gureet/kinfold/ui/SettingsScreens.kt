@@ -51,7 +51,7 @@ import kotlinx.coroutines.withContext
 
 /** Sharing health (plan §17): each thing sharing depends on, green or red, and a tap to fix a red one. */
 @Composable
-fun HealthScreen(resumed: Int, onBack: () -> Unit, onFix: (Health.Fix) -> Unit, onSharing: (Boolean) -> Unit) {
+fun HealthScreen(resumed: Int, onBack: () -> Unit, onFix: (Health.Fix) -> Unit, onSharing: (Boolean) -> Unit, onStayConnected: (Boolean) -> Unit) {
     val context = LocalContext.current
     var tick by remember { mutableStateOf(0) }
     LaunchedEffect(Unit) {
@@ -106,6 +106,13 @@ fun HealthScreen(resumed: Int, onBack: () -> Unit, onFix: (Health.Fix) -> Unit, 
             Text("Your family is told that you turned it off.", style = MaterialTheme.typography.bodySmall)
         } else {
             Button(onClick = { onSharing(true) }, modifier = Modifier.fillMaxWidth()) { Text("Turn sharing on") }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Stay connected while you don't share")
+                    Text(remember(resumed, tick) { Health.hearing(context) }, style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(checked = Kinfold.stayConnected == true, onCheckedChange = onStayConnected)
+            }
         }
     }
 }
