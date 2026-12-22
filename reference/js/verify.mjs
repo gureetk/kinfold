@@ -1697,7 +1697,10 @@ for (const ev of PQE.valid) {
       checkEq(`pq ${ev.name} the server's copy for ${rcp.device}`, toHex(K.copyFor(upload, X(rcp.device_id))), toHex(copyOf(ev, rcp)));
       if (env.recipients[j].suite === K.SUITE_XWING && !XWING) { skipXWing(); continue; }
       const res = await K.receiveEnvelope(await pqReceiver(ev.log_seq, rcp.device_id, rcp.keys), copyOf(ev, rcp));
-      if (check(`pq ${ev.name} opened by ${rcp.device}`, res.ok, res.error)) checkEq(`pq ${ev.name} ${rcp.device} payload`, res.payload, ev.payload);
+      if (check(`pq ${ev.name} opened by ${rcp.device}`, res.ok, res.error)) {
+        checkEq(`pq ${ev.name} ${rcp.device} payload`, res.payload, ev.payload);
+        checkEq(`pq ${ev.name} ${rcp.device}: nobody's copy downgraded`, res.downgradedFor, []);
+      }
     }
     const header = { kind: ev.kind, circle_id: X(PQL.circle_id), sender_device_id: X(sender.device_id), seq: ev.seq, sent_at: ev.sent_at,
       ttl_s: ev.ttl_s, log_head: X(ev.log_head) };
@@ -1739,11 +1742,17 @@ for (const ev of PQE.invalid) {
       && res.sender.member.account_id.length === 16);
   });
 }
+const idsOf = found => found.map(d => toHex(d.device.device_id));
 for (const ev of PQE.server_rejects) {
   await attempt(`pq server_rejects ${ev.name}`, async () => {
     checkEq(`pq server_rejects ${ev.name} (${ev.description}): server`, serverOutcome(await K.serverCheckEnvelope(pqServer(ev.log_seq), X(ev.upload))), ev.server_error);
+    const mine = K.parseEnvelope(X(ev.copy)).recipients.find(x => toHex(x.device_id) === ev.receiver_device_id);
+    if (mine.suite === K.SUITE_XWING && !XWING) return skipXWing();
     const res = await K.receiveEnvelope(await pqReceiver(ev.log_seq, ev.receiver_device_id, ev.receiver_keys), X(ev.copy));
-    if (check(`pq server_rejects ${ev.name}: ${ev.receiver} still opens it`, res.ok, res.error)) checkEq(`pq server_rejects ${ev.name}: payload`, res.payload, ev.payload);
+    if (!check(`pq server_rejects ${ev.name}: ${ev.receiver} still opens it`, res.ok, res.error)) return;
+    checkEq(`pq server_rejects ${ev.name}: payload`, res.payload, ev.payload);
+    // The others whose copies were sealed too weakly, which this receiver tells of though its own was sound (§7.6).
+    checkEq(`pq server_rejects ${ev.name}: downgraded for`, idsOf(res.downgradedFor), ev.downgraded_for ?? []);
   });
 }
 await attempt('pq downgrade edges', async () => {
@@ -1906,6 +1915,26 @@ await attempt('pq own records', async () => {
     await receive([[sender, 3n, 0n]], env.sent_at + 40n * day), 'opened');
   checkEq('receiveEnvelope: records with no wall clock judge sent_at alone',
     await receive([[sender, sender.pq_seq, sender.pq_at], [me, me.pq_seq, me.pq_at]]), 'opened');
+
+  // And for another recipient's entry: a circle envelope sent in the last millisecond of Lena's day, which
+  // names nobody by the log alone, judged by the records of the phone that got it.
+  if (!XWING) return skipXWing();
+  const other = PQE.server_rejects.find(x => x.name === 'other_copy_last_ms');
+  const mine = K.findDevice(pqStates[other.log_seq].client, X(other.receiver_device_id)).device;
+  const lena = K.receivingDevices(pqStates[other.log_seq].client).reduce((x, y) => (x.pq_seq > y.pq_seq ? x : y));
+  const named = async (records, wallNow) => {
+    const ctx = await pqReceiver(other.log_seq, other.receiver_device_id, other.receiver_keys);
+    ctx.pqRecords = new Map(records.map(([d, seq, t]) => [toHex(d.device_id), { seq: Number(seq), at: t }]));
+    ctx.wallNow = wallNow;
+    const res = await K.receiveEnvelope(ctx, X(other.copy));
+    return res.ok ? idsOf(res.downgradedFor) : res.error;
+  };
+  const day0 = lena.pq_at, hers = toHex(lena.device_id);
+  checkEq('downgradedFor: a day after her record', await named([[lena, lena.pq_seq, day0]], day0 + day), []);
+  checkEq('downgradedFor: a millisecond later', await named([[lena, lena.pq_seq, day0]], day0 + day + 1n), [hers]);
+  checkEq('downgradedFor: a record a millisecond before pq_at', await named([[lena, lena.pq_seq, day0 - 1n]], day0), [hers]);
+  checkEq('downgradedFor: a record for another pq_seq', await named([[lena, lena.pq_seq - 1n, 0n]], day0 + 40n * day), []);
+  checkEq('downgradedFor: the receiver\'s own record plays no part', await named([[mine, mine.pq_seq, 0n]], day0 + 40n * day), []);
 });
 
 // ---------------------------------------------------------------------------

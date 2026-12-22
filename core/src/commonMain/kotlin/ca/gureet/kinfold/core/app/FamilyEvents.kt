@@ -31,6 +31,8 @@ class FamilyEvents(private val family: Family, private val host: FamilyHost, pri
         if (reason == Reason.DOWNGRADED && circleId != null && sender != null) family.downgraded(circleId, sender)
     }
 
+    override suspend fun downgraded(circleId: Bytes, sender: Device, receivers: List<Device>) = family.downgraded(circleId, sender, receivers)
+
     override suspend fun silence(alert: SilenceAlert) {
         val (title, text) = family.silence(alert)
         hooks.silenceAlert(alert.watchedDevice.hashCode(), title, text)

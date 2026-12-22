@@ -183,6 +183,26 @@ class FamilyTest {
         assertTrue(lines.none { "Alice" in it || "quantum" in it }, lines.joinToString("\n"))
     }
 
+    /** The same alert for a copy that wasn't this phone's (§7.6): it says whose, and never that this phone refused anything. */
+    @Test
+    fun aDowngradeOfAnothersCopySaysWhose() = blocking {
+        val host = Host()
+        val family = Family(host)
+        val shown = ArrayList<Alert>()
+        family.onAlert = { shown.add(it) }
+        family.onDelivery(delivery(1, host.t, "t" to Json.Str("profile"), "name" to Json.Str("Alice")), sharing = false)
+
+        family.downgraded(circle, aliceDevice, listOf(aliceTablet))
+        assertEquals("Alice's phone sent without post-quantum encryption", shown.single().title)
+        assertTrue(shown[0].text.startsWith("A message it sent to Alice's tablet wasn't protected against future quantum computers"), shown[0].text)
+        family.downgraded(circle, aliceTablet, listOf(aliceDevice, aliceTablet))
+        assertTrue(shown[1].text.startsWith("A message it sent to 2 of your family's devices wasn't protected"), shown[1].text)
+        assertTrue(shown.none { "didn't open" in it.text })
+        // One limit for a device, whichever way its downgrade was noticed.
+        family.downgraded(circle, aliceDevice)
+        assertEquals(2, shown.size)
+    }
+
     /**
      * The client says this phone's post-quantum key has stayed out of the family's log for a day
      * (§4.5): the person is told, in words about this phone alone, and the log holds the fact and

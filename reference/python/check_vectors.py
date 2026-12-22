@@ -670,6 +670,8 @@ for t in QE["valid"]:
         check("pq", f"{t['name']} -> {r['device']}",
               client(copy_of(t, r), state, hx(r["device_id"]), keys(r["keys"])) == t["payload"])
         check("pq", f"{t['name']} copy for {r['device']}", ev.copy_for(upload, hx(r["device_id"])) == copy_of(t, r))
+        check("pq", f"{t['name']} -> {r['device']}: nobody's copy downgraded",
+              ev.downgraded_for(copy_of(t, r), state, hx(r["device_id"])) == [])
     check("pq", f"{t['name']} server", server(upload, state) is None)
     if t["rebuild"]:            # X25519 bodies only: an X-Wing seal can't be made again (3.5)
         env = ev.read_recipients(ev.parse_envelope(envelope))
@@ -690,6 +692,9 @@ for t in QE["server_rejects"]:
     check("pq", t["name"] + " server", server(hx(t["upload"]), state) == t["server_error"])
     check("pq", t["name"] + " client",
           client(hx(t["copy"]), state, hx(t["receiver_device_id"]), keys(t["receiver_keys"])) == t["payload"])
+    check("pq", t["name"] + " downgraded for",
+          [x.hex() for x in ev.downgraded_for(hx(t["copy"]), state, hx(t["receiver_device_id"]))]
+          == t.get("downgraded_for", []))
 
 # The receiver's own records and wall clock (7.6), which no vector holds: by hand, on the last state's
 # devices. `a` had its X-Wing key first; `b` is judged on the head just before its own.
@@ -764,6 +769,27 @@ for name, got, want in [
          q_receive({q_sender.device_id: (3, 0)}, q_env["sent_at"] + 40 * DAY_MS), "opened"),
         ("no wall clock", q_receive({**q_theirs, **q_own}), "opened")]:
     check("pq", "own record, open_envelope: " + name, got == want)
+# The same for another recipient's entry: a circle envelope sent in the last millisecond of Lena's day, which names
+# nobody by the log alone, judged by the records of the phone that got it.
+t = next(x for x in QE["server_rejects"] if x["name"] == "other_copy_last_ms")
+state, q_me = q_state(t["log_seq"]), hx(t["receiver_device_id"])
+q_env = ev.read_recipients(ev.parse_envelope(hx(t["copy"])))
+q_lena = max((state.device(r[0]) for r in q_env["recipients"] if state.device(r[0])), key=lambda d: d.pq_seq)
+
+
+def q_others(records=None, wall_now=None):
+    return ev.downgraded_for(hx(t["copy"]), state, q_me, records, wall_now)
+
+
+q_id = q_lena.device_id
+for name, got, want in [
+        ("by the log alone", q_others(), []),
+        ("within the day", q_others({q_id: (q_lena.pq_seq, q_lena.pq_at)}, q_lena.pq_at + DAY_MS), []),
+        ("past it by the wall clock", q_others({q_id: (q_lena.pq_seq, q_lena.pq_at)}, q_lena.pq_at + DAY_MS + 1), [q_id]),
+        ("a record a millisecond early", q_others({q_id: (q_lena.pq_seq, q_lena.pq_at - 1)}, q_lena.pq_at), [q_id]),
+        ("a record for another pq_seq", q_others({q_id: (q_lena.pq_seq - 1, 0)}, q_lena.pq_at + 40 * DAY_MS), []),
+        ("its own record plays no part", q_others({q_me: (state.device(q_me).pq_seq, 0)}, q_lena.pq_at + 40 * DAY_MS), [])]:
+    check("pq", "own record, downgraded_for: " + name, got == want)
 check_link("pq", PQ["device_link"], q_raws, q_secrets)
 check("pq", "link suite", hx(PQ["device_link"]["response"])[17 + idn.CERT_LEN:19 + idn.CERT_LEN] == b"\x00\x02")
 for t in PQ["device_link_refused"]:

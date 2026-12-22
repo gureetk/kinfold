@@ -59,6 +59,9 @@ internal class Seen : ClientListener {
 
     /** The sender each refusal named, or null where it named none. */
     val refusedFrom = ArrayList<Device?>()
+
+    /** Each envelope it opened whose sender sealed others' copies too weakly: the sender, and whose they were. */
+    val downgraded = ArrayList<Pair<Bytes, List<Bytes>>>()
     val delivered = ArrayList<Delivery>()
     val differs = ArrayList<Device>()
     val failed = ArrayList<String>()
@@ -76,6 +79,10 @@ internal class Seen : ClientListener {
     override suspend fun refused(circleId: Bytes?, reason: Reason, sender: Device?) {
         refused.add(reason)
         refusedFrom.add(sender)
+    }
+
+    override suspend fun downgraded(circleId: Bytes, sender: Device, receivers: List<Device>) {
+        downgraded.add(sender.id to receivers.map { it.id })
     }
 
     override suspend fun stateDiffers(circleId: Bytes, sender: Device) {
@@ -215,7 +222,7 @@ internal class LyingServer(private val p: Primitives, private val key: SigningKe
         HttpResponse(200, mapOf("Kinfold-Time" to (System.currentTimeMillis() + skew + unsignedSkew).toString()), Json.Obj(linkedMapOf(*fields)).encode())
 }
 
-/** A circle of two: [a], a client, and B, whose keys the test holds and whose phone it plays. */
+/** A circle of two: [a], a client, and B, whose keys the test holds, [ik]'s seed for the person's identity key, and whose phone it plays. */
 internal class Two(
     val server: LyingServer,
     val serverKey: Bytes,
@@ -224,6 +231,7 @@ internal class Two(
     val saw: Seen,
     val circle: Bytes,
     val b: DeviceKeys,
+    val ik: ByteArray,
 )
 
 /**
@@ -260,7 +268,7 @@ internal suspend fun two(p: Primitives, teenForMs: Long? = null, wall: (() -> Lo
     assertEquals(b.deviceId, assertNotNull(a.admit(pending)).deviceId)
     // A phone with an X-Wing key makes its new family require post-quantum encryption, and rekeys (§16.7).
     assertEquals(if (a.keys.bundle.pq) 3L else 1L, a.state(circle)!!.seq)
-    return Two(server, serverKey, storage, a, saw, circle, b)
+    return Two(server, serverKey, storage, a, saw, circle, b, ik)
 }
 
 const val TEST_URL = "https://kinfold.test"

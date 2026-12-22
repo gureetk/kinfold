@@ -3485,6 +3485,7 @@ def q_record_valid(name, desc, sealed, meta, recips, at_seq, payload):
     for d in sorted(recips, key=lambda x: x.id):
         mine = sealed.copy(d.id)
         assert ev.copy_for(upload, d.id) == mine and q_open(mine, st, d) == payload, (name, q_open(mine, st, d))
+        assert ev.downgraded_for(mine, st, d.id) == [], (name, d.label)
         rec.append(dict(device=d.label, device_id=d.id.hex(), keys=d.all_keys(), body=dict(sealed.bodies)[d.id].hex()))
     q_valid.append(dict(name=name, description=desc, log_seq=at_seq, **meta, payload=payload, recipients=rec,
                         rebuild=all(r[2] == idn.SUITE for r in as_recipients(QLOGS[at_seq][0], sender_of(meta),
@@ -3495,15 +3496,21 @@ def sender_of(meta):
     return next(d for p in (QN, QT, QL) for d in p.dev.values() if d.label == meta["sender"])
 
 
-def q_record(group, name, desc, copy, upload, receiver, at_seq, error, server_error):
+def q_record(group, name, desc, copy, upload, receiver, at_seq, error, server_error, downgraded_for=None):
+    """downgraded_for: for a copy the receiver takes, the devices whose copies it tells its person were downgraded
+    (7.6). Left out of the vector where the case isn't about them: then there are none."""
     st = QLOGS[at_seq][0]
     got = q_open(copy, st, receiver)
     assert got == error if error else isinstance(got, dict), (name, got)
     assert server(upload, st) == server_error, (name, server(upload, st))
+    others = sorted(d.id for d in downgraded_for or [])
+    assert error or ev.downgraded_for(copy, st, receiver.id) == others, name
     rec = dict(name=name, description=desc, log_seq=at_seq, copy=copy.hex(), upload=upload.hex(),
                receiver=receiver.label, receiver_device_id=receiver.id.hex(), receiver_keys=receiver.all_keys(),
                server_error=server_error)
     rec.update(dict(error=error) if error else dict(payload=got))
+    if downgraded_for is not None:
+        rec["downgraded_for"] = [x.hex() for x in others]
     group.append(rec)
 
 
@@ -3605,6 +3612,41 @@ q_head_case(q_invalid, "xwing_before_readded_receiver", "an X-Wing body to Nora'
 q_head_case(q_invalid, "xwing_before_readded_sender", "an X-Wing body from Nora's tablet, sealed on the head before "
             "it was removed and added again: Theo's phone refuses it; a server stores it",
             "xwing-readded-sender", qnt, qtp, [qtp], QBEFORE_REMOVAL, QBETWEEN, "bad_wraps", None, log_seq=QREADDED)
+# Every recipient's suite is among what the sender signed, so each receiver judges the others' entries too, by the
+# same rule, and tells its person of a downgrade though its own copy is sound and it opens it (7.6).
+
+
+def q_others_case(name, desc, tag, sender, receiver, recips, at_seq, sent_at, server_error, downgraded_for,
+                  log_seq=QFINAL, **kw):
+    """A circle envelope sealed on the head of entry at_seq, whose receiver takes its own copy and judges the
+    others' entries, by a log that ends at entry log_seq."""
+    sealed, _ = q_env(tag, sender, ev.CIRCLE, recips, LOC, at_seq, sent_at=sent_at, **kw)
+    q_record(q_server_rejects, name, desc, sealed.copy(receiver.id), sealed.upload(), receiver, log_seq, None,
+             server_error, downgraded_for)
+
+
+q_others_case("other_copy_downgraded", "a circle envelope from Theo's phone, whose log was up to date, with an X-Wing "
+              "body for Nora's phone and an X25519 body for Lena's: Nora's phone opens its own, and names Lena's phone "
+              "as one the sender sealed too weakly for, which a dishonest server needn't have shown Lena's phone",
+              "others", qtp, qnp, [qnp, qlp], QFINAL, QSENT, "bad_wraps", [qlp], suites={qlp.id: X1})
+q_others_case("other_copy_late_head", "a circle envelope from Theo's phone on the head before Lena's X-Wing key, a day "
+              "after that key entered the log: Nora's phone opens its own copy and names Lena's phone; the browser and "
+              "Nora's tablet, which her log no longer holds, aren't judged", "others-late", qtp, qnp,
+              [qnp, qnt, qnw, qlp], QMIXED, LENA_AT + DAY, "bad_wraps", [qlp])
+q_others_case("other_copy_last_ms", "the same a millisecond earlier, in the last of Lena's day: nobody is named",
+              "others-last", qtp, qnp, [qnp, qnt, qnw, qlp], QMIXED, LENA_AT + DAY - 1, "bad_wraps", [])
+q_others_case("other_copies_late_sender", "a circle envelope from Lena's phone on the head before her own X-Wing key, "
+              "a day after that key entered the log, as from a phone that a server keeps telling its UPDATE_KEY "
+              "failed: the browser, which has no X-Wing key itself, opens its own copy and names every device that has "
+              "one", "others-sender", qlp, qnw, [qnp, qnt, qtp, qnw], QMIXED, LENA_AT + DAY, "bad_wraps",
+              [qnp, qnt, qtp], log_seq=QLENA_SEQ)
+q_others_case("other_copy_readded", "a circle envelope from Theo's phone on the head before Nora's tablet was removed "
+              "and added again, with an X-Wing body for the tablet, which would refuse it as bad_wraps: Nora's phone "
+              "opens its own copy and names nobody, since only a downgrade counts", "others-readded", qtp, qnp,
+              [qnp, qnt, qlp], QBEFORE_REMOVAL, QBETWEEN, "stale_head", [], log_seq=QREADDED)
+q_others_case("other_copy_unknown_suite", "a circle envelope from Theo's phone in which Lena's entry names suite "
+              "0x0003, which no draft defines: Nora's phone opens its own copy and names nobody", "others-suite", qtp,
+              qnp, [qnp, qlp], QFINAL, QSENT, "bad_wraps", [], wrap_hook=suite_for(qlp, 3))
 TO_WEB, _ = q_env("to-web", qnp, ev.DIRECT, [(qnw.id, Keyset(qnw.dek_pub, PRETEND_PQ), X2)], LIVE_REQ, QMIXED,
                   sent_at=QSENT)
 q_record(q_invalid, "xwing_to_classical", "an X-Wing body to the browser, which has no X-Wing key",

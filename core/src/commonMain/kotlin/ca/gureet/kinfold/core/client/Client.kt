@@ -181,6 +181,15 @@ interface ClientListener {
      */
     suspend fun refused(circleId: Bytes?, reason: Reason, sender: Device? = null) {}
 
+    /**
+     * An envelope from [sender] in [circleId] was sound for this device, which goes on to deliver
+     * it, but its copies for the devices in [receivers] were sealed without post-quantum encryption
+     * where the log no longer allowed it (PROTOCOL.md §7.6). A server that holds the log back from
+     * [sender] needn't deliver those copies, so the app tells its person here, as for a
+     * `downgraded` refusal, naming [sender].
+     */
+    suspend fun downgraded(circleId: Bytes, sender: Device, receivers: List<Device>) {}
+
     suspend fun silence(alert: SilenceAlert) {}
 
     suspend fun event(event: ServerEvent) {}
@@ -411,11 +420,11 @@ class Client private constructor(
         /** Set while the server's log has branched from the one this device verified (§6.7), and kept, so that no process sends meanwhile. */
         var branched = false
 
-        /** By device, when the entry that gave it its X-Wing key first stood in this log, by this device's own clock (§7.6); see [notePq]. */
-        var pqSince: Map<Bytes, Envelopes.PqRecord> = emptyMap()
+        /** When each entry that gave a device its X-Wing key first stood in this log, by this device's own clock (§7.6); see [notePq]. */
+        var pqSince: Map<Envelopes.PqEntry, ULong> = emptyMap()
 
-        /** When the entry that opened a day for older devices first stood in this log, by this device's own clock (§16.7); see [noteDay]. */
-        var daySeen: DaySeen? = null
+        /** When each entry that opened a day for older devices, by its `seq`, first stood in this log, by this device's own clock (§16.7); see [noteDay]. */
+        var daysSeen: Map<Long, ULong> = emptyMap()
 
         /** How far [noteDay] has read the log, and the entry it found opening a day there, if any. */
         var dayReadTo = -2L
@@ -815,61 +824,55 @@ class Client private constructor(
 
     /**
      * Notes the time, by this device's own wall clock, at which each device's first X-Wing entry
-     * first stood in this device's verified log of [v]'s circle: one record for each device with
-     * an X-Wing key, for the entry at its `pq_seq` (§7.6). A sender whose head lacked a key may
+     * first stood in this device's verified log of [v]'s circle: a record for the entry at the
+     * `pq_seq` of each device with an X-Wing key (§7.6). A sender whose head lacked a key may
      * still seal suite 0x0001 for a day after that entry, and both of the times the log and the
      * envelope give for that day are times a server moves by signing; the records and the wall
      * clock are what it can't move, and they end the day a day after the record, whatever those
      * times say (see [Envelopes.suiteRefusal]). Kept on the device only.
      *
-     * A record ahead of the wall clock is lowered to it: the clock was set back since. One that
-     * another process of this device noted past this process's log stands, so that a process with
-     * an older log never replaces a newer record. A record for a device that this log no longer
-     * shows with that entry is dropped. Under [lock].
+     * A record ahead of the wall clock is lowered to it: the clock was set back since. No record is
+     * ever dropped or replaced. The processes of this device share them, and each may hold more of
+     * the log than another: after a device was removed and added again, the one that is behind still
+     * judges by the entry before, whose record it would otherwise note again with a later time, and
+     * so begin that day anew. An entry of the log has at most one, of 32 bytes. Under [lock].
      */
     private fun notePq(v: CircleView) {
         val wall = clock.wallNow()
-        val want = v.state.activeDevices().filter { it.pq }.associate { it.id to checkNotNull(it.pqSeq) }
-        // Nothing to note and nothing to lower. A record past this log is another process's, and stands.
-        if (want.all { (id, seq) -> v.pqSince[id]?.let { it.seq >= seq && it.at <= wall } == true }) return
+        val want = v.state.activeDevices().filter { it.pq }.map { Envelopes.PqEntry(it.id, checkNotNull(it.pqSeq)) }
+        if (want.all { stands(v.pqSince[it], wall) }) return
         var kept = v.pqSince
         storage.update(Names.pqSince(v.id)) { stored ->
             val had = stored?.let { decodePqSince(it) } ?: emptyMap()
-            val next = HashMap<Bytes, Envelopes.PqRecord>()
-            // What a process holding more of the log noted is for an entry this one can't judge, and stays.
-            for ((id, record) in had) {
-                if (record.seq > v.state.seq) next[id] = if (record.at > wall) Envelopes.PqRecord(record.seq, wall) else record
-            }
-            for ((id, seq) in want) {
-                if (id in next) continue
-                // Another process may have noted it first: the earlier time stands.
-                val earlier = had[id]?.takeIf { it.seq == seq && it.at <= wall }
-                next[id] = earlier ?: Envelopes.PqRecord(seq, wall)
-            }
-            kept = next
-            if (same(had, next)) null else encodePqSince(next)
+            // Another process may have noted one first: the earlier time stands.
+            kept = noted(had, want, wall)
+            if (kept == had) null else encodePqSince(kept)
         }
         v.pqSince = kept
     }
 
-    private fun same(a: Map<Bytes, Envelopes.PqRecord>, b: Map<Bytes, Envelopes.PqRecord>): Boolean =
-        a.size == b.size && a.all { (id, r) -> b[id]?.let { it.seq == r.seq && it.at == r.at } == true }
+    /** Whether a record stands at [at], with nothing to lower by the wall clock [wall]. */
+    private fun stands(at: ULong?, wall: ULong): Boolean = at != null && at <= wall
 
-    private fun encodePqSince(records: Map<Bytes, Envelopes.PqRecord>): ByteArray = encode {
+    /** The records [had], none later than [wall], and one at [wall] for each of [want] that had none. */
+    private fun <K> noted(had: Map<K, ULong>, want: List<K>, wall: ULong): Map<K, ULong> =
+        want.associateWith { wall } + had.mapValues { (_, at) -> minOf(at, wall) }
+
+    private fun encodePqSince(records: Map<Envelopes.PqEntry, ULong>): ByteArray = encode {
         u8(PQ_SINCE_VERSION)
-        for ((id, r) in records.entries.sortedBy { it.key }) {
-            bytes(id)
-            u64(r.seq.toULong())
-            u64(r.at)
+        for ((entry, at) in records.entries.sortedWith(compareBy({ it.key.device }, { it.key.seq }))) {
+            bytes(entry.device)
+            u64(entry.seq.toULong())
+            u64(at)
         }
     }
 
     /** The records [encodePqSince] wrote; none from anything else, which only makes [notePq] note them again. */
-    private fun decodePqSince(raw: ByteArray): Map<Bytes, Envelopes.PqRecord>? = attempt {
+    private fun decodePqSince(raw: ByteArray): Map<Envelopes.PqEntry, ULong>? = attempt {
         readAll(raw) {
             require(u8() == PQ_SINCE_VERSION)
-            val out = HashMap<Bytes, Envelopes.PqRecord>()
-            repeat((raw.size - 1) / PQ_SINCE_RECORD) { out[Bytes.of(bytes(16))] = Envelopes.PqRecord(u64().toLong(), u64()) }
+            val out = HashMap<Envelopes.PqEntry, ULong>()
+            repeat((raw.size - 1) / PQ_SINCE_RECORD) { out[Envelopes.PqEntry(Bytes.of(bytes(16)), u64().toLong())] = u64() }
             out
         }
     }.getOrNull()
@@ -881,9 +884,9 @@ class Client private constructor(
      * server can't lower but can keep from running, by signing each new process of the device a
      * time already past; the record and the wall clock it can't touch, and the day ends by them
      * too ([olderDevicesUntil]). Kept on the device only, by the rules of [notePq]: a record ahead
-     * of the wall clock is lowered to it, and one that another process of this device noted past
-     * this process's log stands. A record is for one entry, by its `seq`, so one left from an
-     * earlier day counts for nothing and is replaced when the next day opens. Under [lock].
+     * of the wall clock is lowered to it, and none is dropped or replaced. A record is for one
+     * entry, by its `seq`, so one left from an earlier day counts for nothing in the next, and is
+     * still there for a process of this device that hasn't read that far. Under [lock].
      */
     private fun noteDay(v: CircleView) {
         if (v.dayReadTo != v.state.seq) {
@@ -892,35 +895,31 @@ class Client private constructor(
         }
         val opened = v.dayOpenedAt ?: return
         val wall = clock.wallNow()
-        // Nothing to note and nothing to lower. A record past this log is another process's, and stands.
-        if (v.daySeen?.let { (it.seq == opened || it.seq > v.state.seq) && it.at <= wall } == true) return
-        var kept = v.daySeen
+        if (stands(v.daysSeen[opened], wall)) return
+        var kept = v.daysSeen
         storage.update(Names.olderDay(v.id)) { stored ->
-            val had = stored?.let { decodeDaySeen(it) }
-            val next = when {
-                // What a process holding more of the log noted is for an entry this one can't judge, and stays.
-                had != null && had.seq > v.state.seq -> if (had.at > wall) DaySeen(had.seq, wall) else had
-                // Another process may have noted it first: the earlier time stands.
-                had != null && had.seq == opened && had.at <= wall -> had
-                else -> DaySeen(opened, wall)
-            }
-            kept = next
-            if (had != null && had.seq == next.seq && had.at == next.at) null else encodeDaySeen(next)
+            val had = stored?.let { decodeDaysSeen(it) } ?: emptyMap()
+            kept = noted(had, listOf(opened), wall)
+            if (kept == had) null else encodeDaysSeen(kept)
         }
-        v.daySeen = kept
+        v.daysSeen = kept
     }
 
-    private fun encodeDaySeen(record: DaySeen): ByteArray = encode {
+    private fun encodeDaysSeen(records: Map<Long, ULong>): ByteArray = encode {
         u8(DAY_SEEN_VERSION)
-        u64(record.seq.toULong())
-        u64(record.at)
+        for ((seq, at) in records.entries.sortedBy { it.key }) {
+            u64(seq.toULong())
+            u64(at)
+        }
     }
 
-    /** The record [encodeDaySeen] wrote; none from anything else, which only makes [noteDay] note it again. */
-    private fun decodeDaySeen(raw: ByteArray): DaySeen? = attempt {
+    /** The records [encodeDaysSeen] wrote; none from anything else, which only makes [noteDay] note them again. */
+    private fun decodeDaysSeen(raw: ByteArray): Map<Long, ULong>? = attempt {
         readAll(raw) {
             require(u8() == DAY_SEEN_VERSION)
-            DaySeen(u64().toLong(), u64())
+            val out = HashMap<Long, ULong>()
+            repeat((raw.size - 1) / DAY_SEEN_RECORD) { out[u64().toLong()] = u64() }
+            out
         }
     }.getOrNull()
 
@@ -934,7 +933,8 @@ class Client private constructor(
     internal fun dayClocks(circleId: Bytes): DayClocks {
         val v = views[circleId]
         if (v != null) noteDay(v)
-        return DayClocks(clock.highest(), clock.hasSigned, clock.wallNow(), v?.daySeen)
+        val seen = v?.dayOpenedAt?.let { seq -> v.daysSeen[seq]?.let { DaySeen(seq, it) } }
+        return DayClocks(clock.highest(), clock.hasSigned, clock.wallNow(), seen)
     }
 
     /**
@@ -1869,6 +1869,7 @@ class Client private constructor(
             Taken.MINE -> {}
         }
         try {
+            if (receipt.downgradedFor.isNotEmpty()) listener.downgraded(circleId, receipt.sender, receipt.downgradedFor)
             if (t == "welcome" || t == "refresh") {
                 attempt { takeEpochSecrets(circleId, receipt.payload) }.exceptionOrNull()?.let { throw NoLogException(it) }
             }
@@ -2306,7 +2307,7 @@ class Client private constructor(
             storage.read(Names.secrets(id))?.let { v.secrets.putAll(decodeSecrets(it)) }
             v.branched = storage.read(Names.branched(id)) != null
             v.pqSince = storage.read(Names.pqSince(id))?.let { decodePqSince(it) } ?: emptyMap()
-            v.daySeen = storage.read(Names.olderDay(id))?.let { decodeDaySeen(it) }
+            v.daysSeen = storage.read(Names.olderDay(id))?.let { decodeDaysSeen(it) } ?: emptyMap()
             readLetThrough(v)
             // An entry that contradicts this log, and the device that signed it.
             var conflict: Pair<Bytes, Bytes>? = null
@@ -2417,8 +2418,11 @@ class Client private constructor(
 
         /** The stored form of a circle's own records (§7.6): this byte, then a device ID, a `seq` and a time for each. */
         private const val PQ_SINCE_VERSION = 1
-        private const val DAY_SEEN_VERSION = 1
         private const val PQ_SINCE_RECORD = 32
+
+        /** The same for the days for older devices (§16.7): this byte, then a `seq` and a time for each. */
+        private const val DAY_SEEN_VERSION = 1
+        private const val DAY_SEEN_RECORD = 16
         private const val APPEND_TRIES = 3
 
         /** The most pages one listing of the inbox or of a circle's objects asks for; the rest comes with the next. */
@@ -2681,12 +2685,13 @@ internal object Names {
     /** The records of a circle this device hasn't finished with (§7.6, [PendingRecords]). */
     fun pending(circleId: Bytes): String = "pending-" + circleId.hex
 
-    /** The `seq` of the entry that gave this device its X-Wing key in a circle, and when by its own clock it first verified it (§7.6). */
+    /** For each entry that gave a device its X-Wing key in a circle: the device, the entry's `seq`, and when by its own clock this device first verified it (§7.6). */
     fun pqSince(circleId: Bytes): String = "pqsince-" + circleId.hex
 
     /**
-     * The `seq` of the entry that opened a circle's day for older devices, and when by its own
-     * clock this device first verified it (§16.7): `u8 version ‖ u64 seq ‖ u64 at` ([Client.dayClocks]).
+     * The `seq` of each entry that opened a day for older devices in a circle, and when by its own
+     * clock this device first verified it (§16.7): `u8 version`, then `u64 seq ‖ u64 at` for each
+     * ([Client.dayClocks]).
      */
     fun olderDay(circleId: Bytes): String = "olderday-" + circleId.hex
 
