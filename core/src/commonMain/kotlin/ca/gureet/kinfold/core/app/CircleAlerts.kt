@@ -116,11 +116,11 @@ internal class CircleAlerts(private val f: Family) {
                 val older = PostQuantumWords.noXWing("It", ch.kind.isPresence).takeIf { ch.noXWing }
                 if (ch.account == me) {
                     val text = if (ch.byRecovery) {
-                        "With your recovery kit. If you didn't do this, someone has your kit: remove the ${noun(ch.kind)} in Settings now."
+                        "With your recovery kit. If you didn't do this, someone has your kit: open Your family and remove the ${noun(ch.kind)} now."
                     } else {
-                        "From another of your devices. If you didn't do this, remove it in Settings now."
+                        "From another of your devices. If you didn't do this, open Your family and remove it now."
                     }
-                    alert(AlertKind.DEVICE, ch.account, "${upper(a(ch.kind))} was added to your account", listOfNotNull(text, older).joinToString(" "))
+                    alert(AlertKind.MY_DEVICE, ch.account, "${upper(a(ch.kind))} was added to your account", listOfNotNull(text, older).joinToString(" "))
                 } else {
                     val text = when {
                         ch.byRecovery -> "With their recovery kit, as when a phone is lost. If that surprises you, check with them."
@@ -146,12 +146,12 @@ internal class CircleAlerts(private val f: Family) {
                 alert(AlertKind.DEVICE, ch.account, title, text)
             }
             is CircleChange.RecoveryAdded -> if (ch.account == me) {
-                alert(AlertKind.DEVICE, ch.account, "A recovery kit was made for your account", "From another of your devices. If you didn't do this, remove it in Settings now.")
+                alert(AlertKind.MY_DEVICE, ch.account, "A recovery kit was made for your account", "From another of your devices. If you didn't do this, open Your family and remove it now.")
             } else {
                 alert(AlertKind.DEVICE, ch.account, "${name(ch.account)} made a recovery kit", "If they lose their phone, it can add a new one to their account.")
             }
             is CircleChange.KitUsed -> if (ch.account == me) {
-                alert(AlertKind.DEVICE, ch.account, "Your recovery kit was used", "A change to the family was made with it. If you didn't do this, someone has your kit: remove the kit in Settings now.")
+                alert(AlertKind.MY_DEVICE, ch.account, "Your recovery kit was used", "A change to the family was made with it. If you didn't do this, someone has your kit: open Your family and remove the kit now.")
             } else {
                 alert(AlertKind.DEVICE, ch.account, "${name(ch.account)}'s recovery kit was used", "A change to the family was made with it. If that surprises you, check with them.")
             }

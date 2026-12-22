@@ -152,7 +152,7 @@ class PostQuantumLinkServerTest {
         assertEquals(listOf(a.keys.deviceId), told.linkedWithout.map { it.id })
         assertTrue(tablet.state(circle)!!.epoch in tablet.secrets(circle), "it keeps what it got")
         val alert = shown.single()
-        assertEquals(AlertKind.DEVICE, alert.kind)
+        assertEquals(AlertKind.MY_DEVICE, alert.kind)
         assertEquals("This phone was added without post-quantum encryption", alert.title)
         assertTrue("can no longer use post-quantum encryption" in alert.text, alert.text)
         assertFalse("will stop" in alert.text, alert.text)

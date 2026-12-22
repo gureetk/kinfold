@@ -1683,6 +1683,10 @@ class Client private constructor(
      * envelope then goes without ([Sent.woke]), rather than not at all, and so does one of a kind
      * that can wait while the hour's last wake-ups are kept for what can't ([SendLimits]).
      *
+     * The server keeps the envelope for [ttlS] seconds. Left out, that is what every other
+     * envelope like it lives, so that it doesn't tell the server what this one carries: two weeks
+     * for one that wakes phones with a notification, a day for any other (§7.5).
+     *
      * A direct envelope may instead name one presence device alone (§1.3), with a `ttl_s` of
      * [Envelopes.PRESENCE_TTL_S] and no wake-up (§7.5).
      *
@@ -1695,7 +1699,7 @@ class Client private constructor(
         payload: Json.Obj,
         to: Collection<Bytes>? = null,
         wake: Wake? = null,
-        ttlS: Long = DEFAULT_TTL_S,
+        ttlS: Long = if (wake == Wake.NOTIFY) WAKING_TTL_S else DEFAULT_TTL_S,
         still: () -> Boolean = { true },
     ): Sent? {
         require(wake != Wake.LOCATE || to != null) { "locate is for direct envelopes" }
@@ -1881,9 +1885,11 @@ class Client private constructor(
         repeat(MAX_LIST_PAGES) {
             val since = lock.withLock { cursor }
             val page = authed { api.inbox(since) }
-            for (record in page.records) {
-                receiveSafely(record)
-                count++
+            withContext(Backlog) {
+                for (record in page.records) {
+                    receiveSafely(record)
+                    count++
+                }
             }
             page.cursor?.let { saveCursor(it) }
             if (!page.more || page.records.isEmpty() || page.cursor == since) {
@@ -2630,6 +2636,9 @@ class Client private constructor(
         /** Envelopes live a day unless the sender says otherwise. */
         const val DEFAULT_TTL_S = 86_400L
 
+        /** What asks to wake phones with a notification lives two weeks, whatever it carries, for a phone that was off that long (§7.5). */
+        const val WAKING_TTL_S = 14 * 86_400L
+
         /** A device makes a new encryption key and bundle each week (§4.5). */
         const val ROTATE_EVERY_MS: ULong = 604_800_000UL
 
@@ -2880,6 +2889,9 @@ internal object Names {
 
     /** The certificate of the account's recovery device, once this phone has made a kit (§10.4). */
     const val RECOVERY = "recovery"
+
+    /** The kits this phone began to make whose code nobody has said they have, and those they replace ([BegunKits], [kitLeft]). */
+    const val KIT_BEGUN = "kit-begun"
 
     /** How many links of this device's identity chain the server has taken, while it lacks some (§4.3, API.md §5). */
     const val IDENTITY_SERVER = "identity-server"

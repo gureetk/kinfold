@@ -3,10 +3,12 @@ package ca.gureet.kinfold.store
 
 import ca.gureet.kinfold.core.client.IdentityVault
 import ca.gureet.kinfold.core.client.Storage
+import ca.gureet.kinfold.core.client.StorageDamagedException
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.RandomAccessFile
+import javax.crypto.AEADBadTagException
 
 /**
  * The client's [Storage], and the app's own files, in the app's private files: no other app can
@@ -35,7 +37,12 @@ class AppStorage(private val dir: File, private val sealer: Sealer, override val
         val f = file(name)
         if (!f.exists()) return null
         val data = f.readBytes()
-        return if (sealed(name)) sealer.open(data, name.encodeToByteArray()) else data
+        if (!sealed(name)) return data
+        return try {
+            sealer.open(data, name.encodeToByteArray())
+        } catch (e: AEADBadTagException) {
+            throw StorageDamagedException(name, data.size, e)
+        }
     }
 
     override fun readFrom(name: String, from: Int): ByteArray? {
@@ -67,6 +74,11 @@ class AppStorage(private val dir: File, private val sealer: Sealer, override val
             it.write(data)
             it.fd.sync()
         }
+    }
+
+    override fun move(name: String, to: String) {
+        val from = file(name)
+        if (from.exists() && !from.renameTo(file(to))) throw IOException("can't move $name")
     }
 
     override fun delete(name: String) {

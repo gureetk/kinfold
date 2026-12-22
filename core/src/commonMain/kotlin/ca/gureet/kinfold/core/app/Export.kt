@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 package ca.gureet.kinfold.core.app
 
-import ca.gureet.kinfold.core.wire.Bytes
+import ca.gureet.kinfold.core.log.Window
 import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.wire.Base64Url
+import ca.gureet.kinfold.core.wire.Bytes
 import kotlin.math.roundToLong
 
 /**
@@ -40,9 +41,24 @@ object Export {
                 "name" to opt(st.circleName),
                 "people" to arr(
                     st.people.map {
-                        obj("account" to id(it.accountId), "name" to opt(it.name), "you" to Json.Bool(it.isMe), "admin" to Json.Bool(it.admin), "devices" to Json.Num(it.devices.toLong()))
+                        obj(
+                            "account" to id(it.accountId),
+                            "name" to opt(it.name),
+                            "you" to Json.Bool(it.isMe),
+                            "admin" to Json.Bool(it.admin),
+                            "devices" to Json.Num(it.devices.toLong()),
+                            "last_heard" to optTime(it.heardAt),
+                            "sharing" to opt(it.sharing),
+                            "battery_percent" to (it.battery?.let { b -> Json.Num(b.toLong()) } ?: Json.Null),
+                            "phone_says" to arr(it.phone.map(::str)),
+                            "sos_since" to optTime(it.sos?.startedAt),
+                            "teen_settings" to (it.teen?.let { t -> teen(t, st) } ?: Json.Null),
+                        )
                     },
                 ),
+                "allows_web_browsers" to Json.Bool(st.webDevices),
+                "allows_home_assistant" to Json.Bool(st.homeAssistant),
+                "requires_post_quantum" to Json.Bool(st.requiresPostQuantum),
             ),
             "places" to arr(
                 st.places.map {
@@ -88,12 +104,43 @@ object Export {
             ),
             "alerts" to arr(st.alerts.map { obj("at" to time(it.at), "title" to str(it.title), "text" to str(it.text)) }),
             "emergency_contacts" to arr(st.emergencyContacts.map { obj("name" to str(it.name), "number" to str(it.number)) }),
+            "your_sos_since" to optTime(st.mySos),
+            "safe_walks" to arr(
+                (listOfNotNull(st.myWalk) + st.walks).map {
+                    obj("who" to str(it.name), "yours" to Json.Bool(it.mine), "start" to time(it.startedMs), "end" to time(it.untilMs), "to" to opt(it.placeName), "note" to opt(it.note))
+                },
+            ),
+            "requests_to_pause" to arr(
+                (st.teen?.asks.orEmpty() + st.pauseAsks).map {
+                    obj(
+                        "who" to name(it.teen, st),
+                        "for" to str(TeenWords.ask(it.kind)),
+                        "start" to time(it.start),
+                        "end" to time(it.end),
+                        "note" to opt(it.note),
+                        "asked_at" to time(it.at),
+                        "answer" to str(it.answer.wire),
+                    )
+                },
+            ),
+            "requests_for_live_updates" to arr(st.liveAsks.map { obj("who" to name(it.from, st), "at" to time(it.at)) }),
+            "muted_requests_to_check_in" to arr(
+                st.people.mapNotNull { p -> p.checkIn.mutedUntil?.let { obj("who" to opt(p.name), "until" to time(it)) } },
+            ),
+            "told_when_this_phone_goes_quiet" to arr(st.watchers.map { name(it, st) }),
+            "home_assistant" to obj(
+                "sees_whether_you_are_there" to arr(
+                    st.presence.shares.map { obj("owner" to str(it.owner), "yours" to Json.Bool(it.ownerIsMe), "place" to str(it.place), "with_your_name" to Json.Bool(it.withName)) },
+                ),
+                "yours" to arr(st.presence.mine.map { obj("place" to opt(it.place)) }),
+            ),
             "arrival_checks" to arr(st.arrivalChecks.map { obj("who" to str(it.name), "place" to opt(it.placeName), "when" to str(it.text)) }),
             "share_links" to arr(
                 st.links.map { obj("created" to time(it.createdAt), "ends" to time(it.expiresAt), "views" to Json.Num(it.views)) },
             ),
             "settings" to obj(
                 "sharing" to str(st.precision.wire),
+                "sharing_schedule" to schedule(st.schedule, st.scheduleTz),
                 "history_days" to Json.Num(st.historyDays.toLong()),
                 "units" to str(st.units.wire),
                 "hide_names" to Json.Bool(st.hideNames),
@@ -126,6 +173,22 @@ object Export {
         return y.toString().padStart(4, '0') + "-" + two(m) + "-" + two(d) + "T" + two(sec / 3_600L) + ":" + two(sec % 3_600L / 60L) + ":" + two(sec % 60L) + "Z"
     }
 
+    /** Someone's teen settings, in the words the screens use. */
+    private fun teen(t: TeenInfo, st: FamilyState): Json = obj(
+        "until" to time(t.until),
+        "guardians" to arr(t.guardians.map { name(it, st) }),
+        "rules" to arr(TeenWords.lines(t.rules, st.units).map { (label, value) -> str("$label: $value") }),
+        "pauses_allowed" to arr(t.pauses.map { obj("for" to str(TeenWords.ask(it.kind)), "start" to time(it.start), "end" to time(it.end)) }),
+    )
+
+    private fun schedule(windows: List<Window>, tz: String): Json =
+        if (windows.isEmpty()) Json.Null else obj(
+            "time_zone" to str(tz),
+            "windows" to arr(windows.map { obj("when" to str(TeenWords.window(it)), "sharing" to str(if (it.kind == TeenRules.PAUSE) "paused" else "approx")) }),
+        )
+
+    private fun name(account: Bytes, st: FamilyState): Json = opt(st.people.firstOrNull { it.accountId == account }?.name)
+
     private fun obj(vararg fields: Pair<String, Json>) = Json.Obj(linkedMapOf(*fields))
 
     private fun arr(items: List<Json>) = Json.Arr(items)
@@ -135,6 +198,8 @@ object Export {
     private fun opt(s: String?): Json = s?.let { Json.Str(it) } ?: Json.Null
 
     private fun time(ms: Long) = Json.Str(utc(ms))
+
+    private fun optTime(ms: Long?): Json = ms?.let { time(it) } ?: Json.Null
 
     private fun id(b: Bytes) = Json.Str(Base64Url.encode(b.toByteArray()))
 

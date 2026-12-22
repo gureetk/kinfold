@@ -44,7 +44,7 @@ data class ArrivalCheck(
  */
 class ArrivalChecks internal constructor(private val f: Family) {
     private var rec = CheckRecords()
-    private val lock = f.records(FILE) { rec = CheckRecords.decode(f.host.storage.read(FILE)) ?: CheckRecords() }
+    private val lock = f.records(FILE) { rec = f.files.read(FILE) { CheckRecords.decode(it) } ?: CheckRecords() }
 
     /**
      * Adds a check on [account] at the family's place [place], by [atMin] on [days], read in the

@@ -31,6 +31,8 @@ class FileStorageTest {
         override fun seal(data: NSData, name: String): NSData = (byteArrayOf(7) + data.toByteArray()).toNSData()
 
         override fun open(data: NSData, name: String): NSData? = data.toByteArray().takeIf { it.firstOrNull() == 7.toByte() }?.copyOfRange(1, data.length.toInt())?.toNSData()
+
+        override fun hasKey(): Boolean = true
     }
 
     private fun dir(): String = NSTemporaryDirectory() + "kinfold-test-" + NSUUID().UUIDString

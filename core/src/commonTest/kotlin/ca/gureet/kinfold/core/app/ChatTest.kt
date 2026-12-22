@@ -3,13 +3,17 @@ package ca.gureet.kinfold.core.app
 
 import ca.gureet.kinfold.core.blocking
 import ca.gureet.kinfold.core.client.Client
+import ca.gureet.kinfold.core.client.Delivery
 import ca.gureet.kinfold.core.client.MemoryStorage
 import ca.gureet.kinfold.core.client.Payloads
 import ca.gureet.kinfold.core.client.Storage
+import ca.gureet.kinfold.core.identity.DeviceKind
+import ca.gureet.kinfold.core.log.Device
 import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.wire.Bytes
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -80,5 +84,130 @@ class ChatTest {
         val after = ChatRecords.decode(storage.read(Chat.FILE))!!
         assertEquals(listOf("from Maya"), after.messages.map { it.text })
         assertFalse(family.chat.send("no server, no message"))
+    }
+
+    private val maya = Bytes.of(ByteArray(16) { 4 })
+
+    /** Message number [n], [n] minutes into the chat. */
+    private fun message(n: Int, start: Long = 1_800_000_000_000 - 5 * DAY) =
+        Chat.Kept(Bytes.of(ByteArray(8) { (n shr (8 * it)).toByte() }), maya, "Message number $n", start + n * 60_000L, ChatState.SENT, null)
+
+    /** Counts what is written, and stops as a phone whose battery is empty does, before write number [stopAt]. */
+    private class Counting(val under: MemoryStorage = MemoryStorage()) : Storage by under {
+        val written = ArrayList<Pair<String, Int>>()
+        var stopAt = Int.MAX_VALUE
+
+        private fun next(name: String, size: Int) {
+            if (written.size >= stopAt) throw IllegalStateException("the battery is empty")
+            written.add(name to size)
+        }
+
+        override fun write(name: String, data: ByteArray) {
+            next(name, data.size)
+            under.write(name, data)
+        }
+
+        override fun delete(name: String) {
+            next(name, 0)
+            under.delete(name)
+        }
+    }
+
+    private fun ids(r: ChatRecords): List<Bytes> = r.messages.map { it.id }
+
+    @Test
+    fun aMessageDoesntWriteTheOthersAgain() {
+        val storage = Counting()
+        val files = ChatFiles(storage)
+        val rec = files.read()
+        for (n in 1..1_000) {
+            rec.messages.add(message(n))
+            files.write(rec)
+        }
+        assertEquals((1..1_000).map { message(it).id }, ids(ChatFiles(storage).read()), "all are there, in order")
+        val whole = rec.encode().size
+        val perMessage = storage.written.takeLast(500).sumOf { it.second } / 250
+        assertTrue(perMessage < whole / 4, "$perMessage bytes for a message, of $whole for all")
+        // Only what changed goes: the last message has nothing to do with the older ones.
+        storage.written.clear()
+        rec.messages.add(message(1_001))
+        files.write(rec)
+        assertEquals(listOf(Chat.FILE), storage.written.map { it.first })
+    }
+
+    @Test
+    fun aMoveCutShortLosesNoMessage() {
+        for (stop in 0..3) {
+            val storage = Counting()
+            val rec = ChatFiles(storage).read()
+            rec.messages.addAll((1..99).map { message(it) })
+            val files = ChatFiles(storage)
+            files.write(rec)
+            assertEquals(setOf(Chat.FILE), storage.written.map { it.first }.toSet())
+            // The hundredth moves half of them, and the phone stops at one of the writes.
+            rec.messages.add(message(100))
+            storage.stopAt = storage.written.size + stop
+            if (stop < 3) assertFailsWith<IllegalStateException> { files.write(rec) } else files.write(rec)
+            val kept = ids(ChatFiles(storage.under).read())
+            assertEquals((1..99).map { message(it).id }, kept.take(99), "stopped at write $stop")
+            assertEquals(if (stop == 0) 99 else 100, kept.size)
+
+            // An older one that is sent again becomes one of the latest, and is in one file or the other throughout.
+            if (stop < 3) continue
+            for (again in 0..1) {
+                val under = MemoryStorage().also { m -> listOf(Chat.FILE, ChatFiles.OLDER).forEach { n -> m.write(n, storage.under.read(n)!!) } }
+                val cut = Counting(under)
+                val f = ChatFiles(cut)
+                val r = f.read()
+                r.messages[0] = r.messages[0].copy(at = message(200).at)
+                r.messages.sortBy { it.at }
+                cut.stopAt = again
+                assertFailsWith<IllegalStateException> { f.write(r) }
+                assertEquals((1..100).map { message(it).id }.toSet(), ids(ChatFiles(under).read()).toSet())
+                assertEquals(100, ChatFiles(under).read().messages.size)
+            }
+        }
+    }
+
+    @Test
+    fun aChatInOneFileIsTakenIn() = blocking {
+        val storage = Counting()
+        val old = ChatRecords()
+        old.messages.addAll((1..400).map { message(it) })
+        old.seenAt = message(390).at
+        storage.write(Chat.FILE, old.encode())
+        val chat = Family(host(storage)).chat
+        assertEquals(400 to 10, chat.shown(null) { "Maya" }.let { it.first.size to it.second })
+        chat.setViewing(true)
+        assertEquals(50, ChatRecords.decode(storage.read(Chat.FILE))!!.messages.size)
+        assertEquals(400 to 0, Family(host(storage)).chat.shown(null) { "Maya" }.let { it.first.size to it.second })
+        chat.forget()
+        assertNull(storage.read(Chat.FILE))
+        assertNull(storage.read(ChatFiles.OLDER))
+    }
+
+    @Test
+    fun theChatForgetsTheOldest() = blocking {
+        val storage = MemoryStorage()
+        val records = ChatRecords()
+        // More than it keeps, the first of them from before the last ninety days.
+        records.messages.addAll((1..5).map { message(it, 1_800_000_000_000 - 100 * DAY) })
+        records.messages.addAll((6..1_055).map { message(it) })
+        storage.write(Chat.FILE, records.encode())
+        val chat = Family(host(storage)).chat
+        chat.received(
+            Delivery(
+                maya, Device(maya, maya, Bytes.of(ByteArray(32)), DeviceKind.PHONE, null, null, maya), 0,
+                Payloads.chat(message(2_000).id, "the newest", null), 1_800_000_000_000UL, 1UL, 1_800_000_000_000UL, 1_800_000_000_000UL,
+            ),
+        )
+        val (shown, _) = chat.shown(null) { "Maya" }
+        assertEquals(Chat.KEEP, shown.size)
+        assertEquals("the newest", shown.last().text)
+        assertEquals(shown.map { it.id }, ids(ChatFiles(storage).read()), "on the phone's disk too")
+    }
+
+    private companion object {
+        const val DAY = 86_400_000L
     }
 }

@@ -12,6 +12,7 @@ import ca.gureet.kinfold.core.client.HttpRequest
 import ca.gureet.kinfold.core.client.HttpResponse
 import ca.gureet.kinfold.core.client.JoinAsk
 import ca.gureet.kinfold.core.client.Joined
+import ca.gureet.kinfold.core.client.KitLeft
 import ca.gureet.kinfold.core.client.LinkAsk
 import ca.gureet.kinfold.core.client.MemoryStorage
 import ca.gureet.kinfold.core.client.Names
@@ -22,6 +23,7 @@ import ca.gureet.kinfold.core.client.Transport
 import ca.gureet.kinfold.core.client.TransportException
 import ca.gureet.kinfold.core.client.admit
 import ca.gureet.kinfold.core.client.awaitLinkAsk
+import ca.gureet.kinfold.core.client.confirmKit
 import ca.gureet.kinfold.core.client.confirmLink
 import ca.gureet.kinfold.core.client.createCircle
 import ca.gureet.kinfold.core.client.decline
@@ -30,9 +32,12 @@ import ca.gureet.kinfold.core.client.finishAdmitting
 import ca.gureet.kinfold.core.client.invite
 import ca.gureet.kinfold.core.client.join
 import ca.gureet.kinfold.core.client.joinAsks
+import ca.gureet.kinfold.core.client.kitLeft
+import ca.gureet.kinfold.core.client.makeRecoveryKit
 import ca.gureet.kinfold.core.client.offerLink
 import ca.gureet.kinfold.core.client.pendingInvites
 import ca.gureet.kinfold.core.client.removeMember
+import ca.gureet.kinfold.core.client.removeRecoveryDevice
 import ca.gureet.kinfold.core.client.wallMillis
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.identity.DeviceKind
@@ -55,9 +60,9 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * Letting someone in (PROTOCOL.md §9.2) and adding one's own phone (§10.3) take several requests.
- * Against a real server: one that fails, or an app that is stopped between two of them, leaves
- * nobody half in.
+ * Letting someone in (PROTOCOL.md §9.2), adding one's own phone (§10.3) and making a recovery kit
+ * (§10.4) take several requests. Against a real server: one that fails, or an app that is stopped
+ * between two of them, leaves nobody half in, and no kit that nobody knows is lost.
  */
 class CutShortServerTest {
     private val p = Primitives(platformCrypto())
@@ -185,6 +190,92 @@ class CutShortServerTest {
         assertNull(a.finishAdmitting(b.pending))
         a.decline(b.pending)
         assertTrue(b.phone.keys.accountId in a.state(circle)!!.members, "declining the first invite leaves them in")
+    }
+
+    /** An invite that has ended goes, and its secret with it, but not while someone let in with it waits for the rest. */
+    @Test
+    fun anInviteIsForgottenADayAfterItsEnd() = withServer { transport, code ->
+        val net = Net(transport)
+        val storage = MemoryStorage()
+        val a = Client.setUp(p, net, storage, code())
+        val circle = a.createCircle("Home")
+        val now = a.clock.now()
+        fun ended(pending: PendingInvite, at: ULong) = with(pending.invite) {
+            val same = Invite(serverUrl, serverKey, circleId, secret, inviterIkPub, at, regToken, termsSalt, termsBytes, circleName, inviterName, guardianNames)
+            storage.write(Names.invite(pending.inviteId), same.encode())
+        }
+        fun kept(pending: PendingInvite) = storage.read(Names.invite(pending.inviteId)) != null
+        val open = a.invite(circle, "Home", "A")
+        val justEnded = a.invite(circle, "Home", "A").also { ended(it, now - 60_000uL) }
+        val old = a.invite(circle, "Home", "A").also { ended(it, now - 90_000_000uL) }
+        val unreadable = a.invite(circle, "Home", "A").also { storage.write(Names.invite(it.inviteId), byteArrayOf(9, 9)) }
+        val b = asking(transport, a, circle)
+        net.fails = Fails.before("/envelopes")
+        assertFailsWith<TransportException> { a.admit(b.pending, b.ask) }
+        ended(b.pending, now - 90_000_000uL)
+
+        assertEquals(setOf(open.inviteId, b.pending.inviteId), a.pendingInvites().map { it.inviteId }.toSet())
+        assertEquals(listOf(true, true, false, false, true), listOf(open, justEnded, old, unreadable, b.pending).map(::kept))
+        // They are let in the rest of the way, and then that invite goes too.
+        assertNotNull(a.finishAdmitting(a.pendingInvites().last()))
+        b.joining.await().getOrThrow()
+        assertEquals(listOf(open.inviteId), a.pendingInvites().map { it.inviteId })
+        assertEquals(false, kept(b.pending))
+    }
+
+    // ---- making a recovery kit ----
+
+    /** A kit is in the family before anyone sees its code, and the one before it is out: whatever stops in between is told until someone has a kit. */
+    @Test
+    fun aKitNobodyHasIsNoticed() = withServer { transport, code ->
+        val storage = MemoryStorage()
+        val net = Net(transport)
+        val first = Client.setUp(p, net, storage, code())
+        val circle = first.createCircle("Home")
+
+        // Nothing was there and nothing is: the error on the screen says it all.
+        net.fails = Fails.before("/devices")
+        assertFailsWith<TransportException> { first.makeRecoveryKit() }
+        assertNull(first.kitLeft())
+
+        // The app is stopped with the kit in, and the next one knows.
+        net.fails = Fails.stoppedAfter("/log")
+        assertFailsWith<CancellationException> { first.makeRecoveryKit() }
+        val a = loaded(net, storage)
+        assertEquals(KitLeft.UNSEEN, a.kitLeft())
+
+        // Trying again without a connection changes nothing about that.
+        net.fails = Fails.before("/log")
+        assertFailsWith<TransportException> { a.makeRecoveryKit() }
+        assertEquals(KitLeft.UNSEEN, a.kitLeft())
+
+        // The old one goes, and the new one doesn't get there.
+        net.fails = Fails.before("/devices")
+        assertFailsWith<TransportException> { a.makeRecoveryKit() }
+        assertNull(a.kitLeft(), "nobody had the one that is gone")
+
+        // A new one: nobody has it until they say so.
+        a.makeRecoveryKit()
+        assertEquals(KitLeft.UNSEEN, a.kitLeft())
+        a.confirmKit()
+        assertNull(a.kitLeft())
+        assertNull(storage.read(Names.KIT_BEGUN))
+
+        // One they have stays good while the first request of a new one fails, and is missed once it is out.
+        net.fails = Fails.before("/log")
+        assertFailsWith<TransportException> { a.makeRecoveryKit() }
+        assertNull(a.kitLeft())
+        net.fails = Fails.before("/devices")
+        assertFailsWith<TransportException> { a.makeRecoveryKit() }
+        assertEquals(KitLeft.GONE, a.kitLeft())
+        a.makeRecoveryKit()
+        assertEquals(KitLeft.UNSEEN, a.kitLeft())
+        assertEquals(1, a.state(circle)!!.members[a.keys.accountId]!!.devices.values.count { it.kind == DeviceKind.RECOVERY })
+
+        // Taking it out settles it too.
+        a.removeRecoveryDevice(keepTrying = true)
+        assertNull(a.kitLeft())
+        assertNull(storage.read(Names.KIT_BEGUN))
     }
 
     // ---- adding one's own phone ----

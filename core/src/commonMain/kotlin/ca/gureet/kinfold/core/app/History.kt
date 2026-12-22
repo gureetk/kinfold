@@ -18,11 +18,20 @@ data class Point(val ts: Long, val latE7: Long, val lonE7: Long, val accM: Long,
  * lower-case hex so that the name is one every platform's storage takes, sealed like the phone's
  * other records; `app-hist` lists them. A day is written whole, at most every half minute while
  * points come in, and merged with what the file holds first, so that points an iPhone's app
- * extension added in between are kept.
+ * extension added in between are kept. A day stays in memory while points are added to it or
+ * looked at, and for [IDLE_MS] after.
  */
-class History(private val storage: Storage, private val now: () -> Long) {
+class History internal constructor(private val storage: Storage, private val files: KeptFiles, private val now: () -> Long) {
+    constructor(storage: Storage, now: () -> Long) : this(storage, KeptFiles(storage), now)
+
+    /** Whether the list of the day files was lost, and they are still to be looked for ([findLost]). */
+    private var lost = false
+
     /** Day files read so far, by name, oldest point first; and those with points not yet written. */
     private val days = HashMap<String, MutableList<Point>>()
+
+    /** When each of [days] was last used. */
+    private val usedAt = HashMap<String, Long>()
     private val dirty = HashSet<String>()
     private var dirtySince = 0L
 
@@ -90,12 +99,28 @@ class History(private val storage: Storage, private val now: () -> Long) {
             if (keep > 0 && day >= (t - keep * DAY_MS) / DAY_MS) continue
             storage.delete(name)
             days.remove(name)
+            usedAt.remove(name)
             dirty.remove(name)
             indexed().remove(name)
             gone++
         }
         if (gone > 0) writeIndex()
         gone
+    }
+
+    /**
+     * After the list of the day files was lost, puts those of [accounts] back into it. Without that
+     * they would stay on the phone for good, as [prune] goes by the list.
+     */
+    suspend fun findLost(accounts: Collection<String>) = lock.withLock {
+        val listed = indexed()
+        if (!lost) return@withLock
+        lost = false
+        val today = now() / DAY_MS
+        for (account in accounts) {
+            (today - MAX_DAYS..today + 1).map { nameOf(account, it) }.filterTo(listed) { read(it).isNotEmpty() }
+        }
+        writeIndex()
     }
 
     /** Forgets all of [account]'s history. */
@@ -111,6 +136,7 @@ class History(private val storage: Storage, private val now: () -> Long) {
     suspend fun reload() = lock.withLock {
         save()
         days.clear()
+        usedAt.clear()
         index = null
     }
 
@@ -125,15 +151,22 @@ class History(private val storage: Storage, private val now: () -> Long) {
         }
         dirty.clear()
         dirtySince = 0
+        val t = now()
+        val idle = usedAt.filterValues { t - it !in 0 until IDLE_MS }.keys
+        days.keys.removeAll(idle)
+        usedAt.keys.removeAll(idle)
     }
 
-    private fun dayOf(name: String): MutableList<Point> = days.getOrPut(name) { read(name).toMutableList() }
+    private fun dayOf(name: String): MutableList<Point> {
+        usedAt[name] = now()
+        return days.getOrPut(name) { read(name).toMutableList() }
+    }
 
-    private fun read(name: String): List<Point> = storage.read(name)?.let { decodeDay(it) } ?: emptyList()
+    private fun read(name: String): List<Point> = files.read(name, aside = INDEX + KeptFiles.ASIDE) { decodeDay(it) } ?: emptyList()
 
     private fun indexed(): MutableSet<String> = index ?: run {
-        val names = storage.read(INDEX)?.decodeToString()?.split('\n')?.filter { split(it) != null } ?: emptyList()
-        names.toMutableSet().also { index = it }
+        val names = files.read(INDEX, lost = { lost = true }) { data -> data.decodeToString().split('\n').filter { split(it) != null }.takeIf { it.isNotEmpty() || data.isEmpty() } }
+        names.orEmpty().toMutableSet().also { index = it }
     }
 
     private fun writeIndex() = storage.write(INDEX, indexed().sorted().joinToString("\n").encodeToByteArray())
@@ -153,6 +186,7 @@ class History(private val storage: Storage, private val now: () -> Long) {
         const val MAX_PER_DAY = 10_000
 
         internal const val SAVE_EVERY_MS = 30_000L
+        internal const val IDLE_MS = 15 * 60_000L
         private const val FUTURE_MS = 10 * 60_000L
         private const val VERSION = 1
         private const val POINT_SIZE = 21
@@ -201,8 +235,8 @@ class History(private val storage: Storage, private val now: () -> Long) {
         }
 
         /** The points of a day file; a damaged end, as a crash may leave, is dropped. */
-        internal fun decodeDay(data: ByteArray): List<Point> {
-            if (data.isEmpty() || data[0].toInt() != VERSION) return emptyList()
+        internal fun decodeDay(data: ByteArray): List<Point>? {
+            if (data.isEmpty() || data[0].toInt() != VERSION) return null
             val r = Reader(data)
             val out = ArrayList<Point>()
             try {

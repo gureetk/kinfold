@@ -367,9 +367,10 @@ struct FamilyView: View {
         let devices = state?.myDevices ?? []
         let spare = devices.contains { !$0.thisPhone && !$0.leaving && ($0.kind.isPhoneOrTablet || $0.kind.name == "RECOVERY") }
         let hasKit = devices.contains { $0.kind.name == "RECOVERY" }
-        let kitText = state?.kitOld == true ? KitWords.shared.OLD : hasKit
+        let kitLeft = state?.kitLeft
+        let kitText = kitLeft.map { KitWords.shared.left(kit: $0) } ?? (state?.kitOld == true ? KitWords.shared.OLD : hasKit
             ? "You have a recovery kit. If you've lost the paper, make a new one: the old one then stops working."
-            : "A printed kit gets you back into your account on a new phone if you lose all of yours. Anyone who has it can add a phone to your account, and the family would be told."
+            : "A printed kit gets you back into your account on a new phone if you lose all of yours. Anyone who has it can add a phone to your account, and the family would be told.")
         // §10.4, §16.7: where the family requires post-quantum encryption, or every device in it uses it, a kit can add only a phone that can.
         let kitRule = state.flatMap { PostQuantumWords.shared.kitRule(f: $0) }.map { " " + $0 } ?? ""
         Form {
@@ -588,6 +589,10 @@ struct FamilyView: View {
                 Text(PostQuantumWords.shared.TITLE)
             }
             Section {
+                if kitLeft == .unseen {
+                    Button(KitWords.shared.HAVE_IT) { model.app.kitDone() }
+                        .disabled(busy)
+                }
                 Button(hasKit ? "Make a new recovery kit" : "Make a recovery kit") { makeKit() }
                     .disabled(busy)
             } header: {
@@ -621,7 +626,10 @@ struct FamilyView: View {
         .sheet(item: $comparing) { SafetyCodeSheet(person: $0.person) }
         .sheet(isPresented: Binding(get: { kit != nil }, set: { if !$0 { kit = nil } })) {
             if let kit {
-                RecoveryKitView(kit: kit, note: model.family.flatMap { PostQuantumWords.shared.kitNote(f: $0) }) { self.kit = nil }
+                RecoveryKitView(kit: kit, note: model.family.flatMap { PostQuantumWords.shared.kitNote(f: $0) }) {
+                    model.app.kitDone()
+                    self.kit = nil
+                }
             }
         }
         .alert(

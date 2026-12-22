@@ -49,6 +49,8 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
     @Published var showDrives = false
     /** Whether the safe walk shows: the person tapped a notification about a walk. */
     @Published var showWalk = false
+    /** Whether Your family shows: from the menu, or the person tapped a notification about their own devices. */
+    @Published var showFamily = false
     /** Whether the check-in sheet should show: the person tapped Check in on the widget. */
     @Published var showCheckIn = false
     /** What the widget was last given (WidgetFile), so that it is written only when that changes. */
@@ -610,6 +612,7 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
         showChat = false
         showDrives = false
         showWalk = false
+        showFamily = false
         showCheckIn = false
         widgetShown = nil
         let sealer = KeychainSealer()

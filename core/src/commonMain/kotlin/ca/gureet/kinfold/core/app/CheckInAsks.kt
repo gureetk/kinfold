@@ -57,7 +57,7 @@ enum class AskOutcome {
  */
 class CheckInAsks internal constructor(private val f: Family) {
     private var rec = AskRecords()
-    private val lock = f.records(FILE) { rec = AskRecords.decode(f.host.storage.read(FILE)) ?: AskRecords() }
+    private val lock = f.records(FILE) { rec = f.files.read(FILE) { AskRecords.decode(it) } ?: AskRecords() }
 
     /** Asks [person] to check in. */
     suspend fun ask(person: Bytes): AskOutcome {

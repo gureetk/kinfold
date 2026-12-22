@@ -86,8 +86,13 @@ class FamilyEvents(private val family: Family, private val host: FamilyHost, pri
 
     override suspend fun caughtUp() {
         family.teens.caughtUp()
+        family.showAll()
         // Not on the stream's own coroutine, which the answers to these uploads come through.
-        family.background.launch { family.attempt("sending what is owed") { family.catchUp() } }
+        val sharing = hooks.sharing()
+        family.background.launch {
+            family.attempt("sending what is owed") { family.catchUp() }
+            if (sharing) family.attempt("sending where the phone is") { family.sendUnsent() }
+        }
         hooks.caughtUp()
     }
 

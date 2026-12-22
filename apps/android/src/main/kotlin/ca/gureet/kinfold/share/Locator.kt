@@ -66,9 +66,9 @@ class Locator(private val context: Context, private val onFix: (Fix, Step, Locat
         }
     }
 
-    /** [fix], given out with [step], didn't reach the server: it goes with a later one ([Motion.giveBack]). */
-    fun giveBack(fix: Fix, step: Step) {
-        handler.post { motion.giveBack(fix, step.prev) }
+    /** [fixes], which the engine gave out, didn't reach the server: they go with a later one ([Motion.giveBack]). */
+    fun giveBack(fixes: List<Fix>) {
+        handler.post { motion.giveBack(fixes) }
     }
 
     /** A safe walk started or ended: during one the engine never stops, so fixes go up at a moving phone's rate. */

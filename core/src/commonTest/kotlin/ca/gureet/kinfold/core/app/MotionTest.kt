@@ -136,7 +136,7 @@ class MotionTest {
             val step = m.add(f)
             assertTrue(step.upload)
             lost.add(f.atMs)
-            m.giveBack(f, step.prev)
+            m.giveBack(step.prev + f)
         }
         val came = ArrayList<Long>()
         var s = 630L
@@ -162,7 +162,7 @@ class MotionTest {
         for (s in 0L..7_200L step 30) {
             val f = fix(s, (if (s <= turn) s else 2 * turn - s) * 1.4, 140)
             val step = m.add(f)
-            if (step.upload) m.giveBack(f, step.prev)
+            if (step.upload) m.giveBack(step.prev + f)
         }
         val kept = ArrayList<Fix>()
         var s = 7_230L
@@ -175,7 +175,7 @@ class MotionTest {
         assertEquals(Motion.MAX_WAITING, kept.size)
         assertEquals(fix(turn, turn * 1.4).latE7, kept.maxOf { it.latE7 })
         val old = fix(s + 30, 0.0, 140)
-        m.giveBack(old, emptyList())
+        m.giveBack(listOf(old))
         assertEquals(emptyList(), m.add(fix(s + 90_000, 0.0, 140)).prev.filter { it.atMs == old.atMs })
     }
 }

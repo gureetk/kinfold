@@ -138,11 +138,9 @@ class Sharer(private val context: Context, parent: CoroutineScope, private val o
                     activityOf(step.mode, fix.spdCms),
                     Locator.isMock(location),
                 )
-                if (Kinfold.home.sendFix(fix, step.prev, SystemClock.elapsedRealtime(), details, Connection.via())) {
-                    sentMs = SystemClock.elapsedRealtime()
-                } else {
-                    locator.giveBack(fix, step)
-                }
+                val done = Kinfold.home.sendFix(fix, step.prev, SystemClock.elapsedRealtime(), details, Connection.via())
+                if (done.sent) sentMs = SystemClock.elapsedRealtime()
+                locator.giveBack(done.waiting)
             } finally {
                 Wakelocks.release(wake)
             }

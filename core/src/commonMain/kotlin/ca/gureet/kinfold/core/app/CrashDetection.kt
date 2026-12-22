@@ -25,7 +25,7 @@ import kotlin.math.sqrt
 class CrashDetection internal constructor(private val f: Family) {
     @Volatile
     private var on = false
-    private val lock = f.records(FILE) { on = parse(f.host.storage.read(FILE)) }
+    private val lock = f.records(FILE) { on = f.files.read(FILE) { parse(it) } == true }
 
     /** When the last fix at driving speed came, by trusted time. */
     private var fastAt: Long? = null
@@ -217,7 +217,6 @@ class CrashDetection internal constructor(private val f: Family) {
         /** The size of acceleration [ax], [ay], [az] (gravity taken out) in thousandths of g, given in g. */
         fun magnitudeMg(ax: Double, ay: Double, az: Double): Int = (sqrt(ax * ax + ay * ay + az * az) * 1000).roundToInt()
 
-        private fun parse(data: ByteArray?): Boolean =
-            ((data?.let { Json.parseObject(it, Json.Limits.MESSAGE) }?.get("on")) as? Json.Bool)?.value == true
+        private fun parse(data: ByteArray): Boolean? = (Json.parseObject(data, Json.Limits.MESSAGE)?.get("on") as? Json.Bool)?.value
     }
 }

@@ -77,7 +77,7 @@ data class HomeAssistantView(
  */
 class HomeAssistant internal constructor(private val f: Family) {
     private var rec = PresenceRecords()
-    private val lock = f.records(FILE) { rec = PresenceRecords.decode(f.host.storage.read(FILE)) ?: PresenceRecords() }
+    private val lock = f.records(FILE) { rec = f.files.read(FILE) { PresenceRecords.decode(it) } ?: PresenceRecords() }
 
     // ---- an install's place ----
 

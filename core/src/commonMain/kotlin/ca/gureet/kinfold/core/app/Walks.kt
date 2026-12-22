@@ -51,7 +51,7 @@ data class Deadline(val id: String, val atMs: Long, val title: String, val text:
  */
 class Walks internal constructor(private val f: Family) {
     private var rec = WalkRecords()
-    private val lock = f.records(FILE) { rec = WalkRecords.decode(f.host.storage.read(FILE)) ?: WalkRecords() }
+    private val lock = f.records(FILE) { rec = f.files.read(FILE) { WalkRecords.decode(it) } ?: WalkRecords() }
 
     /** Until when the app has been asked for frequent positions, while the person's own walk runs late: [LIVE_STEP_MS] at a time. */
     private var liveUntil = 0L

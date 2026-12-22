@@ -53,6 +53,27 @@ class ApproxGate(
         return show
     }
 
+    /** A turn to send: the [cell] to send, and what the gate held before it. */
+    class Turn internal constructor(val cell: PositionE7, internal val at: Long, internal val reportedBefore: PositionE7?, internal val sentBefore: Long)
+
+    /** [next], with what it takes to give the turn back ([giveBack]). */
+    fun turn(p: PositionE7, now: Long): Turn? {
+        val before = reported
+        val sentBefore = sentAt
+        return next(p, now)?.let { Turn(it, now, before, sentBefore) }
+    }
+
+    /**
+     * What went up in [turn] certainly didn't reach the server, so the next position may go in its
+     * place and the family doesn't wait 15 minutes for it. False if another turn was taken since.
+     */
+    fun giveBack(turn: Turn): Boolean {
+        if (sentAt != turn.at) return false
+        reported = turn.reportedBefore
+        sentAt = turn.sentBefore
+        return true
+    }
+
     /** Starts again, as when the person turns approximate sharing on. */
     fun reset() {
         reported = null

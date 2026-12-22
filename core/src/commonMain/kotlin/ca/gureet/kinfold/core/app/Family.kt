@@ -3,6 +3,7 @@ package ca.gureet.kinfold.core.app
 
 import ca.gureet.kinfold.core.client.Admitted
 import ca.gureet.kinfold.core.client.ApiException
+import ca.gureet.kinfold.core.client.Backlog
 import ca.gureet.kinfold.core.client.Client
 import ca.gureet.kinfold.core.client.ClientException
 import ca.gureet.kinfold.core.client.Delivery
@@ -14,10 +15,8 @@ import ca.gureet.kinfold.core.client.LinkOffer
 import ca.gureet.kinfold.core.client.Moment
 import ca.gureet.kinfold.core.client.Payloads
 import ca.gureet.kinfold.core.client.PendingInvite
-import ca.gureet.kinfold.core.client.PostQuantum
 import ca.gureet.kinfold.core.client.PostQuantumRequiredException
 import ca.gureet.kinfold.core.client.olderNeedsAdmin
-import ca.gureet.kinfold.core.client.onlyPresenceWithoutPostQuantum
 import ca.gureet.kinfold.core.client.removeLost
 import ca.gureet.kinfold.core.client.requirePostQuantum
 import ca.gureet.kinfold.core.client.requirePostQuantumNow
@@ -42,27 +41,25 @@ import ca.gureet.kinfold.core.client.endShare
 import ca.gureet.kinfold.core.client.finishShares
 import ca.gureet.kinfold.core.client.endWatch
 import ca.gureet.kinfold.core.client.finishAdding
+import ca.gureet.kinfold.core.client.confirmKit
 import ca.gureet.kinfold.core.client.finishAdmitting
 import ca.gureet.kinfold.core.client.finishRotation
 import ca.gureet.kinfold.core.client.grantOf
 import ca.gureet.kinfold.core.client.halfAdmitted
 import ca.gureet.kinfold.core.client.invite
 import ca.gureet.kinfold.core.client.joinAsks
-import ca.gureet.kinfold.core.client.kitIsOld
 import ca.gureet.kinfold.core.client.leave
 import ca.gureet.kinfold.core.client.makeRecoveryKit
 import ca.gureet.kinfold.core.client.mayHaveArrived
 import ca.gureet.kinfold.core.client.offerLink
 import ca.gureet.kinfold.core.client.olderDevicesUntil
 import ca.gureet.kinfold.core.client.scanWebLink
-import ca.gureet.kinfold.core.client.withoutPresence
 import ca.gureet.kinfold.core.client.setOptions
 import ca.gureet.kinfold.core.client.pendingInvites
 import ca.gureet.kinfold.core.client.postShare
 import ca.gureet.kinfold.core.client.registerWatch
 import ca.gureet.kinfold.core.client.rekey
 import ca.gureet.kinfold.core.client.takeOut
-import ca.gureet.kinfold.core.client.stillIn
 import ca.gureet.kinfold.core.client.removeDevice
 import ca.gureet.kinfold.core.client.removeMember
 import ca.gureet.kinfold.core.client.removeRecoveryDevice
@@ -96,14 +93,15 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.concurrent.Volatile
-import kotlin.math.abs
 import kotlin.random.Random
 
 /** A family member's latest position as this phone received it. Kept in memory and in the sealed `app-family` file only. */
@@ -214,172 +212,6 @@ data class MyDevice(
     val leaving: Boolean = false,
 )
 
-/** What the screens show. */
-data class FamilyState(
-    val setUp: Boolean = false,
-    val circleId: Bytes? = null,
-    val circleName: String? = null,
-    val myName: String? = null,
-    val people: List<Person> = emptyList(),
-    val invite: PendingInvite? = null,
-    val asks: List<Ask> = emptyList(),
-    val liveAsks: List<LiveAsk> = emptyList(),
-    /** Who this phone lets know when it goes quiet, by account. */
-    val watchers: List<Bytes> = emptyList(),
-    /** The alerts list (plan §10), newest first, and how many the person hasn't seen yet. */
-    val alerts: List<Alert> = emptyList(),
-    val unseenAlerts: Int = 0,
-    /** How precisely this phone shares now (§8.3, §8.4), and whether the person may choose freely: adults may; a teen within their rules ([teen]). */
-    val precision: Precision = Precision.EXACT,
-    val canChoosePrecision: Boolean = true,
-    /** This phone's person's teen settings and asks, if they are a teen. */
-    val teen: TeenView? = null,
-    /** As a guardian: the teens' asks waiting for an answer, oldest first (§8.4). */
-    val pauseAsks: List<PauseAsk> = emptyList(),
-    /** When this phone's own SOS started, while it lasts, and whether the server has its start. */
-    val mySos: Long? = null,
-    val mySosSent: Boolean = false,
-
-    /** Whether the server has the start of this phone's SOS and woke nobody's phone for it: those that are asleep may not have rung ([Client.send]). */
-    val mySosUnwoken: Boolean = false,
-
-    /** Whether this phone's SOS ended and the family hasn't been told yet: to them it still goes on ([Owed]). */
-    val mySosEndOwed: Boolean = false,
-    /** This phone's open share links, oldest first, and what their screen says about them all ([LinkWords.notes]). */
-    val links: List<SharedLink> = emptyList(),
-    val linkNotes: List<String> = emptyList(),
-    /** How many days this phone keeps the family's history, and whether the person may choose: a teen's guardians decide (§5.5 `history_days`). */
-    val historyDays: Int = History.DEFAULT_DAYS,
-    val canChooseHistory: Boolean = true,
-    /** This person's devices in the family, this phone first (§6.4). */
-    val myDevices: List<MyDevice> = emptyList(),
-    /** Whether notifications leave out names, places and notes (plan §10, lock-screen privacy); the alerts list keeps them. */
-    val hideNames: Boolean = false,
-    /** How distances and speeds read (plan §11). */
-    val units: Units = Units.METRIC,
-    /** An adult's own schedule ([Schedules]): its windows and the zone they're read in. */
-    val schedule: List<Window> = emptyList(),
-    val scheduleTz: String = "",
-    /** When the window of the schedule that decides how this phone shares now ends; null while none does. */
-    val scheduledUntil: Long? = null,
-    /**
-     * This phone's own latest position, for what it sends or saves as where the person is: never
-     * another of their devices', which may be somewhere else.
-     */
-    val myPosition: Seen? = null,
-    /** Whether this person may leave now: not while they are the only admin and others stay (§6.4 `last_admin`). */
-    val canLeave: Boolean = true,
-    /** Whether the family allows web browsers as devices (§16.7), which its admins choose. */
-    val webDevices: Boolean = false,
-    /** Whether the family lets Home Assistant installs in (§16.7), which its admins choose. */
-    val homeAssistant: Boolean = false,
-    /** While it doesn't: those whose devices need a newer Kinfold before it can (§4.7), by name. */
-    val homeAssistantWaitsFor: List<String> = emptyList(),
-    /** Whether the family's server takes Home Assistant installs at all, which its operator chooses (API.md). */
-    val serverTakesHomeAssistant: Boolean = false,
-    /** Where this phone stands with post-quantum encryption (PROTOCOL.md §4.4); null before it is set up. Words for it are in [PostQuantumWords]. */
-    val postQuantum: PostQuantum? = null,
-    /** Whether the family requires post-quantum encryption (§16.7), which an admin's phone sets once every device can use it. */
-    val requiresPostQuantum: Boolean = false,
-    /** While it doesn't: those with a device that can't use it yet, by name. */
-    val postQuantumWaitsFor: List<String> = emptyList(),
-    /** Whether each of those devices is a Home Assistant install, which is sent only whether people are at one place (§4.7). */
-    val postQuantumWaitsForPresence: Boolean = false,
-    /**
-     * Whether a device that can't use post-quantum encryption is added only if an admin allows
-     * it, and never by a recovery kit ([olderNeedsAdmin], §16.7): the family requires it, or
-     * every device in it uses it and no day for older devices is under way.
-     */
-    val olderNeedsAdmin: Boolean = false,
-    /**
-     * While an admin has let in devices that can't use it (§16.7): when that day ends, in ms. Until
-     * then anyone in the family can add one, and admins' phones don't make the family require it.
-     */
-    val olderDevicesUntil: Long? = null,
-    /**
-     * Whether this person can end that day now ([Family.requirePostQuantumNow]): they are an admin,
-     * every device in the family can use post-quantum encryption, and so can this phone.
-     */
-    val canRequireNow: Boolean = false,
-    /**
-     * Whether the family's server mints registration tokens with invites (`member_tokens`, API.md
-     * §9). An invite made without one on such a server is past the day's tokens for this account.
-     */
-    val serverMintsTokens: Boolean = false,
-    /** Home Assistant: an install to ask this person about, those that see them, and their own ([HomeAssistant]). */
-    val presence: HomeAssistantView = HomeAssistantView(),
-    /** The family's places, by name (§8.2 `place`). */
-    val places: List<Place> = emptyList(),
-    /** Whether this phone tells the family when its person arrives at a place or leaves, and whether the person may choose: a teen's always does. */
-    val placeArrivals: Boolean = true,
-    val canChoosePlaceArrivals: Boolean = true,
-    /** Whether it does so while sharing approximately too (§8.3). */
-    val placeArrivalsWhileApprox: Boolean = false,
-    /** The family's chat, oldest first, and how many messages from others are unread ([Chat]). */
-    val chat: List<ChatMessage> = emptyList(),
-    val chatUnread: Int = 0,
-    /** Whether the family's server offers address search (API.md §13). */
-    val canSearch: Boolean = false,
-    /** This phone's drives and those shared with it, newest first. */
-    val drives: List<DriveCard> = emptyList(),
-    /** How this phone shares its drives. */
-    val driveSharing: DriveSharing = DriveSharing(),
-    /** A drive is under way on this phone: the apps listen to the motion sensor and the screen while it is. */
-    val driving: Boolean = false,
-    /** This person's own safe walk while it is under way: the phone shares exactly, and the engine never stops. */
-    val myWalk: WalkView? = null,
-    /** The family's safe walks this phone follows, the soonest due first. */
-    val walks: List<WalkView> = emptyList(),
-    /** Those in the family whose phones don't follow safe walks, so won't alert if a walker is late (§8.2). */
-    val walkUnfollowed: List<String> = emptyList(),
-    /** This phone's "not there by" checks ([ArrivalChecks]), by person and time. */
-    val arrivalChecks: List<ArrivalCheck> = emptyList(),
-    /** The person's emergency contacts outside the family ([EmergencyContacts]), in the order they were added. */
-    val emergencyContacts: List<EmergencyContact> = emptyList(),
-    /** Whether the person turned crash detection on ([CrashDetection]), and while it counts down to an SOS, when that starts. */
-    val crashDetection: Boolean = false,
-    val crashUntil: Long? = null,
-    /** What this phone means to check, and when ([Deadline]), the soonest first. */
-    val deadlines: List<Deadline> = emptyList(),
-    /**
-     * While the server seems to show this phone another history of the family than a member's
-     * (PROTOCOL.md §7.7): whose device, such as "Alex's phone". This phone sends nothing to the
-     * family meanwhile; [Family.sendAgain] lets it, once the person has checked.
-     */
-    val forkedBy: String? = null,
-    /**
-     * Whether the server is serving this phone less of the family's log than it served before
-     * (PROTOCOL.md §6.7): a rollback, or a server restored from an old backup. This phone sends
-     * nothing to the family until the server serves the rest.
-     */
-    val cutBack: Boolean = false,
-    /**
-     * Whether the server's log of the family has branched from the one this phone checked
-     * (PROTOCOL.md §6.7): a server restored from a backup that took new changes in place of
-     * those it lost, or one showing this phone another history. This phone sends nothing to the
-     * family until the server serves its history again.
-     */
-    val branched: Boolean = false,
-    /**
-     * While this phone, recovered with a kit, waits for its family to confirm the list of people
-     * and devices the server gave it (PROTOCOL.md §10.4): whom it waits for. It sends the family
-     * nothing but an SOS meanwhile, so this is not one of the reasons in [stopped];
-     * [Family.sendAnyway] ends the wait, once the person has checked.
-     */
-    val waiting: Waiting? = null,
-    /** Whether the person's recovery kit is due for replacing (§10.4, [Client.kitIsOld]). */
-    val kitOld: Boolean = false,
-) {
-    /** Whether this phone has stopped sending to the family, an SOS included: [forkedBy], [cutBack] or [branched]. */
-    val stopped: Boolean get() = forkedBy != null || cutBack || branched
-
-    /** Whose safety code (PROTOCOL.md §11) [alert] asks to compare, while they are in the family: the alert leads there. */
-    fun toCompare(alert: Alert): Person? {
-        if (alert.kind != AlertKind.SAFETY_CODE && alert.kind != AlertKind.OLD_KEY) return null
-        return people.firstOrNull { it.accountId == alert.account && !it.isMe }
-    }
-}
-
 /**
  * The family as this phone knows it, and what keeps it current: the circle, each person's name
  * from their profile, their latest position, who watches whom for silence, live-view requests,
@@ -389,20 +221,31 @@ data class FamilyState(
 class Family(internal val host: FamilyHost) {
     private val locks = ArrayList<RecordLock>()
 
+    /** The records that couldn't be read since the person was last told ([tellDamaged]). */
+    private val damaged = MutableStateFlow(emptySet<String>())
+
+    /** Reads this and every other record. */
+    internal val files = KeptFiles(host.storage) { file, bytes, why ->
+        log("damaged", "file" to file, "bytes" to bytes, "why" to why)
+        damaged.update { it + file }
+    }
+
     /** The lock around the record in [file], which [read] takes in ([RecordLock]). */
     internal fun records(file: String, read: () -> Unit): RecordLock = RecordLock(host.storage, file, read).also { locks.add(it) }
 
-    private val state = MutableStateFlow(FamilyState())
     internal var rec = Records()
     internal val lock = records(FILE) {
-        rec = host.storage.read(FILE)?.let { Records.decode(it) } ?: Records()
+        rec = files.read(FILE) { Records.decode(it) } ?: Records()
         // What another process wrote is newer than what this one held back.
         mended = false
         dirtySince = 0
     }
 
+    /** What the screens show, worked out from all that is below. */
+    internal val screen = ScreenState(this)
+
     /** Everyone's positions, this phone's own included, for the days the history keeps. */
-    private val history = History(host.storage) { host.now().toLong() }
+    private val history = History(host.storage, files) { host.now().toLong() }
 
     /** When the history last forgot its old days. */
     @Volatile
@@ -419,7 +262,7 @@ class Family(internal val host: FamilyHost) {
     @Volatile
     var joining = false
 
-    val ui: StateFlow<FamilyState> get() = state
+    val ui: StateFlow<FamilyState> get() = screen.ui
 
     /** Teens and guardians: asking to pause, answering, the rules. */
     val teens = Teens(this)
@@ -481,10 +324,6 @@ class Family(internal val host: FamilyHost) {
     @Volatile
     var onLive: ((forMs: Long, everyMs: Long) -> Unit)? = null
 
-    init {
-        state.value = FamilyState(setUp = host.hasDevice(), myName = rec.myName, historyDays = rec.historyDays)
-    }
-
     // ---- what the phone does ----
 
     /** The client has started: show the circle as it is, and send what the others need from this phone. */
@@ -492,6 +331,7 @@ class Family(internal val host: FamilyHost) {
     suspend fun started(c: Client) {
         log("post_quantum", "state" to c.postQuantum().name.lowercase())
         mendOnce()
+        tellDamaged()
         changes.check()
         refresh()
         maintain("start")
@@ -716,14 +556,12 @@ class Family(internal val host: FamilyHost) {
             c.invite(id, st.name, rec.myName ?: "", terms = MemberTerms(Role.TEEN.code, teen.until.toULong(), guardians, teen.rules), guardianNames = names)
         }
         log("invite", "state" to "made", "valid_ms" to INVITE_VALID_MS, "teen" to (teen != null))
-        state.value = state.value.copy(invite = pending)
+        screen.showInvite(pending)
         return pending
     }
 
     /** Stops showing the invite; it stays open on the server until it is used or ends. */
-    fun closeInvite() {
-        state.value = state.value.copy(invite = null)
-    }
+    fun closeInvite() = screen.showInvite(null)
 
     /**
      * Looks for people waiting on this phone's invites, with each one's safety code. Someone the
@@ -736,7 +574,7 @@ class Family(internal val host: FamilyHost) {
         if (finish && finishLettingIn(c)) maintain("member added")
         val asks = ArrayList<Ask>()
         for (pending in c.pendingInvites()) {
-            val shown = state.value.asks.filter { it.pending.inviteId == pending.inviteId }
+            val shown = ui.value.asks.filter { it.pending.inviteId == pending.inviteId }
             val found = try {
                 c.joinAsks(pending)
             } catch (e: CancellationException) {
@@ -754,7 +592,10 @@ class Family(internal val host: FamilyHost) {
                 asks.add(Ask(pending, a, SafetyCode.code(c.p, c.keys.identityPub, a.ikPub.toByteArray()), older))
             }
         }
-        state.value = state.value.copy(asks = asks)
+        // Nor does one come back that the person answered while the server was asked.
+        val open = c.pendingInvites().map { it.inviteId }.toSet()
+        asks.removeAll { it.pending.inviteId !in open }
+        screen.showAsks(asks)
         if (asks.isNotEmpty()) log("join_request", "waiting" to asks.size)
         return asks
     }
@@ -763,7 +604,7 @@ class Family(internal val host: FamilyHost) {
     internal suspend fun nameForNotice(ask: Ask): String = if (hidesNames()) JoinWords.SOMEONE else ask.ask.name.ifBlank { JoinWords.SOMEONE }
 
     /** [nameForNotice] of the first person who waits to be let in, as last asked for; null for nobody. */
-    internal suspend fun askerName(): String? = state.value.asks.firstOrNull()?.let { nameForNotice(it) }
+    internal suspend fun askerName(): String? = ui.value.asks.firstOrNull()?.let { nameForNotice(it) }
 
     /** One [allow], [decline] or [finishLettingIn] at a time: each goes by where the last one got to. */
     private val admitLock = Mutex()
@@ -780,7 +621,7 @@ class Family(internal val host: FamilyHost) {
         try {
             for (pending in c.pendingInvites()) attempt("letting someone in the rest of the way") {
                 val admitted = c.finishAdmitting(pending) ?: return@attempt
-                letIn(pending, admitted, state.value.asks.firstOrNull { it.ask.deviceId == admitted.deviceId }?.ask?.name ?: "")
+                letIn(pending, admitted, ui.value.asks.firstOrNull { it.ask.deviceId == admitted.deviceId }?.ask?.name ?: "")
                 any = true
             }
         } finally {
@@ -802,9 +643,7 @@ class Family(internal val host: FamilyHost) {
     }
 
     /** Nobody waits on [pending] any more, and its code shows no longer. */
-    private fun answered(pending: PendingInvite) {
-        state.value = state.value.copy(asks = state.value.asks.filter { it.pending.inviteId != pending.inviteId }, invite = null)
-    }
+    private fun answered(pending: PendingInvite) = screen.answered(pending)
 
     /**
      * The person compared the safety codes and tapped Allow. [PostQuantumRequiredException] when
@@ -962,7 +801,7 @@ class Family(internal val host: FamilyHost) {
      * ([Export]). It holds where everyone has been, so the app hands it to the person alone.
      */
     suspend fun export(): String {
-        val st = state.value
+        val st = ui.value
         val me = client()?.keys?.accountId
         val everyone = st.people.map { Export.Positions(it.accountId, it.name, it.isMe, history(it.accountId, 0, Long.MAX_VALUE)) }
         // Outside a family, the phone still keeps its own positions.
@@ -1119,7 +958,8 @@ class Family(internal val host: FamilyHost) {
 
     /**
      * Makes a recovery kit (PROTOCOL.md §10.4), once the person has passed the phone's passcode or
-     * biometric check, replacing any kit made before. Gives its code, to show once for printing.
+     * biometric check, replacing any kit made before. Gives its code, to show once for printing;
+     * the app says [kitDone] when the person has it.
      */
     suspend fun makeRecoveryKit(): String {
         val c = client() ?: throw ClientException("this phone isn't set up")
@@ -1127,6 +967,13 @@ class Family(internal val host: FamilyHost) {
         log("recovery", "state" to "made")
         refresh()
         return kit.code
+    }
+
+    /** The person has the recovery kit made last: Done on its screen, or their word for it later ([FamilyState.kitLeft]). */
+    suspend fun kitDone() {
+        client()?.confirmKit() ?: return
+        log("recovery", "state" to "has_kit")
+        refresh()
     }
 
     /**
@@ -1312,31 +1159,29 @@ class Family(internal val host: FamilyHost) {
 
     /**
      * Forgets the family on this phone, once it is out of it: the others' names, positions, history,
-     * watches and the alerts about them. The person's own name and choices stay.
+     * watches and the alerts about them. The person's own name and choices stay
+     * ([Records.ofThePerson]).
      */
     private suspend fun forgetFamily(c: Client) {
         rekeying?.cancel()
         requiring?.cancel()
         val me = c.keys.accountId.hex
         lock.withLock {
-            val old = rec
-            rec = Records().also {
-                it.myName = old.myName
-                it.precision = old.precision
-                it.historyDays = old.historyDays
-                it.alertSeq = old.alertSeq
-                it.alertsSeen = old.alertSeq
-            }
+            rec = rec.ofThePerson()
             save()
         }
         val days = lock.withLock { rec.historyDays }
         history.prune { if (it == me) days else 0 }
+        // What was put aside was about the family too.
+        for (l in locks) host.storage.delete(l.file + KeptFiles.ASIDE)
+        for (name in listOf(ChatFiles.OLDER, History.INDEX)) host.storage.delete(name + KeptFiles.ASIDE)
         chat.forget()
         drives.forget()
         walks.forget()
         arrivalChecks.forget()
         checkInAsks.forget()
         homeAssistant.forget()
+        places.forget()
         owed.forget()
     }
 
@@ -1583,10 +1428,16 @@ class Family(internal val host: FamilyHost) {
         return true
     }
 
-    /** While sharing approximately: the cell to send for [at] now, or null to send nothing (§8.3). */
-    internal suspend fun approxCell(at: Seen): PositionE7? = lock.withLock {
-        rec.approx.next(PositionE7(at.latE7, at.lonE7), host.now().toLong()).also { if (it != null) save() }
+    /** While sharing approximately: the turn to send the cell of [at] now, or null to send nothing (§8.3). */
+    internal suspend fun approxTurn(at: Seen): ApproxGate.Turn? = lock.withLock {
+        rec.approx.turn(PositionE7(at.latE7, at.lonE7), host.now().toLong()).also { if (it != null) save() }
     }
+
+    /** What went up in [turn] certainly didn't arrive ([mayHaveArrived]): the next position may go in its place. */
+    internal suspend fun giveBack(turn: ApproxGate.Turn) = lock.withLock { if (rec.approx.giveBack(turn)) save() }
+
+    /** The newest position this phone set out to send, while the family hasn't got it. */
+    internal val unsent = Unsent()
 
     /**
      * What came of sending something: whether the server has it, whether it woke phones for it as
@@ -1811,6 +1662,9 @@ class Family(internal val host: FamilyHost) {
         )
     }
 
+    /** This phone's open share links as the screens show them, oldest first. */
+    internal suspend fun openLinks(c: Client): List<SharedLink> = links(c).map { linkOf(it) }
+
     private suspend fun linkOf(link: DeviceShare): SharedLink {
         val info = lock.withLock { linkViews[link.linkId] }
         return SharedLink(link.linkId, link.url, link.createdAt.toLong(), link.expiresAt.toLong(), info?.views ?: 0, info?.lastViewAt?.toLong() ?: 0)
@@ -1856,6 +1710,7 @@ class Family(internal val host: FamilyHost) {
         val c = client()
         val st = c?.circles()?.firstOrNull()?.let { c.state(it) }
         val mine = myHistoryDays(st, c?.keys?.accountId)
+        history.findLost((st?.members?.keys.orEmpty() + listOfNotNull(c?.keys?.accountId)).map { it.hex })
         val gone = history.prune { key -> keepDays(key, st, mine) }
         if (gone > 0) log("history", "pruned_days" to gone)
     }
@@ -1874,7 +1729,7 @@ class Family(internal val host: FamilyHost) {
     }
 
     /** This phone's number of days: the person's choice, or a teen's rules. */
-    private fun myHistoryDays(st: CircleState?, me: Bytes?): Int {
+    internal fun myHistoryDays(st: CircleState?, me: Bytes?): Int {
         val rules = me?.let { st?.members?.get(it) }?.takeIf { it.role == Role.TEEN }?.rules
         return rules?.historyDays ?: rec.historyDays
     }
@@ -1896,6 +1751,14 @@ class Family(internal val host: FamilyHost) {
 
     private suspend fun mendOnce() {
         if (!mended) attempt("putting the kept times right") { mendTimes() }
+    }
+
+    /** Tells the person of the records that couldn't be read and start afresh ([KeptFiles]). */
+    private suspend fun tellDamaged() {
+        val files = damaged.value
+        if (files.isEmpty()) return
+        addAlert(AlertKind.DAMAGED, null, DamageWords.TITLE, DamageWords.text(files))
+        damaged.update { it - files }
     }
 
     /**
@@ -1937,6 +1800,7 @@ class Family(internal val host: FamilyHost) {
      */
     suspend fun onDelivery(delivery: Delivery, sharing: Boolean): Long? {
         mendOnce()
+        tellDamaged()
         val d = delivery.counted()
         val p = d.payload
         val from = d.sender.accountId
@@ -2105,7 +1969,7 @@ class Family(internal val host: FamilyHost) {
     }
 
     /** [m]'s phones and tablets as the screens show them, in the order they joined. Called under [lock]. */
-    private fun devicesOf(m: Member, thisPhone: Bytes): List<PersonDevice> {
+    internal fun devicesOf(m: Member, thisPhone: Bytes): List<PersonDevice> {
         val devices = m.devices.values.filter { it.kind.isPhoneOrTablet }
         // This phone never receives its own profile, so it names itself.
         val labels = numbered(devices.map { deviceLabel(rec.deviceNames[b64(it.id)] ?: host.deviceName().takeIf { _ -> it.id == thisPhone }, it.kind) })
@@ -2123,7 +1987,7 @@ class Family(internal val host: FamilyHost) {
      * no other phone or tablet of theirs in the circle, as while they replace it, their row keeps the
      * last there was. Called under [lock].
      */
-    private fun forgetGoneDevices(st: CircleState) {
+    internal fun forgetGoneDevices(st: CircleState) {
         val ids = st.members.values.flatMap { m -> m.devices.keys.map { b64(it) } }.toSet()
         var gone = false
         val left = rec.heardBy.keys.any { it !in ids }
@@ -2457,23 +2321,21 @@ class Family(internal val host: FamilyHost) {
 
     /**
      * A teen's driving alerts go once they are older than the teen's `history_days` (§5.5): on a
-     * guardian's phone those about the teen, on the teen's own phone what it told.
+     * guardian's phone those about the teen, on the teen's own phone what it told. Under [lock].
      */
-    private suspend fun trimDrivingAlerts(st: CircleState, me: Bytes) {
+    internal fun trimDrivingAlerts(st: CircleState, me: Bytes) {
         val now = host.now().toLong()
         val myDays = st.members[me]?.takeIf { it.role == Role.TEEN }?.rules?.historyDays
-        lock.withLock {
-            val gone = rec.alerts.removeAll { a ->
-                val days = when (a.kind) {
-                    AlertKind.SPEED, AlertKind.PHONE_USE -> a.account?.let { st.members[it] }?.rules?.historyDays
-                    AlertKind.DRIVE_TOLD -> myDays
-                    else -> null
-                } ?: return@removeAll false
-                now - a.at > days * 86_400_000L
-            }
-            // Nor is what a notification says kept any longer than it is needed.
-            if (dropStale() || gone) save()
+        val gone = rec.alerts.removeAll { a ->
+            val days = when (a.kind) {
+                AlertKind.SPEED, AlertKind.PHONE_USE -> a.account?.let { st.members[it] }?.rules?.historyDays
+                AlertKind.DRIVE_TOLD -> myDays
+                else -> null
+            } ?: return@removeAll false
+            now - a.at > days * 86_400_000L
         }
+        // Nor is what a notification says kept any longer than it is needed.
+        if (dropStale() || gone) save()
     }
 
     /**
@@ -2720,7 +2582,7 @@ class Family(internal val host: FamilyHost) {
             AlertKind.DOWNGRADED,
             sender.accountId,
             "$theirs sent without post-quantum encryption",
-            "$what Your server may be keeping your family's changes from that device. " +
+            "$what Your server may be keeping your family's changes from that device, or it is an old message that $WAITED. " +
                 "${checkWith(sender, me)}, and if it keeps happening, tell whoever runs your server.",
             sender.id,
         )
@@ -2758,8 +2620,8 @@ class Family(internal val host: FamilyHost) {
             if (gone.isEmpty()) null else "What it sends still goes to ${gone.joinToString(" and to ")}.",
             if (misses.isEmpty()) null else "It sends nothing to ${named(misses, me)}.",
             if (gone.isEmpty() && misses.isEmpty()) "Devices came and went more than a day ago, and it doesn't know." else null,
-            "Your server may be keeping your family's changes from that $word.",
-            checkWith(sender, me) + ", and tell whoever runs your server.",
+            "Your server may be keeping your family's changes from that $word, or this is an old message that $WAITED.",
+            checkWith(sender, me) + ", and if it keeps happening, tell whoever runs your server.",
         ).joinToString(" ")
         addAlert(AlertKind.UNHEARD, sender.accountId, "$theirs hasn't heard of a change to your family", text, sender.id)
         refresh()
@@ -2872,7 +2734,7 @@ class Family(internal val host: FamilyHost) {
         log("linked_classical", "device" to b64(sender.id))
         val word = deviceWord(sender.kind)
         addAlert(
-            AlertKind.DEVICE,
+            AlertKind.MY_DEVICE,
             sender.accountId,
             "This phone was added without post-quantum encryption",
             "The $word that added it can no longer use post-quantum encryption, so your account's key and your family's secrets " +
@@ -2888,7 +2750,7 @@ class Family(internal val host: FamilyHost) {
      */
     suspend fun lostNotRemoved() {
         log("recovery", "state" to "lost_not_removed")
-        addAlert(AlertKind.DEVICE, client()?.keys?.accountId, PostQuantumWords.LOST_TITLE, PostQuantumWords.LOST)
+        addAlert(AlertKind.MY_DEVICE, client()?.keys?.accountId, PostQuantumWords.LOST_TITLE, PostQuantumWords.LOST)
     }
 
     /**
@@ -2938,7 +2800,7 @@ class Family(internal val host: FamilyHost) {
         refresh()
     }
 
-    private fun deviceWord(kind: DeviceKind): String = when (kind) {
+    internal fun deviceWord(kind: DeviceKind): String = when (kind) {
         DeviceKind.PHONE -> "phone"
         DeviceKind.TABLET -> "tablet"
         DeviceKind.WEB -> "web browser"
@@ -3006,196 +2868,14 @@ class Family(internal val host: FamilyHost) {
         refresh()
     }
 
-    /** Rebuilds what the screens show from the circle's verified log and the records. */
-    suspend fun refresh() {
-        val c = client()
-        val (alerts, unseen) = lock.withLock { rec.alerts.toList().asReversed() to rec.alerts.count { it.id > rec.alertsSeen } }
-        if (c == null) {
-            state.value = state.value.copy(
-                setUp = host.hasDevice(),
-                myName = rec.myName,
-                alerts = alerts,
-                unseenAlerts = unseen,
-                precision = lock.withLock { adultSharing(host.now().toLong()).precision },
-                mySos = rec.mySos?.startedAt,
-                mySosSent = rec.mySos?.delivered == true,
-                mySosUnwoken = rec.mySos?.let { it.delivered && !it.woken } == true,
-                mySosEndOwed = owed.owes(Owed.SOS),
-                historyDays = rec.historyDays,
-                hideNames = rec.hideNames,
-                units = rec.units,
-                schedule = rec.schedule,
-                scheduleTz = rec.scheduleTz,
-                scheduledUntil = lock.withLock { adultSharing(host.now().toLong()).until },
-            )
-            return
-        }
-        val id = if (joining) null else c.circles().firstOrNull()
-        val st: CircleState? = id?.let { c.state(it) }
-        val me = c.keys.accountId
-        val nowMs = host.now().toLong()
-        val mine = st?.members?.get(me)
-        val pq = c.postQuantum()
-        val olderUntil = id?.let { c.olderDevicesUntil(it) }
-        val leaving = c.stillIn(id)
-        // A teen's phone shares as their rules allow, which can change with the clock alone.
-        val precision = if (walks.sharingExactly(moment())) {
-            Precision.EXACT
-        } else {
-            lock.withLock {
-                if (mine?.role == Role.TEEN) TeenRules.effective(mine, rec.precision, rec.teens.choiceAt, nowMs).precision else adultSharing(nowMs).precision
-            }
-        }
-        val (teen, pauseAsks) = lock.withLock {
-            (if (st != null && mine != null) teens.view(st, mine, nowMs) else null) to teens.waiting(me)
-        }
-        val asks = if (st != null) checkInAsks.view(st, me, nowMs) else emptyMap()
-        val people = lock.withLock {
-            if (st != null) forgetGoneDevices(st)
-            st?.members?.values?.map { m ->
-                val key = b64(m.accountId)
-                val bat = rec.battery[key]
-                val byDevice = devicesOf(m, c.keys.deviceId)
-                val from = rec.seenFrom[key]?.let { f -> byDevice.firstOrNull { b64(it.id) == f } }
-                val withPosition = byDevice.filter { it.seen != null }
-                val pins = if (m.role == Role.TEEN && withPosition.size > 1) {
-                    withPosition.map { Pin(it.seen!!, it) }
-                } else {
-                    listOfNotNull(rec.seen[key]?.let { Pin(it, from?.takeIf { byDevice.size > 1 }) })
-                }
-                Person(
-                    m.accountId,
-                    if (m.accountId == me) rec.myName else rec.names[key],
-                    m.accountId == me,
-                    m.admin,
-                    m.devices.size,
-                    rec.seen[key],
-                    rec.heard[key],
-                    key in rec.watching,
-                    bat?.pct ?: rec.seen[key]?.bat?.toInt(),
-                    bat?.charging ?: rec.seen[key]?.charging,
-                    if (m.accountId == me) precision.flag else rec.sharing[key]?.how,
-                    rec.sos[key]?.takeIf { it.goesOn(nowMs) }?.let { Sos(it.startedAt, it.ts, it.latE7, it.lonE7, it.accM, it.note, it.crash) },
-                    teens.info(m, me, nowMs),
-                    byDevice,
-                    from,
-                    pins,
-                    asks[key] ?: CheckInAsk(),
-                    if (m.accountId == me) emptyList() else phone.words(m, rec.seenFrom[key]),
-                )
-            }?.sortedWith(compareBy({ !it.isMe }, { it.name?.lowercase() ?: "￿" })) ?: emptyList()
-        }
-        val watchers = lock.withLock { rec.grants.keys.mapNotNull { k -> Base64Url.decode(k)?.let { Bytes.of(it) } } }
-        val links = links(c).map { linkOf(it) }
-        val placeList = if (id != null && st != null) places.list(c, id, st) else emptyList()
-        val (arrivals, whileApprox) = places.sharing()
-        val (names, myName) = lock.withLock { rec.names.toMap() to rec.myName }
-        val (messages, unread) = chat.shown(me) { a -> if (a == me) myName ?: "You" else names[b64(a)] ?: "Someone" }
-        val (driveCards, driveSharing) = drives.shown(c, st, placeList) { a -> if (a == me) myName ?: "You" else names[b64(a)] ?: "Someone" }
-        if (st != null) trimDrivingAlerts(st, me)
-        val nameOf = { a: Bytes -> if (a == me) myName ?: "You" else names[b64(a)] ?: "Someone" }
-        val (myWalk, walkList, unfollowed) = walks.shown(c, st, placeList, nameOf)
-        val checks = arrivalChecks.shown(st, placeList, nameOf)
-        val hide = lock.withLock { rec.hideNames }
-        val deadlines = (walks.deadlines(hide, nameOf) + arrivalChecks.deadlines(c, hide, nameOf)).sortedBy { it.atMs }
-        val forkedDevice = id?.let { c.forkedBy(it) }
-        if (forkedDevice == null) {
-            lock.withLock {
-                if (rec.forkTold.isNotEmpty()) {
-                    rec.forkTold.clear()
-                    save()
-                }
-            }
-        }
-        val forkedBy = forkedDevice?.let { d -> st?.device(d)?.let { "${nameOf(it.accountId)}'s ${deviceWord(it.kind)}" } ?: "A device in your family" }
-        state.value = state.value.copy(
-            setUp = true,
-            circleId = id,
-            circleName = PlainText.line(st?.name, PlainText.MAX_CIRCLE_NAME),
-            myName = rec.myName,
-            people = people,
-            liveAsks = lock.withLock { rec.live.toList().asReversed() },
-            watchers = watchers,
-            alerts = alerts,
-            unseenAlerts = unseen,
-            precision = precision,
-            canChoosePrecision = mine?.role != Role.TEEN,
-            teen = teen,
-            pauseAsks = pauseAsks,
-            mySos = rec.mySos?.startedAt,
-            mySosSent = rec.mySos?.delivered == true,
-            mySosUnwoken = rec.mySos?.let { it.delivered && !it.woken } == true,
-            mySosEndOwed = owed.owes(Owed.SOS),
-            links = links,
-            linkNotes = LinkWords.notes(
-                stopped = id != null && c.stoppedSending(),
-                clocksApart = c.clock.wallDriftMs()?.let { abs(it) > PhoneSettings.CLOCK_OFF_MS } == true,
-            ),
-            historyDays = myHistoryDays(st, me),
-            hideNames = lock.withLock { rec.hideNames },
-            units = lock.withLock { rec.units },
-            schedule = lock.withLock { rec.schedule },
-            scheduleTz = lock.withLock { rec.scheduleTz },
-            scheduledUntil = if (mine?.role == Role.TEEN) null else lock.withLock { adultSharing(nowMs).until },
-            canChooseHistory = mine?.role != Role.TEEN,
-            myPosition = lock.withLock {
-                // Records from before devices were kept apart don't say where the person's position came from.
-                rec.seenBy[b64(c.keys.deviceId)] ?: rec.seen[b64(me)]?.takeIf { rec.seenFrom[b64(me)] == null }
-            },
-            myDevices = mine?.devices?.values?.map { d ->
-                MyDevice(d.id, d.kind, d.id == c.keys.deviceId, people.firstOrNull { it.isMe }?.byDevice?.firstOrNull { it.id == d.id }?.label, d.id in leaving)
-            }
-                ?.sortedBy { !it.thisPhone } ?: emptyList(),
-            canLeave = st == null || mine?.admin != true || st.members.size == 1 || st.members.values.count { it.admin } > 1,
-            webDevices = st != null && st.options and Options.WEB != 0L,
-            homeAssistant = st != null && st.options and Options.HOME_ASSISTANT != 0L,
-            homeAssistantWaitsFor = if (st == null || st.options and Options.HOME_ASSISTANT != 0L) {
-                emptyList()
-            } else {
-                withoutPresence(st).map { nameOf(it) }.sorted()
-            },
-            serverTakesHomeAssistant = "presence_devices" in c.features,
-            postQuantum = pq,
-            requiresPostQuantum = st != null && requiresPostQuantum(st),
-            postQuantumWaitsFor = if (st == null || requiresPostQuantum(st)) emptyList() else withoutPostQuantum(st).map { nameOf(it) }.sorted(),
-            olderDevicesUntil = olderUntil?.let { if (it > Long.MAX_VALUE.toULong()) Long.MAX_VALUE else it.toLong() },
-            // The conditions of [Client.requirePostQuantumNow], shown only while a day is under way.
-            canRequireNow = st != null && olderUntil != null && mine?.admin == true && withoutPostQuantum(st).isEmpty() && c.sealsPostQuantum(id),
-            postQuantumWaitsForPresence = st != null && !requiresPostQuantum(st) && onlyPresenceWithoutPostQuantum(st),
-            olderNeedsAdmin = id != null && c.olderNeedsAdmin(id),
-            serverMintsTokens = "member_tokens" in c.features,
-            presence = if (st != null) homeAssistant.view(c, st, placeList, places.lastFixAt() > 0, nameOf) else HomeAssistantView(),
-            places = placeList,
-            placeArrivals = arrivals || mine?.role == Role.TEEN,
-            canChoosePlaceArrivals = mine?.role != Role.TEEN,
-            placeArrivalsWhileApprox = whileApprox,
-            chat = messages,
-            chatUnread = unread,
-            canSearch = "search" in c.features,
-            drives = driveCards,
-            driveSharing = driveSharing,
-            driving = drives.driving,
-            myWalk = myWalk,
-            walks = walkList,
-            walkUnfollowed = unfollowed,
-            arrivalChecks = checks,
-            emergencyContacts = contacts.shown(),
-            crashDetection = crashes.enabled,
-            crashUntil = crashes.countdownUntil,
-            forkedBy = forkedBy,
-            cutBack = id?.let { c.behind(it) } == true,
-            branched = id?.let { c.branched(it) } == true,
-            waiting = id?.let { c.waitingFor(it) }?.let { Waiting(it.accounts, it.devices) },
-            kitOld = st != null && kitOld(c, id, st),
-            deadlines = deadlines,
-        )
-    }
+    /**
+     * Shows on the screens what changed ([ScreenState.refresh]). While this phone takes in what
+     * waited for it, that is put off to show many messages at once ([ScreenState.later]).
+     */
+    suspend fun refresh() = if (currentCoroutineContext()[Backlog.Key] == null) screen.refresh() else screen.later()
 
-    /** The last answer of [Client.kitIsOld], which reads the whole log, and the log's end it was for. */
-    private var kitOldAt: Pair<Bytes, Boolean>? = null
-
-    private suspend fun kitOld(c: Client, id: Bytes, st: CircleState): Boolean =
-        (kitOldAt?.takeIf { it.first == st.head } ?: (st.head to c.kitIsOld(id)).also { kitOldAt = it }).second
+    /** All that waited for this phone is in: shows what [refresh] put off. */
+    internal suspend fun showAll() = screen.settle()
 
     /** The name this phone knows for [account], or null. */
     suspend fun nameOf(account: Bytes): String? = lock.withLock { rec.names[b64(account)] }
@@ -3203,9 +2883,12 @@ class Family(internal val host: FamilyHost) {
     /** What this phone means to check, and when ([FamilyState.deadlines]), without the rest of [refresh]: for an iPhone's extension. */
     suspend fun deadlines(): List<Deadline> {
         val (names, hide) = lock.withLock { rec.names.toMap() to rec.hideNames }
-        val nameOf = { a: Bytes -> names[b64(a)] ?: "Someone" }
-        val checks = client()?.let { arrivalChecks.deadlines(it, hide, nameOf) } ?: emptyList()
-        return (walks.deadlines(hide, nameOf) + checks).sortedBy { it.atMs }
+        return deadlines(client(), hide) { names[b64(it)] ?: "Someone" }
+    }
+
+    internal suspend fun deadlines(c: Client?, hideNames: Boolean, nameOf: (Bytes) -> String): List<Deadline> {
+        val checks = c?.let { arrivalChecks.deadlines(it, hideNames, nameOf) } ?: emptyList()
+        return (walks.deadlines(hideNames, nameOf) + checks).sortedBy { it.atMs }
     }
 
     /** [account]'s newest position as this phone keeps it, from whichever of their devices sent it. */
@@ -3377,6 +3060,9 @@ class Family(internal val host: FamilyHost) {
 
         private const val CAME_LATE = "It reached this phone late."
 
+        /** How an honest message comes to be one that [downgraded] or [unheard] tells of (§7.6): what wakes a phone lives for two weeks. */
+        private const val WAITED = "waited more than a day for this phone"
+
         /** How long ago something was, [ms], in words: "1 hour 30 minutes", "30 hours", "about 3 days". */
         internal fun agoWords(ms: Long): String {
             val hours = ms / 3_600_000L
@@ -3403,6 +3089,24 @@ class Family(internal val host: FamilyHost) {
 
 /** What `app-family` holds: names, positions and times this phone learned, and its own choices. */
 internal class Records {
+    /**
+     * What stays when the phone leaves a family: the person's name and what they chose for
+     * themselves, such as that notifications leave out names, and the number of the last alert, as
+     * numbers aren't used twice.
+     */
+    fun ofThePerson(): Records = Records().also {
+        it.myName = myName
+        it.precision = precision
+        it.schedule = schedule
+        it.scheduleTz = scheduleTz
+        it.choiceAt = choiceAt
+        it.historyDays = historyDays
+        it.hideNames = hideNames
+        it.units = units
+        it.alertSeq = alertSeq
+        it.alertsSeen = alertSeq
+    }
+
     var myName: String? = null
     val names = HashMap<String, String>()
     val seen = HashMap<String, Seen>()

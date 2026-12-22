@@ -891,6 +891,9 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
         }
     }
 
+    /** The person has the kit made last: Done on its screen, or their word for it later. */
+    fun kitDone() = act("noting that the recovery kit is there", {}) { family.kitDone() }
+
     /** Takes the recovery kit out, after the same check: the printed one stops working. */
     fun removeRecoveryKit(done: (String?) -> Unit) = act("removing the recovery kit", done) { family.removeRecoveryKit() }
 
@@ -1419,7 +1422,9 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
         val details = FixDetails(headingDeg.takeIf { it >= 0 }, if (batPct >= 0) Battery(batPct, charging) else null, activityOf(step.mode, f.spdCms), mock)
         scope.launch {
             // Back on the main thread, as everything here is.
-            if (home.sendFix(f, step.prev, wallMillis(), details, via())) sentMs = monotonicMillis() else motion.giveBack(f, step.prev)
+            val done = home.sendFix(f, step.prev, wallMillis(), details, via())
+            if (done.sent) sentMs = monotonicMillis()
+            motion.giveBack(done.waiting)
         }
     }
 

@@ -65,6 +65,32 @@ class HistoryTest {
         assertEquals(ts, History(storage) { start + 2 * day }.points(A, 0, Long.MAX_VALUE).map { it.ts })
     }
 
+    /** A day someone looked at is read again after a while, and one that gets points stays in memory. */
+    @Test
+    fun daysNobodyUsesLeaveTheMemory() = blocking {
+        var t = start
+        val reads = ArrayList<String>()
+        val under = MemoryStorage()
+        val storage = object : Storage by under {
+            override fun read(name: String): ByteArray? = under.read(name).also { reads.add(name) }
+        }
+        val h = History(storage) { t }
+        h.add(A, listOf(p(start - 3 * day), p(start)))
+        h.flush()
+        val old = History.nameOf(A, start / day - 3)
+        reads.clear()
+        assertEquals(1, h.points(A, start - 3 * day, start - 3 * day + 1).size)
+        assertTrue(old !in reads, "just written, it is still there")
+        repeat(40) {
+            t += 30_000
+            h.add(A, listOf(p(t)))
+        }
+        reads.clear()
+        assertEquals(1, h.points(A, start - 3 * day, start - 3 * day + 1).size)
+        assertTrue(old in reads, "twenty minutes later it isn't")
+        assertEquals(41, h.points(A, start, Long.MAX_VALUE).size)
+    }
+
     @Test
     fun mergesWhatAnotherProcessWrote() = blocking {
         val storage = MemoryStorage()
@@ -101,9 +127,9 @@ class HistoryTest {
     @Test
     fun survivesADamagedEnd() {
         val data = History.encodeDay(listOf(p(1), p(2)))
-        assertEquals(listOf(1L, 2L), History.decodeDay(data + byteArrayOf(1, 2, 3)).map { it.ts })
+        assertEquals(listOf(1L, 2L), History.decodeDay(data + byteArrayOf(1, 2, 3))?.map { it.ts })
         assertEquals(listOf(Point(5, -900_000_000, -1_800_000_000, 3_000, true)), History.decodeDay(History.encodeDay(listOf(Point(5, -900_000_000, -1_800_000_000, 3_000, true)))))
-        assertEquals(emptyList(), History.decodeDay(byteArrayOf(9)))
+        assertEquals(null, History.decodeDay(byteArrayOf(9)))
     }
 
     // ---- the timeline ----

@@ -5,6 +5,7 @@ import ca.gureet.kinfold.core.client.IdentityLockedException
 import ca.gureet.kinfold.core.client.IdentityUse
 import ca.gureet.kinfold.core.client.IdentityVault
 import ca.gureet.kinfold.core.client.Storage
+import ca.gureet.kinfold.core.client.StorageDamagedException
 import ca.gureet.kinfold.core.client.StorageLockedException
 import ca.gureet.kinfold.core.crypto.toByteArray
 import ca.gureet.kinfold.core.crypto.toNSData
@@ -40,6 +41,7 @@ import platform.posix.flock
 import platform.posix.open
 import platform.posix.pread
 import platform.posix.pwrite
+import platform.posix.rename
 import kotlinx.cinterop.ULongVar
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.convert
@@ -102,8 +104,11 @@ interface IosSealer {
     /** [data] sealed, bound to [name], or null if it can't be. */
     fun seal(data: NSData, name: String): NSData?
 
-    /** [data] opened, or null if it wasn't sealed under this phone's key for [name]. */
+    /** [data] opened, or null if it wasn't sealed under this phone's key for [name], or there is no key now ([hasKey]). */
     fun open(data: NSData, name: String): NSData?
+
+    /** Whether the Keychain gives the key: not before the phone is first unlocked, for one. */
+    fun hasKey(): Boolean
 }
 
 /** The locks this thread holds, by path, and the open file each is on: a call inside [FileStorage.alone] doesn't wait for its own. */
@@ -145,7 +150,9 @@ class FileStorage private constructor(private val dir: String, private val seale
 
     override fun read(name: String): ByteArray? {
         val data = NSData.dataWithContentsOfFile(path(name)) ?: return missing(name)
-        val plain = if (sealed(name)) sealer.open(data, name) ?: throw IllegalStateException("can't open $name") else data
+        if (!sealed(name)) return data.toByteArray()
+        val plain = sealer.open(data, name)
+            ?: throw if (sealer.hasKey()) StorageDamagedException(name, data.length.toInt()) else IllegalStateException("can't open $name without the phone's storage key")
         return plain.toByteArray()
     }
 
@@ -202,6 +209,12 @@ class FileStorage private constructor(private val dir: String, private val seale
         // One that isn't there needs no lock, which would leave a file behind.
         if (!fm.fileExistsAtPath(path(name))) return
         changing(name) { fm.removeItemAtPath(path(name), null) }
+    }
+
+    override fun move(name: String, to: String) = changing(name) {
+        changing(to) {
+            if (rename(path(name), path(to)) != 0 && errno != ENOENT) throw IllegalStateException("can't move $name")
+        }
     }
 
     /** Read, changed and written under the file's lock, so that nothing another process wrote or added is lost. */

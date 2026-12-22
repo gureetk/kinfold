@@ -54,6 +54,7 @@ import ca.gureet.kinfold.core.app.AdmitWords
 import ca.gureet.kinfold.core.app.Ask
 import ca.gureet.kinfold.core.app.FamilyState
 import ca.gureet.kinfold.core.app.HearingWords
+import ca.gureet.kinfold.core.app.KitWords
 import ca.gureet.kinfold.core.app.Person
 import ca.gureet.kinfold.core.app.PersonDevice
 import ca.gureet.kinfold.core.app.PostQuantumWords
@@ -174,6 +175,14 @@ fun HomeScreen(
                 PauseAsksCards(family)
                 me?.let { TeenCard(family, onAsk = onAskPause, onRules = { onTeenRules(it.accountId) }) }
                 LinksBanner(family, onLinks)
+                family.kitLeft?.let {
+                    Card(onClick = onFamily, modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(KitWords.LEFT_TITLE, style = MaterialTheme.typography.titleMedium)
+                            Text(KitWords.left(it))
+                        }
+                    }
+                }
                 if (!Kinfold.sharing || !healthy) {
                     Card(
                         onClick = onHealth,

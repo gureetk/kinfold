@@ -15,7 +15,6 @@ struct HomeView: View {
     @State private var showSettings = false
     @State private var showSos = false
     @State private var showLinks = false
-    @State private var showFamily = false
     @State private var historyOf: Person?
     @State private var checkingIn = false
     @State private var showServer = false
@@ -67,6 +66,13 @@ struct HomeView: View {
                         PauseAsksCards(state: current)
                         TeenCard(state: current, onAsk: { askingPause = true }, onRules: { rulesOf = current.people.first { $0.isMe } })
                         LinksBanner(state: current) { showLinks = true }
+                        if let left = current.kitLeft {
+                            Card {
+                                Text(KitWords.shared.LEFT_TITLE).font(.headline)
+                                Text(KitWords.shared.left(kit: left)).font(.subheadline)
+                                Button(AlertWords.shared.OPEN_FAMILY) { model.showFamily = true }
+                            }
+                        }
                         cards
                         ForEach(state.people, id: \.self) { p in
                             PersonRow(person: p) { rulesOf = p }
@@ -113,7 +119,7 @@ struct HomeView: View {
                     Menu {
                         if current.circleId != nil {
                             Button("Share by link") { showLinks = true }
-                            Button("Your family") { showFamily = true }
+                            Button("Your family") { model.showFamily = true }
                             Button("Safe walk") { model.showWalk = true }
                             Button("Places") { showPlaces = true }
                             Button("Drives") { model.showDrives = true }
@@ -129,7 +135,7 @@ struct HomeView: View {
             .navigationDestination(isPresented: $showSettings) { SettingsView(state: state) }
             .navigationDestination(isPresented: $showSos) { SosView() }
             .navigationDestination(isPresented: $showLinks) { LinksView() }
-            .navigationDestination(isPresented: $showFamily) { FamilyView() }
+            .navigationDestination(isPresented: $model.showFamily) { FamilyView() }
             .navigationDestination(isPresented: $showPlaces) { PlacesView() }
             .navigationDestination(isPresented: $showServer) { ServerView() }
             .navigationDestination(item: $historyOf) { HistoryView(person: $0) }

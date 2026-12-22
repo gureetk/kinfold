@@ -608,7 +608,7 @@ private fun left(untilMs: ULong, nowMs: Long): String {
  * requires post-quantum encryption, and warns an only admin of being locked out (§16.7).
  */
 @Composable
-fun RecoveryKitScreen(code: String, pqNote: String?, onDone: () -> Unit) {
+fun RecoveryKitScreen(code: String, pqNote: String?, onBack: () -> Unit, onDone: () -> Unit) {
     NoScreenshots()
     val activity = LocalContext.current as? Activity
     var printer by remember { mutableStateOf<WebView?>(null) }
@@ -637,7 +637,7 @@ fun RecoveryKitScreen(code: String, pqNote: String?, onDone: () -> Unit) {
             dismissButton = { TextButton(onClick = { warning = false }) { Text("Cancel") } },
         )
     }
-    Page("Your recovery kit", onDone) {
+    Page("Your recovery kit", onBack) {
         Text("Print this and keep it somewhere safe, as you would a passport. If you lose your phones, it lets a new phone into your account.")
         QrImage(code, "Your recovery kit, as a QR code")
         Text(
@@ -651,6 +651,6 @@ fun RecoveryKitScreen(code: String, pqNote: String?, onDone: () -> Unit) {
             modifier = Modifier.fillMaxWidth(),
         ) { Text("Print") }
         OutlinedButton(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text("Done") }
-        Text("This kit isn't shown again. If you lose it, make a new one: this one then stops working.", style = MaterialTheme.typography.bodySmall)
+        Text("Tap Done once you have it. This kit isn't shown again. If you lose it, make a new one: this one then stops working.", style = MaterialTheme.typography.bodySmall)
     }
 }

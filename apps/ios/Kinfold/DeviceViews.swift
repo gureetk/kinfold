@@ -667,7 +667,7 @@ struct RecoveryKitView: View {
                 Section {
                     Button("Print") { warning = true }
                 } footer: {
-                    Text("This kit isn't shown again. If you lose it, make a new one: this one then stops working.")
+                    Text("Tap Done once you have it. This kit isn't shown again. If you lose it, make a new one: this one then stops working.")
                 }
             }
             .navigationTitle("Your recovery kit")

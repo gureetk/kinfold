@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.app.Alert
 import ca.gureet.kinfold.core.app.AlertKind
+import ca.gureet.kinfold.core.app.AlertWords
 import ca.gureet.kinfold.core.app.Battery
 import ca.gureet.kinfold.core.app.Family
 import ca.gureet.kinfold.core.app.FamilyState
@@ -541,7 +542,7 @@ fun lowBattery(p: Person): Boolean = (p.battery ?: 101) <= Family.LOW_BATTERY &&
 
 /** The alerts list (plan §17, Alerts): newest first. Opening it marks every alert seen. */
 @Composable
-fun AlertsScreen(family: FamilyState, onBack: () -> Unit) {
+fun AlertsScreen(family: FamilyState, onBack: () -> Unit, onFamily: () -> Unit) {
     LaunchedEffect(family.alerts.firstOrNull()?.id) {
         if (family.unseenAlerts > 0) Kinfold.family.alertsSeen()
     }
@@ -554,6 +555,7 @@ fun AlertsScreen(family: FamilyState, onBack: () -> Unit) {
         for (a in family.alerts) {
             AlertRow(a)
             family.toCompare(a)?.let { TextButton(onClick = { comparing = it }, contentPadding = PaddingValues(start = 22.dp)) { Text(SafetyCodeWords.COMPARE) } }
+            if (a.opensFamily && family.circleId != null) TextButton(onClick = onFamily, contentPadding = PaddingValues(start = 22.dp)) { Text(AlertWords.OPEN_FAMILY) }
         }
     }
 }

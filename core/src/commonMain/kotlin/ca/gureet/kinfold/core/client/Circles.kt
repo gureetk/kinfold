@@ -149,19 +149,33 @@ suspend fun Client.invite(
     return PendingInvite(invite, inviteId)
 }
 
-/** The invites this device made that haven't been used and haven't ended. */
-suspend fun Client.pendingInvites(): List<PendingInvite> = lock.withLock {
+/**
+ * The invites this device made that haven't been used and haven't ended, and those that ended while
+ * someone was half let in ([halfAdmitted]), who is still owed the rest. Every other one is forgotten
+ * here a day after its end, with its secret: a day, so that a phone whose clock was ahead for a
+ * moment loses none that is still open.
+ */
+suspend fun Client.pendingInvites(): List<PendingInvite> {
     val now = clock.now()
-    pendingInviteIds().mapNotNull { id ->
-        val invite = storageRead(Names.invite(id))?.let {
-            try {
-                Invite.parse(it)
-            } catch (_: ProtocolException) {
-                null
-            }
+    val open = ArrayList<PendingInvite>()
+    for ((id, invite) in lock.withLock { pendingInviteIds().map { it to readInvite(it) } }) {
+        val pending = invite?.let { PendingInvite(it, id) }
+        if (pending != null && (invite.expiresAt > now || halfAdmitted(pending))) {
+            open.add(pending)
+        } else if (invite == null || invite.expiresAt + INVITE_KEPT_MS < now) {
+            forgetInvite(id)
         }
-        invite?.takeIf { it.expiresAt > now }?.let { PendingInvite(it, id) }
     }
+    return open
+}
+
+/** The invite [id] as this device keeps it; null for one that can't be read, which nobody can be let in with. Under the lock. */
+private fun Client.readInvite(id: Bytes): Invite? = try {
+    storageRead(Names.invite(id))?.let { Invite.parse(it) }
+} catch (_: ProtocolException) {
+    null
+} catch (_: StorageDamagedException) {
+    null
 }
 
 /**
@@ -441,6 +455,9 @@ private suspend fun Client.forgetInvite(inviteId: Bytes) {
         storageWrite(Names.INVITES, frames(*pendingInviteIds().filter { it != inviteId }.map { it.toByteArray() }.toTypedArray()))
     }
 }
+
+/** How long an invite is kept after its end, by this phone's trusted clock ([pendingInvites]). */
+private const val INVITE_KEPT_MS: ULong = 86_400_000uL
 
 private fun Client.pendingInviteIds(): List<Bytes> =
     storageRead(Names.INVITES)?.let { framesLenient(it) }?.filter { it.size == 16 }?.map { Bytes.of(it) } ?: emptyList()
