@@ -20,6 +20,8 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>KinfoldCommit</key>
+	<string>$(KINFOLD_COMMIT)</string>
 	<key>KinfoldKeychainGroup</key>
 	<string>$(AppIdentifierPrefix)ca.gureet.kinfold.storage</string>
 	<key>LSRequiresIPhoneOS</key>

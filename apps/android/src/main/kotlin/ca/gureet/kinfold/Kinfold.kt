@@ -133,7 +133,7 @@ object Kinfold {
         log = EventLog(File(app.filesDir, "logs"), if (isTestBuild) { line -> Log.i("kinfold", line) } else null) { now() }
         Notifications.channels(app)
         if (erased) log.write("account", "state" to "erased")
-        log.write("process", "state" to "start", "sdk" to Build.VERSION.SDK_INT, "set_up" to storage.hasDevice())
+        log.write("process", "state" to "start", "version" to BuildConfig.VERSION_NAME, "build" to BuildConfig.VERSION_CODE, "sdk" to Build.VERSION.SDK_INT, "set_up" to storage.hasDevice())
         Probes.logExits(app)
         start()
     }

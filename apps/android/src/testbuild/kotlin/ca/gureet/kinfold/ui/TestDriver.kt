@@ -54,11 +54,11 @@ import kotlinx.coroutines.withContext
  *
  * Once in, it shows the home screen, so that the map is drawn.
  *
- * A build for the phones has none of this: [Kinfold.isTestBuild] is false there.
+ * A build for the phones has none of this: it is compiled with an empty one instead (src/shipped).
  */
 object TestDriver {
     fun run(activity: MainActivity, intent: Intent?) {
-        if (!Kinfold.isTestBuild || intent == null) return
+        if (intent == null) return
         val setup = intent.getStringExtra("setup")
         val invite = intent.getStringExtra("invite")
         val name = intent.getStringExtra("name") ?: "Test phone"

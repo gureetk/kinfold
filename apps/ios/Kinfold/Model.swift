@@ -122,11 +122,17 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
         paths.start(queue: DispatchQueue(label: "ca.gureet.kinfold.paths"))
     }
 
+    /** Which build this is, for Settings and the log: the version with the commit, and the number (apps/version.sh). */
+    static let version = [info("CFBundleShortVersionString"), info("KinfoldCommit")].filter { !$0.isEmpty }.joined(separator: "-")
+    static let build = info("CFBundleVersion")
+
+    private static func info(_ key: String) -> String { Bundle.main.object(forInfoDictionaryKey: key) as? String ?? "" }
+
     // ---- the app's life ----
 
     /** At launch, with a screen or without one: sharing goes on where it was. */
     func launched(byLocation: Bool) {
-        app.log(event: "launch", keys: ["by_location", "sharing", "sos"], values: [KotlinBoolean(value: byLocation), KotlinBoolean(value: sharingOn), KotlinBoolean(value: app.sosOn)])
+        app.log(event: "launch", keys: ["version", "build", "by_location", "sharing", "sos"], values: [Self.version, Self.build, KotlinBoolean(value: byLocation), KotlinBoolean(value: sharingOn), KotlinBoolean(value: app.sosOn)])
         if sharingOn || app.sosOn || app.sosEndOwed {
             locator.start()
             app.connect()

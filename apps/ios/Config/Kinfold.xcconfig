@@ -21,8 +21,13 @@ ALWAYS_SEARCH_USER_PATHS = NO
 CLANG_ENABLE_MODULES = YES
 ENABLE_STRICT_OBJC_MSGSEND = YES
 ENABLE_USER_SCRIPT_SANDBOXING = YES
+
+// The version, and which build it is: build-core.sh writes the number and the commit
+// (../version.sh) to Version.xcconfig, next to this file, which git ignores.
 MARKETING_VERSION = 0.1
 CURRENT_PROJECT_VERSION = 1
+KINFOLD_COMMIT = unknown
+#include? "Version.xcconfig"
 
 // Apple's push environment for the tokens this build gets (API.md §12): sandbox for a build run
 // from Xcode, production for TestFlight and the App Store. The app tells the server which.

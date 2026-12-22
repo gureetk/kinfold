@@ -144,6 +144,8 @@ The APK carries MapLibre's native library for arm64 only, which every family pho
 
 The release build isn't debuggable, so battery and timing are the app's own, and is signed with the build machine's debug key until the project has a key of its own. Android won't update an app signed with another key, so moving to a build from another machine means exporting the log, uninstalling and joining again.
 
+Each build has a number, which grows with `main`, and carries its commit in its version, as `0.1-1a2b3c4d` (`../version.sh`): Settings shows both, and the log says them at each start. They come from git, so build in a clone with its whole history. Android installs a build over one with the same number or a lower one, and refuses to go back.
+
 ## Installing
 
 Install the APK (allow installing from the app that opens it) and open **Kinfold**. Then set up or join, and on the sharing health screen tap each red line: allow location, then **Allow all the time** in Android's settings, notifications, and no battery optimization. On Samsung phones, also keep Kinfold out of Settings › Battery › Background usage limits.
@@ -157,7 +159,7 @@ adb reverse tcp:8443 tcp:8443
 KINFOLD_TEST_DIR=. KINFOLD_TEST_CMD=./emulator-test.sh KINFOLD_TEST_ROLE=creator ../../core/test-with-server.sh
 ```
 
-The script builds a test build, `-Pkinfold.cacert=FILE`, which trusts only the test server's certificate and takes its first steps from adb (`ui/TestDriver.kt`); its settings screen says TEST BUILD. It is an app of its own, `ca.gureet.kinfold.test`, called "Kinfold TEST", so that it can't pass for Kinfold or replace it on a phone. A build without that property trusts the system's certificates, and the person does everything on the screen.
+The script builds a test build, `-Pkinfold.cacert=FILE`, which trusts only the test server's certificate and takes its first steps from adb (`src/testbuild`, which any other build is compiled without); its settings screen says TEST BUILD. It is an app of its own, `ca.gureet.kinfold.test`, called "Kinfold TEST", so that it can't pass for Kinfold or replace it on a phone. A build without that property trusts the system's certificates, and the person does everything on the screen.
 
 ## Dependencies
 
