@@ -53,6 +53,9 @@ type PushConfig struct {
 	Client  *http.Client
 	Resolve func(ctx context.Context, host string) ([]netip.Addr, error)
 	RootCAs *x509.CertPool
+	// Tries are the waits before each later try of an alert push that couldn't be delivered;
+	// pushTries if nil. Tests replace them.
+	Tries []time.Duration
 }
 
 // AppleConfig is the server's own Apple push keys (API.md §12).
@@ -98,6 +101,9 @@ func (c PushConfig) withDefaults() PushConfig {
 		c.Resolve = func(ctx context.Context, host string) ([]netip.Addr, error) {
 			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 		}
+	}
+	if c.Tries == nil {
+		c.Tries = pushTries
 	}
 	return c
 }
@@ -224,6 +230,9 @@ type addrError string
 
 func (e addrError) Error() string { return string(e) }
 
+// errNoAddress is a push host that doesn't resolve, which may be the resolver's trouble.
+const errNoAddress addrError = "the push host doesn't resolve"
+
 // pushAddrs resolves a push host to the addresses the server may connect to: all of them
 // for a host on the operator's list, otherwise only if every one is public.
 func (s *Server) pushAddrs(ctx context.Context, host string) ([]netip.Addr, error) {
@@ -238,7 +247,7 @@ func (s *Server) pushAddrs(ctx context.Context, host string) ([]netip.Addr, erro
 		rctx, cancel := context.WithTimeout(ctx, pushTimeout)
 		defer cancel()
 		if addrs, err = s.cfg.Push.Resolve(rctx, host); err != nil || len(addrs) == 0 {
-			return nil, addrError("the push host doesn't resolve")
+			return nil, errNoAddress
 		}
 	}
 	if allowed || !slices.ContainsFunc(addrs, func(a netip.Addr) bool { return !publicAddr(a) }) {
@@ -301,6 +310,41 @@ type pushJob struct {
 	sealed   []byte
 	sentAt   uint64
 	delivery uint8
+	// done, if set, is called once with how it went: nil once a push service has taken the
+	// push, a *pushLater if it might be taken later, and any other error if it won't be.
+	done func(error)
+}
+
+// answered reports how the push went.
+func (j *pushJob) answered(err error) {
+	if j.done != nil {
+		j.done(err)
+	}
+}
+
+// routeOn says whether the server can use a registration: it isn't dead, and the operator hasn't
+// switched its route off since.
+func (s *Server) routeOn(reg store.PushReg) bool {
+	switch reg.Kind {
+	case "relay":
+		return s.cfg.Push.Relay != ""
+	case "webpush":
+		return s.cfg.Push.VAPID != nil
+	case "apns":
+		return s.apple[reg.Environment] != nil
+	}
+	return false
+}
+
+// takesPushes says whether a device can be reached by push.
+func (s *Server) takesPushes(device []byte) bool {
+	on := false
+	s.cfg.Store.View(func(tx store.Tx) error {
+		reg, err := tx.Push(device)
+		on = err == nil && s.routeOn(reg)
+		return nil
+	})
+	return on
 }
 
 // preparePush builds, signs and seals a push for a device without a stream that has a
@@ -314,14 +358,13 @@ func (s *Server) preparePush(tx store.Tx, device, account []byte, ptype uint8, b
 		return nil, nil
 	}
 	reg, err := tx.Push(device)
-	if errors.Is(err, store.ErrNotFound) || (err == nil && reg.Kind == "dropped") {
+	if errors.Is(err, store.ErrNotFound) {
 		return nil, nil
 	} else if err != nil {
 		return nil, err
 	}
-	if (reg.Kind == "relay" && s.cfg.Push.Relay == "") || (reg.Kind == "webpush" && s.cfg.Push.VAPID == nil) ||
-		(reg.Kind == "apns" && s.apple[reg.Environment] == nil) {
-		return nil, nil // the operator has switched that route off since
+	if !s.routeOn(reg) {
+		return nil, nil
 	}
 	dev, err := tx.Device(device)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && (dev.Removed || !bytes.Equal(dev.Account, account))) {
@@ -372,57 +415,61 @@ func currentBundle(tx store.Tx, dev store.Device, now uint64) (identity.Bundle, 
 	return best, found, nil
 }
 
-// send delivers pushes in the background, each unless its device has opened a stream
-// since. A Web Push address is the receiving member's choice, and one that never answers
-// holds a slot for pushTimeout. So each account has at most maxPerAccount pushes in flight
-// or waiting, and its own slow addresses can't take the slots other families need. Past
-// that, or with every slot taken, a push is dropped: it only says "fetch". An alert (an
-// SOS's wake-up, say) waits up to pushTimeout for a slot instead. A silence alert, which
-// only the server's own check makes, takes a slot of its own, so that nothing members
-// upload can crowd it out, and waits up to silenceWait for one. The check marks the watch
-// alerted when it makes the alert, so a silence push that fails is not tried again; a
-// phone on its stream has had it by then.
-func (s *Server) send(jobs []*pushJob) {
-	for _, j := range jobs {
-		if j == nil || s.streams.of(j.reg.Device) != nil {
-			continue
-		}
-		if j.ptype == push.Silence {
-			s.background(func() { s.silence(j) })
-			continue
-		}
-		if !s.pushQuota.take(j.account) {
-			slog.Warn("too many pushes in flight to one account; one was dropped")
-			continue
-		}
-		run := func() {
-			defer s.pushQuota.give(j.account)
-			defer func() { <-s.sending }()
-			s.deliver(j)
-		}
+// errNoSlot is a push that found no slot to go out in.
+var errNoSlot = &pushLater{err: errors.New("too many pushes in flight")}
+
+// send delivers a push in the background, unless its device has opened a stream since. A Web
+// Push address is the receiving member's choice, and one that never answers holds a slot for
+// pushTimeout. So each account has at most maxPerAccount pushes in flight or waiting, and its
+// own slow addresses can't take the slots other families need. Past that, or with every slot
+// taken, a push that only says "fetch" is dropped. An alert (an SOS's wake-up, say) waits up to
+// pushTimeout for a slot, and is tried again later if it gets none (wakes.go). A silence alert,
+// which only the server's own check makes, takes a slot of its own, so that nothing members
+// upload can crowd it out, and waits up to silenceWait for one; one that isn't taken is made
+// again by a later check.
+func (s *Server) send(j *pushJob) {
+	if s.streams.of(j.reg.Device) != nil {
+		j.answered(errOnStream)
+		return
+	}
+	if j.ptype == push.Silence {
+		s.background(func() { s.silence(j) })
+		return
+	}
+	if !s.pushQuota.take(j.account) {
+		slog.Warn("too many pushes in flight to one account; one didn't go out")
+		j.answered(errNoSlot)
+		return
+	}
+	run := func() {
+		defer s.pushQuota.give(j.account)
+		defer func() { <-s.sending }()
+		s.deliver(j)
+	}
+	select {
+	case s.sending <- struct{}{}:
+		s.background(run)
+		return
+	default:
+	}
+	if j.delivery != push.Alert {
+		s.pushQuota.give(j.account)
+		slog.Warn("too many pushes in flight; one was dropped")
+		j.answered(errNoSlot)
+		return
+	}
+	s.background(func() {
+		timer := time.NewTimer(pushTimeout)
+		defer timer.Stop()
 		select {
 		case s.sending <- struct{}{}:
-			s.background(run)
-			continue
-		default:
-		}
-		if j.delivery != push.Alert {
+			run()
+		case <-timer.C:
 			s.pushQuota.give(j.account)
-			slog.Warn("too many pushes in flight; one was dropped")
-			continue
+			slog.Warn("an alert push found no free slot in time")
+			j.answered(errNoSlot)
 		}
-		s.background(func() {
-			timer := time.NewTimer(pushTimeout)
-			defer timer.Stop()
-			select {
-			case s.sending <- struct{}{}:
-				run()
-			case <-timer.C:
-				s.pushQuota.give(j.account)
-				slog.Warn("an alert push found no free slot in time; it was dropped")
-			}
-		})
-	}
+	})
 }
 
 // background runs a push's delivery, counted until it ends.
@@ -441,7 +488,8 @@ func (s *Server) silence(j *pushJob) {
 	select {
 	case s.silencing <- struct{}{}:
 	case <-timer.C:
-		slog.Warn("a silence alert found no free slot in time; it was dropped")
+		slog.Warn("a silence alert found no free slot in time")
+		j.answered(errNoSlot)
 		return
 	}
 	defer func() { <-s.silencing }()
@@ -490,7 +538,10 @@ func (s *Server) FlushPushes(timeout time.Duration) bool {
 	return true
 }
 
-var errDeadPush = errors.New("the push host says the registration is dead")
+var (
+	errDeadPush = errors.New("the push host says the registration is dead")
+	errOnStream = errors.New("the device has opened a stream")
+)
 
 func (s *Server) deliver(j *pushJob) {
 	ctx, cancel := context.WithTimeout(context.Background(), pushTimeout)
@@ -506,10 +557,11 @@ func (s *Server) deliver(j *pushJob) {
 	}
 	switch {
 	case errors.Is(err, errDeadPush):
-		s.dropPush(j.reg)
+		s.dropPush(j)
 	case err != nil:
 		slog.Warn("a push failed", "kind", j.reg.Kind, "err", err) // no device, address or content
 	}
+	j.answered(err)
 }
 
 // sendRelay hands a push to the iOS relay (API.md §14), signed with the server key.
@@ -530,17 +582,21 @@ func (s *Server) sendRelay(ctx context.Context, j *pushJob) error {
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := s.cfg.Push.Client.Do(req)
 	if err != nil {
-		return err
+		return &pushLater{err: err}
 	}
 	io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
 	resp.Body.Close()
-	switch resp.StatusCode {
-	case http.StatusAccepted, http.StatusOK:
+	err = fmt.Errorf("the relay answered %s", resp.Status)
+	switch {
+	case resp.StatusCode == http.StatusAccepted, resp.StatusCode == http.StatusOK:
 		return nil
-	case http.StatusGone, http.StatusNotFound:
+	case resp.StatusCode == http.StatusGone:
 		return errDeadPush
+	case busy(resp.StatusCode), resp.StatusCode == http.StatusNotFound:
+		// The relay never answers 404: something else answers at its address for now.
+		return &pushLater{err: err, after: retryAfter(resp.Header, time.Now())}
 	}
-	return fmt.Errorf("the relay answered %s", resp.Status)
+	return err
 }
 
 // appleClients makes a client for each environment the server holds an Apple key for.
@@ -578,13 +634,17 @@ func (s *Server) sendApple(ctx context.Context, j *pushJob) error {
 		Priority: n.Priority, Expiration: n.Expiration, Payload: n.Payload})
 	s.appleAnswered(env, n.PushType, err)
 	var refused *apns.Error
-	switch {
-	case err == nil:
+	if err == nil {
 		return nil
-	case errors.As(err, &refused) && refused.Dead():
+	}
+	if errors.As(err, &refused) && refused.Dead() {
 		return errDeadPush
 	}
-	return fmt.Errorf("%s %s push: %w", env, n.PushType, err)
+	err = fmt.Errorf("%s %s push: %w", env, n.PushType, err)
+	if refused == nil || busy(refused.Status) {
+		return &pushLater{err: err}
+	}
+	return err
 }
 
 // appleAnswer is how Apple last answered a push in an environment, for the operator's status.
@@ -611,9 +671,12 @@ func (s *Server) appleEnvironments() []string {
 	return envs
 }
 
-// dropPush ends a registration the push host has called dead. The device hears of it the
-// next time it opens a stream, or at once if it has one open.
-func (s *Server) dropPush(reg store.PushReg) {
+// dropPush ends what the push host has called dead. For a location push that is the location
+// token alone: Apple ends one by itself, and the phone's notifications still work. Otherwise
+// it is the registration, and the device hears of it the next time it opens a stream, or at
+// once if it has one open.
+func (s *Server) dropPush(j *pushJob) {
+	reg := j.reg
 	err := s.cfg.Store.Update(func(tx store.Tx) error {
 		cur, err := tx.Push(reg.Device)
 		if errors.Is(err, store.ErrNotFound) {
@@ -621,8 +684,18 @@ func (s *Server) dropPush(reg store.PushReg) {
 		} else if err != nil {
 			return err
 		}
-		if cur.Kind != reg.Kind || !bytes.Equal(cur.Notify, reg.Notify) || cur.Endpoint != reg.Endpoint {
+		if cur.Kind != reg.Kind || cur.Environment != reg.Environment {
 			return nil // registered again since
+		}
+		if j.delivery == push.Location {
+			if bytes.Equal(cur.Locate, reg.Locate) {
+				cur.Locate = nil
+				return tx.PutPush(cur)
+			}
+			return nil
+		}
+		if !bytes.Equal(cur.Notify, reg.Notify) || cur.Endpoint != reg.Endpoint {
+			return nil
 		}
 		return tx.PutPush(store.PushReg{Device: reg.Device, Kind: "dropped"})
 	})
@@ -634,13 +707,22 @@ func (s *Server) dropPush(reg store.PushReg) {
 }
 
 // tellDropped sends push_dropped to the device's stream, if it has one, and forgets that
-// it has to.
+// it has to. It looks before it writes, since every stream that opens asks and there is
+// hardly ever anything to tell.
 func (s *Server) tellDropped(device []byte) {
 	st := s.streams.of(device)
 	if st == nil {
 		return
 	}
 	dropped := false
+	if err := s.cfg.Store.View(func(tx store.Tx) error {
+		reg, err := tx.Push(device)
+		dropped = err == nil && reg.Kind == "dropped"
+		return nil
+	}); err != nil || !dropped {
+		return
+	}
+	dropped = false
 	err := s.cfg.Store.Update(func(tx store.Tx) error {
 		reg, err := tx.Push(device)
 		if errors.Is(err, store.ErrNotFound) || (err == nil && reg.Kind != "dropped") {
@@ -652,6 +734,6 @@ func (s *Server) tellDropped(device []byte) {
 		return tx.DeletePush(device)
 	})
 	if err == nil && dropped {
-		st.event(map[string]any{"type": "push_dropped"})
+		st.event(map[string]any{"type": "push_dropped"}, nil)
 	}
 }

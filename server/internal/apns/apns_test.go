@@ -250,7 +250,7 @@ func TestRefusals(t *testing.T) {
 }
 
 // A token is used for 40 minutes, then made again; one Apple calls stale is made again at
-// once.
+// once, and the same notification is sent with the new one, once.
 func TestTokenLife(t *testing.T) {
 	key := newKey(t)
 	apple := newFakeApple(t, true)
@@ -274,10 +274,10 @@ func TestTokenLife(t *testing.T) {
 		t.Fatal("the same token after 40 minutes")
 	}
 	at = at.Add(time.Minute)
+	before := len(apple.requests)
 	c.Send(context.Background(), note("stale"))
-	c.Send(context.Background(), note("phone"))
-	if bearer() != at.Unix() {
-		t.Fatal("the stale token sent again")
+	if n := len(apple.requests) - before; n != 2 || bearer() != at.Unix() {
+		t.Fatalf("%d requests for a notification refused for its stale token, want 2, the last with a new one", n)
 	}
 }
 

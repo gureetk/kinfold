@@ -21,6 +21,7 @@ class FamilyEvents(private val family: Family, private val host: FamilyHost, pri
         family.onQuiet = { hooks.quiet(it) }
         family.onLive = { forMs, everyMs -> hooks.live(forMs, everyMs) }
         family.onCrash = { hooks.crashSos() }
+        family.showsEach = hooks.showsEach
     }
 
     override suspend fun delivered(delivery: Delivery) {
@@ -45,7 +46,8 @@ class FamilyEvents(private val family: Family, private val host: FamilyHost, pri
     override suspend fun leftOut(circleId: Bytes, sender: Device, devices: List<Device>) = family.leftOut(circleId, sender, devices)
 
     override suspend fun silence(alert: SilenceAlert) {
-        val (title, text) = family.silence(alert)
+        // The server may tell the same twice, as when the answer to its push got lost.
+        val (title, text) = family.silence(alert) ?: return
         hooks.silenceAlert(alert.watchedDevice.hashCode(), title, text)
     }
 
@@ -64,12 +66,16 @@ class FamilyEvents(private val family: Family, private val host: FamilyHost, pri
         }
     }
 
-    /** Fetches who waits to be let in with this phone's invites, and tells its person: with [onlyNew], only of someone who wasn't there before. */
-    internal suspend fun joinAsks(onlyNew: Boolean = false) {
-        val before = if (onlyNew) family.ui.value.asks.map { it.ask.deviceId }.toSet() else emptySet()
-        val asks = family.pollAsks()
-        // While the person hides names in notifications, the asker is "Someone" there too.
-        if (asks.any { it.ask.deviceId !in before }) hooks.joinRequest(if (family.hidesNames()) "Someone" else asks.first().ask.name)
+    /**
+     * Fetches who waits to be let in with this phone's invites, and tells its person: with
+     * [onlyNew], only of someone they haven't heard of. [finish] as for [Family.pollAsks].
+     */
+    internal suspend fun joinAsks(onlyNew: Boolean = false, finish: Boolean = true) {
+        val shown = family.ui.value.asks.map { it.ask.deviceId }.toSet()
+        val asks = family.pollAsks(finish)
+        val new = asks.filter { family.isNew("ask/${Family.b64(it.pending.inviteId)}/${Family.b64(it.ask.deviceId)}") && it.ask.deviceId !in shown }
+        val ask = (if (onlyNew) new else asks).firstOrNull() ?: return
+        hooks.joinRequest(family.nameForNotice(ask))
     }
 
     override suspend fun stream(change: StreamChange) {

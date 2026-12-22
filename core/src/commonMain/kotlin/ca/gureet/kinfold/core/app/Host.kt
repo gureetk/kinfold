@@ -72,6 +72,12 @@ interface FamilyHooks {
      */
     fun crashSos() {}
 
+    /**
+     * Whether the app shows each alert it is given. A process that opens one push shows one alert
+     * at most, or none: the family then keeps them for the next push to say ([wordsFor]).
+     */
+    val showsEach: Boolean get() = true
+
     /** The stream to the server opened, closed or failed (API.md §7). */
     fun stream(change: StreamChange)
 

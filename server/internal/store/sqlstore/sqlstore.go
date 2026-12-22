@@ -34,7 +34,7 @@ import (
 var schema embed.FS
 
 // schemaVersion is the version this server's code reads and writes.
-const schemaVersion = 14
+const schemaVersion = 15
 
 // readers is how many connections may read at once.
 const readers = 4
@@ -245,18 +245,19 @@ func unframes(b []byte) ([][]byte, error) {
 
 func (t *tx) Settings() (store.Settings, error) {
 	var s store.Settings
-	var until, from, backup int64
+	var until, from, backup, silences int64
 	err := t.q.QueryRow(`SELECT member_tokens, web_devices, repair_until, repair_from, last_backup_at, web_tile_ranges, limits,
-		presence_devices FROM settings WHERE id = 1`).Scan(&s.MemberTokens, &s.WebDevices, &until, &from, &backup, &s.WebTileRanges,
-		&s.Limits, &s.PresenceDevices)
-	s.RepairUntil, s.RepairFrom, s.LastBackupAt = uint64(until), uint64(from), uint64(backup)
+		presence_devices, silences_at FROM settings WHERE id = 1`).Scan(&s.MemberTokens, &s.WebDevices, &until, &from, &backup,
+		&s.WebTileRanges, &s.Limits, &s.PresenceDevices, &silences)
+	s.RepairUntil, s.RepairFrom, s.LastBackupAt, s.SilencesAt = uint64(until), uint64(from), uint64(backup), uint64(silences)
 	return s, err
 }
 
 func (t *tx) PutSettings(s store.Settings) error {
 	_, err := t.q.Exec(`UPDATE settings SET member_tokens = ?, web_devices = ?, repair_until = ?, repair_from = ?, last_backup_at = ?,
-		web_tile_ranges = ?, limits = ?, presence_devices = ? WHERE id = 1`,
-		s.MemberTokens, s.WebDevices, i64(s.RepairUntil), i64(s.RepairFrom), i64(s.LastBackupAt), s.WebTileRanges, s.Limits, s.PresenceDevices)
+		web_tile_ranges = ?, limits = ?, presence_devices = ?, silences_at = ? WHERE id = 1`,
+		s.MemberTokens, s.WebDevices, i64(s.RepairUntil), i64(s.RepairFrom), i64(s.LastBackupAt), s.WebTileRanges, s.Limits,
+		s.PresenceDevices, i64(s.SilencesAt))
 	return err
 }
 
@@ -875,24 +876,29 @@ func (t *tx) InvitesOf(circle []byte) ([]store.Invite, error) {
 
 // ---- watches ----
 
-const watchCols = `circle, device, watcher, grant_raw, after_min, issued_at, not_after, since, woke_at, alerted, revoked, revoked_at`
+const watchCols = `circle, device, watcher, grant_raw, after_min, issued_at, not_after, since, woke_at, alerted, revoked, revoked_at, told`
 
 func scanWatch(row interface{ Scan(...any) error }) (store.Watch, error) {
 	var v store.Watch
 	var issued, notAfter, since, woke, revokedAt int64
+	var told []byte
 	err := row.Scan(&v.Circle, &v.Device, &v.Watcher, &v.Grant, &v.AfterMin, &issued, &notAfter, &since, &woke, &v.Alerted,
-		&v.Revoked, &revokedAt)
+		&v.Revoked, &revokedAt, &told)
+	if err != nil {
+		return v, notFound(err)
+	}
 	v.IssuedAt, v.NotAfter, v.Since, v.WokeAt, v.RevokedAt = uint64(issued), uint64(notAfter), uint64(since), uint64(woke), uint64(revokedAt)
-	return v, notFound(err)
+	v.Told, err = unframes(told)
+	return v, err
 }
 
 func (t *tx) PutWatch(v store.Watch) error {
 	if v.Grant == nil {
 		v.Grant = []byte{} // an ending kept without its grant, which may come back empty as nil
 	}
-	_, err := t.q.Exec(`INSERT OR REPLACE INTO watches (`+watchCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err := t.q.Exec(`INSERT OR REPLACE INTO watches (`+watchCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		v.Circle, v.Device, v.Watcher, v.Grant, v.AfterMin, i64(v.IssuedAt), i64(v.NotAfter), i64(v.Since), i64(v.WokeAt),
-		v.Alerted, v.Revoked, i64(v.RevokedAt))
+		v.Alerted, v.Revoked, i64(v.RevokedAt), frames(v.Told))
 	return err
 }
 
@@ -932,7 +938,7 @@ func (t *tx) Heard(circle, device []byte, at uint64) error {
 	if _, err := t.q.Exec(`INSERT OR REPLACE INTO heard (circle, device, at) VALUES (?, ?, ?)`, circle, device, i64(at)); err != nil {
 		return err
 	}
-	_, err := t.q.Exec(`UPDATE watches SET since = ?, woke_at = 0, alerted = 0 WHERE circle = ? AND device = ?`,
+	_, err := t.q.Exec(`UPDATE watches SET since = ?, woke_at = 0, alerted = 0, told = x'' WHERE circle = ? AND device = ?`,
 		i64(at), circle, device)
 	return err
 }

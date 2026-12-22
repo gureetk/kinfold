@@ -172,31 +172,17 @@ func TestWatches(t *testing.T) {
 	// Silence: never heard, so it counts from the registration. The device is woken first,
 	// and two minutes later the watcher's phone is told, once.
 	cj, _, _ := l.open(jordan, "")
-	check := func() {
-		t.Helper()
-		if err := l.srv.CheckSilences(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	l.clk.Set(start + 15*minute - 1)
-	check()
-	l.clk.Set(start + 15*minute) // woken
-	check()
-	l.clk.Set(start + 17*minute - 1)
-	check()
-	l.clk.Set(start + 17*minute)
-	check()
+	l.checksUntil(start + 15*minute - 1)
+	l.checksUntil(start + 15*minute) // woken
+	l.checksUntil(start + 17*minute - 1)
+	l.checksUntil(start + 17*minute)
 	silence(t, cj, l.srv.ServerKey(), jordan.id, l.cid, maya.id, 0, l.clk.Now())
-	l.clk.Set(start + 60*minute)
-	check()
+	l.checksUntil(start + 60*minute)
 
 	// A circle envelope from the device starts the silence over.
 	heard := l.clk.Now()
 	l.post(envelopesFrom(t, maya)[0])
-	l.clk.Set(heard + 17*minute)
-	check() // woken
-	l.clk.Set(heard + 19*minute)
-	check()
+	l.checksUntil(heard + 17*minute) // woken at 15 minutes
 	silence(t, cj, l.srv.ServerKey(), jordan.id, l.cid, maya.id, heard, l.clk.Now())
 
 	// A grant issued later renews it; one issued earlier, or at the same moment, is refused,
@@ -256,7 +242,7 @@ func TestWatches(t *testing.T) {
 
 	// A watch ends when its grant runs out.
 	l.clk.Set(start + 30*1440*minute)
-	check()
+	l.checksUntil(l.clk.Now())
 	if ev := awaitEvent(t, cj); ev["type"] != "watch_ended" || ev["reason"] != "expired" {
 		t.Fatalf("expired: %v", ev)
 	}
@@ -274,7 +260,7 @@ func TestWatchDirectEnvelopes(t *testing.T) {
 		t.Fatalf("register: %d", r.code)
 	}
 	cj, _, _ := l.open(jordan, "")
-	l.clk.Set(start + 10*minute)
+	l.checksUntil(start + 10*minute)
 	var direct []byte
 	for _, raw := range envelopesFrom(t, alex) {
 		if raw[3] == 2 { // kind: direct
@@ -285,10 +271,7 @@ func TestWatchDirectEnvelopes(t *testing.T) {
 		t.Fatal("no direct envelope from Alex")
 	}
 	l.post(direct)
-	l.clk.Set(start + 15*minute)
-	l.srv.CheckSilences()
-	l.clk.Set(start + 17*minute)
-	l.srv.CheckSilences()
+	l.checksUntil(start + 17*minute)
 	silence(t, cj, l.srv.ServerKey(), jordan.id, l.cid, alex.id, 0, l.clk.Now())
 }
 
@@ -465,10 +448,7 @@ func TestACheckReportsOneSilenceToAnAccount(t *testing.T) {
 	// have no push address here.
 	run := func(at uint64) int {
 		t.Helper()
-		l.clk.Set(at)
-		if err := l.srv.CheckSilences(); err != nil {
-			t.Fatal(err)
-		}
+		l.checksUntil(at)
 		if !l.srv.FlushPushes(5 * time.Second) {
 			t.Fatal("FlushPushes gave up")
 		}

@@ -3,6 +3,7 @@
 // The iOS app, ca.gureet.kinfold: the walking skeleton, kept minimal. The core (KinfoldCore.xcframework)
 // holds every rule; this app gives it storage, the location, the map and the screens.
 
+import KinfoldCore
 import SwiftUI
 import UIKit
 import UserNotifications
@@ -59,7 +60,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             Model.shared.showDrives = true
         } else if thread.hasPrefix("walk:") || request.identifier.hasPrefix("deadline-walk-") {
             Model.shared.showWalk = true
-        } else if request.identifier != "join-request" {
+        } else if thread != JoinWords.shared.GROUP {
             Model.shared.showAlerts = true
         }
         completionHandler()

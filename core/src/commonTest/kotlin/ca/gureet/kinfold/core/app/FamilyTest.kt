@@ -342,6 +342,39 @@ class FamilyTest {
         assertTrue("not_published" in lines.single() && "quantum" !in lines.single(), lines.single())
     }
 
+    /** Where the phone can't show an alert at once, a push that follows says it, for as long as one may be about it. */
+    @Test
+    fun anAlertThatCouldntBeShownIsKeptForAWhile() = blocking {
+        val host = Host()
+        val family = Family(host)
+        assertNull(family.saidLast())
+        family.showsEach = false
+        family.addAlert(AlertKind.SOS, alice, "SOS from Alice", "")
+        family.addAlert(AlertKind.BATTERY, alice, "Alice's phone is at 9%", "")
+        family.addAlert(AlertKind.CHECK_IN, alice, "Alice checked in", "", ring = false)
+        family.addAlert(AlertKind.PAUSED, alice, "Alice paused", "")
+        assertNull(family.saidLast(), "nothing was said yet")
+        family.flush()
+
+        // Another process says them: the urgent one first, then the one with a sound; what is only listed, never.
+        val next = Family(host)
+        assertEquals("SOS from Alice" to true, next.sayNext()?.let { it.alert.title to it.ring })
+        assertEquals("Alice's phone is at 9%" to true, next.sayNext()?.let { it.alert.title to it.ring })
+        assertEquals("Alice's phone is at 9%", next.saidLast()?.title)
+        next.flush()
+        host.t += (Family.SAY_MS + 1).toULong()
+        val late = Family(host)
+        assertNull(late.sayNext(), "old news by now")
+        assertNull(late.saidLast())
+        late.refresh()
+        assertEquals(4, late.ui.value.alerts.size, "the alerts list has them all")
+
+        // An app that shows each alert has said it at once.
+        late.addAlert(AlertKind.CHECK_IN, alice, "Alice checked in", "")
+        assertNull(late.sayNext())
+        assertEquals("Alice checked in", late.saidLast()?.title)
+    }
+
     @Test
     fun notificationsCanLeaveOutNamesAndNotes() = blocking {
         val host = Host()

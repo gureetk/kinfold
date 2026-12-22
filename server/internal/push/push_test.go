@@ -145,7 +145,7 @@ func TestForApple(t *testing.T) {
 		expiration       int64
 		payload          string
 	}{
-		{push.Alert, "alert", "", 10, 1794003600,
+		{push.Alert, "alert", "", 10, 1794086400,
 			`{"aps":{"alert":{"loc-key":"push_fallback"},"mutable-content":1,"sound":"default"},"kinfold":"` + k + `"}`},
 		{push.Background, "background", "", 5, 1794003600, `{"aps":{"content-available":1},"kinfold":"` + k + `"}`},
 		{push.Location, "location", ".location-query", 10, 1794000600, `{"aps":{},"kinfold":"` + k + `"}`},

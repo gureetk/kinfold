@@ -451,7 +451,7 @@ func (t *tx) Heard(circle, device []byte, at uint64) error {
 	set(t, t.s.heard, cat(circle, device), heardAt{string(circle), at})
 	for k, v := range t.s.watches {
 		if bytes.Equal(v.Circle, circle) && bytes.Equal(v.Device, device) {
-			v.Since, v.WokeAt, v.Alerted = at, 0, false
+			v.Since, v.WokeAt, v.Alerted, v.Told = at, 0, false, nil
 			set(t, t.s.watches, k, v)
 		}
 	}

@@ -33,6 +33,9 @@ type Settings struct {
 	// before then, so the repair path refuses an entry made more than 10 minutes after it (§6).
 	RepairFrom   uint64
 	LastBackupAt uint64 // when the last backup was written (ms); 0 if never (§16)
+	// SilencesAt is when the silence check last ran (ms); 0 if never (§8). A long time since
+	// then is time the server wasn't there to hear anyone.
+	SilencesAt uint64
 	// WebTileRanges lets web devices read map regions in parts (§13).
 	WebTileRanges bool
 	// PresenceDevices lets Home Assistant installs be registered: presence devices, which see
@@ -161,7 +164,10 @@ type Watch struct {
 	NotAfter uint64
 	Since    uint64 // when the current silence began
 	WokeAt   uint64 // when the device was woken in this silence; 0 before that
-	Alerted  bool   // the watcher has been told of this silence
+	Alerted  bool   // this silence has been reported: it is for the watcher's phones to be told
+	// Told are the watcher's phones and tablets that have been told of this silence: a push
+	// service took the alert, or the phone's stream answered after it.
+	Told [][]byte
 	// Revoked: the watched account deleted it at RevokedAt. It stays, inactive, until
 	// NotAfter, 35 days on, so that no grant issued before then can bring it back.
 	Revoked   bool

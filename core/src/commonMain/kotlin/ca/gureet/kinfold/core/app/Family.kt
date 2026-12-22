@@ -473,6 +473,10 @@ class Family(internal val host: FamilyHost) {
     @Volatile
     var onQuiet: ((Alert) -> Unit)? = null
 
+    /** Whether the app shows each alert it gets ([FamilyHooks.showsEach]). */
+    @Volatile
+    internal var showsEach = true
+
     /** Called to make the phone send frequent updates for a while, as for a safe walk running late. */
     @Volatile
     var onLive: ((forMs: Long, everyMs: Long) -> Unit)? = null
@@ -724,11 +728,12 @@ class Family(internal val host: FamilyHost) {
     /**
      * Looks for people waiting on this phone's invites, with each one's safety code. Someone the
      * person said yes to, but whom a failed request left half in, is let in the rest of the way
-     * first; until that works, or while the server can't be asked, what was shown stays.
+     * first, unless [finish] is false; until that works, or while the server can't be asked, what
+     * was shown stays.
      */
-    suspend fun pollAsks(): List<Ask> {
+    suspend fun pollAsks(finish: Boolean = true): List<Ask> {
         val c = client() ?: return emptyList()
-        if (finishLettingIn(c)) maintain("member added")
+        if (finish && finishLettingIn(c)) maintain("member added")
         val asks = ArrayList<Ask>()
         for (pending in c.pendingInvites()) {
             val shown = state.value.asks.filter { it.pending.inviteId == pending.inviteId }
@@ -753,6 +758,12 @@ class Family(internal val host: FamilyHost) {
         if (asks.isNotEmpty()) log("join_request", "waiting" to asks.size)
         return asks
     }
+
+    /** What a notification calls the person who sent [ask]: while names are hidden there, only someone. */
+    internal suspend fun nameForNotice(ask: Ask): String = if (hidesNames()) JoinWords.SOMEONE else ask.ask.name.ifBlank { JoinWords.SOMEONE }
+
+    /** [nameForNotice] of the first person who waits to be let in, as last asked for; null for nobody. */
+    internal suspend fun askerName(): String? = state.value.asks.firstOrNull()?.let { nameForNotice(it) }
 
     /** One [allow], [decline] or [finishLettingIn] at a time: each goes by where the last one got to. */
     private val admitLock = Mutex()
@@ -1981,18 +1992,14 @@ class Family(internal val host: FamilyHost) {
             }
             "evt" -> {
                 val alert = alertOf(delivery)
-                if (alert != null && lock.withLock { alert in rec.alertsTaken }) {
+                if (alert != null && taken(alert)) {
                     log("evt", "state" to "repeated", "k" to p.string("k"), "from" to b64(d.sender.id))
                     return null
                 }
                 places.event(d)
                 drives.event(d)
                 phone.event(d)
-                if (alert != null) lock.withLock {
-                    rec.alertsTaken.add(alert)
-                    while (rec.alertsTaken.size > MAX_ALERTS_TAKEN) rec.alertsTaken.removeAt(0)
-                    saveSoon()
-                }
+                if (alert != null) isNew(alert)
             }
             "chat" -> chat.received(d)
             "walk" -> walks.event(d)
@@ -2004,6 +2011,18 @@ class Family(internal val host: FamilyHost) {
             "pause_deny" -> teens.declined(d)
         }
         return null
+    }
+
+    /** Whether the person was told of [what] before, which names what an alert is about ([Records.alertsTaken]). */
+    private suspend fun taken(what: String): Boolean = lock.withLock { what in rec.alertsTaken }
+
+    /** Whether the person hasn't been told of [what] before; from now on they have. */
+    internal suspend fun isNew(what: String): Boolean = lock.withLock {
+        if (what in rec.alertsTaken) return@withLock false
+        rec.alertsTaken.add(what)
+        while (rec.alertsTaken.size > MAX_ALERTS_TAKEN) rec.alertsTaken.removeAt(0)
+        saveSoon()
+        true
     }
 
     /**
@@ -2368,6 +2387,7 @@ class Family(internal val host: FamilyHost) {
             rec.alertSeq += 1
             val a = Alert(rec.alertSeq, kind, account, host.now().toLong(), title, text, device)
             rec.alerts.add(a)
+            if (kind.notifies) note(a, ring)
             trimAlerts(wall)
             save()
             a
@@ -2383,7 +2403,53 @@ class Family(internal val host: FamilyHost) {
      */
     internal suspend fun notify(kind: AlertKind, account: Bytes?, title: String, text: String, ring: Boolean = true) {
         val a = Alert(0, kind, account, host.now().toLong(), title, text)
+        lock.withLock {
+            note(a, ring)
+            saveSoon()
+        }
         (if (ring) onAlert else onQuiet)?.invoke(if (hidesNames()) a.plain() else a)
+    }
+
+    /** Notes an alert the app is about to get, and shows unless [showsEach] is off. Under [lock]. */
+    private fun note(a: Alert, ring: Boolean) {
+        if (showsEach) {
+            rec.said = a
+        } else {
+            rec.unsaid.add(Unsaid(a, ring))
+            while (rec.unsaid.size > MAX_UNSAID) rec.unsaid.removeAt(0)
+        }
+    }
+
+    /**
+     * The next alert for a push's notification to say, as it says it now, or null if all have been
+     * said: an urgent one before the others, one with a sound before one without, and the newest first.
+     */
+    internal suspend fun sayNext(): Unsaid? = lock.withLock {
+        dropStale()
+        val order = compareBy<IndexedValue<Unsaid>>({ it.value.alert.kind.urgent }, { it.value.ring }, { it.index })
+        val next = rec.unsaid.withIndex().maxWithOrNull(order) ?: return@withLock null
+        rec.unsaid.removeAt(next.index)
+        rec.said = next.value.alert
+        saveSoon()
+        next.value.copy(alert = asSaid(next.value.alert))
+    }
+
+    /** The last alert this phone notified its person of, as a notification says it now, if it is no older than [SAY_MS]. */
+    internal suspend fun saidLast(): Alert? = lock.withLock {
+        dropStale()
+        rec.said?.let { asSaid(it) }
+    }
+
+    private fun asSaid(a: Alert): Alert = if (rec.hideNames) a.plain() else a
+
+    /** Forgets what is too old for a push to be about. Whether there was any. Under [lock]. */
+    private fun dropStale(): Boolean {
+        val now = host.now().toLong()
+        fun stale(a: Alert) = now - a.at !in -SAY_MS..SAY_MS
+        val gone = rec.unsaid.removeAll { stale(it.alert) }
+        if (rec.said?.let { stale(it) } != true) return gone
+        rec.said = null
+        return true
     }
 
     /** The units the person chose, read without waiting for the lock. */
@@ -2405,7 +2471,8 @@ class Family(internal val host: FamilyHost) {
                 } ?: return@removeAll false
                 now - a.at > days * 86_400_000L
             }
-            if (gone) save()
+            // Nor is what a notification says kept any longer than it is needed.
+            if (dropStale() || gone) save()
         }
     }
 
@@ -2437,6 +2504,7 @@ class Family(internal val host: FamilyHost) {
     suspend fun alertsSeen() {
         lock.withLock {
             rec.alertsSeen = rec.alertSeq
+            rec.unsaid.clear()
             save()
         }
         refresh()
@@ -2476,17 +2544,23 @@ class Family(internal val host: FamilyHost) {
         return if (honored) forMs else null
     }
 
-    /** The server says a phone this account watches has gone quiet (§14.1). The text for the alert. */
-    suspend fun silence(alert: SilenceAlert): Pair<String, String> {
+    /**
+     * The server says a phone this account watches has gone quiet (§14.1). The text for the alert, or
+     * null if the person was told of the same quiet before.
+     */
+    suspend fun silence(alert: SilenceAlert): Pair<String, String>? {
         val c = client()
         val account = c?.state(alert.circleId)?.device(alert.watchedDevice)?.accountId
         val name = account?.let { lock.withLock { rec.names[b64(it)] } } ?: "A family member"
         log("silence", "device" to b64(alert.watchedDevice), "last_seen_at" to alert.lastSeenAt, "sent_at" to alert.sentAt)
         teens.serverSaidQuiet(alert.watchedDevice)
+        val quiet = "quiet/${b64(alert.watchedDevice)}/${alert.lastSeenAt}"
+        if (taken(quiet)) return null
         val since = if (alert.lastSeenAt > 0UL) " since " + host.timeOfDay(alert.lastSeenAt.toLong()) else ""
         val title = "No updates from $name's phone"
         val text = "Kinfold hasn't heard from it$since. It may be off, out of battery or without a connection."
-        addAlert(AlertKind.SILENCE, account, title, text)
+        addAlert(AlertKind.SILENCE, account, title, text, alert.watchedDevice)
+        isNew(quiet)
         refresh()
         return if (hidesNames()) AlertKind.SILENCE.plainTitle to AlertKind.SILENCE.plainText else title to text
     }
@@ -3217,6 +3291,12 @@ class Family(internal val host: FamilyHost) {
         /** How many alerts are remembered to pass over one that comes again ([Records.alertsTaken]): more than a family's day has. */
         const val MAX_ALERTS_TAKEN = 200
 
+        /** How long after an alert a push may still be about the same: the server tries one for some ten minutes (API.md §12). */
+        const val SAY_MS = 15 * 60_000L
+
+        /** The most alerts kept for the pushes that follow to say. */
+        const val MAX_UNSAID = 50
+
         /** The history forgets its old days at start, and then at most this often. */
         const val PRUNE_EVERY_MS = 3_600_000L
 
@@ -3374,8 +3454,19 @@ internal class Records {
     var alertSeq = 0
     var alertsSeen = 0
 
-    /** The latest arrivals, departures and driving alerts taken in, each as [Family.alertOf] names it. */
+    /**
+     * What the person was told of last, to pass over it when it comes again: arrivals, departures
+     * and driving alerts as [Family.alertOf] names them, phones that went quiet, and people who
+     * asked to join.
+     */
     val alertsTaken = ArrayList<String>()
+
+    /**
+     * The last alert the phone notified its person of, and those that came where they couldn't be
+     * shown at once ([Family.sayNext]), oldest first. One of a chat message isn't in [alerts].
+     */
+    var said: Alert? = null
+    val unsaid = ArrayList<Unsaid>()
 
     /** How precisely this phone shares, and the approximate rules' state (§8.3). */
     var precision = Precision.EXACT
@@ -3516,6 +3607,8 @@ internal class Records {
         o["alert_seq"] = Json.Num(alertSeq.toLong())
         o["alerts_seen"] = Json.Num(alertsSeen.toLong())
         o["alerts_taken"] = Json.Arr(alertsTaken.map { Json.Str(it) })
+        said?.let { o["said"] = it.encode() }
+        o["unsaid"] = Json.Arr(unsaid.map { Json.Arr(listOf(it.alert.encode(), Json.Bool(it.ring))) })
         o["precision"] = Json.Str(precision.wire)
         o["approx"] = Json.Arr(
             listOf(
@@ -3597,6 +3690,11 @@ internal class Records {
             r.alertSeq = maxOf(o.long("alert_seq")?.toInt() ?: 0, r.alerts.maxOfOrNull { it.id } ?: 0)
             r.alertsSeen = o.long("alerts_seen")?.toInt() ?: 0
             arr(o.fields["alerts_taken"])?.forEach { (it as? Json.Str)?.let { s -> r.alertsTaken.add(s.value) } }
+            r.said = o.fields["said"]?.let { Alert.decode(it) }
+            arr(o.fields["unsaid"])?.forEach { j ->
+                val a = arr(j) ?: return@forEach
+                r.unsaid.add(Unsaid(Alert.decode(a.getOrNull(0) ?: return@forEach) ?: return@forEach, (a.getOrNull(1) as? Json.Bool)?.value ?: true))
+            }
             r.precision = Precision.of(o.string("precision"))
             arr(o.fields["approx"])?.let { a ->
                 r.approx.reported = pos(a.getOrNull(0))

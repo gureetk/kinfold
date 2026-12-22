@@ -35,6 +35,8 @@ class PushOutcome(
     val deadlines: List<Deadline>? = null,
     /** Whether the alert is old news, or one more of messages that rang already: it makes no sound. */
     val quiet: Boolean = false,
+    /** Whether the phone has shown the very same alert before, as when a push comes twice: this one then takes its place. */
+    val again: Boolean = false,
 )
 
 /**
@@ -53,49 +55,9 @@ class IosExtension(dir: String, sealer: IosSealer, private val ios: IosPlatform,
     private val scope = MainScope()
     private val storage = FileStorage.forExtension(dir, sealer)
     private val startedMs = monotonicMillis()
-    private var alert: Pair<String, String>? = null
-    private var urgent = false
-    private var quiet = false
-    private var group: String? = null
+    private val hooks = PushHooks(sharing)
 
     private val platform: Platform = IosPlatformAdapter(storage, ios) { home.now() }
-
-    private val hooks: FamilyHooks = object : FamilyHooks {
-        override fun sharing(): Boolean = sharing
-
-        // A location push gets one fix whatever it held (wantsFix); there is no live mode here.
-        override fun live(forMs: Long, everyMs: Long) {}
-
-        override fun silenceAlert(id: Int, title: String, text: String) {
-            alert = title to text
-            urgent = true
-            quiet = false
-            group = "silence:$id"
-        }
-
-        // An SOS, its end, a check-in or a low battery. A push holds one alert, or a few when it
-        // came as a wake-up and the inbox held more; an urgent one is never replaced by another.
-        override fun alert(alert: Alert) {
-            if (urgent && !alert.kind.urgent) return
-            this@IosExtension.alert = alert.title to alert.text
-            urgent = alert.kind.urgent
-            quiet = false
-            group = alert.tag
-        }
-
-        // iOS shows something for each push whatever the extension does: this, then, but without a sound.
-        override fun quiet(alert: Alert) {
-            if (this@IosExtension.alert != null && !quiet) return
-            this@IosExtension.alert = alert.title to alert.text
-            quiet = true
-            group = alert.tag
-        }
-
-        // Join requests and the stream's changes come only on the stream, which an extension doesn't open.
-        override fun joinRequest(name: String) {}
-
-        override fun stream(change: StreamChange) {}
-    }
 
     val home: Home = Home(Primitives(CryptoKitCrypto()), UrlSessionTransport(), storage, platform, hooks)
 
@@ -144,11 +106,16 @@ class IosExtension(dir: String, sealer: IosSealer, private val ios: IosPlatform,
                 is PushMessage.Wake -> "wake"
             }
         }
+        // A location push shows nothing: what it brought is left for an alert push to say.
+        val words = if (receipt == null || route != "alert") null else home.wordsFor(receipt, hooks)
         home.family.flush()
         val sentAt = (receipt as? PushReceipt.Opened)?.message?.sentAt
-        log("push", "route" to route, "kind" to kind, "age_ms" to sentAt?.let { home.now().toLong() - it.toLong() }, "took_ms" to ranMs())
+        log("push", "route" to route, "kind" to kind, "age_ms" to sentAt?.let { home.now().toLong() - it.toLong() }, "again" to words?.again, "took_ms" to ranMs())
         val opened = receipt is PushReceipt.Opened
-        return PushOutcome(kind, alert?.first, alert?.second, opened && sharing, urgent, group, if (opened) home.family.deadlines() else null, quiet)
+        return PushOutcome(
+            kind, words?.title, words?.text, opened && sharing, words?.urgent == true, words?.group,
+            if (opened) home.family.deadlines() else null, words?.quiet == true, words?.again == true,
+        )
     }
 
     /**

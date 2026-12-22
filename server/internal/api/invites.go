@@ -10,6 +10,7 @@ import (
 	"strconv"
 
 	"github.com/gureetk/kinfold/server/internal/identity"
+	"github.com/gureetk/kinfold/server/internal/push"
 	"github.com/gureetk/kinfold/server/internal/store"
 	"github.com/gureetk/kinfold/server/internal/wire"
 )
@@ -161,25 +162,54 @@ func (s *Server) postJoinRequest(q *request) error {
 		if !slices.ContainsFunc(inv.Askers, func(d []byte) bool { return bytes.Equal(d, q.dev.ID) }) {
 			inv.Askers = append(slices.Clone(inv.Askers), q.dev.ID)
 		}
-		// The inviter's phones and tablets in the circle hear of it on their streams.
-		devs, err := tx.DevicesOf(inv.Account)
-		if err != nil {
+		if err := s.tellInviter(q, tx, inv); err != nil {
 			return err
 		}
-		if c, err := tx.Circle(inv.Circle); errors.Is(err, store.ErrNotFound) {
-			devs = nil
-		} else if err != nil {
-			return err
-		} else {
-			devs = slices.DeleteFunc(devs, func(d store.Device) bool { return !allowed(d.Kind, phone) || activeIn(c.State, d) == nil })
-		}
-		q.afterCommit(func() { s.tellDevices(devs, map[string]any{"type": "join_request", "invite_id": b64(id)}) })
 		return tx.PutInvite(inv)
 	})
 	if err != nil {
 		return err
 	}
 	q.w.WriteHeader(http.StatusCreated)
+	return nil
+}
+
+// tellInviter tells the inviter's phones and tablets in the circle that somebody asks to join:
+// on their streams, and by push where there is none, since the person who asks is waiting. The
+// request is about a device outside the circle, so the wake-ups count against its own allowance
+// (API.md §3), and past that it is still taken, without them.
+func (s *Server) tellInviter(q *request, tx store.Tx, inv store.Invite) error {
+	c, err := tx.Circle(inv.Circle)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	devs, err := phonesOf(tx, inv.Account)
+	if err != nil {
+		return err
+	}
+	devs = slices.DeleteFunc(devs, func(d store.Device) bool { return activeIn(c.State, d) == nil })
+	mayWake, _ := s.limiter.allow(notifyKey(q.dev.ID), s.limits().WakeNotify, hour, q.now)
+	ev := map[string]any{"type": "join_request", "invite_id": b64(inv.ID)}
+	for _, d := range devs {
+		if !mayWake {
+			q.afterCommit(func() { s.tellDevices([]store.Device{d}, ev) })
+			continue
+		}
+		u := &wakeUp{device: d.ID, account: d.Account, circle: inv.Circle, about: forJoin, delivery: push.Alert, fallback: push.Alert}
+		j, err := s.preparePush(tx, d.ID, d.Account, push.Wake, nil, push.Alert, push.Alert, q.now)
+		if err != nil {
+			return err
+		}
+		q.afterCommit(func() {
+			if st := s.streams.of(d.ID); st != nil {
+				st.event(ev, s.unlessAnswered(u))
+			} else if j != nil {
+				s.sendWake(j, u)
+			}
+		})
+	}
 	return nil
 }
 
@@ -220,6 +250,7 @@ func (s *Server) joinRequests(q *request) error {
 	if err := s.cfg.Store.View(func(tx store.Tx) (err error) { inv, err = s.inviterInvite(q, tx, id); return }); err != nil {
 		return err
 	}
+	s.wakes.came(q.dev.ID, forJoin)
 	var out []byte
 	for _, r := range inv.Requests {
 		out = wire.AppendFrame(out, r)

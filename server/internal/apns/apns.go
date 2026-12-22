@@ -213,11 +213,25 @@ func (c *Client) forget(token string) {
 
 // Send asks Apple to deliver n. It returns nil once Apple has accepted it, an *Error when
 // Apple refuses it, and another error when Apple can't be asked. No error names the device
-// token, which identifies a phone.
+// token, which identifies a phone. When Apple calls the provider token expired, as after the
+// server's clock was put right, Send makes a new one and asks once more.
 func (c *Client) Send(ctx context.Context, n Notification) error {
 	if len(n.Device) == 0 || len(n.Device) > MaxDevice || len(n.Payload) == 0 || len(n.Payload) > MaxPayload {
 		return errors.New("apns: a device token of 1 to 256 bytes and a payload of 1 to 4,096 bytes")
 	}
+	err := c.send(ctx, n)
+	var refused *Error
+	if errors.As(err, &refused) && refused.Reason == expiredToken {
+		err = c.send(ctx, n)
+	}
+	return err
+}
+
+// expiredToken is Apple's reason for refusing a provider token that is too old.
+const expiredToken = "ExpiredProviderToken"
+
+// send makes one request.
+func (c *Client) send(ctx context.Context, n Notification) error {
 	token, err := c.bearer()
 	if err != nil {
 		return err
@@ -249,7 +263,7 @@ func (c *Client) Send(ctx context.Context, n Notification) error {
 	if !word(answer.Reason) {
 		answer.Reason = "" // only Apple's plain reason codes reach a log
 	}
-	if answer.Reason == "ExpiredProviderToken" {
+	if answer.Reason == expiredToken {
 		c.forget(token)
 	}
 	return &Error{Status: resp.StatusCode, Reason: answer.Reason}

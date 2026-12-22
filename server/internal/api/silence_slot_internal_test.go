@@ -21,6 +21,12 @@ import (
 	"github.com/gureetk/kinfold/server/internal/wire"
 )
 
+func (s *Server) sendAll(jobs []*pushJob) {
+	for _, j := range jobs {
+		s.send(j)
+	}
+}
+
 // A silence alert goes out at once even when slow push addresses hold every slot and other
 // accounts' alerts are waiting for one: it has slots of its own.
 func TestASilenceAlertDoesntWaitForASlot(t *testing.T) {
@@ -59,7 +65,7 @@ func TestASilenceAlertDoesntWaitForASlot(t *testing.T) {
 				jobs = append(jobs, job(firstAccount+a, d, "slow", push.Wake))
 			}
 		}
-		s.send(jobs)
+		s.sendAll(jobs)
 	}
 	burst(1) // every slot
 	for deadline := time.Now().Add(5 * time.Second); slow.Load() < maxSending && time.Now().Before(deadline); {
@@ -69,7 +75,7 @@ func TestASilenceAlertDoesntWaitForASlot(t *testing.T) {
 		t.Fatalf("%d pushes in flight, want %d", slow.Load(), maxSending)
 	}
 	burst(101) // other accounts' alerts, waiting for a slot
-	s.send([]*pushJob{job(200, 0, "guardian", push.Silence)})
+	s.sendAll([]*pushJob{job(200, 0, "guardian", push.Silence)})
 	for deadline := time.Now().Add(2 * time.Second); ok.Load() == 0 && time.Now().Before(deadline); {
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -113,8 +119,8 @@ func TestOneAccountHoldsAtMostItsShareOfSlots(t *testing.T) {
 	for d := byte(0); d < 3*maxPerAccount; d++ {
 		jobs = append(jobs, job(1, d, "slow", []uint8{push.Background, push.Alert}[d%2]))
 	}
-	s.send(jobs)
-	s.send([]*pushJob{job(2, 0, "other", push.Alert)})
+	s.sendAll(jobs)
+	s.sendAll([]*pushJob{job(2, 0, "other", push.Alert)})
 	for deadline := time.Now().Add(2 * time.Second); (slow.Load() < maxPerAccount || ok.Load() == 0) && time.Now().Before(deadline); {
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -164,11 +170,11 @@ func TestAnAlertWaitsForASlot(t *testing.T) {
 			jobs = append(jobs, job(1+a, d, "slow", push.Background))
 		}
 	}
-	s.send(jobs)
+	s.sendAll(jobs)
 	for deadline := time.Now().Add(5 * time.Second); slow.Load() < maxSending && time.Now().Before(deadline); {
 		time.Sleep(10 * time.Millisecond)
 	}
-	s.send([]*pushJob{job(100, 0, "bg", push.Background), job(101, 0, "alert", push.Alert)})
+	s.sendAll([]*pushJob{job(100, 0, "bg", push.Background), job(101, 0, "alert", push.Alert)})
 	time.Sleep(300 * time.Millisecond)
 	close(release)
 	for deadline := time.Now().Add(2 * time.Second); alert.Load() == 0 && time.Now().Before(deadline); {
@@ -206,7 +212,7 @@ func TestSilenceAlertsInFlightAreBounded(t *testing.T) {
 		jobs = append(jobs, &pushJob{reg: store.PushReg{Device: []byte{byte(i >> 8), byte(i)}, Kind: "relay", Notify: []byte("slow")},
 			account: []byte{byte(i % 7)}, ptype: push.Silence, sealed: []byte("sealed"), sentAt: 1, delivery: push.Alert})
 	}
-	s.send(jobs)
+	s.sendAll(jobs)
 	for deadline := time.Now().Add(5 * time.Second); peak.Load() < maxSilencing && time.Now().Before(deadline); {
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -239,7 +245,7 @@ func TestFlushingWhileSilenceAlertsAreMade(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for time.Now().Before(stop) {
-			s.send([]*pushJob{{reg: store.PushReg{Device: []byte{1}, Kind: "relay", Notify: []byte("g")},
+			s.sendAll([]*pushJob{{reg: store.PushReg{Device: []byte{1}, Kind: "relay", Notify: []byte("g")},
 				account: []byte{1}, ptype: push.Silence, sealed: []byte("sealed"), sentAt: 1, delivery: push.Alert}})
 			time.Sleep(time.Millisecond)
 		}

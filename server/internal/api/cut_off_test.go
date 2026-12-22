@@ -535,12 +535,7 @@ func TestASilenceAlertStaysInTheFamily(t *testing.T) {
 	if r := l.putWatch(jordan, maya, grant(maya, l.cid, jordan.account, 15, start, start+1440*minute)); r.code != http.StatusNoContent {
 		t.Fatalf("register: %d %s", r.code, r.body)
 	}
-	for _, at := range []uint64{start + 15*minute, start + 15*minute + api.WakeWait} { // the wake-up, then the alert
-		l.clk.Set(at)
-		if err := l.srv.CheckSilences(); err != nil {
-			t.Fatal(err)
-		}
-	}
+	l.checksUntil(start + 15*minute + api.WakeWait) // the wake-up, then the alert
 	relay.next(t, "inside-notify")
 	relay.none(t, "outside-notify")
 }

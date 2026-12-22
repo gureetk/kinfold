@@ -134,7 +134,7 @@ func (s *Server) writeObject(q *request, repairPath bool) error {
 				}
 				// Only as the device the log names: a stream under another account isn't it.
 				if st := s.streams.of(d.ID); st != nil && bytes.Equal(st.dev.Account, d.Account) {
-					st.event(ev)
+					st.event(ev, nil)
 				}
 			}
 		})

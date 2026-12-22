@@ -127,6 +127,9 @@ func (s *Server) postShareUpdate(q *request) error {
 		if !bytes.Equal(sh.Device, q.dev.ID) {
 			return errForbidden
 		}
+		if sh.Update != nil && bytes.Equal(raw, sh.Update) {
+			return nil // the same update again: posting twice is safe, at once too (API.md §2)
+		}
 		if ok, wait := s.limiter.allow("share/"+string(id), 1, 5*second, q.now); !ok {
 			return rateLimited(wait)
 		}
@@ -134,8 +137,6 @@ func (s *Server) postShareUpdate(q *request) error {
 		switch {
 		case !ok:
 			return refused("malformed", nil)
-		case bytes.Equal(raw, sh.Update):
-			return nil // the same update again
 		case sh.Update != nil && seq <= sh.Seq:
 			return errStaleUpdate
 		}

@@ -102,6 +102,8 @@ type Server struct {
 	limiter   *limiter
 	waits     *hub
 	streams   *streams
+	wakes     *wakeUps
+	silences  *silences
 	links     *mailboxes
 	sending   chan struct{} // pushes in flight
 	pushQuota accountPushes // pushes in flight or waiting, by receiving account
@@ -128,7 +130,7 @@ func New(cfg Config) *Server {
 	cfg.Stream = cfg.Stream.withDefaults()
 	cfg.Push = cfg.Push.withDefaults()
 	s := &Server{cfg: cfg, mux: http.NewServeMux(), limiter: newLimiter(cfg.Limits.withDefaults()), waits: newHub(),
-		streams: newStreams(), links: newMailboxes(), sending: make(chan struct{}, maxSending),
+		streams: newStreams(), wakes: newWakeUps(), silences: newSilences(), links: newMailboxes(), sending: make(chan struct{}, maxSending),
 		silencing: make(chan struct{}, maxSilencing), start: cfg.Clock.Now()}
 	s.webPush, s.searcher = s.webPushClient(), searchClient()
 	s.apple, s.appleLast = appleClients(cfg.Push.Apple, cfg.Clock), map[string]appleAnswer{}

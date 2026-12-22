@@ -176,7 +176,7 @@ func TestWebPush(t *testing.T) {
 	chat := envelopeNamed(t, "f17") // alex/phone, a circle envelope to maya and others
 	expect(t, l.postWake(chat, "notify"), http.StatusCreated, "")
 	c := host.next(t, "/maya")
-	for k, v := range map[string]string{"TTL": "3600", "Urgency": "high", "Content-Encoding": "aes128gcm",
+	for k, v := range map[string]string{"TTL": "86400", "Urgency": "high", "Content-Encoding": "aes128gcm",
 		"Content-Type": "application/octet-stream"} {
 		if got := c.header.Get(k); got != v {
 			t.Errorf("%s: %q, want %q", k, got, v)

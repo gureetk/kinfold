@@ -652,7 +652,8 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
     }
 
     func silenceAlert(id: Int32, title: String, text: String) {
-        notify(id: "silence-\(id)", title: title, text: text, urgent: true)
+        // Grouped as the notification extension groups the same alert, which tells it by that.
+        notify(id: "silence-\(id)", title: title, text: text, urgent: true, thread: "silence:\(id)")
     }
 
     func alert(tag: String, kind: String, title: String, text: String, urgent: Bool, quiet: Bool) {
@@ -661,7 +662,8 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
 
     func joinRequest(name: String) {
         if UIApplication.shared.applicationState != .active {
-            notify(id: "join-request", title: "\(name) asks to join", text: "Open Kinfold and compare the safety code before you let them in.")
+            let group = JoinWords.shared.GROUP
+            notify(id: group, title: JoinWords.shared.title(name: name), text: JoinWords.shared.TEXT, thread: group)
         }
     }
 

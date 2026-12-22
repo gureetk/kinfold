@@ -36,7 +36,7 @@ import (
 const (
 	eceRecordSize = 4096 // one record holds the whole push (RFC 8291 §4)
 	vapidLife     = 12 * 60 * 60
-	webPushTTL    = "3600" // the same for every push, so a distributor can't tell them apart
+	webPushTTL    = "86400" // a day; the same for every push, so a distributor can't tell them apart
 	dialTimeout   = 3 * time.Second
 )
 
@@ -225,23 +225,32 @@ func (s *Server) sendWebPush(ctx context.Context, j *pushJob) error {
 	case http.StatusNotFound, http.StatusGone:
 		return errDeadPush
 	}
-	return fmt.Errorf("the push host answered %d", resp.StatusCode)
+	err = fmt.Errorf("the push host answered %d", resp.StatusCode)
+	if busy(resp.StatusCode) {
+		return &pushLater{err: err, after: retryAfter(resp.Header, time.Now())}
+	}
+	return err
 }
 
 // pushFailure says why a push host couldn't be reached, for the log. The error itself would
 // carry the device's endpoint, which is its push address, and the host's IP address, which
-// for a distributor at home is the family's.
+// for a distributor at home is the family's. Only an address the rules refuse is refused for
+// good; anything else may pass.
 func pushFailure(err error) error {
 	var rule addrError
 	var cert *tls.CertificateVerificationError
 	var ne net.Error
 	switch {
-	case errors.As(err, &rule):
+	case errors.As(err, &rule) && rule != errNoAddress:
 		return rule
+	case errors.As(err, &rule):
+		err = rule
 	case errors.As(err, &cert):
-		return errors.New("the push host's certificate doesn't verify")
+		err = errors.New("the push host's certificate doesn't verify")
 	case errors.As(err, &ne) && ne.Timeout():
-		return errors.New("the push host didn't answer in time")
+		err = errors.New("the push host didn't answer in time")
+	default:
+		err = errors.New("the push host can't be reached")
 	}
-	return errors.New("the push host can't be reached")
+	return &pushLater{err: err}
 }

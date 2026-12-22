@@ -12,6 +12,7 @@ import android.media.RingtoneManager
 import ca.gureet.kinfold.R
 import ca.gureet.kinfold.core.app.Alert
 import ca.gureet.kinfold.core.app.AlertKind
+import ca.gureet.kinfold.core.app.JoinWords
 import ca.gureet.kinfold.core.app.Precision
 import ca.gureet.kinfold.ui.MainActivity
 
@@ -184,11 +185,11 @@ object Notifications {
     fun joinRequest(context: Context, name: String) {
         val n = Notification.Builder(context, JOINS)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("$name is asking to join")
-            .setContentText("Open Kinfold to compare safety codes and let them in.")
+            .setContentTitle(JoinWords.title(name))
+            .setContentText(JoinWords.TEXT)
             .setAutoCancel(true)
             .setContentIntent(openApp(context))
-            .lockScreen(context, JOINS, "Someone is asking to join", "Open Kinfold to see more.")
+            .lockScreen(context, JOINS, JoinWords.title(JoinWords.SOMEONE), "Open Kinfold to see more.")
             .build()
         context.getSystemService(NotificationManager::class.java).notify(JOIN_ID, n)
     }

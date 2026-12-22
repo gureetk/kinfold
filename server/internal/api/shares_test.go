@@ -59,9 +59,9 @@ func TestShares(t *testing.T) {
 	expect(t, post(shareUpdate(bytes.Repeat([]byte{1}, 16), 1, expires), tok), http.StatusUnprocessableEntity, "malformed")
 	expect(t, post(make([]byte, 2049), tok), http.StatusRequestEntityTooLarge, "too_large")
 	expect(t, l.octets("POST", path+"/updates", update, tok), http.StatusNoContent, "")
-	expect(t, l.octets("POST", path+"/updates", update, tok), http.StatusTooManyRequests, "rate_limited") // at once
+	expect(t, l.octets("POST", path+"/updates", update, tok), http.StatusNoContent, "") // the same again, at once
+	expect(t, l.octets("POST", path+"/updates", shareUpdate(id, 9, expires), tok), http.StatusTooManyRequests, "rate_limited")
 	l.clk.Advance(5_000)
-	expect(t, post(update, tok), http.StatusNoContent, "") // the same again
 	expect(t, post(shareUpdate(id, 1, expires), tok), http.StatusConflict, "stale_update")
 
 	// The viewer's call: the newest update above after, or nothing.
