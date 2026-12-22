@@ -138,6 +138,7 @@ fun SosScreen(family: FamilyState, onBack: () -> Unit) {
                             "Your family hasn't been told: this phone has stopped sending to your family (see the red card on the home screen). Call them.",
                             fontWeight = FontWeight.Bold,
                         )
+                        family.postQuantum == PostQuantum.LOST -> Text(PostQuantumWords.sos(family.mySosSent), fontWeight = FontWeight.Bold)
                         family.mySosSent -> Text("Your family has been told, and sees where you are as you move.")
                         else -> Text(
                             "Your family hasn't been told yet: Kinfold can't reach your server. It keeps trying with each new position.",
@@ -296,6 +297,7 @@ fun CheckInDialog(onDismiss: () -> Unit) {
                         Safety.Outcome.NOT_SENT -> problem = when {
                             Kinfold.family.ui.value.stopped -> "Not sent: this phone has stopped sending to your family. Call them."
                             Kinfold.family.ui.value.waiting != null -> WaitWords.NOT_YET
+                            Kinfold.family.ui.value.postQuantum == PostQuantum.LOST -> PostQuantumWords.NOT_SENT
                             else -> "Couldn't reach your server. Try again in a moment."
                         }
                     }
@@ -321,6 +323,7 @@ fun SosBanners(family: FamilyState, nowMs: Long, onMine: () -> Unit) {
                 Text(
                     when {
                         family.stopped -> "This phone has stopped sending to your family. Tap to reach someone another way."
+                        family.postQuantum == PostQuantum.LOST -> PostQuantumWords.SOS_BANNER
                         family.mySosSent -> "Your family has been told. Tap to end it or to call for help."
                         else -> "Your family hasn't been told yet. Tap to reach someone another way."
                     },
@@ -432,7 +435,7 @@ private fun WaitingBanner(family: FamilyState) {
     }
 }
 
-/** This phone had post-quantum keys and can no longer use them (PROTOCOL.md §4.4), so it can't renew its keys. */
+/** This phone had post-quantum keys and can no longer use them (PROTOCOL.md §4.4): it may send and get nothing until it is removed and added again. */
 @Composable
 private fun PostQuantumLostBanner() {
     Card(

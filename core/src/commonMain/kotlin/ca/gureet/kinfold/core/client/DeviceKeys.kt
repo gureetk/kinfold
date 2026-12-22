@@ -148,11 +148,23 @@ class DeviceKeys private constructor(
      *
      * A device whose bundle has an X-Wing key must keep one (§4.4): if its platform no longer
      * passes the self-test, this throws [PostQuantumLostException]. Its key then stays in use and
-     * can't be renewed, and the device should be removed and added again.
+     * can't be renewed, and the device should be removed and added again. Only a key no log ever
+     * held gives way to one without X-Wing ([withoutXWing]).
      */
     suspend fun rotated(p: Primitives, now: ULong): DeviceKeys {
         val pq = newPqKey(p)
         if (bundle.pq && pq == null) throw PostQuantumLostException()
+        return withNewKey(p, now, pq)
+    }
+
+    /**
+     * [rotated], but to a key without X-Wing, for a device whose X-Wing key may not go out and
+     * stands in no circle's log, where every later bundle would have to have one (§4.4, §6.4). The
+     * caller knows that ([Client.keysToPublish]).
+     */
+    internal suspend fun withoutXWing(p: Primitives, now: ULong): DeviceKeys = withNewKey(p, now, pq = null)
+
+    private suspend fun withNewKey(p: Primitives, now: ULong, pq: XWingKeyPair?): DeviceKeys {
         val dekPrivate = p.random(32)
         val dek = p.crypto.x25519(dekPrivate)
         val notBefore = if (now > BUNDLE_BACKDATE_MS) now - BUNDLE_BACKDATE_MS else 0UL
@@ -189,12 +201,13 @@ class DeviceKeys private constructor(
     /**
      * These keys with each retired key whose ID is in [stillCurrent] marked current at [now] (to
      * the hour, so that a log that keeps an old key doesn't mean a write every round), and every
-     * other one dropped once it was last current more than [KEEP_RETIRED_MS] before [now]. A mark
+     * other one dropped once it was last current more than [KEEP_RETIRED_MS] before [now], or is in
+     * [ranOut], as the device's own clock counted that time ([KeyAges]). A mark
      * after [now] is brought back to [now]: one made while a server had pushed trusted time
      * forward would otherwise keep the key, X-Wing seed and all, for as long as that server
      * chose. The same object when nothing changes.
      */
-    fun withRetired(stillCurrent: Set<Bytes>, now: ULong): DeviceKeys {
+    fun withRetired(stillCurrent: Set<Bytes>, now: ULong, ranOut: Set<Bytes> = emptySet()): DeviceKeys {
         var changed = false
         val kept = ArrayList<Retired>()
         for (r in retired) {
@@ -206,7 +219,7 @@ class DeviceKeys private constructor(
                 } else {
                     kept.add(r)
                 }
-                now - at > KEEP_RETIRED_MS -> changed = true
+                now - at > KEEP_RETIRED_MS || r.keyId in ranOut -> changed = true
                 at != r.lastCurrentAt -> {
                     changed = true
                     kept.add(Retired(r.dekPrivate, r.key, r.keyId, at, r.pq, r.pqKey))

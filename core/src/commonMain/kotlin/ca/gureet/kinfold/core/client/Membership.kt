@@ -104,8 +104,13 @@ internal fun Client.nextHeader(state: CircleState, type: EntryType): EntryHeader
     (state.seq + 1).toULong(), state.head, clock.now(), keys.deviceId, state.epoch,
 )
 
-/** A new epoch for the entry [header] starts on [state]: its commitment, and its secret wrapped to every receiving device that [stays]. */
+/**
+ * A new epoch for the entry [header] starts on [state]: its commitment, and its secret wrapped to
+ * every receiving device that [stays]. [PostQuantumLostException] on a device that has lost support
+ * ([Client.startsEpochs]): the person does it from another one.
+ */
 private suspend fun Client.newEpoch(state: CircleState, header: EntryHeader, stays: (Device) -> Boolean): Pair<Bytes, List<Wrap>> {
+    if (!startsEpochs(state)) throw PostQuantumLostException(PostQuantumLostException.NEW_EPOCH)
     val secret = p.random(32)
     val wraps = EpochWraps.seal(p, state, header, state.receivingDevices().filter(stays), secret)
     return Details.epochCommit(p, state.epoch + 1, secret) to wraps

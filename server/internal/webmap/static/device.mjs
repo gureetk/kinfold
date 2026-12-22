@@ -347,7 +347,7 @@ export class Linking {
       for (const c of circles) await this.store.put('circle:' + hex(c.id), newCircle(c.id, c.secrets));
       // The page opens it, once it listens for what the device receives.
       const d = await WebDevice.load(this.api, this.store, this.xwing);
-      if (d && (!this.pqKey || d.pqKeys.has(rec.deks[0].keyId))) return d;
+      if (d && (!this.pqKey || d.pqKeys.has(rec.deks[0].keyId) && !d.pqUnproven)) return d;
     } catch { /* below */ }
     await this.store.clear().catch(() => {});
     throw new NotSavedError();
@@ -518,6 +518,8 @@ export class WebDevice {
     this.xwing = PQ;
     /** The X-Wing keys of rec.deks by key ID, each { key }, opened from their sealed seeds (pq.mjs). */
     this.pqKeys = new Map();
+    /** Set while the current X-Wing key opens but didn't open a fresh secret sealed to it as the page loaded (§4.4): renewKey replaces it at once. */
+    this.pqUnproven = false;
     /** This browser's post-quantum encryption, once renewKey has looked: see postQuantumState. */
     this.postQuantum = null;
     /** What renewKey last found of X-Wing here, { status, lost }, which refreshPostQuantum judges the logs by. */
@@ -542,15 +544,22 @@ export class WebDevice {
   }
 
   /**
-   * Opens the sealed X-Wing seed of each key the record keeps. One that doesn't open stays out of
-   * pqKeys: what is sealed to it doesn't open, and renewKey replaces it at once if it is current.
+   * Opens the sealed X-Wing seed of each key the record keeps, once the self-test of §4.4 has run,
+   * so that nothing is sealed or opened with X-Wing before it in any page. A seed that doesn't open
+   * stays out of pqKeys: what is sealed to it doesn't open, and renewKey replaces it at once if it
+   * is current. The current key also has to open a secret freshly sealed to it, as it did when it
+   * was made: one that doesn't goes on opening what it can, until renewKey replaces it.
    */
   async openXWingKeys() {
+    if (!this.rec.deks.some(k => k.pq)) return;
+    await this.xwing.xwingStatus();
     for (const k of this.rec.deks) {
       if (!k.pq) continue;
+      const keyId = K.fromHex(k.keyId);
       try {
-        this.pqKeys.set(k.keyId, await this.xwing.openXWingKey(this.rec.sealingKey, k.pq, this.deviceId, K.fromHex(k.keyId)));
-      } catch { /* left out */ }
+        this.pqKeys.set(k.keyId, await this.xwing.openXWingKey(this.rec.sealingKey, k.pq, this.deviceId, keyId));
+      } catch { continue; }
+      if (k.retiredAt === null) this.pqUnproven = !await this.xwing.keptXWingKey(this.rec.sealingKey, k.pq, k.pq.pub, this.deviceId, keyId);
     }
   }
 
@@ -1206,7 +1215,7 @@ export class WebDevice {
    * §4.4: each new bundle has an X-Wing key when this browser can make one that passes the
    * self-test, the last step on the key as read back from the store (keptXWing), and a
    * browser that gains X-Wing, such as by an update, replaces its bundle at once, as does one
-   * whose current X-Wing key didn't open when it loaded. Once a bundle had one, every later bundle
+   * whose current X-Wing key didn't open when it loaded, or didn't open a fresh secret. Once a bundle had one, every later bundle
    * must: a browser that can no longer make one renews nothing, and postQuantum says 'lost'.
    */
   renewKey(force = false) {
@@ -1217,7 +1226,7 @@ export class WebDevice {
       const had = K.hasPq(current);
       let status = await this.xwing.xwingStatus();
       let renewed = false, lost = had && status !== 'ready';
-      const unopened = this.rec.deks.some(k => k.retiredAt === null && k.pq && !this.pqKeys.has(k.keyId));
+      const unopened = this.pqUnproven || this.rec.deks.some(k => k.retiredAt === null && k.pq && !this.pqKeys.has(k.keyId));
       const due = force || now - this.rec.notBefore >= RENEW_EVERY || current.features !== FEATURES || unopened;
       if (!lost && (due || (!had && status === 'ready'))) {
         const dek = await K.generateDecryptionKey();
@@ -1242,6 +1251,7 @@ export class WebDevice {
           await this.saveDevice(next);
           this.rec = next;
           if (pqKey) this.pqKeys.set(next.deks.at(-1).keyId, pqKey);
+          this.pqUnproven = false;
           renewed = true;
         }
       }
@@ -1249,7 +1259,7 @@ export class WebDevice {
       const { keyId, pq } = this.rec.deks.find(k => k.retiredAt === null);
       // §4.4: a browser that lost X-Wing, or can't open its current X-Wing key, publishes nothing,
       // not even a bundle it made earlier that no log took: senders would seal to a key it can't use.
-      const publish = !lost && (!pq || this.pqKeys.has(keyId));
+      const publish = !lost && (!pq || this.pqKeys.has(keyId) && !this.pqUnproven);
       let failed = null;
       for (const c of publish ? this.circles.values() : []) {
         if (c.removed) continue;

@@ -19,7 +19,9 @@ import androidx.compose.ui.unit.dp
 import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.app.AskOutcome
 import ca.gureet.kinfold.core.app.Person
+import ca.gureet.kinfold.core.app.PostQuantumWords
 import ca.gureet.kinfold.core.app.WaitWords
+import ca.gureet.kinfold.core.client.PostQuantum
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 
@@ -53,6 +55,7 @@ fun AskToCheckIn(person: Person) {
                             AskOutcome.NOT_SENT -> when {
                                 Kinfold.family.ui.value.stopped -> "Not sent: this phone has stopped sending to your family."
                                 Kinfold.family.ui.value.waiting != null -> WaitWords.NOT_YET
+                                Kinfold.family.ui.value.postQuantum == PostQuantum.LOST -> PostQuantumWords.NOT_SENT
                                 else -> "Couldn't reach your server. Try again in a moment."
                             }
                         }

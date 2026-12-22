@@ -25,11 +25,17 @@ class PostQuantumWordsTest {
     @Test
     fun aPhoneThatLostItSaysWhatHappens() {
         val text = PostQuantumWords.explain(PostQuantum.LOST)
-        // The key stays in use and is never renewed (§4.4): no ending to promise, and no date.
-        assertTrue("key stays in use and can't be renewed" in text, text)
-        assertTrue("remove this phone from your family and add it again from another device" in text, text)
-        assertFalse("stop receiving" in text, text)
+        // It may reach nobody and hear nothing, its SOS included, whatever a green tick says elsewhere (§4.4).
+        assertTrue("your family may get nothing this phone sends" in text, text)
+        assertTrue("no SOS" in text && "call them" in text, text)
+        assertTrue("remove this phone from your family and add it again from another of your devices" in text, text)
+        // There is no ending to promise, and no date.
         assertFalse(text.any { it.isDigit() }, text)
+        // Beside what failed, the same: call them. The server having an SOS isn't the family having it.
+        for (said in listOf(PostQuantumWords.NOT_SENT, PostQuantumWords.sos(sent = true), PostQuantumWords.sos(sent = false))) {
+            assertTrue("can no longer use post-quantum encryption" in said && said.endsWith("Call them."), said)
+        }
+        assertFalse("has been told" in PostQuantumWords.sos(sent = true))
     }
 
     @Test
