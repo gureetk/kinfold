@@ -82,8 +82,11 @@ class CircleState {
     var options: Long = 0
     val usedInvites: MutableSet<Bytes> = mutableSetOf()
 
-    /** The last entry that changed the set of receiving devices; circle envelopes must be at or after it (§7.5). */
-    var receivingChangedSeq: Long = -1
+    /** The `seq` of every entry that changed the set of receiving devices, `GENESIS` first. */
+    val receivingChanges: MutableList<Long> = mutableListOf()
+
+    /** The last of [receivingChanges]; circle envelopes must be at or after it (§7.5). */
+    val receivingChangedSeq: Long get() = receivingChanges.lastOrNull() ?: -1
 
     fun addHash(hash: Bytes) {
         seqs[hash] = hashes.size.toLong()
@@ -121,7 +124,7 @@ class CircleState {
         s.privateUnknownFrom = privateUnknownFrom
         s.options = options
         s.usedInvites.addAll(usedInvites)
-        s.receivingChangedSeq = receivingChangedSeq
+        s.receivingChanges.addAll(receivingChanges)
         return s
     }
 

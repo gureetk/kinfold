@@ -4,6 +4,7 @@ package ca.gureet.kinfold.core.app
 import ca.gureet.kinfold.core.Reason
 import ca.gureet.kinfold.core.client.ClientListener
 import ca.gureet.kinfold.core.client.Delivery
+import ca.gureet.kinfold.core.client.FormerDevice
 import ca.gureet.kinfold.core.client.ServerEvent
 import ca.gureet.kinfold.core.client.SilenceAlert
 import ca.gureet.kinfold.core.client.StoredItem
@@ -32,6 +33,11 @@ class FamilyEvents(private val family: Family, private val host: FamilyHost, pri
     }
 
     override suspend fun downgraded(circleId: Bytes, sender: Device, receivers: List<Device>) = family.downgraded(circleId, sender, receivers)
+
+    override suspend fun unheard(circleId: Bytes, sender: Device, goes: List<FormerDevice>, misses: List<Device>) =
+        family.unheard(circleId, sender, goes, misses)
+
+    override suspend fun leftOut(circleId: Bytes, sender: Device, devices: List<Device>) = family.leftOut(circleId, sender, devices)
 
     override suspend fun silence(alert: SilenceAlert) {
         val (title, text) = family.silence(alert)

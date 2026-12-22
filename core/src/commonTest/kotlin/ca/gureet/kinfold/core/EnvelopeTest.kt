@@ -163,6 +163,30 @@ class EnvelopeTest {
         assertEquals(Reason.NOT_ALLOWED, (openFrozen("not_allowed_place_in_envelope") as? Receipt.Refused)?.reason)
     }
 
+    /** What a receiver tells of an envelope it opens (§7.6, §7.2): changes its sender hasn't heard of, by the receiver's own times alone, and devices left out. */
+    @Test
+    fun whatAReceiverTells() = sync {
+        val tells = e.list("tells")
+        assertEquals(12, tells.size)
+        for (t in tells) {
+            val name = t.str("name")
+            val state = stateAt(t.int("log_seq"))
+            val me = Bytes.of(t.hex("receiver_device_id"))
+            val seen = t.list("changes_seen").associate { it.get("seq").asLong to it.get("at").asLong.toULong() }
+            suspend fun got(own: Envelopes.OwnClock?) =
+                assertIs<Receipt.Accepted>(Envelopes.open(p, t.hex("copy"), state, me, keys(t.getAsJsonObject("receiver_keys")), MemoryReplayRecord(), now, now, own), name)
+            val own = got(Envelopes.OwnClock(emptyMap(), t.get("wall_now").asLong.toULong(), seen))
+            assertEquals(objOf(t.getAsJsonObject("payload")), own.payload, name)
+            assertEquals(t.getAsJsonArray("unheard").map { it.asLong }, own.unheard, "$name: unheard")
+            val leftOut = t.getAsJsonArray("left_out").map { it.asString }
+            assertEquals(leftOut, own.leftOut.map { it.id.hex }.sorted(), "$name: left out")
+            // With no records of its own, a device can tell only who was left out.
+            val none = got(null)
+            assertEquals(emptyList(), none.unheard, name)
+            assertEquals(leftOut, none.leftOut.map { it.id.hex }.sorted(), name)
+        }
+    }
+
     /**
      * Every valid envelope sealed again with a fresh secret and fresh HPKE keys (Tink can't fix
      * the ephemeral key, so this can't be byte for byte), then opened by each recipient.

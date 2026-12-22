@@ -316,7 +316,12 @@ class State:
     private_unknown_from: int = None                 # seq where a missing epoch secret froze private state (6.5)
     options: int = 0                                 # public circle options (16.7)
     used_invites: set = field(default_factory=set)   # invite IDs already spent (6.4)
-    receiving_changed_seq: int = -1                  # last entry that changed the set of receiving devices (7.5)
+    receiving_changes: list = field(default_factory=list)   # seq of every entry that changed the set of receiving devices
+
+    @property
+    def receiving_changed_seq(self) -> int:
+        """The last entry that changed the set of receiving devices (7.5)."""
+        return self.receiving_changes[-1] if self.receiving_changes else -1
 
     def device(self, did):
         for m in self.members.values():
@@ -427,7 +432,7 @@ def apply(st: State, raw: bytes, secrets=None):
         result, reason = "rejected", rj.reason
         s.flags.append((e.seq, rj.reason))
     if e.type == GENESIS or before != {d.device_id for d in s.receiving_devices()}:
-        s.receiving_changed_seq = e.seq
+        s.receiving_changes.append(e.seq)
     if private:
         _repair_guardians(s)
         if result == "accepted":

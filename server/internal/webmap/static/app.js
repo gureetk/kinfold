@@ -227,8 +227,10 @@ function pqFamily(st) {
   return F.postQuantumFamilyWords(F.postQuantumFamily(st), a => (a === me() ? 'you' : nameOf(a)));
 }
 
-/** What the banner says of an event (family.mjs pqNotices), in a line. */
+/** What the banner says of an event (family.mjs bannerNotices), in a line. */
 function noticeLine(e) {
+  if (e.k === 'unheard') return `${eventText(e)}. ${unheardMeans(e)} Your server may be keeping it from that device.`;
+  if (e.k === 'left_out') return `${eventText(e)}: it sends nothing to ${named(e.misses)}.`;
   if (e.k === 'downgraded') {
     const what = e.to ? `${eventText(e)} to ${receiversOf(e)}, though it should have used it.` : `${eventText(e)}, though it should have used it, so this browser didn't open it.`;
     return `${what} Your server may be keeping your family's changes from that device.`;
@@ -239,13 +241,14 @@ function noticeLine(e) {
 
 /**
  * The banner for what needs this browser's person: a browser that lost post-quantum encryption, or
- * whose key isn't reaching the family, and each refusal or link without it from the last day,
- * which the events tab would show only to someone who opened it.
+ * whose key isn't reaching the family, and each notice from the last day of a refusal or link without
+ * it, or of a device that goes by another family than this one's log, which the events tab would show
+ * only to someone who opened it.
  */
 function renderPqBanner() {
   const b = $('pq-banner');
   const lost = device.postQuantum === 'lost';
-  const notices = F.pqNotices(family, api.clock.now());
+  const notices = F.bannerNotices(family, api.clock.now());
   b.hidden = !lost && !device.postQuantumStalled && !notices.length;
   if (b.hidden) return;
   const line = (text, label, onclick) => el('div', {}, el('span', {}, text), el('button', { type: 'button', class: 'secondary', onclick }, label));
@@ -277,23 +280,21 @@ async function start() {
   };
   // A device sent without post-quantum encryption when it should have used it (§7.6), to this browser or to
   // others: a server may be holding its family's changes back.
-  device.listeners.onDowngraded = r => {
-    if (F.downgraded(family, r, api.clock.now())) {
-      // Kept at once: a reload must not show it again.
-      if (!gone) store.put('family', family).catch(() => {});
-      renderSoon();
-    }
+  const told = added => {
+    if (!added) return;
+    // Kept at once: a reload must not show it again.
+    if (!gone) store.put('family', family).catch(() => {});
+    renderSoon();
   };
+  device.listeners.onDowngraded = r => told(F.downgraded(family, r, api.clock.now()));
+  // One goes by the family as it was before a change this browser has long known (§7.6), or leaves someone out (§7.2).
+  device.listeners.onUnheard = r => told(F.unheard(family, r, api.clock.now(), device.wallNow()));
+  device.listeners.onLeftOut = r => told(F.leftOut(family, r, api.clock.now()));
   device.listeners.onRefused = r => {
     if (r.error === 'downgraded' && r.sender && r.circleId) device.listeners.onDowngraded(r);
   };
-  device.listeners.onLinkedClassical = r => {
-    // The phone that linked this browser had lost X-Wing (§10.3): the person is told, and the banner keeps it for a day.
-    if (F.linkedClassical(family, r, api.clock.now())) {
-      if (!gone) store.put('family', family).catch(() => {});
-      renderSoon();
-    }
-  };
+  // The phone that linked this browser had lost X-Wing (§10.3): the person is told, and the banner keeps it for a day.
+  device.listeners.onLinkedClassical = r => told(F.linkedClassical(family, r, api.clock.now()));
   device.listeners.onChange = () => {
     // A family this browser left: what it held of the family goes at once, not at the next prune.
     const n = device?.activeCircles().length ?? 0;
@@ -622,21 +623,40 @@ function deviceOf(e) {
 /** The devices a `downgraded` event's sender sealed too weakly for, beside this browser's own copy: "Sam's phone", or how many. */
 function receiversOf(e) {
   if (e.to.length !== 1) return `${e.to.length} of your family's devices`;
-  const [to] = e.to;
-  return `${to.account === me() ? 'your' : `${nameOf(to.account)}'s`} ${DEVICE_WORDS[to.kind] ?? 'device'}`;
+  return named(e.to);
 }
 
-/** What more a `downgraded` event (PROTOCOL.md §7.6) or a `linked_classical` one (§10.3) says, in the apps' words. */
+/** Devices of an event, in the middle of a sentence: "your tablet or Sam's phone". */
+function named(devices) {
+  return devices.map(d => `${d.account === me() ? 'your' : `${nameOf(d.account)}'s`} ${DEVICE_WORDS[d.kind] ?? 'device'}`).join(' or ');
+}
+
+/** Who still gets what an `unheard` event's device sends, and who gets nothing. */
+function unheardMeans(e) {
+  const parts = [];
+  if (e.goes) parts.push(`What it sends still goes to ${e.goes === 1 ? 'a device that was' : `${e.goes} devices that were`} removed from your family.`);
+  if (e.misses.length) parts.push(`It sends nothing to ${named(e.misses)}.`);
+  return parts.join(' ') || 'Devices came and went more than a day ago, and it doesn\'t know.';
+}
+
+/** What more an event about a device says, in the apps' words: `downgraded` and `unheard` (PROTOCOL.md §7.6), `left_out` (§7.2) and `linked_classical` (§10.3). */
 function eventDetail(e) {
   if (e.k === 'linked_classical') {
     const word = DEVICE_WORDS[e.kind] ?? 'device';
     return `That ${word} can no longer use post-quantum encryption, so your family's secrets came to this browser with today's encryption only, `
       + `which a future quantum computer could open from a recording. That ${word}'s key stays in use and can't be renewed: remove it from your family and add it again.`;
   }
-  if (e.k !== 'downgraded') return null;
+  if (!['downgraded', 'unheard', 'left_out'].includes(e.k)) return null;
   const check = e.account === me()
     ? `Check that your ${DEVICE_WORDS[e.kind] ?? 'device'} sees the same people and devices in the family as this browser`
     : 'Check with them in person that you both see the same people and devices in the family';
+  if (e.k === 'unheard') {
+    return `${unheardMeans(e)} Your server may be keeping your family's changes from that device. ${check}, and tell whoever runs your server.`;
+  }
+  if (e.k === 'left_out') {
+    return `It sends nothing to ${named(e.misses)}. Kinfold always sends to everyone in the family, so that ${DEVICE_WORDS[e.kind] ?? 'device'} may be running `
+      + `a changed app, and your server lets it. ${check}, and tell whoever runs your server.`;
+  }
   const what = e.to
     ? `A message it sent to ${receiversOf(e)} wasn't protected against future quantum computers, though it should have been.`
     : 'A message from it wasn\'t protected against future quantum computers, though it should have been, so this browser didn\'t open it.';
@@ -645,6 +665,8 @@ function eventDetail(e) {
 
 function eventText(e) {
   if (e.k === 'downgraded') return `${deviceOf(e)} sent without post-quantum encryption`;
+  if (e.k === 'unheard') return `${deviceOf(e)} hasn't heard of a change to your family`;
+  if (e.k === 'left_out') return `${deviceOf(e)} leaves someone out`;
   if (e.k === 'linked_classical') return `${deviceOf(e)} added this browser without post-quantum encryption`;
   const n = nameOf(e.account);
   const place = F.placeName(family, e.family, e.place) ?? 'a place';

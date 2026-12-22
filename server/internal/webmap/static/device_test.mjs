@@ -564,6 +564,22 @@ check('state: lost wins over the logs', postQuantumState(true, 'ready', true, fa
   check('a record from before is carried over', d.notePq(old) === true && ownRecord(d, old) === wall.now - 2 * DAY && !('pqSince' in old)
     && d.notePq(old) === false);
 
+  // The entries that changed who receives the family's envelopes are noted by the same rules (§7.6).
+  c.state = { ...(await logOf(d, { pqSeq: 5n, pqAt: NOW })), receivingChanges: [0n, 3n] };
+  wall.now = first;
+  const seenAt = () => [...c.changesSeen].map(([seq, at]) => `${seq}:${at - first}`).join();
+  check('changes: noted at the first sight, in a family\'s record from before they were', d.noteChanges(c) === true && seenAt() === '0:0,3:0');
+  wall.now += DAY;
+  c.state.receivingChanges.push(6n);
+  check('changes: a new one from now, and the others stand', d.noteChanges(c) === true && seenAt() === `0:0,3:0,6:${DAY}` && d.noteChanges(c) === false);
+  wall.now = first - 5;
+  check('changes: lowered to a clock that was set back', d.noteChanges(c) === true && seenAt() === '0:-5,3:-5,6:-5' && d.noteChanges(c) === false);
+  c.state = await logOf(d, { pqSeq: 5n, pqAt: NOW });
+  c.state.receivingChangedSeq = 4n;
+  delete c.state.receivingChanges;
+  check('changes: a log kept from before they were listed gives its last', d.noteChanges(c) === true && seenAt() === '4:-5');
+  wall.now = first;
+
   // A sync with nothing new still notes it, and saves it with the family's record.
   const g = await inFamily(d, { pqSeq: 2n, pqAt: NOW });
   d.api.token = 'session';
@@ -679,6 +695,71 @@ check('state: lost wins over the logs', postQuantumState(true, 'ready', true, fa
   check('other: it names the sender', K.bytesEqual(told.sender.deviceId, weak.phone.device_id) && K.bytesEqual(told.sender.accountId, weak.phoneAccount));
   check('other: and the tablet alone, not the device the log doesn\'t hold', told.receivers.length === 1
     && K.bytesEqual(told.receivers[0].deviceId, weak.tabletId) && told.receivers[0].kind === K.KIND.TABLET);
+}
+
+// A sender that goes by the family as it was (§7.6), and one that leaves a device out (§7.2): what it
+// sent is opened, and the page hears whose device it is.
+{
+  const HOUR = 3_600_000;
+  const enc = new TextEncoder();
+  const wall = { now: 1_800_000_000_000 };
+  const { d } = await linked(false);
+  d.xwing = xwing('unsupported');
+  d.wallNow = () => wall.now;
+  const c = await inFamily(d, { xwing: false });
+  const dsk = await K.generateSigningKey(), dek = await K.generateDecryptionKey(), none = new Uint8Array(0);
+  const device = (over = {}) => ({ device_id: K.randomBytes(16), dsk_pub: dsk.pub, kind: K.KIND.PHONE, dek_pub: dek.pub, pq_pub: none, key_id: K.randomBytes(16), pq_seq: null, pq_at: null, ...over });
+  const phone = device({ device_id: await K.deviceIdOf(dsk.pub) }), tablet = device({ kind: K.KIND.TABLET }), gone = device();
+  const account = K.randomBytes(16);
+  c.state.members.set('p', { account_id: account, devices: new Map([phone, tablet].map(x => [K.toHex(x.device_id), x])) });
+  const before = K.randomBytes(32), head = K.randomBytes(32);
+  // Entry 6 took gone out of the family and brought the tablet in.
+  Object.assign(c.state, { circle_id: c.id, seq: 6n, head, hashes: new Map([[K.toHex(before), 5n], [K.toHex(head), 6n]]), receivingChanges: [0n, 6n], receivingChangedSeq: 6n });
+  d.noteTimes(c);
+
+  const got = { opened: 0, unheard: [], leftOut: [] };
+  d.listeners.onDelivery = () => got.opened++;
+  d.listeners.onUnheard = x => got.unheard.push(x);
+  d.listeners.onLeftOut = x => got.leftOut.push(x);
+  let seq = 0n;
+  /** The phone's envelope on log, to those devices beside this browser, handed to the browser now. */
+  async function send(log, to) {
+    const b = bundleOf(d);
+    const me = { device_id: d.deviceId, key_id: K.fromHex(d.rec.deks.at(-1).keyId), dek_pub: b.dek_pub, pq_pub: b.pq_pub, suite: K.SUITE };
+    const { upload } = await K.sealEnvelope({
+      header: { kind: 1, circle_id: c.id, sender_device_id: phone.device_id, seq: ++seq, sent_at: BigInt(NOW), ttl_s: 3600, log_head: log },
+      recipients: [me, ...to.map(x => ({ ...me, device_id: x.device_id }))],
+      payload: enc.encode(JSON.stringify({ t: 'hb', ts: NOW, flags: [] })), signer: dsk, senderPq: false,
+    });
+    await d.receiveNow(K.concat(K.u64(BigInt(NOW)), K.copyFor(upload, d.deviceId)));
+  }
+
+  wall.now += DAY;
+  await send(before, [gone]);
+  check('unheard: a day to the millisecond after the change: opened, and nothing told', got.opened === 1 && got.unheard.length === 0);
+  wall.now += 1;
+  await send(before, [gone]);
+  check('unheard: a millisecond later: opened, and told', got.opened === 2 && got.unheard.length === 1);
+  const [u] = got.unheard;
+  check('unheard: whose device', K.bytesEqual(u.sender.deviceId, phone.device_id) && K.bytesEqual(u.sender.accountId, account) && K.bytesEqual(u.circleId, c.id));
+  check('unheard: it still sends to one that left, and not to the tablet', u.goes === 1 && u.misses.length === 1 && K.bytesEqual(u.misses[0].deviceId, tablet.device_id));
+  await send(head, [tablet]);
+  check('unheard: on the head it should know: nothing', got.opened === 3 && got.unheard.length === 1 && got.leftOut.length === 0);
+  await send(head, []);
+  check('left out: opened, and told of the tablet alone', got.opened === 4 && got.unheard.length === 1 && got.leftOut.length === 1
+    && got.leftOut[0].devices.length === 1 && K.bytesEqual(got.leftOut[0].devices[0].deviceId, tablet.device_id)
+    && K.bytesEqual(got.leftOut[0].sender.deviceId, phone.device_id));
+
+  // One that the page failed on within the day, and opened days later, is judged by when it came.
+  wall.now -= HOUR;
+  c.changesSeen.set(6, wall.now - DAY + HOUR);
+  d.listeners.onDelivery = () => { throw new Error('the page failed on it'); };
+  await send(before, [gone]);
+  d.listeners.onDelivery = () => got.opened++;
+  wall.now += 3 * DAY;
+  await d.queue.run(() => d.retryPending());
+  check('unheard: one that waited here is judged by when it came', got.opened === 5 && got.unheard.length === 1 && c.pending.length === 0);
+  clearTimeout(d.replayTimer);
 }
 
 // ---- what can't be handled at once (§7.6) ----

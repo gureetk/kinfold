@@ -15,6 +15,7 @@ ENV_HEADER_LEN = 88
 MAX_RECIPIENTS = 255
 RECIPIENT_LEN = 58
 PQ_GRACE_MS = DAY_MS               # how long an X25519 body may follow a key its sender's head lacked (7.6)
+UNHEARD_AFTER_MS = DAY_MS          # how long a receiver knows of a change before a sender that doesn't is named (7.6)
 __all__ = ["BUCKETS", "MAX_PAYLOAD", "pad", "unpad"]      # re-exported: section 7.4 lives in encoding.py
 
 
@@ -253,6 +254,36 @@ def downgraded_for(raw: bytes, state, me: bytes, records=None, wall_now=None) ->
                          pq_record(records, sender), wall_now) == "downgraded":
             out.append(rid)
     return out
+
+
+def unheard_changes(raw: bytes, state, changes_seen: dict, wall_now: int) -> list:
+    """For an envelope a device accepted (open_envelope), given its copy: the changes to the set of
+    receiving devices that its sender hasn't heard of though they are old news (7.6), each as the seq
+    of its entry. A circle envelope's head is the log as its sender saw it, and an honest server
+    takes none on a head from before such a change (7.5).
+
+    changes_seen: seq -> when, by the receiver's own wall clock (ms), the entry at that seq first
+    stood in its verified log; wall_now: that wall clock now, or when the envelope first got this far
+    if it was kept since. A change counts once it has stood there for more than a day. Only the
+    receiver's own times are asked: a server moves sent_at, by the time it signs its sender, and
+    writes received_at itself."""
+    env = parse_envelope(raw)
+    if env["kind"] != CIRCLE:
+        return []
+    head_seq = state.hashes.index(env["log_head"])
+    return [seq for seq in state.receiving_changes
+            if seq > head_seq and seq in changes_seen and wall_now - changes_seen[seq] > UNHEARD_AFTER_MS]
+
+
+def left_out(raw: bytes, state, me: bytes) -> list:
+    """For an envelope that device `me` accepted, given its copy: the device IDs of the receiving
+    devices it leaves out (7.2). Judged only where the sender's head is at or after the last change to
+    the set of receiving devices in `me`'s log: then both know the same set."""
+    env = read_recipients(parse_envelope(raw))
+    if env["kind"] != CIRCLE or state.hashes.index(env["log_head"]) < state.receiving_changed_seq:
+        return []
+    named = {x[0] for x in env["recipients"]}
+    return [d.device_id for d in state.receiving_devices() if d.device_id not in named | {env["sender"], me}]
 
 
 def open_wrap_body(env: dict, state, me: bytes, my_keys: dict, records=None, wall_now=None):

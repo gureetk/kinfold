@@ -6,6 +6,7 @@ import ca.gureet.kinfold.core.client.Client
 import ca.gureet.kinfold.core.client.ClientException
 import ca.gureet.kinfold.core.client.Delivery
 import ca.gureet.kinfold.core.client.DeviceShare
+import ca.gureet.kinfold.core.client.FormerDevice
 import ca.gureet.kinfold.core.client.JoinAsk
 import ca.gureet.kinfold.core.client.LinkAsk
 import ca.gureet.kinfold.core.client.LinkOffer
@@ -2379,9 +2380,7 @@ class Family(internal val host: FamilyHost) {
         log("downgraded", "device" to b64(sender.id), "others" to receivers.size, "told" to due)
         if (!due) return
         val me = client()?.keys?.accountId
-        val mine = sender.accountId == me
-        val word = deviceWord(sender.kind)
-        val theirs = if (mine) "Your $word" else "${nameOrSomeone(sender.accountId)}'s $word"
+        val theirs = whoseDevice(sender, me)
         val what = when (receivers.size) {
             0 -> "A message from it wasn't protected against future quantum computers, though it should have been, so this phone didn't open it."
             1 -> {
@@ -2391,20 +2390,90 @@ class Family(internal val host: FamilyHost) {
             }
             else -> "A message it sent to ${receivers.size} of your family's devices wasn't protected against future quantum computers, though it should have been."
         }
-        val check = if (mine) {
-            "Check that your $word sees the same people and devices in the family as this phone"
-        } else {
-            "Check with them in person that you both see the same people and devices in the family"
-        }
         addAlert(
             AlertKind.DOWNGRADED,
             sender.accountId,
             "$theirs sent without post-quantum encryption",
             "$what Your server may be keeping your family's changes from that device. " +
-                "$check, and if it keeps happening, tell whoever runs your server.",
+                "${checkWith(sender, me)}, and if it keeps happening, tell whoever runs your server.",
             sender.id,
         )
         refresh()
+    }
+
+    /**
+     * What [sender] sent in [circleId] was built on the family as it was before a change that this
+     * phone has known for more than a day (§7.6): it still goes to [goes], devices no longer in the
+     * family, and not to [misses], which are. A server that keeps the change from [sender] is how
+     * that comes about, and [sender]'s person can't see it, so each phone that can tells its own:
+     * at most once a day for each device in each circle, by this phone's own clock, as for
+     * [downgraded]. It is logged by device ID only.
+     */
+    suspend fun unheard(circleId: Bytes, sender: Device, goes: List<FormerDevice>, misses: List<Device>) {
+        val key = b64(circleId) + "/" + b64(sender.id)
+        val wall = wallNow()
+        val due = lock.withLock { Mend.tellAgain(rec.unheardAt, key, UNHEARD_EVERY_MS, wall).also { if (it) save() } }
+        log("unheard", "device" to b64(sender.id), "goes" to goes.size, "misses" to misses.size, "told" to due)
+        if (!due) return
+        val c = client()
+        val members = c?.state(circleId)?.members?.keys ?: emptySet()
+        val me = c?.keys?.accountId
+        val word = deviceWord(sender.kind)
+        val theirs = whoseDevice(sender, me)
+        val gone = goes.distinctBy { if (it.accountId in members) it.id else it.accountId }.map {
+            val name = nameOf(it.accountId)
+            when (it.accountId) {
+                me -> "your ${deviceWord(it.kind)}, which was removed"
+                in members -> "${name ?: "someone"}'s ${deviceWord(it.kind)}, which was removed"
+                else -> if (name == null) "someone who is no longer in your family" else "$name, who is no longer in your family"
+            }
+        }
+        val text = listOfNotNull(
+            if (gone.isEmpty()) null else "What it sends still goes to ${gone.joinToString(" and to ")}.",
+            if (misses.isEmpty()) null else "It sends nothing to ${named(misses, me)}.",
+            if (gone.isEmpty() && misses.isEmpty()) "Devices came and went more than a day ago, and it doesn't know." else null,
+            "Your server may be keeping your family's changes from that $word.",
+            checkWith(sender, me) + ", and tell whoever runs your server.",
+        ).joinToString(" ")
+        addAlert(AlertKind.UNHEARD, sender.accountId, "$theirs hasn't heard of a change to your family", text, sender.id)
+        refresh()
+    }
+
+    /**
+     * What [sender] sent in [circleId] named everyone in the family but [devices], though the log it
+     * was built on has them (§7.2). Kinfold always sends to all of them, and a server that keeps to
+     * the rules refuses the rest, so the person hears of it once for each device left out.
+     */
+    suspend fun leftOut(circleId: Bytes, sender: Device, devices: List<Device>) {
+        val keys = devices.map { b64(circleId) + "/" + b64(sender.id) + "/" + b64(it.id) }
+        val due = lock.withLock { rec.leftOutTold.addAll(keys).also { if (it) save() } }
+        log("left_out", "device" to b64(sender.id), "others" to devices.size, "told" to due)
+        if (!due) return
+        val me = client()?.keys?.accountId
+        addAlert(
+            AlertKind.LEFT_OUT,
+            sender.accountId,
+            "${whoseDevice(sender, me)} leaves someone out",
+            "It sends nothing to ${named(devices, me)}. Kinfold always sends to everyone in the family, so that ${deviceWord(sender.kind)} may be running a changed app, " +
+                "and your server lets it. ${checkWith(sender, me)}, and tell whoever runs your server.",
+            sender.id,
+        )
+        refresh()
+    }
+
+    /** [sender] at the start of a sentence: "Sam's phone", or "Your tablet" for one of [me]'s own. */
+    private suspend fun whoseDevice(sender: Device, me: Bytes?): String =
+        if (sender.accountId == me) "Your ${deviceWord(sender.kind)}" else "${nameOrSomeone(sender.accountId)}'s ${deviceWord(sender.kind)}"
+
+    /** [all] in the middle of a sentence: "your tablet or Sam's phone". */
+    private suspend fun named(all: List<Device>, me: Bytes?): String =
+        all.map { (if (it.accountId == me) "your " else "${nameOf(it.accountId) ?: "someone"}'s ") + deviceWord(it.kind) }.joinToString(" or ")
+
+    /** What to do about a device that may see the family differently, but for the full stop. */
+    private fun checkWith(sender: Device, me: Bytes?): String = if (sender.accountId == me) {
+        "Check that your ${deviceWord(sender.kind)} sees the same people and devices in the family as this phone"
+    } else {
+        "Check with them in person that you both see the same people and devices in the family"
     }
 
     /**
@@ -2846,6 +2915,9 @@ class Family(internal val host: FamilyHost) {
         /** At most one alert this often for each device in a circle that sends without post-quantum encryption (§7.6). */
         const val DOWNGRADED_EVERY_MS = 86_400_000L
 
+        /** The most often the person is told that one device hasn't heard of a change to the family (§7.6). */
+        const val UNHEARD_EVERY_MS = 86_400_000L
+
         /** A report older than this when it arrives raises no alert of its own (a phone catching up on its inbox). */
         const val FRESH_MS = 3_600_000L
 
@@ -3041,6 +3113,10 @@ internal class Records {
     /** When each device that sent without post-quantum encryption was last told of (§7.6), by circle and device ID. */
     val downgradedAt = HashMap<String, Long>()
 
+    /** When this phone last told of each device that hadn't heard of a change (§7.6), by its own clock, and which devices it told were left out by which (§7.2). */
+    val unheardAt = HashMap<String, Long>()
+    val leftOutTold = HashSet<String>()
+
     /**
      * Since when this admin's phone has failed to make the family require post-quantum encryption,
      * by its own clock, and whether the person has been told; null while it isn't failing (§16.7).
@@ -3133,6 +3209,8 @@ internal class Records {
         o["differs_at"] = Json.Obj(differsAt.mapValues { Json.Num(it.value) })
         if (forkTold.isNotEmpty()) o["fork_told"] = Json.Arr(forkTold.sorted().map { Json.Str(it) })
         if (downgradedAt.isNotEmpty()) o["downgraded_at"] = Json.Obj(downgradedAt.mapValues { Json.Num(it.value) })
+        if (unheardAt.isNotEmpty()) o["unheard_at"] = Json.Obj(unheardAt.mapValues { Json.Num(it.value) })
+        if (leftOutTold.isNotEmpty()) o["left_out_told"] = Json.Arr(leftOutTold.sorted().map { Json.Str(it) })
         requireFailingSince?.let { o["require_failing"] = Json.Arr(listOf(Json.Num(it), Json.Bool(requireFailingTold))) }
         mySos?.let { m ->
             o["my_sos"] = Json.Arr(
@@ -3218,6 +3296,8 @@ internal class Records {
             (o.fields["differs_at"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.differsAt[k] = it } }
             (o.fields["fork_told"] as? Json.Arr)?.items?.forEach { (it as? Json.Str)?.value?.let(r.forkTold::add) }
             (o.fields["downgraded_at"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.downgradedAt[k] = it } }
+            (o.fields["unheard_at"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.unheardAt[k] = it } }
+            (o.fields["left_out_told"] as? Json.Arr)?.items?.forEach { (it as? Json.Str)?.value?.let(r.leftOutTold::add) }
             arr(o.fields["require_failing"])?.let { a ->
                 r.requireFailingSince = num(a.getOrNull(0))
                 r.requireFailingTold = r.requireFailingSince != null && (a.getOrNull(1) as? Json.Bool)?.value == true

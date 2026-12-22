@@ -233,6 +233,12 @@ for t in E["server_rejects"]:
     check("envelopes", t["name"] + " server", server(hx(t["upload"]), state) == t["server_error"])
     check("envelopes", t["name"] + " client",
           client(hx(t["copy"]), state, hx(t["receiver_device_id"]), keys(t["receiver_keys"])) == t["payload"])
+for t in E["tells"]:
+    state, me = state_at(t["log_seq"]), hx(t["receiver_device_id"])
+    check("envelopes", t["name"] + " client", client(hx(t["copy"]), state, me, keys(t["receiver_keys"])) == t["payload"])
+    check("envelopes", t["name"] + " unheard", ev.unheard_changes(
+        hx(t["copy"]), state, {c["seq"]: c["at"] for c in t["changes_seen"]}, t["wall_now"]) == t["unheard"])
+    check("envelopes", t["name"] + " left out", [x.hex() for x in ev.left_out(hx(t["copy"]), state, me)] == t["left_out"])
 t = E["replay"]
 seen, got = set(), []
 for raw in t["sequence"]:

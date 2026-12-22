@@ -2160,8 +2160,61 @@ server_only("upload_body_changed_before_head", "a circle envelope on a stale hea
                                                    SH.envelope + SH.bodies[0][1] + flip(SH.bodies[1][1], 40)),
             "bad_wrap_body", ap if SH.bodies[0][0] == ap.id else mp, FINAL, note=FIRST_ONLY)
 
-# ======================= stored objects ======================================================
+# What a receiver tells its person of an envelope it accepts (7.6): changes to the set of receiving devices that
+# the sender hasn't heard of though this receiver has known them for more than a day, and devices left out.
 HEAD9 = bytes.fromhex(B.records[9]["hash"])      # epoch 1, before the rekey of entry 10
+HEAD17 = bytes.fromhex(B.records[17]["hash"])
+assert SF.receiving_changes == [0, 1, 2, 5, 7, 15, 20]
+SEEN = T0 + 40 * DAY         # when the receiver's log first held each entry below, by its own wall clock
+tells = []
+
+
+def tell(name, desc, sealed, receiver, changes_seen, wall_now, unheard, left_out=(), at_seq=FINAL):
+    copy, st = sealed.copy(receiver.id), LOGS[at_seq][0]
+    payload = open_env(copy, st, receiver)
+    assert isinstance(payload, dict), (name, payload)
+    out = sorted(d.id for d in left_out)
+    assert ev.unheard_changes(copy, st, changes_seen, wall_now) == unheard, name
+    assert ev.left_out(copy, st, receiver.id) == out, name
+    tells.append(dict(name=name, description=desc, log_seq=at_seq, copy=copy.hex(), receiver=receiver.label,
+                      receiver_device_id=receiver.id.hex(), receiver_keys=receiver.all_keys(),
+                      changes_seen=[dict(seq=s, at=t) for s, t in sorted(changes_seen.items())], wall_now=wall_now,
+                      payload=payload, unheard=unheard, left_out=[x.hex() for x in out]))
+
+
+ALL_SEEN = {s: SEEN for s in SF.receiving_changes}
+TELL_OLD = env("tell/old", jp, ev.CIRCLE, both, LOC, head=HEAD13, at_seq=FINAL)[0]
+tell("unheard_changes", "a circle envelope on the head of entry 13, a day and a millisecond after this phone's log "
+     "held Jordan's browser and Alex's tablet: the sender has heard of neither", TELL_OLD, ap, ALL_SEEN,
+     SEEN + DAY + 1, [15, 20])
+tell("unheard_changes_last_ms", "the same exactly a day after: nothing is said yet", TELL_OLD, ap, ALL_SEEN,
+     SEEN + DAY, [])
+tell("unheard_change_one_new", "the same, where the tablet reached this phone's log an hour later than the browser: "
+     "only the browser is old news", TELL_OLD, ap, {**ALL_SEEN, 20: SEEN + HOUR}, SEEN + DAY + 1, [15])
+tell("unheard_changes_not_noted", "the same on a phone that holds no time for either entry: nothing is said, however "
+     "old they are by the log's own times", TELL_OLD, ap, {s: SEEN for s in (0, 1, 2, 5, 7)}, SEEN + 400 * DAY, [])
+tell("unheard_changes_clock_behind", "the same on a phone whose clock now stands before the times it noted",
+     TELL_OLD, ap, ALL_SEEN, SEEN - 400 * DAY, [])
+tell("unheard_change_later_head", "a circle envelope on the head of entry 17, which has the browser and not the tablet",
+     env("tell/later", jp, ev.CIRCLE, [ap, mp, jw], LOC, head=HEAD17, at_seq=FINAL)[0], ap, ALL_SEEN, SEEN + 2 * DAY,
+     [20])
+tell("unheard_removal", "a circle envelope on the head of entry 6, before Jordan's tablet was removed, and still "
+     "wrapped to it", env("tell/removal", jp, ev.CIRCLE, both + [jt], LOC, head=bytes.fromhex(B.records[6]["hash"]),
+                          at_seq=BASE)[0], ap, {s: SEEN for s in (0, 1, 2, 5, 7)}, SEEN + 2 * DAY, [7], at_seq=BASE)
+tell("heard_all", "a circle envelope on the newest head names everyone: nothing to tell, however long ago the changes "
+     "were", env("tell/all", jp, ev.CIRCLE, others(jp), LOC, at_seq=FINAL)[0], ap, ALL_SEEN, SEEN + 400 * DAY, [])
+tell("direct_on_an_old_head", "a direct envelope on the head of entry 13: only a circle envelope is held to the set of "
+     "receiving devices", env("tell/direct", jp, ev.DIRECT, [mp], LIVE_REQ, head=HEAD13, at_seq=FINAL)[0], mp,
+     ALL_SEEN, SEEN + 2 * DAY, [])
+tell("leaves_one_out", "a circle envelope on the newest head that leaves out Maya's phone",
+     env("tell/out", jp, ev.CIRCLE, [jw, ap, at], LOC, at_seq=FINAL)[0], ap, ALL_SEEN, SEEN + 2 * DAY, [], [mp])
+tell("leaves_two_out", "one that names this phone alone", env("tell/two", jp, ev.CIRCLE, [ap], LOC, at_seq=FINAL)[0], ap,
+     ALL_SEEN, SEEN + 2 * DAY, [], [jw, at, mp])
+tell("leaves_one_out_on_an_old_head", "a circle envelope on the head of entry 17 that leaves out Maya's phone, which "
+     "was there: this phone goes by the set it knows now, so it says only that a change wasn't heard of",
+     env("tell/old-out", jp, ev.CIRCLE, [ap, jw], LOC, head=HEAD17, at_seq=FINAL)[0], ap, ALL_SEEN, SEEN + 2 * DAY, [20])
+
+# ======================= stored objects ======================================================
 
 
 def place(creator, tag, **fields):
@@ -3764,7 +3817,7 @@ out = dict(
     log=dict(circle_id=CID.hex(), epoch_secrets={str(k): v.hex() for k, v in B.secrets.items()},
              entries=B.records, base_seq=BASE, final_seq=FINAL, cases=cases, state_hash=state_hash_vec),
     envelopes=dict(receiver_now=RECEIVER_NOW, valid=valid_envs, invalid=invalid_envs, replay=replay_case,
-                   server_repost=server_repost, server_rejects=server_rejects),
+                   server_repost=server_repost, server_rejects=server_rejects, tells=tells),
     stored_objects=dict(log_seq=FINAL, valid=valid_objs, invalid=invalid_objs, sequences=obj_sequences,
                         server_sequences=obj_server, server_rejects=obj_server_rejects),
     welcomes=welcomes,

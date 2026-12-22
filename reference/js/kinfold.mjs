@@ -994,6 +994,7 @@ export function emptyState() {
     options: 0,                  // public circle options (§16.7)
     usedInvites: new Set(),      // invite IDs (hex) already spent (§6.4)
     receivingChangedSeq: -1n,    // last entry that changed the set of receiving devices (§7.5)
+    receivingChanges: [],        // every entry that did, by its seq (§7.6 unheard)
     members: new Map(), name: '', flags: [],
     stateHash: null,             // §6.9, hex; null while private state is frozen and in public mode
     // §6.5 "Missing secrets": set while private state is frozen, as
@@ -1014,7 +1015,7 @@ function cloneMember(m) {
 export function cloneState(s) {
   return {
     ...s, hashes: new Map(s.hashes), commits: new Map(s.commits), flags: s.flags.map(f => ({ ...f })),
-    usedInvites: new Set(s.usedInvites),
+    usedInvites: new Set(s.usedInvites), receivingChanges: receivingChanges(s),
     members: new Map([...s.members].map(([k, m]) => [k, cloneMember(m)])),
   };
 }
@@ -1058,6 +1059,8 @@ export function activeDevices(state) {
 }
 /** The devices that receive circle envelopes and epoch wraps: kinds 1 to 3 (§6.1). */
 export const receivingDevices = state => activeDevices(state).filter(d => isReceivingKind(d.kind));
+/** The seq of each entry that changed the set of receiving devices. A state kept from before they were listed holds the last alone. */
+export const receivingChanges = state => [...(state.receivingChanges ?? (state.receivingChangedSeq >= 0n ? [state.receivingChangedSeq] : []))];
 const receivingSetOf = state => receivingDevices(state).map(d => toHex(d.device_id)).join(',');
 
 const countAdmins = state => [...state.members.values()].filter(m => m.admin).length;
@@ -1474,7 +1477,10 @@ export async function processEntry(state, raw, opts = {}) {
   s.seq = e.seq;
   s.head = hash;
   s.hashes.set(toHex(hash), e.seq);
-  if (e.type === ENTRY.GENESIS || receivingSetOf(s) !== receivingSetOf(state)) s.receivingChangedSeq = e.seq;
+  if (e.type === ENTRY.GENESIS || receivingSetOf(s) !== receivingSetOf(state)) {
+    s.receivingChangedSeq = e.seq;
+    s.receivingChanges.push(e.seq);
+  }
   if (client) {
     if (state.locked) s.locked = { ...state.locked, entries: [...state.locked.entries, raw.slice()] };
     else if (lockHere) s.locked = { from: e.seq, epoch: e.epoch, checkpoint: state, entries: [raw.slice()] };
@@ -1980,6 +1986,37 @@ function downgradedFor(v, ctx, sender) {
       pqRecord(ctx.pqRecords, d.device), senderSince, ctx.wallNow) === 'downgraded');
 }
 
+/** How long this device knows of a change to the set of receiving devices before it names a sender that doesn't (§7.6): a day, in ms. */
+export const UNHEARD_AFTER_MS = 86_400_000;
+
+/**
+ * §7.6, on a circle envelope (kind 1) this device accepted: the changes to the set of receiving devices that its
+ * sender hasn't heard of though they are old news, each as the seq of its entry (a Number). The
+ * envelope's head is the log as its sender saw it, and an honest server takes none on a head from before
+ * such a change (§7.5). ctx.changesSeen: Map seq (Number) -> when, by this device's own wall clock (ms),
+ * that entry first stood in its verified log; ctx.wallNow: that clock now, or when the envelope first got
+ * this far if it was kept since. A change counts once it has stood there for more than a day. Only this
+ * device's own times are asked: a server moves sent_at, by the time it signs the sender, and writes
+ * received_at itself.
+ */
+function unheard(v, ctx) {
+  if (v.kind !== 1 || ctx.changesSeen === undefined || ctx.wallNow === undefined) return [];
+  const headSeq = ctx.state.hashes.get(toHex(v.log_head));
+  return receivingChanges(ctx.state).filter(seq => seq > headSeq).map(Number)
+    .filter(seq => ctx.changesSeen.has(seq) && Number(ctx.wallNow) - Number(ctx.changesSeen.get(seq)) > UNHEARD_AFTER_MS);
+}
+
+/**
+ * §7.2, on an envelope this device accepted: the receiving devices that a circle envelope (kind 1) leaves out, as
+ * { member, device }. Judged only where the sender's head is at or after the last change to the set of
+ * receiving devices in this device's log: then both know the same set.
+ */
+function leftOut(v, ctx) {
+  if (v.kind !== 1 || ctx.state.hashes.get(toHex(v.log_head)) < ctx.state.receivingChangedSeq) return [];
+  const named = new Set([...v.recipients.map(x => x.device_id), v.sender_device_id, ctx.deviceId].map(toHex));
+  return receivingDevices(ctx.state).filter(d => !named.has(toHex(d.device_id))).map(d => findDevice(ctx.state, d.device_id));
+}
+
 /**
  * §7.6 step 11 on a parsed copy: find this device's recipient, check its suite against the log, check
  * its body against the signed hash, and open it. Returns { secret } or { error }.
@@ -2006,9 +2043,12 @@ async function openWrapBody(v, ctx, sender) {
  * ctx = { state (verified log state, with its private fields), now (ms, the
  * receiver's clock), deviceId, keys: Map keyIdHex -> {key, pub}, replay: Map from newReplayRecord(),
  * and for step 11's day, all optional: pqRecords (the receiver's own records, see pqRecord), pqSince (its
- * record for its own device alone, where it keeps no others) and wallNow (its own wall clock, ms) }.
- * Returns { ok: true, payload, payloadBytes, padded, envelope, downgradedFor }, { ok: false, error,
- * sender }, or { ok: false, held: true } for a payload that must wait for this client's private state.
+ * record for its own device alone, where it keeps no others) and wallNow (its own wall clock, ms), and
+ * changesSeen (its own records of the changes to the set of receiving devices, see unheard) }.
+ * Returns { ok: true, payload, payloadBytes, padded, envelope, downgradedFor, unheard, leftOut },
+ * { ok: false, error, sender }, or { ok: false, held: true } for a payload that must wait for this
+ * client's private state. The caller tells its person of a sender with unheard changes, whom the server
+ * may be keeping them from, and of one that leaves devices out.
  * downgradedFor lists the other recipients the sender sealed a copy to without post-quantum encryption
  * when it should have used it, which the caller tells its person as it does a 'downgraded' refusal. A refusal
  * from step 7 on carries the sender, { member, device } from the receiver's log, since the signature
@@ -2033,7 +2073,8 @@ export async function receiveEnvelope(ctx, raw) {
   if (may === 'hold') return { ok: false, held: true };   // neither accepted nor refused: keep it and try again later
   if (!may) return fail('not_allowed');
   ctx.replay.set(replayKey, { sentAt: v.sent_at });
-  return { ok: true, payload, payloadBytes, padded, envelope: v, replayKey, downgradedFor: downgradedFor(v, ctx, sender) };
+  return { ok: true, payload, payloadBytes, padded, envelope: v, replayKey,
+    downgradedFor: downgradedFor(v, ctx, sender), unheard: unheard(v, ctx), leftOut: leftOut(v, ctx) };
 }
 
 /**

@@ -144,7 +144,7 @@ object MemberLog {
             reason = r.reason
             s.flags.add(seq to r.reason)
         }
-        if (type == EntryType.GENESIS || before != s.receivingDevices().map { it.id }.toSet()) s.receivingChangedSeq = seq
+        if (type == EntryType.GENESIS || before != s.receivingDevices().map { it.id }.toSet()) s.receivingChanges.add(seq)
         if (private) {
             repairGuardians(s)
             if (result == Result.ACCEPTED) reason = s.flags.firstOrNull { it.first == seq }?.second

@@ -188,6 +188,7 @@ Kinfold works with TalkBack and VoiceOver, and its text follows your phone's tex
 
 - **A card says your phone can't reach your server.** It says why: no answer (check the phone's connection and any VPN), the server isn't serving, the server refused this phone, or the app is too old for the server.
 - **Someone's position is old.** Their phone may be off, out of signal, or stopped by battery saving. Ask them to open **Sharing health**.
+- **An alert says someone's phone hasn't heard of a change to your family.** Someone joined or was removed more than a day ago, and that phone still goes by the family as it was. What it sends may still reach a person or a phone you removed. That phone can't notice this itself: your server may be keeping the change from it. Meet in person, check that you both see the same people and devices, and tell whoever runs your server.
 - **You need help.** Settings › **Export the log** sends a log of how sharing went: times, distances and connection states, never where you were, who you are or what you wrote. Send it to whoever helps you.
 
 ## What the server learns
