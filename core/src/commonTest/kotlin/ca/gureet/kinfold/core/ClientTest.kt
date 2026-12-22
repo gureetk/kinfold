@@ -72,6 +72,7 @@ class ClientTest {
         clock.observe(100_000UL)
         mono += 2_500
         assertEquals(102_500UL, clock.now())
+        assertFalse(clock.askForSigned(), "a device that can't log in yet takes the first time it hears")
         // From then on the wall clock doesn't count, whatever the person sets it to.
         wall = 0L
         assertEquals(102_500UL, clock.now())
@@ -106,19 +107,25 @@ class ClientTest {
         clock.observeSigned(102_200UL - 60_001UL)
         assertEquals(42_199UL, clock.now())
 
-        // A new process, which has heard nothing yet, takes no unsigned time behind the one saved.
-        val next = TrustedClock(saved = 500_000UL, monotonic = { mono }, wall = { 0L })
+        // A new process, which has heard nothing yet, takes no unsigned time behind the one saved,
+        // nor behind its wall clock: no unsigned time is a way back.
+        val next = TrustedClock(saved = 500_000UL, monotonic = { mono }, wall = { 0L }, registered = true)
         next.observe(400_000UL)
         assertEquals(500_000UL, next.now(), "the first unsigned time is no way back")
         assertFalse(next.hasHeard)
         next.observe(600_000UL)
         assertEquals(600_000UL, next.now())
-        // Nor one behind the highest time saved, which another process may have saved since.
-        val later = TrustedClock(saved = 500_000UL, monotonic = { mono }, wall = { 0L }, savedHighest = 700_000UL)
+        val later = TrustedClock(saved = 500_000UL, monotonic = { mono }, wall = { 700_000L }, registered = true)
         later.observe(600_000UL)
-        assertFalse(later.hasHeard, "an unsigned time behind the highest saved")
-        later.observe(800_000UL)
-        assertEquals(800_000UL, later.now())
+        assertFalse(later.hasHeard, "an unsigned time behind the wall clock")
+        assertEquals(700_000UL, later.now())
+
+        // A device that isn't registered yet takes the first time whatever its wall clock says, but not behind one saved.
+        val fresh = TrustedClock(saved = 500_000UL, monotonic = { mono }, wall = { 9_000_000L })
+        fresh.observe(400_000UL)
+        assertFalse(fresh.hasHeard)
+        fresh.observe(600_000UL)
+        assertEquals(600_000UL, fresh.now())
 
         // A time past 2^63 is never taken, and adding the time since can't wrap around.
         val edge = TrustedClock(monotonic = { mono }, wall = { 0L })
@@ -129,6 +136,87 @@ class ClientTest {
         assertEquals(Long.MAX_VALUE.toULong(), edge.now(), "it stops at the last time")
         edge.observe(5_000UL)
         assertEquals(Long.MAX_VALUE.toULong(), edge.now(), "and an unsigned time still can't set it back")
+    }
+
+    /**
+     * Unsigned times move trusted time at most 10 minutes ahead of the last signed one plus the
+     * time since (PROTOCOL.md §8.4): not in one step, not in many small ones, and not from one
+     * process to the next. One further ahead calls for a signed time, once in 10 minutes.
+     */
+    @Test
+    fun unsignedTimesMoveTrustedTimeAtMostTenMinutesAhead() {
+        val start = 1_800_000_000_000UL
+        val minute = 60_000UL
+        var mono = 0L
+        var wall = start.toLong()
+        val clock = TrustedClock(monotonic = { mono }, wall = { wall }, registered = true)
+        clock.observeSigned(start)
+        clock.observe(start + 600UL * minute)
+        assertEquals(start, clock.now(), "ten hours ahead isn't taken")
+        assertTrue(clock.askForSigned(), "it calls for a signed time")
+        assertFalse(clock.askForSigned(), "once")
+        clock.observeSigned(start)
+
+        var t = start
+        repeat(67) {
+            t += 9UL * minute
+            clock.observe(t)
+        }
+        assertEquals(start + 9UL * minute, clock.now(), "nor ten hours in steps of nine minutes")
+        assertFalse(clock.askForSigned(), "asked less than 10 minutes ago")
+        mono += 600_000L
+        assertTrue(clock.askForSigned(), "the call stands until it is answered")
+        clock.observe(start + 20UL * minute) // the signed clock has run 10 minutes since
+        assertEquals(start + 20UL * minute, clock.now())
+
+        // Each new process starts from the signed clock the last one kept, not from trusted time.
+        var trusted = clock.lastServerTime
+        val signed = assertNotNull(clock.signedToSave())
+        assertEquals(start + 10UL * minute, signed)
+        wall = 0L
+        repeat(10) {
+            val next = TrustedClock(trusted, monotonic = { mono }, wall = { wall }, savedSigned = signed, registered = true)
+            next.observe(next.now() + 9UL * minute)
+            trusted = next.lastServerTime
+            assertNull(next.signedToSave(), "a process that took no signed time has none to keep")
+        }
+        assertEquals(start + 20UL * minute, trusted, "restarts add nothing")
+    }
+
+    /**
+     * The limit costs an honest server nothing (§8.4): the signed clock runs on through a sleep of
+     * days, and in a new process whose wall clock is wrong the first time heard calls for a signed
+     * one, which puts trusted time right.
+     */
+    @Test
+    fun anHonestTimeIsTakenAfterASleepAndPutsAWrongWallClockRight() {
+        val now = 1_800_000_000_000UL
+        val hour = 3_600_000UL
+        val threeDays = 72UL * hour
+        var mono = 0L
+        val slept = TrustedClock(monotonic = { mono }, wall = { 0L }, registered = true)
+        slept.observeSigned(now)
+        mono += threeDays.toLong()
+        slept.observe(now + threeDays + 1_000UL)
+        assertEquals(now + threeDays + 1_000UL, slept.now())
+        assertFalse(slept.askForSigned())
+
+        for (wrong in listOf(now - 3UL * hour, now + 3UL * hour, now + 120_000UL)) {
+            val clock = TrustedClock(saved = now - 24UL * hour, monotonic = { mono }, wall = { wrong.toLong() }, registered = true)
+            clock.observe(now)
+            assertEquals(wrong, clock.now(), "an unsigned time doesn't move it")
+            assertTrue(clock.askForSigned(), "but calls for a signed one")
+            clock.observeSigned(now)
+            assertEquals(now, clock.now())
+            clock.observe(now + 1UL)
+            assertFalse(clock.askForSigned())
+        }
+        // A saved time that was once pushed ahead is found out the same way.
+        val pushed = TrustedClock(saved = now + 10UL * hour, monotonic = { mono }, wall = { now.toLong() }, registered = true)
+        pushed.observe(now)
+        assertTrue(pushed.askForSigned())
+        pushed.observeSigned(now)
+        assertEquals(now, pushed.now())
     }
 
     /**
@@ -149,8 +237,13 @@ class ClientTest {
         clock.observeSigned(40_000UL)
         assertEquals(40_000UL, clock.now(), "trusted time follows the signed step back")
         assertEquals(105_000UL, clock.highest(), "the highest time doesn't")
+        mono += 5_000
+        assertEquals(105_000UL, clock.highest(), "it stands still, and doesn't run on from a time the server took back")
+        clock.observeSigned(104_000UL)
+        mono += 3_000
+        assertEquals(107_000UL, clock.highest(), "until signed time has passed it")
         clock.raiseHighest(90_000UL)
-        assertEquals(105_000UL, clock.highest())
+        assertEquals(107_000UL, clock.highest())
         clock.raiseHighest(200_000UL)
         assertEquals(200_000UL, clock.highestToSave())
     }

@@ -80,9 +80,10 @@ class OlderDevicesDayTest {
     }
 
     /**
-     * The server signs A the time of the entry that opened the day, at every login, so that A's
-     * trusted time never leaves the day. The highest time runs on, and the day ends by it: A's
-     * phone makes the family require post-quantum encryption again.
+     * The server signs A the time of the entry that opened the day, at every login. A's trusted time
+     * goes back with it, and its highest time stands where it was, so neither ends the day. A's own
+     * record of when it first saw the entry does, by its wall clock: A's phone makes the family
+     * require post-quantum encryption again.
      */
     @Test
     fun aSignedTimeSetBackDoesntHoldTheDayOpen() = runBlocking {
@@ -90,19 +91,22 @@ class OlderDevicesDayTest {
         val a = t.a
         val opened = open(t)
 
-        // 23 hours pass, and the server signs the time it signed then. A's own clock stands where
-        // it was, so that only the highest time is left to end the day.
+        // 23 hours pass, and the server signs the time it signed then.
         elapsed += 23 * hour
+        ahead = 23 * hour
         a.login()
+        val stood = a.clock.highest()
         assertTrue(a.clock.now() < opened + hour.toULong(), "trusted time went back with the server's")
-        assertTrue(a.clock.highest() >= opened + (23 * hour - minute).toULong(), "the highest time didn't")
+        assertTrue(stood >= opened + (23 * hour - minute).toULong(), "the highest time didn't")
         assertNotNull(a.olderDevicesUntil(t.circle), "an hour of the day is left")
         assertFalse(a.requirePostQuantum(t.circle))
 
         elapsed += 2 * hour
+        ahead = 25 * hour
         a.login()
-        assertTrue(a.clock.now() < opened + hour.toULong(), "trusted time is still within the day")
-        assertNull(a.olderDevicesUntil(t.circle), "the day is over by the highest time")
+        assertTrue(a.clock.now() < opened + (3 * hour).toULong(), "trusted time is still within the day")
+        assertTrue(a.clock.highest() < opened + day.toULong(), "and so is the highest time")
+        assertNull(a.olderDevicesUntil(t.circle), "the day is over by A's own clock")
         assertTrue(a.olderNeedsAdmin(t.circle))
         assertTrue(a.requirePostQuantum(t.circle))
         assertTrue(requiresPostQuantum(a.state(t.circle)!!))
@@ -150,10 +154,10 @@ class OlderDevicesDayTest {
     }
 
     /**
-     * Whoever answers for the server, without its key, pushes A's trusted time two days ahead.
-     * An honest day isn't ended by that: no admin's phone requires post-quantum encryption a day
-     * early. And an entry A dates by that time, far ahead of any time the server signed, opens no
-     * day, however long trusted time is then kept near it.
+     * Whoever answers for the server, without its key, says a time two days ahead. An honest day
+     * isn't ended by that: no admin's phone requires post-quantum encryption a day early. And an
+     * entry dated far ahead of any time the server signed, as another admin's changed app could
+     * write one, opens no day.
      */
     @Test
     fun anUnsignedTimeNeitherEndsADayNorOpensOne() = runBlocking {
@@ -163,16 +167,21 @@ class OlderDevicesDayTest {
 
         t.server.unsignedSkew = 2 * day
         a.sync(t.circle)
-        assertTrue(a.clock.now() >= opened + (2 * day - minute).toULong(), "trusted time went ahead")
-        assertTrue(a.clock.highest() < opened + hour.toULong(), "the highest time didn't")
+        assertTrue(a.clock.now() < opened + hour.toULong(), "trusted time takes no such time")
+        assertTrue(a.clock.highest() < opened + hour.toULong(), "nor does the highest time")
         assertNotNull(a.olderDevicesUntil(t.circle), "the day is still open")
         assertFalse(a.olderNeedsAdmin(t.circle))
         assertFalse(a.requirePostQuantum(t.circle))
 
-        // An admin ends the day and opens another, which their phone dates by its trusted time.
+        // An admin ends the day, and another opens one that their phone dates two days ahead.
+        t.server.unsignedSkew = 0L
+        a.setAdmin(t.circle, t.b.accountId, true)
         assertTrue(a.requirePostQuantumNow(t.circle))
         a.sync(t.circle)
-        assertTrue(a.allowOlderDevices(t.circle))
+        val st = a.state(t.circle)!!
+        t.server.entries.add(fromB(t, st.seq + 1, st.head, opened + (2 * day).toULong(), st.options and Options.PQ_ONLY.inv()))
+        a.sync(t.circle)
+        assertFalse(requiresPostQuantum(a.state(t.circle)!!))
         val dated = assertNotNull(postQuantumCleared(a.entries(t.circle))).at
         assertTrue(dated > a.clock.highest() + OLDER_DEVICES_AHEAD_MS.toULong(), "the entry is dated far ahead of the signed time")
         assertNull(a.olderDevicesUntil(t.circle), "it opens no day")

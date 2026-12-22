@@ -12,6 +12,7 @@ import ca.gureet.kinfold.core.client.HttpResponse
 import ca.gureet.kinfold.core.client.MemoryStorage
 import ca.gureet.kinfold.core.client.Names
 import ca.gureet.kinfold.core.client.Payloads
+import ca.gureet.kinfold.core.client.SilenceAlert
 import ca.gureet.kinfold.core.client.Transport
 import ca.gureet.kinfold.core.client.TransportException
 import ca.gureet.kinfold.core.client.TrustedClock
@@ -62,6 +63,11 @@ internal class Seen : ClientListener {
     val differs = ArrayList<Device>()
     val failed = ArrayList<String>()
     val forked = ArrayList<Device>()
+    val silences = ArrayList<SilenceAlert>()
+
+    override suspend fun silence(alert: SilenceAlert) {
+        silences.add(alert)
+    }
 
     override suspend fun delivered(delivery: Delivery) {
         delivered.add(delivery)
@@ -90,11 +96,21 @@ internal class Seen : ClientListener {
  * it shows (null for all of it), and [logFor] the circle whose log it serves under any ID.
  */
 internal class LyingServer(private val p: Primitives, private val key: SigningKey) : Transport {
+    /** The server's key, for what a test has it sign. */
+    val signingKey: SigningKey get() = key
+
     val entries = ArrayList<ByteArray>()
     var circle: Bytes? = null
     var joinRequest: ByteArray? = null
     val uploads = ArrayList<ByteArray>()
     val objects = ArrayList<ByteArray>()
+
+    /** The records the inbox holds, each `u64 received_at ‖ copy`, and how often it was fetched. */
+    val inbox = ArrayList<ByteArray>()
+    var inboxGets = 0
+
+    /** How many login challenges it has signed. */
+    var challenges = 0
     var serve: Int? = null
 
     /** How far the server's clock is from the true time, in milliseconds. */
@@ -127,6 +143,7 @@ internal class LyingServer(private val p: Primitives, private val key: SigningKe
             path == "/v1/auth/challenge" -> {
                 val asked = assertNotNull(Json.parseObject(body, Json.Limits.MESSAGE))
                 val device = Bytes.of(Base64Url.decode(asked.string("device_id")!!)!!)
+                challenges++
                 val challenge = p.random(32)
                 val signedNow = (System.currentTimeMillis() + skew).toULong()
                 val expires = signedNow + 60_000UL
@@ -172,6 +189,10 @@ internal class LyingServer(private val p: Primitives, private val key: SigningKe
             path.contains("/objects/") && request.method == "PUT" -> {
                 objects.add(body)
                 json("rev" to Json.Num(StoredObject.parse(body).rev.toLong()))
+            }
+            path.startsWith("/v1/inbox") -> {
+                inboxGets++
+                HttpResponse(200, mapOf("Kinfold-Time" to now.toString(), "Kinfold-Cursor" to "end"), frames(*inbox.toTypedArray()))
             }
             path == "/v1/invites" -> json()
             path.endsWith("/requests") -> HttpResponse(200, emptyMap(), frames(assertNotNull(joinRequest)))

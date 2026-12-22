@@ -31,9 +31,16 @@ sealed class PushMessage(val sentAt: ULong) {
     class Record(val receivedAt: ULong, val envelope: ByteArray)
 }
 
-/** What became of a push: opened, or dropped without telling anyone, for a reason that is only for logs. */
+/** What became of a push: opened, late, or dropped without telling anyone, for a reason that is only for logs. */
 sealed interface PushReceipt {
     class Opened(val message: PushMessage) : PushReceipt
+
+    /**
+     * Signed by the device's server for this device, but sent more than 10 minutes from its trusted
+     * time, also by the time the server signed for it since: the device fetched its inbox as for a
+     * wake-up, and used nothing of the push itself (§14.2).
+     */
+    data object Late : PushReceipt
 
     class Dropped(val reason: Drop) : PushReceipt
 

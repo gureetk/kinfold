@@ -3,18 +3,23 @@ package ca.gureet.kinfold.core
 
 import ca.gureet.kinfold.core.client.ApiException
 import ca.gureet.kinfold.core.client.Client
+import ca.gureet.kinfold.core.client.Names
 import ca.gureet.kinfold.core.client.ServerApi
 import ca.gureet.kinfold.core.client.TrustedClock
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.envelope.Envelope
 import ca.gureet.kinfold.core.envelope.EnvelopeHeader
 import ca.gureet.kinfold.core.payload.Json
+import ca.gureet.kinfold.core.push.PushMessage
+import ca.gureet.kinfold.core.push.PushReceipt
+import ca.gureet.kinfold.core.push.Pushes
 import ca.gureet.kinfold.core.wire.encode
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -90,29 +95,119 @@ class SignedTimeTest {
     }
 
     /**
-     * Someone who answers for the server without its key can move a phone's clock forward, but
-     * not back, and doesn't raise the highest time: envelopes sent now are still taken, and the
-     * next signed time brings trusted time back.
+     * Someone who answers for the server without its key can move a phone's clock 10 minutes
+     * forward and no more, not back, and doesn't raise the highest time: envelopes sent now are
+     * still taken. A time further off, either way, makes the phone ask for a signed one, at most
+     * once in 10 minutes, and that one puts its clock right.
      */
     @Test
-    fun anUnsignedTimeAheadNeitherStaysNorExpiresEnvelopes() = runBlocking {
+    fun anUnsignedTimeMovesThePhonesClockTenMinutesAtMost() = runBlocking {
         val t = two(p)
         t.a.login()
         val trueNow = t.a.clock.now()
+        val minute = 60_000UL
+        val logins = t.server.challenges
         t.server.unsignedSkew = 40L * 86_400_000L
         t.a.sync(t.circle)
-        assertTrue(t.a.clock.now() > trueNow + 39UL * 86_400_000UL, "an unsigned time moves it forward")
-        assertTrue(t.a.clock.highest() < trueNow + 86_400_000UL, "but doesn't raise the highest time")
+        assertTrue(t.a.clock.now() < trueNow + minute, "a time 40 days ahead isn't taken")
+        assertEquals(logins + 1, t.server.challenges, "the phone asks for a signed time at once")
+        repeat(5) { t.a.sync(t.circle) }
+        assertEquals(logins + 1, t.server.challenges, "and then not again for 10 minutes")
+
+        t.server.unsignedSkew = 9L * 60_000L
+        t.a.sync(t.circle)
+        assertTrue(t.a.clock.now() > trueNow + 8UL * minute, "one nine minutes ahead is")
+        assertTrue(t.a.clock.highest() < trueNow + minute, "but doesn't raise the highest time")
         t.a.receive(sos(t, trueNow, 1UL))
         assertEquals(listOf("sos"), t.saw.delivered.map { it.payload.string("t") }, "an envelope sent now is taken")
-        // The session looks ended by the time forced ahead, so the phone logs in again, and the
-        // signed time brings trusted time back.
         t.server.unsignedSkew = 0L
         t.a.login()
-        assertTrue(t.a.clock.now() < trueNow + 86_400_000UL, "the next signed time sets it back")
+        assertTrue(t.a.clock.now() < trueNow + minute, "the next signed time sets it back")
+
         val before = t.a.clock.now()
         t.server.unsignedSkew = -40L * 86_400_000L
         t.a.sync(t.circle)
         assertTrue(t.a.clock.now() >= before, "an unsigned time doesn't")
+    }
+
+    /**
+     * A phone whose saved time is far ahead, as one time from a server without a set clock could
+     * leave it before, is put right by the first call it makes, and so is what it keeps.
+     */
+    @Test
+    fun aSavedTimeFarAheadIsPutRightAtTheFirstCall() = runBlocking {
+        val t = two(p)
+        t.a.login()
+        val trueNow = t.a.clock.now()
+        val tenHours = 36_000_000UL
+        t.storage.write(Names.CLOCK, encode { u64(trueNow + tenHours); u64(trueNow) }) // as versions without a signed clock wrote it
+        val later = assertNotNull(Client.load(p, t.server, t.storage))
+        assertTrue(later.clock.now() >= trueNow + tenHours)
+        later.sync(t.circle)
+        assertTrue(later.clock.now() < trueNow + 60_000UL)
+        val next = assertNotNull(Client.load(p, t.server, t.storage))
+        assertTrue(next.clock.now() < trueNow + 60_000UL, "the next process starts right")
+    }
+
+    /** [push], a push of [type] that the server signed at [sentAt], sealed to A's phone. */
+    private suspend fun sealed(t: Two, type: Int, sentAt: ULong, body: ByteArray): ByteArray {
+        val push = Pushes.make(p, t.server.signingKey, t.a.keys.deviceId, type, sentAt, body)
+        return Pushes.seal(p, push, t.a.keys.deviceId, t.a.keys.encryption.publicKey)
+    }
+
+    /**
+     * An SOS that comes as a push to a phone whose own clock is half an hour behind, in a process
+     * the push started, which has heard no server yet, as an iPhone's extension is: the phone asks
+     * for the server's signed time, judges the push by it, and shows the SOS (§14.2).
+     */
+    @Test
+    fun aPushIsJudgedByASignedTimeWhenTheClockIsOff() = runBlocking {
+        val t = two(p)
+        t.a.login()
+        val now = t.a.clock.now()
+        val halfAnHour = 1_800_000L
+        // The app last ran an hour ago, by a clock that was wrong already.
+        t.storage.write(Names.CLOCK, encode { u64(now - 3_600_000UL); u64(now - 3_600_000UL); u64(now - 3_600_000UL) })
+        val record = sos(t, now, 1UL)
+        val push = sealed(t, Pushes.RECORDS, now, Pushes.recordsBody(listOf(PushMessage.Record(now, record.copyOfRange(8, record.size)))))
+
+        val woken = assertNotNull(Client.load(p, t.server, t.storage) { System.currentTimeMillis() - halfAnHour })
+        val saw = Seen()
+        woken.listener = saw
+        val logins = t.server.challenges
+        assertIs<PushReceipt.Opened>(woken.pushed(push))
+        assertEquals(logins + 1, t.server.challenges)
+        assertEquals(listOf("sos"), saw.delivered.map { it.payload.string("t") })
+    }
+
+    /**
+     * A push the server signed two hours ago, held back on its way, to a phone whose clock is
+     * right: the phone fetches its inbox, where the SOS still is, and uses nothing of the push. It
+     * doesn't log in for each such push.
+     */
+    @Test
+    fun aLatePushOnlyWakesThePhone() = runBlocking {
+        val t = two(p)
+        t.a.login()
+        val now = t.a.clock.now()
+        val twoHours = 7_200_000UL
+        t.server.inbox.add(sos(t, now - twoHours, 1UL))
+        val silence = Pushes.silenceBody(t.circle, t.b.deviceId, now - 3UL * twoHours)
+        val woken = assertNotNull(Client.load(p, t.server, t.storage))
+        val saw = Seen()
+        woken.listener = saw
+        val logins = t.server.challenges
+        assertIs<PushReceipt.Late>(woken.pushed(sealed(t, Pushes.SILENCE, now - twoHours, silence)))
+        assertEquals(listOf("sos"), saw.delivered.map { it.payload.string("t") }, "what the inbox holds")
+        assertTrue(saw.silences.isEmpty(), "and nothing of the push")
+        assertIs<PushReceipt.Late>(woken.pushed(sealed(t, Pushes.SILENCE, now - twoHours, silence)))
+        assertEquals(1, saw.delivered.size)
+        assertEquals(logins + 1, t.server.challenges, "one login serves for 10 minutes")
+        // One the server didn't sign is dropped, whatever its time says, and fetches nothing.
+        val gets = t.server.inboxGets
+        val forged = Pushes.make(p, p.crypto.ed25519(ByteArray(32) { 8 }), t.a.keys.deviceId, Pushes.SILENCE, now - twoHours, silence)
+        assertIs<PushReceipt.Dropped>(woken.pushed(Pushes.seal(p, forged, t.a.keys.deviceId, t.a.keys.encryption.publicKey)))
+        assertEquals(gets, t.server.inboxGets)
+        assertEquals(logins + 1, t.server.challenges)
     }
 }

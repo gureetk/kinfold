@@ -378,6 +378,7 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
                     sealed == null -> "dropped"
                     else -> when (val r = c.pushed(sealed)) {
                         is PushReceipt.Dropped -> "dropped"
+                        is PushReceipt.Late -> "late"
                         is PushReceipt.Opened -> when (r.message) {
                             is PushMessage.Silence -> "silence"
                             is PushMessage.Records -> "records"

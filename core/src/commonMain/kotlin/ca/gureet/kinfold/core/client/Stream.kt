@@ -206,6 +206,7 @@ internal class StreamRunner(private val c: Client, private val pingIntervalMs: L
                 StreamMessage.EVENT -> event(body)
                 StreamMessage.TIME -> {
                     c.clock.observe(readAll(body) { u64() })
+                    c.signTime()
                     c.saveClock()
                 }
                 StreamMessage.RESULT -> {
