@@ -227,6 +227,8 @@ for t in E["invalid"]:
     state = state_at(t["log_seq"])
     check("envelopes", t["name"],
           client(hx(t["copy"]), state, hx(t["receiver_device_id"]), keys(t["receiver_keys"])) == t["error"])
+    check("envelopes", t["name"] + " against the sender",
+          ev.against_sender(hx(t["copy"]), state, hx(t["receiver_device_id"]), t["error"]) == t["against_sender"])
     check("envelopes", t["name"] + " server", server(hx(t["upload"]), state) == t["server_error"])
 for t in E["server_rejects"]:
     state = state_at(t["log_seq"])
@@ -692,6 +694,8 @@ for t in QE["invalid"]:
     state = q_state(t["log_seq"])
     check("pq", t["name"], client(hx(t["copy"]), state, hx(t["receiver_device_id"]), keys(t["receiver_keys"]))
           == t["error"])
+    check("pq", t["name"] + " against the sender",
+          ev.against_sender(hx(t["copy"]), state, hx(t["receiver_device_id"]), t["error"]) == t["against_sender"])
     check("pq", t["name"] + " server", server(hx(t["upload"]), state) == t["server_error"])
 for t in QE["server_rejects"]:
     state = q_state(t["log_seq"])

@@ -2,6 +2,7 @@
 package ca.gureet.kinfold.ui
 
 import android.content.Intent
+import android.os.Process
 import android.util.Log
 import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.app.Battery
@@ -13,6 +14,7 @@ import ca.gureet.kinfold.core.rendezvous.Invite
 import ca.gureet.kinfold.map.Maps
 import ca.gureet.kinfold.share.Probes
 import ca.gureet.kinfold.share.SharingService
+import ca.gureet.kinfold.store.Erase
 import ca.gureet.kinfold.widget.FamilyWidget
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -40,9 +42,11 @@ import kotlinx.coroutines.withContext
  * - `--ez endlinks true`: end every open share link;
  * - `--ez widget true`: draw the home-screen widget here, as a launcher would, and log what it shows;
  * - `--ez delete true`: make the export Settings saves, print its size to logcat, then delete the
- *   account as Settings does, which erases the app's data and closes it.
+ *   account as Settings does, which erases the app's data and closes it;
+ * - `--ez cuterase true`: on a phone not set up, keep files as one that is, begin to erase them, and
+ *   end the app there, as if the phone went down.
  *
- * The last seven work on a phone already in, sent to the running app (`am start` again).
+ * The last eight are sent to the running app (`am start` again), all but the last to a phone already in.
  *
  * Once in, it shows the home screen, so that the map is drawn.
  *
@@ -67,9 +71,10 @@ object TestDriver {
         val history = intent.getBooleanExtra("history", false)
         val widget = intent.getBooleanExtra("widget", false)
         val delete = intent.getBooleanExtra("delete", false)
+        val cutErase = intent.getBooleanExtra("cuterase", false)
         // Read once: an intent handed to the activity again must not repeat its steps.
         intent.replaceExtras(android.os.Bundle())
-        if (setup == null && invite == null && !share && !checkIn && !sos && precision == null && !link && !endLinks && !history && !widget && !delete) return
+        if (setup == null && invite == null && !share && !checkIn && !sos && precision == null && !link && !endLinks && !history && !widget && !delete && !cutErase) return
         Kinfold.scope.launch {
             try {
                 if (setup != null) {
@@ -150,6 +155,11 @@ object TestDriver {
                 if (delete) {
                     Log.i(TAG, "export ${Kinfold.family.export().length} characters")
                     Log.i(TAG, "delete failed: ${deleteAccount(activity.applicationContext)}")
+                }
+                if (cutErase) {
+                    for (file in listOf("device", "server", "app-family")) Kinfold.storage.write(file, ByteArray(32))
+                    Erase.begin(activity.applicationContext)
+                    Process.killProcess(Process.myPid())
                 }
             } catch (e: Exception) {
                 Kinfold.log.write("test", "state" to "failed", "error" to Kinfold.describe(e))

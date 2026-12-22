@@ -98,7 +98,21 @@ class EnvelopeTest {
             } else {
                 namesItsSender(sender, t.hex("copy"), state, name)
             }
+            assertEquals(countsAgainst(t), got.against, "$name: against its sender")
         }
+    }
+
+    /**
+     * The `seq` that the refusal of [t] counts against its sender by (§7.6), or null where it doesn't.
+     * A device that can't use X-Wing can't open such a body, whatever is wrong with it: then it
+     * doesn't.
+     */
+    private fun countsAgainst(t: JsonObject): ULong? {
+        if (!t.bool("against_sender")) return null
+        val env = Envelope.parse(t.hex("copy"))
+        val unable = t.str("error") == "bad_wrap" && !p.hasXWing &&
+            env.recipients.single { it.id == Bytes.of(t.hex("receiver_device_id")) }.suite == Protocol.SUITE_XWING
+        return if (unable) null else env.header.seq
     }
 
     private fun namesItsSender(sender: Device?, copy: ByteArray, state: CircleState, name: String) {
@@ -286,6 +300,7 @@ class EnvelopeTest {
             assertEquals(serverError, Envelopes.serverRefusal(p, t.hex("upload"), state, pqNow)?.code, "$name (server)")
             // Each comes after the signature, so the receiver can name who sent it: `downgraded` must (§7.6).
             namesItsSender((got as Receipt.Refused).sender, t.hex("copy"), state, name)
+            assertEquals(countsAgainst(t), got.against, "$name: against its sender")
         }
 
         val rejects = pq.list("server_rejects")

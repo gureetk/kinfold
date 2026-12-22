@@ -20,6 +20,7 @@ import ca.gureet.kinfold.core.app.driveFix
 import ca.gureet.kinfold.core.app.phoneSettings
 import ca.gureet.kinfold.core.app.sendFix
 import ca.gureet.kinfold.core.app.sendHeartbeat
+import ca.gureet.kinfold.store.Erase
 import java.util.TimeZone
 import kotlin.math.roundToLong
 import kotlinx.coroutines.CoroutineScope
@@ -88,7 +89,14 @@ class SharingService : Service() {
         watcher?.close()
         driving?.stop()
         Connection.release(OWNER)
-        runBlocking { Kinfold.family.flush() }
+        // A phone erasing itself keeps nothing more. What can't be saved is no reason to end the app.
+        if (!Erase.begun) {
+            try {
+                runBlocking { Kinfold.family.flush() }
+            } catch (e: Exception) {
+                log.write("failed", "what" to "saving as sharing stops", "error" to Kinfold.describe(e))
+            }
+        }
         scope.cancel()
         super.onDestroy()
     }

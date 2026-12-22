@@ -750,6 +750,28 @@ check('state: lost wins over the logs', postQuantumState(true, 'ready', true, fa
     && got.leftOut[0].devices.length === 1 && K.bytesEqual(got.leftOut[0].devices[0].deviceId, tablet.device_id)
     && K.bytesEqual(got.leftOut[0].sender.deviceId, phone.device_id));
 
+  // What fails by its sender's own doing is told apart, by its seq (§7.6); a body the server changed isn't.
+  const refused = [], unreadable = [];
+  d.listeners.onRefused = x => refused.push(x.error);
+  d.listeners.onUnreadable = x => unreadable.push(x);
+  {
+    const b = bundleOf(d);
+    const me = { device_id: d.deviceId, key_id: K.fromHex(d.rec.deks.at(-1).keyId), dek_pub: b.dek_pub, pq_pub: b.pq_pub, suite: K.SUITE };
+    const noise = async (payload, change = x => x) => {
+      const { upload } = await K.sealEnvelope({
+        header: { kind: 1, circle_id: c.id, sender_device_id: phone.device_id, seq: ++seq, sent_at: BigInt(NOW), ttl_s: 3600, log_head: head },
+        recipients: [me, { ...me, device_id: tablet.device_id }], payload: enc.encode(payload), signer: dsk, senderPq: false,
+      });
+      await d.receiveNow(K.concat(K.u64(BigInt(NOW)), change(K.copyFor(upload, d.deviceId))));
+    };
+    await noise('not a payload');
+    await noise(JSON.stringify({ t: 'sig', k: 'live_req' }));   // a direct payload, in a circle envelope
+    await noise(JSON.stringify({ t: 'hb', ts: NOW, flags: [] }), copy => { copy[copy.length - 1] ^= 1; return copy; });
+  }
+  check('unreadable: each refused for what it was', refused.join() === 'bad_payload,not_allowed,bad_wrap_body');
+  check('unreadable: the sender\'s own doing alone, by seq', unreadable.map(x => x.seq).join() === `${seq - 2n},${seq - 1n}`
+    && unreadable.every(x => K.bytesEqual(x.sender.deviceId, phone.device_id) && K.bytesEqual(x.circleId, c.id)));
+
   // One that the page failed on within the day, and opened days later, is judged by when it came.
   wall.now -= HOUR;
   c.changesSeen.set(6, wall.now - DAY + HOUR);

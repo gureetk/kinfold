@@ -107,6 +107,15 @@ enum class AlertKind(val wire: String, val notifies: Boolean, val urgent: Boolea
     LEFT_OUT("left_out", notifies = true, urgent = false),
 
     /**
+     * A device in the family keeps sending what can't be opened, or isn't allowed (§7.6). The server
+     * counts it as a sign of life, so nobody would hear that the phone went quiet.
+     */
+    UNREADABLE("unreadable", notifies = true, urgent = false),
+
+    /** For more than a day the server has had an older version of the family's log than this phone (§6.7). */
+    BEHIND("behind", notifies = true, urgent = false),
+
+    /**
      * This phone has tried for a day to publish its post-quantum key to the family and can't
      * (PROTOCOL.md §4.5): the server may be refusing it. Until it is there, what this phone sends
      * and receives is protected as before.
@@ -193,6 +202,8 @@ enum class AlertKind(val wire: String, val notifies: Boolean, val urgent: Boolea
             DOWNGRADED -> "A device in your family sent without post-quantum encryption"
             UNHEARD -> "A device in your family missed a change"
             LEFT_OUT -> "A device in your family leaves someone out"
+            UNREADABLE -> "A device in your family sends what this phone can't read"
+            BEHIND -> "Your server has an old version of your family"
             PQ_KEY -> "This phone can't publish its post-quantum key"
             PQ_REQUIRE -> PostQuantumWords.REQUIRE_FAILED_TITLE
             PLACE -> "Someone arrived at a place or left it"

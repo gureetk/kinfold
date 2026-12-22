@@ -42,9 +42,10 @@ sealed class Receipt {
     /**
      * Discarded, for [reason]. [sender] is the device that signed it, as the receiver's verified log
      * knows it, once its signature has verified (§7.6 step 6); null for a refusal before that, which
-     * names no one.
+     * names no one. [against] is the envelope's `seq` where the refusal counts against its sender,
+     * as one that is faulty or sends noise, and null where it doesn't.
      */
-    class Refused(val reason: Reason, val sender: Device? = null) : Receipt()
+    class Refused(val reason: Reason, val sender: Device? = null, val against: ULong? = null) : Receipt()
 }
 
 /**
@@ -236,15 +237,21 @@ object Envelopes {
         }
         // From here on the sender's signature has verified, so every refusal names it (§7.6).
         fun refused(reason: Reason) = Receipt.Refused(reason, sender)
+        // Everything from the suite here to the payload is among what the sender signed: a failure there is its doing.
+        fun noise(reason: Reason) = Receipt.Refused(reason, sender, against = env.header.seq)
         afterSignature(env, state, now, replay, highest)?.let { return refused(it) }
         val mine = env.recipients.firstOrNull { it.id == me } ?: return refused(Reason.NOT_A_RECIPIENT) // 11
         // Only suites 0x0001 and 0x0002 exist (§3.1); another is `bad_wrap`. Other recipients' suites are theirs.
-        val size = Protocol.bodySize(mine.suite) ?: return refused(Reason.BAD_WRAP)
+        val size = Protocol.bodySize(mine.suite) ?: return noise(Reason.BAD_WRAP)
         // The suite the sender signed for this device must be the one the log allowed at the head it signed (§4.6, §7.6).
         val headSeq = checkNotNull(state.seqOf(env.header.logHead)) // step 7 found it
         val receiver = state.device(me)
         suiteRefusal(mine.suite, sender, receiver, env.header.sentAt, headSeq, own?.since(receiver), own?.since(sender), own?.now)
-            ?.let { return refused(it) }
+            ?.let { why ->
+                // Where both have X-Wing now, one of them was removed and added again since that head, and an
+                // honest sender knew its earlier key. A downgrade has an alert of its own.
+                return if (why == Reason.BAD_WRAPS && !(sender.pq && receiver?.pq == true)) noise(why) else refused(why)
+            }
         val body = env.rest
         // A body that isn't the one the sender hashed is the server's or the network's doing (§7.6).
         if (body.size != size || !p.h(Label.WRAP_BODY, body).contentEquals(mine.bodyHash.toByteArray())) {
@@ -254,14 +261,16 @@ object Envelopes {
         val enc = checkNotNull(Protocol.encSize(mine.suite))
         val info = Envelope.wrapInfo(p, env.headerBytes, mine.id, mine.keyId, mine.suite)
         val secret = key.open(mine.suite, body.copyOfRange(0, enc), info, body.copyOfRange(enc, body.size))
-            ?.takeIf { it.size == 32 } ?: return refused(Reason.BAD_WRAP)
+            ?.takeIf { it.size == 32 }
+            // A device that has lost X-Wing can open no such body, whoever sent it (§4.4).
+            ?: return if (mine.suite == Protocol.SUITE || (key.xwing != null && p.xwingReady())) noise(Reason.BAD_WRAP) else refused(Reason.BAD_WRAP)
         val (payloadKey, nonce) = Envelope.payloadKeys(p, secret) // 12
         val padded = p.crypto.aesGcmOpen(payloadKey, nonce, env.ciphertext, p.h(Label.ENV_AAD, env.recipientsPart))
-            ?: return refused(Reason.BAD_CIPHERTEXT)
-        val bytes = Padding.unpadBucket(padded) ?: return refused(Reason.BAD_PADDING) // 13
-        val payload = Json.parsePayload(bytes) ?: return refused(Reason.BAD_PAYLOAD) // 14
+            ?: return noise(Reason.BAD_CIPHERTEXT)
+        val bytes = Padding.unpadBucket(padded) ?: return noise(Reason.BAD_PADDING) // 13
+        val payload = Json.parsePayload(bytes) ?: return noise(Reason.BAD_PAYLOAD) // 14
         when (SenderRules.verdict(p, payload, env.header.kind, sender, state, me)) { // 15
-            SenderRules.Verdict.NOT_ALLOWED -> return refused(Reason.NOT_ALLOWED)
+            SenderRules.Verdict.NOT_ALLOWED -> return noise(Reason.NOT_ALLOWED)
             SenderRules.Verdict.HELD -> return Receipt.Held(env)
             SenderRules.Verdict.ALLOWED -> {}
         }

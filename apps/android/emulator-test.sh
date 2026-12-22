@@ -251,6 +251,20 @@ if [ "$role" = joiner ]; then
     fresh=$(applog | grep -c '"e":"process","state":"start".*"set_up":false' || true)
     adb shell am start -n "$pkg/.ui.MainActivity"
     await applog '"e":"process","state":"start".*"set_up":false' 60 $((fresh + 1))
+
+    # An erase that the phone going down cut short, with files left that no key opens: the next
+    # start finishes it, and the app opens as on a phone that was never set up.
+    fresh=$(applog | grep -c '"e":"process","state":"start".*"set_up":false' || true)
+    adb shell am start -n "$pkg/.ui.MainActivity" --ez cuterase true
+    waited=0
+    while adb shell pidof "$pkg" > /dev/null 2>&1; do
+        waited=$((waited + 2))
+        [ "$waited" -gt 60 ] && fail "the app didn't end in the middle of erasing"
+        sleep 2
+    done
+    adb shell am start -n "$pkg/.ui.MainActivity"
+    await applog '"e":"account","state":"erased"' 60
+    await applog '"e":"process","state":"start".*"set_up":false' 60 $((fresh + 1))
 fi
 
 if adb logcat -d -b crash | grep -q "$pkg"; then

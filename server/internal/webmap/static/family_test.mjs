@@ -407,6 +407,24 @@ const ctx = (me, st = state(), now = NOW + 60_000) => ({ state: st, me: toHex(me
   check('unheard: whatever the server\'s time says', F.unheard(f, missed(), NOW + 40 * DAY, NOW + 1) === false && F.unheard(f, missed(), NOW - 40 * DAY, NOW + 1) === false);
   check('unheard: a day later it is shown again', F.unheard(f, missed(), NOW, NOW + DAY) === true && f.events.length === 4);
 
+  // Messages that fail by the device's own doing: shown after five within a day, each counted once, and then once a day.
+  const u = F.emptyFamily();
+  delete u.unreadable;
+  delete u.unreadableAt;
+  const noise = (family, seq, wall) => F.unreadable(family, { circleId: circle, sender, seq: BigInt(seq) }, NOW, wall);
+  check('unreadable: four say nothing, however often one of them comes', [1, 2, 3, 4, 4, 4, 4].every(seq => noise(u, seq, NOW) === false) && u.events.length === 0);
+  const later = structuredClone(u);
+  check('unreadable: the fifth within the day is shown, after a reload too', noise(later, 5, NOW + DAY - 1) === true && later.events[0].k === 'unreadable'
+    && Object.keys(later.events[0]).sort().join() === 'account,device,family,id,k,kind,ts');
+  check('unreadable: not again within the day', [6, 7, 8, 9, 10, 11].every(seq => noise(later, seq, NOW + DAY) === false));
+  check('unreadable: and after it, only for five more', [12, 13, 14, 15].every(seq => noise(later, seq, NOW + 2 * DAY) === false) && noise(later, 16, NOW + 2 * DAY) === true);
+  check('unreadable: a day later the first four count no more', noise(u, 5, NOW + DAY) === false && Object.keys(Object.values(u.unreadable)[0]).join() === '5');
+  check('unreadable: in the banner', F.bannerNotices(later, NOW).every(x => x.k === 'unreadable') && F.bannerNotices(later, NOW).length === 2);
+  F.prune(later, [state()], toHex(GUARDIAN), NOW);
+  check('unreadable: kept while the device is in the family', Object.keys(later.unreadableAt).length === 1);
+  F.prune(later, [{ ...state(), members: new Map([...state().members].filter(([k]) => k !== toHex(OTHER))) }], toHex(GUARDIAN), NOW);
+  check('unreadable: forgotten with it', Object.keys(later.unreadableAt).length === 0);
+
   const g = F.emptyFamily();
   delete g.unheardAt;
   delete g.leftOut;   // a family stored before these existed

@@ -499,6 +499,8 @@ function leave(c) {
  * receivedAt }) for every payload that passed every check of §7.6; onObject({ circleId, objectId,
  * payload, author }) for every stored object accepted (§8.7); onChange() whenever a family's log,
  * this device or its stream changed; onAlert(push) for a silence alert (§14.2); onRefused(what);
+ * onUnreadable({ circleId, sender, seq }) after the onRefused of an envelope that failed by its sender's
+ * own doing (§7.6): the page counts them, each seq once;
  * onDowngraded({ circleId, sender, receivers }) before the onDelivery of an envelope whose copies for
  * other devices the sender should have sealed with post-quantum encryption and didn't (§7.6);
  * onUnheard({ circleId, sender, goes, misses }) before that of an envelope whose sender goes by the
@@ -521,7 +523,7 @@ export class WebDevice {
     this.missed = false;
     /** The envelopes being handled now, so that a log fetched for one doesn't start on it again. */
     this.handling = new Set();
-    this.listeners = { onDelivery() {}, onObject() {}, onChange() {}, onAlert() {}, onRefused() {}, onDowngraded() {}, onUnheard() {}, onLeftOut() {}, onLinkedClassical() {} };
+    this.listeners = { onDelivery() {}, onObject() {}, onChange() {}, onAlert() {}, onRefused() {}, onUnreadable() {}, onDowngraded() {}, onUnheard() {}, onLeftOut() {}, onLinkedClassical() {} };
     this.stream = null;
     this.streamState = 'closed';
     this.xwing = PQ;
@@ -936,6 +938,7 @@ export class WebDevice {
       if (r.error !== 'replay') {
         this.listeners.onRefused({ what: 'envelope', circleId: c.id, error: r.error, ...(r.sender ? { sender: senderOf(r.sender) } : {}) });
       }
+      if (r.against !== undefined) this.listeners.onUnreadable({ circleId: c.id, sender: senderOf(r.sender), seq: r.against });
       return;
     }
     const v = r.envelope;

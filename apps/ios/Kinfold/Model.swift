@@ -67,12 +67,16 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
 
     private override init() {
         super.init()
+        // Before anything reads the files: those that an erase cut short left can't be opened.
+        let halfErased = UserDefaults.standard.bool(forKey: Self.erasingKey)
+        if halfErased { Self.eraseStored(log) }
         let sealer = KeychainSealer()
         app = IosApp(dir: Shared.storageDirectory.path, sealer: sealer, vault: EnclaveVault.forThisDevice, ios: self, hooks: self)
         if sealer.failure != 0 {
             // Without the key, nothing secret can be kept: setting up and joining fail.
             app.log(event: "keychain", keys: ["state", "status"], values: ["failed", KotlinInt(value: sealer.failure)])
         }
+        if halfErased { app.log(event: "account", keys: ["state"], values: ["erased"]) }
         // Without the app group, the extensions can't open the device's files: pushes show the fixed text.
         app.log(event: "storage", keys: ["app_group"], values: [KotlinBoolean(value: Shared.inGroup)])
         maps.model = self
@@ -493,9 +497,12 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
      * group's, and its settings. Then a new core on the empty files, for the start screens, and
      * [then]. The Keychain and the files go on another thread, each step timed in the system's
      * log (never a name or a path inside the containers), since removing files can take a while.
+     * If the app is ended in the middle, it finishes the erase when it next starts: a setting says
+     * so until the very end.
      */
     private func erase(then: @escaping () -> Void) {
         let started = Date()
+        UserDefaults.standard.set(true, forKey: Self.erasingKey)
         app.log(event: "account", keys: ["state"], values: ["erasing"])
         app.close()
         locator.stop()
@@ -516,7 +523,10 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
         }
     }
 
-    /** The Keychain items, files, log and settings that [erase] removes, off the main thread. */
+    /** Set while an erase is under way, and gone with the app's other settings at its end. */
+    private static let erasingKey = "erasing"
+
+    /** The Keychain items, files, log and settings that [erase] removes, off the main thread, or at the start after one cut short. */
     private static func eraseStored(_ log: EventLog) {
         let trace = Logger(subsystem: "ca.gureet.kinfold", category: "erase")
         var step = Date()

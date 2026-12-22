@@ -2461,6 +2461,66 @@ class Family(internal val host: FamilyHost) {
         refresh()
     }
 
+    /**
+     * What [sender] sent in [circleId] under [seq] failed by its own doing: it couldn't be opened,
+     * or said what it may not (§7.6). A phone with a fault does that, or one with a changed app that
+     * means to look alive to the server, whose silence watch counts what it can't read (§14.1). One
+     * says little, so the person is told after [UNREADABLE_TIMES] within a day by this phone's own
+     * clock, each `seq` counted once however often the server delivers it, and at most once a day for
+     * each device in each circle. It is logged by device ID only.
+     */
+    suspend fun unreadable(circleId: Bytes, sender: Device, seq: ULong) {
+        val key = b64(circleId) + "/" + b64(sender.id)
+        val wall = wallNow()
+        val due = lock.withLock {
+            val told = rec.unreadableAt[key]
+            if (told != null && told <= wall && wall - told < UNREADABLE_EVERY_MS) return@withLock false
+            val seen = rec.unreadable.getOrPut(key) { HashMap() }
+            seen.values.removeAll { it > wall || wall - it >= UNREADABLE_EVERY_MS }
+            if (seq.toString() in seen) return@withLock false
+            seen[seq.toString()] = wall
+            val enough = seen.size >= UNREADABLE_TIMES
+            if (enough) {
+                rec.unreadable.remove(key)
+                Mend.tellAgain(rec.unreadableAt, key, UNREADABLE_EVERY_MS, wall)
+            }
+            save()
+            enough
+        }
+        if (!due) return
+        log("unreadable", "device" to b64(sender.id))
+        val me = client()?.keys?.accountId
+        val word = deviceWord(sender.kind)
+        addAlert(
+            AlertKind.UNREADABLE,
+            sender.accountId,
+            "This phone can't read what ${named(listOf(sender), me)} sends",
+            "$UNREADABLE_TIMES of its messages in the last day were broken, or said what that $word may not say. It may have a fault, or run a changed app. " +
+                "Your server can't tell such messages from real ones, so it may not say so if that $word goes quiet. " +
+                "Update Kinfold on both, and if it keeps happening, remove that $word from your family and add it again.",
+            sender.id,
+        )
+        refresh()
+    }
+
+    /**
+     * For more than a day the server has served less of the family's log than this phone verified
+     * (§6.7). The client tells once for each stretch of it. This phone keeps its log and goes on
+     * sending by it, which an honest server refuses until the log is put back.
+     */
+    suspend fun serverBehind() {
+        log("behind")
+        addAlert(
+            AlertKind.BEHIND,
+            null,
+            "Your server has an old version of your family",
+            "For more than a day your server's record of who is in your family has been older than this phone's. It may have been restored from a backup, " +
+                "or it may be hiding changes. This phone keeps what it knows, but your server may refuse what it sends: locations, messages, check-ins and SOS. " +
+                "Tell whoever runs your server. In repair mode, your phones put back what it lost.",
+        )
+        refresh()
+    }
+
     /** [sender] at the start of a sentence: "Sam's phone", or "Your tablet" for one of [me]'s own. */
     private suspend fun whoseDevice(sender: Device, me: Bytes?): String =
         if (sender.accountId == me) "Your ${deviceWord(sender.kind)}" else "${nameOrSomeone(sender.accountId)}'s ${deviceWord(sender.kind)}"
@@ -2918,6 +2978,10 @@ class Family(internal val host: FamilyHost) {
         /** The most often the person is told that one device hasn't heard of a change to the family (§7.6). */
         const val UNHEARD_EVERY_MS = 86_400_000L
 
+        /** How many messages of one device must fail by its own doing within [UNREADABLE_EVERY_MS] before the person is told, and the most often they are (§7.6). */
+        const val UNREADABLE_TIMES = 5
+        const val UNREADABLE_EVERY_MS = 86_400_000L
+
         /** A report older than this when it arrives raises no alert of its own (a phone catching up on its inbox). */
         const val FRESH_MS = 3_600_000L
 
@@ -3117,6 +3181,10 @@ internal class Records {
     val unheardAt = HashMap<String, Long>()
     val leftOutTold = HashSet<String>()
 
+    /** By circle and device ID, the `seq` of each message that failed by its sender's own doing (§7.6) and when it came, by this phone's own clock, and when the person was last told. */
+    val unreadable = HashMap<String, HashMap<String, Long>>()
+    val unreadableAt = HashMap<String, Long>()
+
     /**
      * Since when this admin's phone has failed to make the family require post-quantum encryption,
      * by its own clock, and whether the person has been told; null while it isn't failing (§16.7).
@@ -3210,6 +3278,8 @@ internal class Records {
         if (forkTold.isNotEmpty()) o["fork_told"] = Json.Arr(forkTold.sorted().map { Json.Str(it) })
         if (downgradedAt.isNotEmpty()) o["downgraded_at"] = Json.Obj(downgradedAt.mapValues { Json.Num(it.value) })
         if (unheardAt.isNotEmpty()) o["unheard_at"] = Json.Obj(unheardAt.mapValues { Json.Num(it.value) })
+        if (unreadable.isNotEmpty()) o["unreadable"] = Json.Obj(unreadable.mapValues { (_, seen) -> Json.Obj(seen.mapValues { Json.Num(it.value) }) })
+        if (unreadableAt.isNotEmpty()) o["unreadable_at"] = Json.Obj(unreadableAt.mapValues { Json.Num(it.value) })
         if (leftOutTold.isNotEmpty()) o["left_out_told"] = Json.Arr(leftOutTold.sorted().map { Json.Str(it) })
         requireFailingSince?.let { o["require_failing"] = Json.Arr(listOf(Json.Num(it), Json.Bool(requireFailingTold))) }
         mySos?.let { m ->
@@ -3297,6 +3367,11 @@ internal class Records {
             (o.fields["fork_told"] as? Json.Arr)?.items?.forEach { (it as? Json.Str)?.value?.let(r.forkTold::add) }
             (o.fields["downgraded_at"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.downgradedAt[k] = it } }
             (o.fields["unheard_at"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.unheardAt[k] = it } }
+            (o.fields["unreadable"] as? Json.Obj)?.fields?.forEach { (k, v) ->
+                val seen = r.unreadable.getOrPut(k) { HashMap() }
+                (v as? Json.Obj)?.fields?.forEach { (seq, at) -> num(at)?.let { seen[seq] = it } }
+            }
+            (o.fields["unreadable_at"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.unreadableAt[k] = it } }
             (o.fields["left_out_told"] as? Json.Arr)?.items?.forEach { (it as? Json.Str)?.value?.let(r.leftOutTold::add) }
             arr(o.fields["require_failing"])?.let { a ->
                 r.requireFailingSince = num(a.getOrNull(0))
