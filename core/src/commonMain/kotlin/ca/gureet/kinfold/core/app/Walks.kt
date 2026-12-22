@@ -3,6 +3,7 @@ package ca.gureet.kinfold.core.app
 
 import ca.gureet.kinfold.core.client.Client
 import ca.gureet.kinfold.core.client.Delivery
+import ca.gureet.kinfold.core.client.Moment
 import ca.gureet.kinfold.core.client.Wake
 import ca.gureet.kinfold.core.identity.KeyBundle
 import ca.gureet.kinfold.core.log.CircleState

@@ -2300,6 +2300,20 @@ class Client private constructor(
         if (v.branched) throw ClientException("the server's log of the family has branched from this device's, and it sends nothing until the server serves this device's")
     }
 
+    /**
+     * [checkCanSend] for every circle: what goes past the circles, a share link's updates, stops with
+     * them (§12). Under [lock].
+     */
+    internal fun checkCanSendAny() {
+        for (id in views.keys) checkCanSend(id)
+    }
+
+    /** Whether this device has stopped sending to a circle it is in, and to its share links with it ([checkCanSend]). */
+    suspend fun stoppedSending(): Boolean = lock.withLock { attempt { checkCanSendAny() }.isFailure }
+
+    /** What the monotonic clock read when each share link's time began to count, by the link's secret. In memory only: it means nothing to another process. Under [lock]. */
+    internal val linkClocks = HashMap<Bytes, Long>()
+
     /** Forgets the hidden heads that are in the verified log now: the mark ends with the last of them. Under [lock]. */
     private fun clearForkIfKnown(v: CircleView) = changeForks(v) { all -> all.filterKeys { !v.state.hasEntry(it) } }
 
@@ -2652,6 +2666,10 @@ internal object Names {
     const val PUSH = "push"
     const val WATCHING = "watching"
     const val INVITES = "invites"
+    /** The share links this device made ([Kept]), each with the secret its address carries. */
+    const val LINKS = "links"
+
+    /** The same before how long each lasts was kept: taken over once, and deleted. */
     const val SHARES = "shares"
     const val SHARE_SEQ = "share-seq"
 

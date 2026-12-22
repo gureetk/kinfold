@@ -216,6 +216,9 @@ class TrustedClock(
     /** The monotonic clock now, in milliseconds from nowhere in particular: only another reading in this process means anything beside it. */
     fun monotonicNow(): Long = monotonic()
 
+    /** Now by each clock ([Moment]). */
+    internal fun moment(): Moment = Moment(now().toLong(), wallNow().toLong(), monotonicNow())
+
     /** The phone's own clock less trusted time, once a server time has been taken since this clock was made; null before. */
     fun wallDriftMs(): Long? {
         val h = heard.load() ?: return null

@@ -142,7 +142,7 @@ Crash detection is off unless you turn it on in **Drives**. After what looks lik
 
 ## Share by link
 
-**Share by link** makes a link for someone without Kinfold, such as a friend picking you up, lasting from an hour to a day. Send it from your phone's share sheet. Whoever opens it sees where you are, as precisely as your family does, until the link ends. Before you make one, the screen says what a link trusts: the page comes from your server, and its map tells the server roughly where you are. You can have five links open at a time. Each shows how often it was opened, and **End** ends it at once.
+**Share by link** makes a link for someone without Kinfold, such as a friend picking you up, lasting from an hour to a day. Send it from your phone's share sheet. Whoever opens it sees where you are, as precisely as your family does, until the link ends. Before you make one, the screen says what a link trusts: the page comes from your server, and its map tells the server roughly where you are. You can have five links open at a time. Each shows how often it was opened, and **End** ends it at once. If your server can't be reached at that moment, your phone stops updating the link all the same, and keeps asking the server to end it: until it has, people with the link may still see your last position.
 
 ## Teens and guardians
 

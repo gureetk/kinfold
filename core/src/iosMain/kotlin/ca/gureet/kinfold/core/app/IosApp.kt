@@ -976,9 +976,13 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
         }
     }
 
-    /** Ends a share link at once; [done] gets true once the server has ended it. */
-    fun endLink(linkId: Bytes, done: (Boolean) -> Unit) {
-        scope.launch { done(attempt("ending a share link") { family.endLink(linkId) }) }
+    /** Ends a share link at once; [done] gets whether the server has ended it too. */
+    fun endLink(linkId: Bytes, done: (LinkEnd) -> Unit) {
+        scope.launch {
+            var end = LinkEnd.FAILED
+            attempt("ending a share link") { true.also { end = family.endLink(linkId) } }
+            done(end)
+        }
     }
 
     /** Asks the server how often each open link was opened. */

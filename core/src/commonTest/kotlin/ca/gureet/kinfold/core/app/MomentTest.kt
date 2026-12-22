@@ -2,6 +2,7 @@
 package ca.gureet.kinfold.core.app
 
 import ca.gureet.kinfold.core.client.MemoryStorage
+import ca.gureet.kinfold.core.client.Moment
 import ca.gureet.kinfold.core.client.RepairNote
 import ca.gureet.kinfold.core.wire.Bytes
 import kotlin.test.Test
@@ -25,6 +26,7 @@ class MomentTest {
         assertEquals(30 * minute, later(-600, -600, 30).since(start), "and a wall clock set back")
         assertEquals(20 * minute, later(0, 30, null).since(start), "after a restart: the wall clock, ten minutes less")
         assertEquals(5 * minute, later(5, 14, 5).since(start), "a wall clock put right by some minutes")
+        assertEquals(14 * minute, later(5, 14, 5).since(start, wallMargin = 0), "which counts where too early is better than too late")
         assertEquals(-5 * minute, later(5, 5, 5).past(start.at + 10 * minute, start))
         assertEquals(2 * minute, later(0, 0, 12).past(start.at + 10 * minute, start))
     }

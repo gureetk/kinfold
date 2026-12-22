@@ -399,9 +399,9 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
         }
     }
 
-    /** Ends a share link at once; `done` gets whether the server has ended it. */
-    func endLink(_ link: SharedLink, done: @escaping (Bool) -> Void) {
-        app.endLink(linkId: link.linkId) { ended in done(ended.boolValue) }
+    /** Ends a share link at once; `done` gets whether the server has ended it too. */
+    func endLink(_ link: SharedLink, done: @escaping (LinkEnd) -> Void) {
+        app.endLink(linkId: link.linkId) { end in done(end) }
     }
 
     /** Asks the server how often each open link was opened. */

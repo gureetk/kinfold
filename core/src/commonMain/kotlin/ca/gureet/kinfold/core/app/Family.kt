@@ -9,6 +9,7 @@ import ca.gureet.kinfold.core.client.DeviceShare
 import ca.gureet.kinfold.core.client.JoinAsk
 import ca.gureet.kinfold.core.client.LinkAsk
 import ca.gureet.kinfold.core.client.LinkOffer
+import ca.gureet.kinfold.core.client.Moment
 import ca.gureet.kinfold.core.client.Payloads
 import ca.gureet.kinfold.core.client.PendingInvite
 import ca.gureet.kinfold.core.client.PostQuantum
@@ -35,6 +36,7 @@ import ca.gureet.kinfold.core.client.decline
 import ca.gureet.kinfold.core.client.deleteAccount
 import ca.gureet.kinfold.core.client.endInvite
 import ca.gureet.kinfold.core.client.endShare
+import ca.gureet.kinfold.core.client.finishShares
 import ca.gureet.kinfold.core.client.endWatch
 import ca.gureet.kinfold.core.client.finishRotation
 import ca.gureet.kinfold.core.client.grantOf
@@ -93,6 +95,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.concurrent.Volatile
+import kotlin.math.abs
 import kotlin.random.Random
 
 /** A family member's latest position as this phone received it. Kept in memory and in the sealed `app-family` file only. */
@@ -228,8 +231,9 @@ data class FamilyState(
     /** When this phone's own SOS started, while it lasts, and whether the server has its start. */
     val mySos: Long? = null,
     val mySosSent: Boolean = false,
-    /** This phone's open share links, oldest first. */
+    /** This phone's open share links, oldest first, and what their screen says about them all ([LinkWords.notes]). */
     val links: List<SharedLink> = emptyList(),
+    val linkNotes: List<String> = emptyList(),
     /** How many days this phone keeps the family's history, and whether the person may choose: a teen's guardians decide (§5.5 `history_days`). */
     val historyDays: Int = History.DEFAULT_DAYS,
     val canChooseHistory: Boolean = true,
@@ -492,6 +496,7 @@ class Family(internal val host: FamilyHost) {
         // A recovery still at work takes the lost devices out itself, before this phone sends the
         // family anything (§10.4): the round that follows it does the rest.
         if (c.recovering) return
+        finishLinks(c)
         // A phone recovered with a kit sends the family nothing until it has heard from everyone
         // in it (§10.4), a new key for itself included.
         val waits = c.circles().firstOrNull()?.takeIf { c.waitingFor(it) != null }
@@ -1394,8 +1399,8 @@ class Family(internal val host: FamilyHost) {
 
     private suspend fun links(c: Client): List<DeviceShare> {
         val all = openLinks ?: c.shares().also { openLinks = it }
-        val now = host.now()
-        return all.filter { it.expiresAt > now }
+        val now = moment()
+        return all.filter { !it.over(now) }
     }
 
     /**
@@ -1403,7 +1408,7 @@ class Family(internal val host: FamilyHost) {
      * position now, as precisely as the phone shares with the family: exactly; as the grid cell the
      * family last got, while approximate; or nothing while paused. After that each fix goes to it
      * the same way ([linkFix]). Null if the server didn't take the link: no connection, or five
-     * links open already.
+     * links open already; or if this phone has stopped sending to the family ([FamilyState.linkNotes]).
      */
     suspend fun createLink(lastsMs: Long, at: Seen?): SharedLink? {
         val c = client() ?: return null
@@ -1432,19 +1437,36 @@ class Family(internal val host: FamilyHost) {
         return linkOf(link)
     }
 
-    /** Ends a share link at once (API.md §11). True once the server has ended it. */
-    suspend fun endLink(linkId: Bytes): Boolean {
-        val c = client() ?: return false
-        val link = links(c).firstOrNull { it.linkId == linkId } ?: return true
-        val ended = attemptSend("ending a share link") { c.endShare(link) }
-        if (ended) log("link", "state" to "ended_here")
+    /**
+     * Ends a share link at once: nothing more goes to it from this phone, whether or not the server
+     * can be reached to end it there too (API.md §11). While it can't, [maintain] asks again.
+     */
+    suspend fun endLink(linkId: Bytes): LinkEnd {
+        val c = client() ?: return LinkEnd.FAILED
+        val link = links(c).firstOrNull { it.linkId == linkId } ?: return LinkEnd.ENDED
+        val end = try {
+            if (c.endShare(link)) LinkEnd.ENDED else LinkEnd.HERE
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log("failed", "what" to "ending a share link", "error" to describe(e))
+            return LinkEnd.FAILED
+        }
+        log("link", "state" to if (end == LinkEnd.ENDED) "ended_here" else "ending")
         openLinks = null
         lock.withLock {
             linkViews.remove(linkId)
             linkSentAt.remove(linkId)
         }
         refresh()
-        return ended
+        return end
+    }
+
+    /** Links that ended here, by the person or by this phone's own clocks, and not yet on the server: it is asked again. */
+    private suspend fun finishLinks(c: Client) = attempt("ending share links on the server") {
+        val n = c.finishShares()
+        openLinks = null
+        if (n > 0) log("link", "state" to "ended_here", "late" to n)
     }
 
     /**
@@ -1497,7 +1519,7 @@ class Family(internal val host: FamilyHost) {
         lock.withLock { linkSentAt[link.linkId] = host.now().toLong() }
         try {
             if (!c.postShare(link, payload)) {
-                log("link", "state" to "ended_on_server")
+                log("link", "state" to "gone")
                 openLinks = null
                 refresh()
             }
@@ -2646,6 +2668,10 @@ class Family(internal val host: FamilyHost) {
             mySos = rec.mySos?.startedAt,
             mySosSent = rec.mySos?.delivered == true,
             links = links,
+            linkNotes = LinkWords.notes(
+                stopped = id != null && c.stoppedSending(),
+                clocksApart = c.clock.wallDriftMs()?.let { abs(it) > PhoneSettings.CLOCK_OFF_MS } == true,
+            ),
             historyDays = myHistoryDays(st, me),
             hideNames = lock.withLock { rec.hideNames },
             units = lock.withLock { rec.units },

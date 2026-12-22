@@ -1408,6 +1408,14 @@ struct ShareUpdate {
 
 The payload is a `loc` object (§8.2) plus an optional `name`. A viewer, the app or the server's page, refuses an update whose payload repeats a key within an object, as every receiver of a payload does (§8.1). The viewer page computes `link_id` from the fragment itself, ignores updates whose `seq` isn't higher than the last one shown, and shows "ended" after `expires_at`. Only the creating device, a phone or tablet, may post updates (the server checks its login); deleting the link on the server ends it at once.
 
+**When a link ends.** The device that made a link is what ends it, whatever the server does:
+
+- It MUST post nothing more once as much time has passed as the person chose, by the first of its three clocks to say so: trusted time, its wall clock and its monotonic clock, each read when the link was made and kept as in §8.4 (*Counting time for the family*). By trusted time alone, a server that held its clock would go on getting positions for as long as it liked. The wall clock counts in full here, without the 10 minutes it is allowed there, so one that is set ahead ends a link early, never late. `expires_at` stays what it was, by trusted time, since viewers and the server go by it.
+- When the person ends a link, the device MUST first record that it has ended, and from then on posts nothing to it. Only then does it ask the server to delete it. Until the server has, or says that it doesn't know the link or that it has ended, the device tells its person that the last position may still be seen, and asks again: at each start, with its regular upkeep, and before it makes another link. It stops asking once `expires_at` has passed, or a day after the link's time was over. A link whose own clocks ended it before the server's did is asked for in the same way.
+- While the device has stopped sending to its circle (§6.7, §7.7), its links get no updates either, and it makes no new ones: the app has told the person that this phone sends nothing, and that has to be true of links too. The links stay open, and get updates again once the device sends again.
+
+A device whose wall clock is more than 10 minutes from trusted time SHOULD say so where it lists its links, since the times shown there may be wrong. None of this takes back what the server already has: a dishonest server can go on serving the last update it got.
+
 **What a share link trusts.** The viewer page comes from the server, so a compromised server can replace it and read the key from the fragment; and the page's map requests show the server roughly where the shared person is. A share link is the one place where the server is trusted with a location. Apps MUST say so when a link is made, and SHOULD open a share link themselves when they are installed, without the server's page. Servers give the viewer page a low-zoom map only (API.md).
 
 ---
@@ -1910,3 +1918,4 @@ These apply the security review of December 2026. They become draft 0.4 together
 | Forked log | A fork is found only by a fetch that worked, and every hidden head is kept until it is served or let through | 7.7 |
 | Time | What a device tells its person because nothing happened (a teen's phone gone quiet or without positions, a walk that ran late, a check for a time of day) is counted by its own clocks as well as by trusted time; a guardian's phone judges a quiet after 2 minutes of contact with the server, not of one stream; a `silence` push uses up its alert only for a quiet the phone itself counts | 8.2, 8.4, 14.1, 15 |
 | Stored objects | Repair mode explains an older revision for 72 hours, by the device's own clock | 8.7 |
+| Share links | A link ends by the first of its device's three clocks; one its person ends has ended on the device before the server is asked, and the device asks until it has; a device that has stopped sending to its circle posts to no link | 12 |

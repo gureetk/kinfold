@@ -58,9 +58,11 @@ class FileStorageTest {
         s.write("cursor", byteArrayOf(3))
         assertContentEquals(byteArrayOf(1, 2), s.read("device"))
         assertContentEquals(byteArrayOf(7, 1, 2), NSData.create(contentsOfFile = "$d/device")?.toByteArray())
-        s.write("shares", byteArrayOf(5))
-        assertContentEquals(byteArrayOf(7, 5), NSData.create(contentsOfFile = "$d/shares")?.toByteArray())
-        assertContentEquals(byteArrayOf(5), s.read("shares"))
+        for (links in listOf("links", "shares")) {
+            s.write(links, byteArrayOf(5))
+            assertContentEquals(byteArrayOf(7, 5), NSData.create(contentsOfFile = "$d/$links")?.toByteArray())
+            assertContentEquals(byteArrayOf(5), s.read(links))
+        }
         assertContentEquals(byteArrayOf(3), NSData.create(contentsOfFile = "$d/cursor")?.toByteArray())
         s.append("cursor", byteArrayOf(4))
         assertContentEquals(byteArrayOf(3, 4), s.read("cursor"))
