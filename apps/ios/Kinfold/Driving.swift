@@ -18,7 +18,8 @@ final class Driving {
         return q
     }()
 
-    private var feeling = false
+    /** How often Core Motion is read now, in seconds; nil while it is off. */
+    private var every: TimeInterval?
     private var observers: [NSObjectProtocol] = []
 
     /**
@@ -39,33 +40,36 @@ final class Driving {
     func stop() {
         observers.forEach { NotificationCenter.default.removeObserver($0) }
         observers = []
-        if feeling {
+        if every != nil {
             motion.stopDeviceMotionUpdates()
-            feeling = false
+            every = nil
         }
     }
 
-    /** As the family's state changes: Core Motion runs only while a drive is under way. */
+    /**
+     * As the family's state changes: Core Motion runs only while a drive is under way. 20 readings a
+     * second: a jolt the core counts lasts at least 400 ms. With crash detection on, 50, since an
+     * impact lasts a tenth of a second or so; turned on or off during a drive, it counts from then on.
+     */
     func driving(_ on: Bool, _ app: IosApp) {
-        if on == feeling { return }
-        feeling = on
-        if on {
-            guard motion.isDeviceMotionAvailable else { return }
-            // 20 readings a second: a jolt the core counts lasts at least 400 ms. With crash
-            // detection on, 50, since an impact lasts a tenth of a second or so.
-            motion.deviceMotionUpdateInterval = app.family.crashes.enabled ? 0.02 : 0.05
-            motion.startDeviceMotionUpdates(to: queue) { reading, _ in
-                guard let r = reading else { return }
-                app.motionReading(
-                    atMs: Int64(r.timestamp * 1000),
-                    ax: r.userAcceleration.x, ay: r.userAcceleration.y, az: r.userAcceleration.z,
-                    gx: r.gravity.x, gy: r.gravity.y, gz: r.gravity.z
-                )
-            }
-            app.log(event: "drive", keys: ["sensor"], values: ["on"])
-        } else {
-            motion.stopDeviceMotionUpdates()
+        let wanted: TimeInterval? = !on ? nil : app.family.crashes.enabled ? 0.02 : 0.05
+        if wanted == every { return }
+        if every != nil { motion.stopDeviceMotionUpdates() }
+        every = wanted
+        guard let wanted else {
             app.log(event: "drive", keys: ["sensor"], values: ["off"])
+            return
         }
+        guard motion.isDeviceMotionAvailable else { return }
+        motion.deviceMotionUpdateInterval = wanted
+        motion.startDeviceMotionUpdates(to: queue) { reading, _ in
+            guard let r = reading else { return }
+            app.motionReading(
+                atMs: Int64(r.timestamp * 1000),
+                ax: r.userAcceleration.x, ay: r.userAcceleration.y, az: r.userAcceleration.z,
+                gx: r.gravity.x, gy: r.gravity.y, gz: r.gravity.z
+            )
+        }
+        app.log(event: "drive", keys: ["sensor", "every_ms"], values: ["on", String(Int(wanted * 1000))])
     }
 }

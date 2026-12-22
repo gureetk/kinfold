@@ -21,7 +21,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 
 /** What the foreground service is there for, by what the person chose and what their family is owed. */
@@ -105,15 +104,20 @@ class SharingService : Service() {
         log.write("service", "state" to "stop")
         instance = null
         sharer?.stop()
-        Connection.release(OWNER)
-        // A phone erasing itself keeps nothing more. What can't be saved is no reason to end the app.
-        if (!Erase.begun) {
+        // Not here, on the main thread, which would wait for the disk; and not in the service's own
+        // scope, which ends below.
+        val wake = Wakelocks.hold(this, "save", 10_000)
+        Kinfold.scope.launch {
             try {
-                runBlocking { Kinfold.family.flush() }
+                // A phone erasing itself keeps nothing more.
+                if (!Erase.begun) Kinfold.family.flush()
             } catch (e: Exception) {
                 log.write("failed", "what" to "saving as sharing stops", "error" to Kinfold.describe(e))
+            } finally {
+                Wakelocks.release(wake)
             }
         }
+        Connection.release(OWNER)
         scope.cancel()
         super.onDestroy()
     }

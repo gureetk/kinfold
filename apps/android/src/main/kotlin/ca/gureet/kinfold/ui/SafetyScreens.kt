@@ -6,7 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,6 +45,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -53,7 +55,10 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.center
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.toOffset
 import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.app.Alert
 import ca.gureet.kinfold.core.app.AlertKind
@@ -209,7 +214,16 @@ private fun EndOwed(family: FamilyState) {
     }
 }
 
-/** A round button that does [onHeld] once held for [HOLD_SECONDS], counting down; letting go starts again. */
+/**
+ * Whether a finger at [at] still holds a round button of [size] that it pressed: up to a whole
+ * radius outside the circle, since a hand that shakes, runs or sits in a car slides.
+ */
+internal fun holds(at: Offset, size: IntSize): Boolean = (at - size.center.toOffset()).getDistance() <= size.width
+
+/**
+ * A round button that does [onHeld] once held for [HOLD_SECONDS], counting down; letting go starts
+ * again, and so does sliding off it, but not sliding a little ([holds]).
+ */
 @Composable
 private fun HoldButton(onHeld: () -> Unit) {
     var pressed by remember { mutableStateOf(false) }
@@ -240,11 +254,17 @@ private fun HoldButton(onHeld: () -> Unit) {
                 }
             }
             .pointerInput(Unit) {
-                detectTapGestures(onPress = {
+                awaitEachGesture {
+                    awaitFirstDown().consume()
                     pressed = true
-                    tryAwaitRelease()
+                    // Every move is taken here: the page would scroll with it, and end the press.
+                    do {
+                        val event = awaitPointerEvent()
+                        event.changes.forEach { it.consume() }
+                    } while (event.changes.any { it.pressed && holds(it.position, size) })
                     pressed = false
-                })
+                    // A finger that slid too far has to be lifted before it can press again.
+                }
             },
         contentAlignment = Alignment.Center,
     ) {

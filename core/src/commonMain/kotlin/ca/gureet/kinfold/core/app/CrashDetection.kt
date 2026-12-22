@@ -15,11 +15,12 @@ import kotlin.math.sqrt
  * below are a first guess, and the screens say so.
  *
  * An impact of at least [IMPACT_MG] within [FAST_WITHIN_MS] of a fix at driving speed counts. If
- * within [STOP_WITHIN_MS] a fix shows the phone at walking pace or slower, or no fix comes at all,
- * the phone alerts its person ([AlertKind.CRASH_CHECK]) and counts down [COUNTDOWN_MS]. Unless they
- * say they're OK, it then starts an SOS from the last fix it took, with `cause: "crash"`, and the
- * app goes into its SOS mode ([FamilyHooks.sos]). A fix at driving speed [RESUMED_AFTER_MS]
- * after the impact calls it off: the car kept going, as when a phone falls off its mount. Phones'
+ * within [STOP_WITHIN_MS] a fix shows the phone at walking pace or slower, or no fix shows it
+ * moving at all, the phone alerts its person ([AlertKind.CRASH_CHECK]) and counts down
+ * [COUNTDOWN_MS]. Unless they say they're OK, it then starts an SOS from the last fix it took, with
+ * `cause: "crash"`, and the app goes into its SOS mode ([FamilyHooks.sos]). A fix at driving speed
+ * [RESUMED_AFTER_MS] after the impact calls it off: the car kept going, as when a phone falls off
+ * its mount. A fix without a speed gets one from where the phone was before ([speedCms]). Phones'
  * accelerometers top out at 8 to 16 g, so a hard impact reads as their top value.
  */
 class CrashDetection internal constructor(private val f: Family) {
@@ -33,9 +34,10 @@ class CrashDetection internal constructor(private val f: Family) {
     /** The last fix the engine took during the drive. */
     private var last: Seen? = null
 
-    /** An impact waiting on what the next fixes say, and how many have come since. */
+    /** An impact waiting on what the next fixes say, those that have come since, and whether one showed the phone moving. */
     private var impactAt: Long? = null
-    private var fixesSince = 0
+    private val since = ArrayList<Seen>()
+    private var moving = false
 
     /** While the countdown runs: when the SOS starts. */
     @Volatile
@@ -72,13 +74,22 @@ class CrashDetection internal constructor(private val f: Family) {
     internal suspend fun fix(ts: Long, latE7: Long, lonE7: Long, accM: Long, spdCms: Long?) {
         if (!on) return
         val suspect = lock.withLock {
-            last = Seen(ts, latE7, lonE7, accM, null, null, null)
-            val spd = spdCms ?: return@withLock false
+            val seen = Seen(ts, latE7, lonE7, accM, null, null, null)
+            val before = last
+            last = seen
+            val at = impactAt
+            if (at == null || ts < at) {
+                // How far the phone went before the impact says nothing about after it, nor the other way round.
+                val spd = spdCms ?: before?.takeIf { at == null }?.let { speedCms(it, seen) }
+                if (spd != null && spd >= Motion.DRIVING_CMS) fastAt = ts
+                return@withLock false
+            }
+            // The latest fix that is long enough ago to tell.
+            val spd = spdCms ?: since.asReversed().firstNotNullOfOrNull { speedCms(it, seen) }
+            since.add(seen)
+            if (spd == null) return@withLock false
             if (spd >= Motion.DRIVING_CMS) fastAt = ts
-            val at = impactAt ?: return@withLock false
-            if (ts >= at) fixesSince++
             when {
-                ts < at -> false
                 spd >= Motion.DRIVING_CMS && ts - at >= RESUMED_AFTER_MS -> {
                     impactAt = null
                     f.log("crash", "state" to "kept_going")
@@ -88,7 +99,10 @@ class CrashDetection internal constructor(private val f: Family) {
                     impactAt = null
                     true
                 }
-                else -> false
+                else -> {
+                    moving = true
+                    false
+                }
             }
         }
         if (suspect) suspect("stopped")
@@ -110,20 +124,27 @@ class CrashDetection internal constructor(private val f: Family) {
                 return@withLock null
             }
             impactAt = now
-            fixesSince = 0
+            since.clear()
+            moving = false
             now
         } ?: return
         f.log("crash", "state" to "impact")
         f.background.launch {
             delay(stopWithinMs)
-            val noFix = lock.withLock {
+            val sign = lock.withLock {
                 // Already decided, one way or the other.
                 if (impactAt != at) return@withLock null
                 impactAt = null
-                fixesSince == 0
+                when {
+                    // Neither stopped nor back at speed, as in slow traffic.
+                    moving -> SLOW
+                    // The phone may have lost the sky in the crash.
+                    since.isEmpty() -> "no_fix"
+                    // Fixes without a speed, too few or too inexact to tell.
+                    else -> "no_speed"
+                }
             } ?: return@launch
-            // No fix since: the phone may have lost the sky in the crash. Fixes that neither stopped nor sped up say nothing.
-            if (noFix) suspect("no_fix") else f.log("crash", "state" to "called_off")
+            if (sign == SLOW) f.log("crash", "state" to "called_off") else suspect(sign)
         }
     }
 
@@ -185,6 +206,7 @@ class CrashDetection internal constructor(private val f: Family) {
         countdown = null
         countdownUntil = null
         impactAt = null
+        since.clear()
     }
 
     companion object {
@@ -208,6 +230,25 @@ class CrashDetection internal constructor(private val f: Family) {
 
         /** How long the person has to say they're OK. */
         const val COUNTDOWN_MS = 30_000L
+
+        /** What the fixes since an impact came to, when the phone kept moving slower than it drove. */
+        private const val SLOW = "slow"
+
+        /** Two fixes this far apart in time at most give a speed: what the phone did in between is no news. */
+        private const val APART_MS = STOP_WITHIN_MS
+
+        /**
+         * How fast the phone went from [a] to [b], in cm/s, by the distance that is certain: what is
+         * left once both fixes' inexactness is taken off, and 0 if nothing is, as for a phone that
+         * stands still ([Motion]). Null unless they are far enough apart in time for a drive to
+         * have left that inexactness behind: closer together they can't tell a drive from a stop.
+         */
+        internal fun speedCms(a: Seen, b: Seen): Long? {
+            val ms = b.ts - a.ts
+            val doubtM = a.accM + b.accM
+            if (ms !in 1_000..APART_MS || ms * Motion.DRIVING_CMS <= doubtM * 100_000) return null
+            return (distanceM(a.latE7, a.lonE7, b.latE7, b.lonE7) - doubtM).coerceAtLeast(0) * 100_000 / ms
+        }
 
         /** The size of acceleration [ax], [ay], [az] (gravity taken out) in thousandths of g, given in g. */
         fun magnitudeMg(ax: Double, ay: Double, az: Double): Int = (sqrt(ax * ax + ay * ay + az * az) * 1000).roundToInt()
