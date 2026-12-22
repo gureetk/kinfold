@@ -4,7 +4,7 @@
 // Every name, note and place here comes from other people's phones, so it goes into the page as
 // text, never as markup.
 
-import { Api, Linking, WebDevice, DeviceError, ApiError, IdleError, NotSavedError, holdsLostDevice, dropStrayProbe } from './device.mjs';
+import { Api, Linking, WebDevice, DeviceError, ApiError, IdleError, NotSavedError, holdsLostDevice, dropStrayProbe, troublesOf } from './device.mjs';
 import { IdbStore } from './store.mjs';
 import * as F from './family.mjs';
 import { toHex as hex, b64uEncode, KIND } from './kinfold.mjs';
@@ -107,6 +107,7 @@ const intervals = [];
 let familyCount = 0;
 
 const me = () => hex(device.accountId);
+/** The families' verified logs: one that never could be fetched has nothing to show yet, but for its banner (renderLogBanner). */
 const states = () => device.activeCircles().map(c => c.state);
 const nameOf = account => family.names[account] ?? (account === me() ? 'You' : 'Someone');
 
@@ -266,6 +267,42 @@ function renderPqBanner() {
   b.replaceChildren(...lines);
 }
 
+/** What the page says of c's log (device.mjs troublesOf), in the phones' words. */
+function troubleText(t) {
+  switch (t.k) {
+    case 'hidden': {
+      const who = named(t.devices, 'and'), one = t.devices.length === 1;
+      return `${who[0].toUpperCase()}${who.slice(1)} ${one ? 'knows' : 'know'} of a change to your family that your server hasn't shown this browser, and your server may be hiding it. `
+        + `This page doesn't show what ${one ? 'it sends' : 'they send'}. Check with them in person that you both see the same people and devices in the family, and tell whoever runs your server.`;
+    }
+    case 'branched': return 'Your server is showing a different history of your family than the one this browser checked. It may have been restored from an old backup, or it may be tampering. '
+      + 'This page keeps to the one it checked, so who it shows in the family may be out of date. Tell whoever runs your server.';
+    case 'broken': return 'Your server sent a record of who is in your family that doesn\'t check out. This page doesn\'t take it, so who it shows in the family may be out of date. If this stays, tell whoever runs your server.';
+    case 'newer': return 'Your family uses something this page doesn\'t know yet, so who it shows in the family may be out of date. Ask whoever runs your server to update it.';
+    case 'behind': return 'For more than a day your server\'s record of who is in your family has been older than this browser\'s. It may have been restored from a backup, or it may be hiding changes. '
+      + 'Tell whoever runs your server. In repair mode, your phones put back what it lost.';
+    default: return 'This page couldn\'t catch up with your family, so it may be out of date. It keeps trying.';
+  }
+}
+
+/** The banner for what stands between this browser and its families' logs: a change the server hides, another history, a shorter one, or none to be had. */
+function renderLogBanner() {
+  const circles = device.families();
+  const lines = circles.flatMap(c => troublesOf(c, device.wallNow()).map(t => {
+    const text = circles.length > 1 ? `${c.state.name || 'One of your families'}: ${troubleText(t)}` : troubleText(t);
+    const button = t.k === 'hidden'
+      ? el('button', { type: 'button', class: 'secondary', onclick: () => device.letThrough(c).catch(() => {}) }, 'We\'ve checked: hide this') : null;
+    return el('div', {}, el('span', {}, text), button);
+  }));
+  const b = $('log-banner');
+  // A screen reader reads an alert out when it changes, so only then.
+  const said = lines.map(l => l.textContent).join('\n');
+  if (said === b.dataset.said) return;
+  b.dataset.said = said;
+  b.hidden = !lines.length;
+  b.replaceChildren(...lines);
+}
+
 async function start() {
   family = (await store.get('family')) ?? F.emptyFamily();
   device.listeners.onDelivery = d => {
@@ -303,7 +340,7 @@ async function start() {
   device.listeners.onLinkedClassical = r => told(F.linkedClassical(family, r, api.clock.now()));
   device.listeners.onChange = () => {
     // A family this browser left: what it held of the family goes at once, not at the next prune.
-    const n = device?.activeCircles().length ?? 0;
+    const n = device?.families().length ?? 0;
     if (n && n < familyCount) {
       F.prune(family, states(), me(), api.clock.now());
       saveSoon();
@@ -338,12 +375,12 @@ async function start() {
       await new Promise(r => setTimeout(r, wait));
     }
   }
-  if (!device.activeCircles().length) {
+  if (!device.families().length) {
     await forget();
     showGone();
     return;
   }
-  familyCount = device.activeCircles().length;
+  familyCount = device.families().length;
   show('app');
   map = await openFamilyMap($('map'), account => select(account));
   if (!map) $('map').textContent = 'Your server has no map for browsers. The list still shows where everyone is.';
@@ -495,7 +532,7 @@ function render() {
   if (!device || $('app').hidden) return;
   const now = api.clock.now();
   const st = states();
-  if (!st.length) {
+  if (!device.families().length) {
     showGone();
     forget();
     return;
@@ -513,6 +550,7 @@ function render() {
 
   const everyone = F.people(family, st, me(), now);
   renderSos(everyone, now);
+  renderLogBanner();
   renderPqBanner();
   if (tab === 'people' && !selected) renderPeople(everyone, now);
   if (tab === 'people' && selected) renderPerson(everyone.find(p => p.account === selected), now);
@@ -632,9 +670,9 @@ function receiversOf(e) {
   return named(e.to);
 }
 
-/** Devices of an event, in the middle of a sentence: "your tablet or Sam's phone". */
-function named(devices) {
-  return devices.map(d => `${d.account === me() ? 'your' : `${nameOf(d.account)}'s`} ${DEVICE_WORDS[d.kind] ?? 'device'}`).join(' or ');
+/** Devices, each { account, kind }, in the middle of a sentence: "your tablet or Sam's phone". */
+function named(devices, joined = 'or') {
+  return devices.map(d => `${d.account === me() ? 'your' : `${nameOf(d.account)}'s`} ${DEVICE_WORDS[d.kind] ?? 'device'}`).join(` ${joined} `);
 }
 
 /** Who still gets what an `unheard` event's device sends, and who gets nothing. */

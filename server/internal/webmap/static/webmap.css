@@ -56,6 +56,9 @@ main { flex: 1; display: flex; min-height: 0; }
 @media (prefers-reduced-motion: reduce) { .person-dot.sos, .avatar.sos { animation: none; } }
 .sos-banner { background: var(--sos); color: #fff; padding: 0.6rem 1rem; font-weight: 600; }
 .sos-banner button { background: #fff; color: var(--sos); margin-left: 0.75rem; padding: 0.25rem 0.75rem; }
+.log-banner { background: #FCE8E6; color: #7A1410; padding: 0.6rem 1rem; max-height: 40vh; overflow: auto; }
+.log-banner button { margin-left: 0.75rem; padding: 0.25rem 0.75rem; }
+.log-banner div + div { margin-top: 0.4rem; }
 .pq-banner { background: #FFF3E0; color: #6B3A00; padding: 0.6rem 1rem; }
 .pq-banner button { margin-left: 0.75rem; padding: 0.25rem 0.75rem; }
 .pq-banner div + div { margin-top: 0.4rem; }
@@ -72,5 +75,6 @@ dd { margin: 0; word-break: break-word; }
   button { color: #111; }
   header nav button[aria-pressed="true"], .days button[aria-pressed="true"] { color: #111; }
   .badge.warn { background: #5c1d1a; color: #ffb4ab; }
+  .log-banner { background: #5c1d1a; color: #ffd9d4; }
   .pq-banner { background: #4a2c00; color: #ffdcb5; }
 }

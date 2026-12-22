@@ -13,8 +13,8 @@
 // wrap needs Node 26.10 or later; an older Node skips that part, unless KINFOLD_REQUIRE_XWING=1.
 
 import {
-  Api, TrustedClock, WebDevice, Linking, NotSavedError, IDLE_LIMIT, RENEW_EVERY, BUNDLE_LIFE, FEATURES, LINK_LIFE,
-  postQuantumState, holdsLostDevice, dropStrayProbe, KEEP_RETIRED,
+  Api, ApiError, TrustedClock, WebDevice, Linking, NotSavedError, IDLE_LIMIT, RENEW_EVERY, BUNDLE_LIFE, FEATURES, LINK_LIFE,
+  postQuantumState, holdsLostDevice, dropStrayProbe, KEEP_RETIRED, troublesOf, BEHIND_TELL,
 } from './device.mjs';
 import { MemoryStore } from './store.mjs';
 import * as K from './kinfold.mjs';
@@ -388,7 +388,7 @@ async function logOf(d, { key = 'current', xwing: withPq = true, pqSeq = 5n, pqA
 
 /** A family the device is in, its log as logOf says. */
 async function inFamily(d, how) {
-  const c = { id: K.randomBytes(16), removed: false, state: await logOf(d, how), pending: [], pqRecords: new Map() };
+  const c = { id: K.randomBytes(16), removed: false, state: await logOf(d, how), secrets: new Map(), pending: [], pqRecords: new Map() };
   d.circles.set(K.toHex(c.id), c);
   return c;
 }
@@ -826,11 +826,14 @@ check('state: lost wins over the logs', postQuantumState(true, 'ready', true, fa
     return K.concat(K.u64(BigInt(NOW)), K.copyFor(upload, d.deviceId));
   }
 
-  /** The browser, its clock for the test to set, and a server with an inbox that gives what is past the cursor, whose log fails for net.fail. */
+  /**
+   * The browser, its clock for the test to set, and a server with an inbox that gives what is past the cursor,
+   * whose log fails for net.fail and is what net.shows says: families by their ID, each { seq, head, bytes }.
+   */
   async function browser(store) {
     const { d } = await linked(false, store);
     d.xwing = xwing('unsupported');
-    const net = { inbox: [], fail: new Set(), gets: 0 };
+    const net = { inbox: [], fail: new Set(), shows: new Map(), sent: [], gets: 0 };
     d.wall = NOW;
     d.wallNow = () => d.wall;
     d.api.token = 'session';
@@ -846,6 +849,7 @@ check('state: lost wins over the logs', postQuantumState(true, 'ready', true, fa
         const since = Number(new URLSearchParams(path.split('?')[1] ?? '').get('since') ?? 0);
         return { status: 200, headers: headers({ 'Kinfold-Cursor': String(net.inbox.length) }), bytes: framed(net.inbox.slice(since)) };
       }
+      if (method === 'POST' && path.endsWith('/envelopes')) net.sent.push(path);
       const c = [...d.circles.values()].find(x => path.startsWith(`/v1/circles/${K.b64uEncode(x.id)}/log`));
       if (!c) return { status: 200, headers: headers({}), bytes: empty };
       net.gets++;
@@ -855,7 +859,8 @@ check('state: lost wins over the logs', postQuantumState(true, 'ready', true, fa
         c.state = { ...c.state, seq: c.state.seq + 1n, head: c.next, hashes: new Map([...c.state.hashes, [K.toHex(c.next), c.state.seq + 1n]]) };
         c.next = null;
       }
-      return { status: 200, headers: headers({ 'Kinfold-Seq': String(c.state.seq), 'Kinfold-Head': K.b64uEncode(c.state.head) }), bytes: empty };
+      const { seq, head, bytes = empty } = { ...c.state, ...net.shows.get(K.toHex(c.id)) };
+      return { status: 200, headers: headers({ 'Kinfold-Seq': String(seq), 'Kinfold-Head': K.b64uEncode(head) }), bytes };
     };
   }
 
@@ -1006,6 +1011,189 @@ check('state: lost wins over the logs', postQuantumState(true, 'ready', true, fa
     net.inbox.push(rec);
     await d.fetchInbox();
     check('and the inbox brings it again', got.seqs.join() === '1' && await d.store.get('cursor') === '1');
+    clearTimeout(d.replayTimer);
+  }
+
+  // ---- what stands between the browser and a family's log (§6.7, §7.7) ----
+
+  const kinds = (d, c) => troublesOf(c, d.wallNow()).map(t => t.k).join();
+  const stored = (d, c) => d.store.get('circle:' + K.toHex(c.id));
+
+  // One family's log that can't be had, or doesn't check out, holds up neither another family nor the inbox.
+  for (const [what, k, wrong] of [
+    ['another head at the same place', 'branched', (net, c) => net.shows.set(K.toHex(c.id), { head: K.randomBytes(32) })],
+    ['a shorter log that isn\'t the start of this one', 'branched', (net, c) => net.shows.set(K.toHex(c.id), { seq: 3n, head: K.randomBytes(32) })],
+    ['more reported than served', 'broken', (net, c) => net.shows.set(K.toHex(c.id), { seq: 6n })],
+    ['bytes that are no entry', 'broken', (net, c) => net.shows.set(K.toHex(c.id), { seq: 5n, bytes: framed([new Uint8Array(200)]) })],
+    ['no answer', 'failed', (net, c) => net.fail.add(K.toHex(c.id))],
+  ]) {
+    const { d, net, got } = await browser();
+    const p = await phone(), bad = await family(d, [p]), good = await family(d, [p]);
+    net.inbox.push(await record(d, p, good, 1));
+    wrong(net, bad);
+    let changes = 0;
+    d.listeners.onChange = () => changes++;
+    await d.catchUp();
+    check(`${what}: the other family and the inbox go on`, got.seqs.join() === '1' && good.next === null);
+    check(`${what}: the page can say so`, kinds(d, bad) === k && kinds(d, good) === '' && changes > 0
+      && got.refused.some(r => r.what === 'catch_up' && r.circleId === bad.id));
+    check(`${what}: after a reload too`, (await stored(d, bad)).trouble === k);
+    // No answer from the server says nothing of its log, so what the last answer showed stands.
+    net.fail.add(K.toHex(bad.id));
+    await d.catchUp();
+    check(`${what}: a fetch that fails leaves it`, kinds(d, bad) === k);
+    net.fail.clear();
+    net.shows.clear();
+    await d.catchUp();
+    check(`${what}: over once a fetch works`, kinds(d, bad) === '' && (await stored(d, bad)).trouble === null);
+    clearTimeout(d.replayTimer);
+  }
+
+  // A browser just linked, whose family's log can't be had yet, is in that family: the page mustn't forget it.
+  {
+    const { d, net } = await browser();
+    const c = await family(d, [await phone()]);
+    c.state = K.emptyState();
+    net.fail.add(K.toHex(c.id));
+    await d.catchUp();
+    check('a log that never came: the family stays, and its trouble is told', d.families().length === 1 && d.activeCircles().length === 0
+      && kinds(d, d.families()[0]) === 'failed' && !d.inEveryLog());
+    d.api.call = async () => { throw new ApiError(404, 'not_found', ''); };
+    await d.queue.run(() => d.sync(c));
+    check('a server that knows of no such family: it is left', d.families().length === 0 && c.trouble === null);
+  }
+
+  // What only the inbox lacks is about no family, and thrown.
+  {
+    const { d } = await browser();
+    const c = await family(d, [await phone()]);
+    const call = d.api.call;
+    d.api.call = async (method, path) => { if (path.startsWith('/v1/inbox')) throw new TypeError('Failed to fetch'); return call(method, path); };
+    let threw = false;
+    try { await d.catchUp(); } catch { threw = true; }
+    check('an inbox that can\'t be read is thrown, after the families', threw && kinds(d, c) === '' && c.next === null);
+  }
+
+  // It tries again by itself while the stream runs, after waits that grow, and stops once all is well.
+  {
+    const { d, net } = await browser();
+    const c = await family(d, [await phone()]);
+    net.fail.add(K.toHex(c.id));
+    await d.catchUp();
+    check('no stream: nothing planned', d.catchUpTimer === null);
+    d.stream = { stop() {} };
+    const waits = [];
+    for (let i = 0; i < 9; i++) {
+      await d.catchUp();
+      waits.push(d.catchUpWait / 1000);
+      check('one try planned', d.catchUpTimer !== null);
+      const planned = d.catchUpTimer;
+      await d.queue.run(() => d.sync(c)).catch(() => {});
+      check('and no second beside it', d.catchUpTimer === planned);
+      clearTimeout(d.catchUpTimer);
+      d.catchUpTimer = null;
+    }
+    check(`the waits grow to an hour: ${waits}`, waits.join() === '30,60,120,240,480,960,1920,3600,3600');
+    await d.queue.run(() => d.sync(c)).catch(() => {});
+    check('a fetch that fails between catch-ups plans one', d.catchUpTimer !== null);
+    net.fail.clear();
+    await d.catchUp();
+    check('all is well: none planned', d.catchUpTimer === null && d.catchUpWait === 0);
+  }
+
+  // A log shorter than the one verified: said after more than a day by the browser's own clock (§6.7).
+  {
+    const { d, net } = await browser();
+    const c = await family(d, [await phone()]);
+    const old = c.state.head;
+    await d.catchUp();
+    net.shows.set(K.toHex(c.id), { seq: 4n, head: old });
+    await d.catchUp();
+    check('a shorter log: this browser keeps its own, and says nothing yet', c.state.seq === 5n && c.behind === NOW && kinds(d, c) === '');
+    d.wall += BEHIND_TELL;
+    await d.catchUp();
+    check('nor a day on to the millisecond', c.behind === NOW && kinds(d, c) === '');
+    d.wall += 1;
+    check('but after it, a reload between', kinds(d, c) === 'behind' && (await stored(d, c)).behind === NOW);
+    d.wall = NOW - DAY;
+    await d.catchUp();
+    check('a clock set back counts from there', c.behind === NOW - DAY && kinds(d, c) === '');
+    net.shows.clear();
+    await d.catchUp();
+    check('over once the server has it all', c.behind === null && (await stored(d, c)).behind === null);
+  }
+
+  // A head that the server doesn't show: the browser names who sent it, and sends nothing itself (§7.7).
+  {
+    const { d, net, got } = await browser();
+    const p = await phone(), q = await phone(), c = await family(d, [p, q]);
+    Object.assign(c.state, { epoch: 0, commits: new Map() });   // so that a secret is missing, and to be asked for
+    net.hides = true;
+    const later = c.next;
+    await d.receive(await record(d, p, c, 1, { head: later }));
+    await d.receive(await record(d, p, c, 2, { head: later }));
+    const t = troublesOf(c, d.wallNow());
+    check('a hidden change: said once, naming the device', t.length === 1 && t[0].k === 'hidden' && t[0].devices.length === 1
+      && t[0].devices[0].device === K.toHex(p.device.device_id) && t[0].devices[0].account === K.toHex(p.account) && t[0].devices[0].kind === K.KIND.PHONE);
+    check('after a reload too', (await stored(d, c)).hidden.length === 1 && got.seqs.length === 0);
+    await d.catchUp();
+    let threw = false;
+    try { await d.send(c, { t: 'refresh_req', epochs: [0] }); } catch { threw = true; }
+    check('it sends nothing meanwhile', threw && net.sent.length === 0 && c.askedAt === 0);
+    await d.receive(await record(d, q, c, 1, { head: K.randomBytes(32) }));
+    check('another device\'s head is named beside it', troublesOf(c, d.wallNow())[0].devices.length === 2);
+    net.hides = false;
+    await d.catchUp();
+    check('the server shows one: the other stands', troublesOf(c, d.wallNow())[0]?.devices.map(x => x.device).join() === K.toHex(q.device.device_id) && net.sent.length === 0);
+    await d.letThrough(c);
+    check('let through by the person: over, and it sends again', kinds(d, c) === '' && net.sent.length === 1 && (await stored(d, c)).hidden.length === 0);
+    for (let i = 0; i < 12; i++) await d.noteHidden(c, { member: { account_id: p.account }, device: p.device }, K.randomBytes(32));
+    await d.noteHidden(c, { member: { account_id: q.account }, device: q.device }, K.randomBytes(32));
+    check('eight kept for one device, and another\'s beside them', c.hidden.length === 9);
+    clearTimeout(d.replayTimer);
+  }
+
+  // The head that was let through comes again, and says nothing more.
+  {
+    const { d, net, got } = await browser();
+    const p = await phone(), c = await family(d, [p]);
+    net.hides = true;
+    await d.receive(await record(d, p, c, 1, { head: c.next }));
+    await d.letThrough(c);
+    await d.receive(await record(d, p, c, 2, { head: c.next }));
+    check('a head let through isn\'t told again', kinds(d, c) === '' && got.refused.length === 2 && got.seqs.length === 0);
+  }
+
+  // A stored object shows a hidden change as an envelope does.
+  {
+    const { d, net } = await browser();
+    const p = await phone(), c = await family(d, [p]);
+    net.hides = true;
+    const payload = { t: 'place', id: K.b64uEncode(K.randomBytes(8)) };
+    const raw = await K.sealObject({
+      header: { circle_id: c.id, object_id: K.randomBytes(16), rev: 1n, author_device_id: p.device.device_id, epoch: 0, log_head: c.next },
+      payload: enc.encode(JSON.stringify(payload)), epochSecret: K.randomBytes(32), signer: p.dsk,
+    });
+    await d.queue.run(() => d.takeObject(c, raw));
+    check('a stored object on a hidden head', kinds(d, c) === 'hidden' && c.hidden[0].device === K.toHex(p.device.device_id));
+    const forged = raw.slice();
+    forged[forged.length - 1] ^= 1;
+    c.hidden = [];
+    await d.queue.run(() => d.takeObject(c, forged));
+    check('but not one that the device didn\'t sign', kinds(d, c) === '');
+  }
+
+  // A secret that the linking phone sent and the log contradicts is dropped, and asked for again.
+  {
+    const { d, net } = await browser();
+    const p = await phone(), c = await family(d, [p]);
+    const right = K.randomBytes(32), kept = K.randomBytes(32);
+    Object.assign(c.state, { epoch: 1, locked: null, commits: new Map([[0, await K.epochCommit(0, kept)], [1, await K.epochCommit(1, right)]]) });
+    c.secrets = new Map([[0, kept], [1, K.randomBytes(32)]]);
+    await d.catchUp();
+    check('a wrong secret is dropped, a right one kept', [...c.secrets.keys()].join() === '0' && (await stored(d, c)).secrets.size === 1 && net.sent.length === 1);
+    await d.receive(await record(d, p, c, 1, { payload: { t: 'refresh', head: K.b64uEncode(c.state.head), first: 1, epochs: [K.b64uEncode(right)] } }));
+    check('and the right one is taken', K.bytesEqual(c.secrets.get(1) ?? empty, right));
     clearTimeout(d.replayTimer);
   }
 
@@ -1187,6 +1375,17 @@ for (const [what, store] of [['a save that fails', Object.assign(new FailingStor
     cs[0][0].removed = true;
     d.checkLinkedSuite();
     check('a family this browser left isn\'t asked', told.length === 0);
+  }
+  {
+    const { d, cs } = await browser(3n);
+    const waiting = { id: K.randomBytes(16), removed: false, state: { ...cs[0][0].state, empty: true, members: new Map() }, pending: [] };
+    d.circles = new Map([['w', waiting], ...d.circles]);
+    cs[0][0].state.members.delete('p');
+    d.checkLinkedSuite();
+    check('a family whose log hasn\'t come yet: the record keeps the phone', told.length === 0 && d.rec.linkedBy !== undefined);
+    waiting.removed = true;
+    d.checkLinkedSuite();
+    check('and forgets it once every log is there', told.length === 0 && d.rec.linkedBy === undefined);
   }
   // open() asks once its sync is done and saves the record without the phone; a sync that fails asks nothing,
   // so the next open() does.

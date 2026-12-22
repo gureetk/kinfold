@@ -52,7 +52,13 @@ const dec = new TextDecoder();
 const b64 = K.b64uEncode;
 const hex = K.toHex;
 
-export class DeviceError extends Error {}
+export class DeviceError extends Error {
+  /** kind says what a family's log has against it (WebDevice.sync), where the error is about one. */
+  constructor(message, kind = null) {
+    super(message);
+    this.kind = kind;
+  }
+}
 
 /** An envelope by its sender and seq (§7.6 step 9), read from a delivery record's header; '' for one too short to have them. */
 const sentAs = record => (record.length < 52 ? '' : hex(record.slice(28, 52)));
@@ -96,6 +102,10 @@ export class ApiError extends Error {
  * Trusted time (§8.4): the server's clock as last heard, carried forward by the page's own
  * monotonic clock. Before the server is heard from, the later of the wall clock and the last
  * server time this browser kept.
+ *
+ * It follows the server both ways, forward and back, which a phone's doesn't: whoever runs the
+ * server also writes this page's code, so a bound here would keep nothing from them, and a clock
+ * that only went forward would stay ahead for good after one wrong answer.
  */
 export class TrustedClock {
   constructor(floor = 0) {
@@ -442,7 +452,34 @@ function newCircle(id, secrets = new Map()) {
     // The seq of each entry that changed who receives the family's envelopes -> when, by the same clock,
     // it first stood in that log (§7.6).
     changesSeen: new Map(),
+    trouble: null,   // why its last fetch of the log failed (WebDevice.sync), or null
+    behind: null,    // when, by the same clock, the server first served less of the log than this browser verified (§6.7)
+    hidden: [],      // { head, device, account, kind }: heads that a device named and the server doesn't show (§7.7)
+    letThrough: [],  // such heads, once the person has compared with whoever named them
   };
+}
+
+/** How long the server may serve less of a family's log than this browser verified before the page says so (§6.7): a day. */
+export const BEHIND_TELL = DAY;
+/** The most hidden heads kept for one device (§7.7): a server that shows one of its heads has shown those before it. */
+const MAX_HIDDEN = 8;
+
+/**
+ * What the page says stands between this browser and c's log, at wall by the browser's own clock:
+ * { k: 'hidden', devices } for a change that members' devices know of and the server doesn't show
+ * (§7.7); { k: 'branched' } for another history than the one verified (§6.7); 'broken' for a log that
+ * doesn't check out, and 'newer' for one that only a newer page can read; 'behind' for one that has been
+ * shorter than the one verified for more than a day; and 'failed' while the last fetch got no answer.
+ */
+export function troublesOf(c, wall) {
+  const out = [];
+  if (c.hidden?.length) {
+    const devices = new Map(c.hidden.map(({ device, account, kind }) => [device, { device, account, kind }]));
+    out.push({ k: 'hidden', devices: [...devices.values()] });
+  }
+  if (c.behind && wall - c.behind > BEHIND_TELL) out.push({ k: 'behind' });
+  if (c.trouble) out.push({ k: c.trouble });
+  return out;
 }
 
 /**
@@ -523,6 +560,9 @@ export class WebDevice {
     this.missed = false;
     /** The envelopes being handled now, so that a log fetched for one doesn't start on it again. */
     this.handling = new Set();
+    /** The next try after a catch-up that failed, and how long it waits (catchUpLater). */
+    this.catchUpTimer = null;
+    this.catchUpWait = 0;
     this.listeners = { onDelivery() {}, onObject() {}, onChange() {}, onAlert() {}, onRefused() {}, onUnreadable() {}, onDowngraded() {}, onUnheard() {}, onLeftOut() {}, onLinkedClassical() {} };
     this.stream = null;
     this.streamState = 'closed';
@@ -588,7 +628,7 @@ export class WebDevice {
     if (!this.api.clock.heard) throw new DeviceError('the server didn\'t say what time it is');
     if (this.idle) return false;
     await this.login();
-    await this.catchUp();
+    await this.catchUp();   // which leaves a family whose log can't be had to catchUpLater
     this.checkLinkedSuite();
     this.rec.usedAt = this.api.clock.now();
     await this.saveDevice();
@@ -600,21 +640,24 @@ export class WebDevice {
    * bundle had an X-Wing key: if the phone that answered had an X-Wing key in a verified log when
    * it added this browser, it had lost support, and the family's secrets came under X25519 alone.
    * They have crossed by now, so the browser keeps them and tells its person, once. This browser's
-   * own pq_seq is its ADD_DEVICE's seq, as its request's bundle had the key. The caller saves the
-   * record, which no longer names the phone.
+   * own pq_seq is its ADD_DEVICE's seq, as its request's bundle had the key. The record names the
+   * phone until this is settled, which takes the log of every family; the caller saves it.
    */
   checkLinkedSuite() {
     const phone = this.rec.linkedBy;
     if (!phone) return;
-    delete this.rec.linkedBy;
+    let waits = false;
     for (const c of this.circles.values()) {
       if (c.removed) continue;
+      if (c.state.empty) waits = true;
       const sender = K.findDevice(c.state, K.fromHex(phone));
       const mine = K.findDevice(c.state, this.deviceId)?.device;
       if (!sender || !K.hasPq(sender.device) || !K.hasPq(mine) || BigInt(sender.device.pq_seq) > BigInt(mine.pq_seq)) continue;
+      delete this.rec.linkedBy;
       this.listeners.onLinkedClassical({ circleId: c.id, sender: senderOf(sender) });
       return;
     }
+    if (!waits) delete this.rec.linkedBy;
   }
 
   /** §13.1: the server must still be the one the phone vouched for, at the same address. */
@@ -657,30 +700,152 @@ export class WebDevice {
     }
   }
 
-  /** Every family's log, then its objects; then what the inbox holds. */
+  /**
+   * Every family's log, then its objects; then what the inbox holds. A family that fails doesn't stop
+   * the others, nor the inbox: what is wrong stays with the family (sync), for the page to say, and it
+   * is tried again later. Only the inbox's failure, which is about no family, is thrown.
+   */
   async catchUp() {
-    await this.queue.run(async () => {
-      for (const c of this.circles.values()) {
-        if (c.removed) continue;
-        await this.sync(c);
-        await this.listObjects(c);
-        await this.askForSecrets(c);
-      }
-    });
-    await this.fetchInbox();
-    this.listeners.onChange();
+    let failed = false;
+    try {
+      await this.queue.run(async () => {
+        for (const c of this.circles.values()) {
+          if (c.removed) continue;
+          try {
+            await this.sync(c);
+            await this.listObjects(c);
+            await this.askForSecrets(c);
+          } catch (e) {
+            failed = true;
+            await this.noteTrouble(c, e);
+            this.listeners.onRefused({ what: 'catch_up', circleId: c.id, error: e.code ?? e.message });
+          }
+        }
+      });
+      await this.fetchInbox();
+    } catch (e) {
+      failed = true;
+      throw e;
+    } finally {
+      this.catchUpLater(failed);
+      this.listeners.onChange();
+    }
+  }
+
+  /** A catch-up after the one that open() did, and what open() may have had to leave for it. */
+  async catchUpAgain() {
+    try {
+      await this.catchUp();
+      if (!this.rec.linkedBy || this.gone) return;
+      this.checkLinkedSuite();
+      await this.queue.run(() => this.saveDevice());
+    } catch (e) {
+      this.listeners.onRefused({ what: 'catch_up', error: e.message });
+    }
+  }
+
+  /**
+   * After a family's log or the inbox couldn't be had, has catchUpAgain run while the stream does:
+   * after half a minute, then twice as long each time, an hour at most, until a catch-up works. A
+   * new stream catches up anyway.
+   */
+  catchUpLater(failed) {
+    if (!failed) {
+      clearTimeout(this.catchUpTimer);
+      this.catchUpTimer = null;
+      this.catchUpWait = 0;
+      return;
+    }
+    if (this.catchUpTimer || !this.stream || this.gone) return;
+    this.catchUpWait = Math.min(this.catchUpWait * 2 || 30_000, 3_600_000);
+    this.catchUpTimer = setTimeout(() => {
+      this.catchUpTimer = null;
+      this.catchUpAgain();
+    }, this.catchUpWait);
+    this.catchUpTimer.unref?.(); // Node would wait for it; a browser has no unref
   }
 
   // ---- logs ----
 
-  /** Fetches and verifies what c's log gained (§6.3), then tries again what waited for it. Under the queue. */
+  /**
+   * Fetches and verifies what c's log gained (§6.3), then tries again what waited for it. Under the
+   * queue. What went wrong is kept with c until a fetch works (troublesOf).
+   */
   async sync(c) {
     // Kept before this fetch, so the server had taken them, and the head each names: a log that
     // still lacks it after this is what the server chose to show (§7.7).
     const waiting = new Set((c.pending ?? []).filter(p => p.why === 'log').map(p => p.key));
-    const changed = await this.fetchLog(c);
+    let changed;
+    try {
+      changed = await this.fetchLog(c);
+    } catch (e) {
+      await this.noteTrouble(c, e);
+      throw e;
+    }
+    await this.noteTrouble(c, null);
     if (!c.removed) await this.nowReady(c, waiting);
     return changed;
+  }
+
+  /**
+   * Keeps with c, across reloads, why its log couldn't be fetched: a DeviceError's kind, or 'failed'
+   * for any other error; null once a fetch worked. A fetch that got no answer says nothing of the log,
+   * so what the last one showed stands. It never throws: the page only says less then.
+   */
+  async noteTrouble(c, e) {
+    if (c.removed) return;
+    const had = c.trouble ?? null;
+    const kind = e && ((e instanceof DeviceError && e.kind) || 'failed');
+    if (e) this.catchUpLater(true);
+    if (kind === had || (kind === 'failed' && had)) return;
+    c.trouble = kind;
+    await this.saveCircle(c).catch(() => {});
+    this.listeners.onChange();
+  }
+
+  /**
+   * Whether this browser has stopped sending to c, as the protocol asks: while the server's log is
+   * another than the one it verified (§6.7), or lacks a head that a member's device named (§7.7).
+   */
+  stoppedSending(c) { return c.trouble === 'branched' || !!c.hidden?.length; }
+
+  /** Keeps head, which sender signed and the server doesn't show (§7.7), unless the person let it through. */
+  async noteHidden(c, sender, head) {
+    const h = hex(head), device = hex(sender.device.device_id);
+    const all = c.hidden ?? [];
+    if (c.state.hashes.has(h) || all.some(x => x.head === h) || c.letThrough?.includes(h)) return;
+    const own = all.filter(x => x.device === device);
+    const gone = new Set(own.slice(0, Math.max(0, own.length + 1 - MAX_HIDDEN)));
+    c.hidden = [...all.filter(x => !gone.has(x)), { head: h, device, account: hex(sender.member.account_id), kind: sender.device.kind }];
+    await this.saveOrMiss(c);
+    this.listeners.onChange();
+  }
+
+  /** The person has compared the family with whoever named the hidden heads of c (§7.7): they count no more, and the browser sends again. */
+  async letThrough(c) {
+    await this.queue.run(async () => {
+      c.letThrough = [...(c.letThrough ?? []), ...(c.hidden ?? []).map(x => x.head)].slice(-64);
+      c.hidden = [];
+      await this.saveCircle(c);
+      await this.askForSecrets(c);
+    });
+    this.listeners.onChange();
+  }
+
+  /**
+   * Drops the secrets that don't match c's log. The ones a linking phone sent come before the log does
+   * (Linking.finish), and a wrong one that stayed would keep out the right one (takeSecrets), which
+   * another phone sends once this browser asks for it (askForSecrets). True if there was one.
+   */
+  async dropWrongSecrets(c) {
+    let dropped = false;
+    for (const [epoch, secret] of [...c.secrets]) {
+      const commit = c.state.commits?.get(epoch);
+      if (!commit || K.bytesEqual(await K.epochCommit(epoch, secret), commit)) continue;
+      c.secrets.delete(epoch);
+      dropped = true;
+    }
+    return dropped;
   }
 
   async fetchLog(c) {
@@ -704,8 +869,11 @@ export class WebDevice {
         const before = c.state;
         const res = await K.processEntry(before, raw, { mode: 'client', secrets: c.secrets });
         if (res.result === 'fatal') {
-          throw new DeviceError(res.reason === 'bad_version' || res.reason === 'unknown_entry_type'
-            ? 'this family needs a newer version of the web map' : `the family's log doesn't check out (${res.reason})`);
+          if (res.reason === 'bad_version' || res.reason === 'unknown_entry_type') {
+            throw new DeviceError('this family needs a newer version of the web map', 'newer');
+          }
+          // An entry that doesn't follow the one this browser holds is of another history (§6.7).
+          throw new DeviceError(`the family's log doesn't check out (${res.reason})`, res.reason === 'bad_prev_hash' ? 'branched' : 'broken');
         }
         c.state = res.state;
         await this.openEpochWrap(c, before, res);
@@ -716,12 +884,27 @@ export class WebDevice {
       const head = r.headers.get('Kinfold-Head');
       if (c.state.seq >= seq) {
         if (c.state.seq === seq && head && !K.bytesEqual(K.b64uDecode(head), c.state.head)) {
-          throw new DeviceError('the server shows another version of the family\'s log (§7.7)');
+          throw new DeviceError('the server shows another version of the family\'s log (§6.7)', 'branched');
         }
+        // Shorter, and not the start of the one this browser verified: another history too.
+        if (c.state.seq > seq && seq >= 0n && head && c.state.hashes.get(hex(K.b64uDecode(head))) !== seq) {
+          throw new DeviceError('the server shows another version of the family\'s log (§6.7)', 'branched');
+        }
+        // Less than this browser verified (§6.7): it keeps its own, and the page says so after a day by the
+        // browser's own clock. A time ahead of that clock, as after it was set back, starts from now.
+        const behind = c.state.seq > seq ? Math.min(c.behind ?? Infinity, this.wallNow()) : null;
+        noted = behind !== (c.behind ?? null) || noted;
+        c.behind = behind;
         break;
       }
-      if (!frames.length) throw new DeviceError('the server reports more of the log than it serves');
+      if (!frames.length) throw new DeviceError('the server reports more of the log than it serves', 'broken');
     }
+    // A head the server held back, now in the log, ends that trouble (§7.7).
+    if (c.hidden?.some(x => c.state.hashes.has(x.head))) {
+      c.hidden = c.hidden.filter(x => !c.state.hashes.has(x.head));
+      noted = true;
+    }
+    if (await this.dropWrongSecrets(c)) noted = true;
     if (!K.findDevice(c.state, this.deviceId)) {
       // Removed, by a phone or by this browser itself: it read the log up to its removal.
       leave(c);
@@ -819,7 +1002,7 @@ export class WebDevice {
 
   /** §8.5: asks the family's phones for the epoch secrets this device lacks, at most every ten minutes. */
   async askForSecrets(c) {
-    if (c.removed || c.state.empty) return;
+    if (c.removed || c.state.empty || this.stoppedSending(c)) return;
     const missing = this.missingEpochs(c);
     const now = this.api.clock.now();
     if (!missing.length || now - c.askedAt < ASK_EVERY) return;
@@ -835,6 +1018,7 @@ export class WebDevice {
   /** Seals payload as a circle envelope from this device (§7.5) and uploads it; once more after stale_head or bad_wraps. */
   async send(c, payload) {
     for (let attempt = 0; ; attempt++) {
+      if (this.stoppedSending(c)) throw new DeviceError('this browser has stopped sending to the family (§7.7)');
       const recipients = K.receivingDevices(c.state).filter(d => !K.bytesEqual(d.device_id, this.deviceId));
       if (!recipients.length) return;
       c.seq += 1;
@@ -933,6 +1117,8 @@ export class WebDevice {
     }
     if (r.held) return this.keep(c, record, 'held', true);
     if (!r.ok) {
+      // Still unknown after all the server offers, from a sender whose signature verified: a hidden change (§7.7).
+      if (r.error === 'unknown_log_head') await this.noteHidden(c, r.sender, K.parseEnvelope(raw).log_head);
       await this.unkeep(c, sentAs(record));
       // Once the sender's signature has verified, the refusal names the sender: who it was, never what it held (§7.6).
       if (r.error !== 'replay') {
@@ -1116,6 +1302,10 @@ export class WebDevice {
       if (!again && (r.error === 'unknown_log_head' || r.error === 'sender_not_active') && await this.sync(c)) {
         return this.takeObject(c, raw, true);
       }
+      if (r.error === 'unknown_log_head') {
+        const o = K.parseObject(raw), author = K.findDevice(c.state, o.author_device_id);
+        if (author) await this.noteHidden(c, author, o.log_head);
+      }
       // A lower revision than the one kept is a rollback (§8.7); the one kept stays.
       if (!(r.error === 'stale_rev' && accepted && K.bytesEqual(accepted.raw, raw))) {
         this.listeners.onRefused({ what: 'object', circleId: c.id, error: r.error });
@@ -1183,7 +1373,7 @@ export class WebDevice {
           delay = 1000;
           set('open');
           // Frames and events sent while there was no stream are gone: catch up (API.md §7).
-          this.catchUp().catch(e => this.listeners.onRefused({ what: 'catch_up', error: e.message }));
+          this.catchUpAgain();
         }
         this.onStreamMessage(msg).catch(e => this.listeners.onRefused({ what: 'stream', error: e.message }));
       };
@@ -1204,6 +1394,8 @@ export class WebDevice {
       stop: () => {
         stopped = true;
         clearTimeout(timer);
+        clearTimeout(this.catchUpTimer);
+        this.catchUpTimer = null;
         socket?.close(1000);
         socket = null;
         this.stream = null;
@@ -1365,12 +1557,13 @@ export class WebDevice {
   /**
    * Whether every family this browser is in holds, in its verified log, this browser's current
    * bundle with an X-Wing key: only then do senders seal to the X-Wing key (§4.6). The key ID
-   * covers both halves of the key (§4.4).
+   * covers both halves of the key (§4.4). A log that never came yet shows nothing of the kind.
    */
   inEveryLog() {
     const keyId = this.rec.deks.find(k => k.retiredAt === null).keyId;
     for (const c of this.circles.values()) {
       if (c.removed) continue;
+      if (c.state.empty) return false;
       const mine = K.findDevice(c.state, this.deviceId)?.device;
       if (mine && !(K.hasPq(mine) && mine.key_id && hex(mine.key_id) === keyId)) return false;
     }
@@ -1465,7 +1658,8 @@ export class WebDevice {
     this.stopStream();
     clearTimeout(this.replayTimer);
     clearTimeout(this.retryTimer);
-    this.replayTimer = this.retryTimer = null;
+    clearTimeout(this.catchUpTimer);
+    this.replayTimer = this.retryTimer = this.catchUpTimer = null;
     await this.store.clear();
   }
 
@@ -1488,7 +1682,10 @@ export class WebDevice {
   /** Whether this browser has gone unused for so long that it should leave (IDLE_LIMIT). */
   get idle() { return this.api.clock.now() - this.rec.usedAt > IDLE_LIMIT; }
 
-  /** The families this device is in now. */
+  /** The families this device was added to and hasn't left, those whose log it could never fetch yet too. */
+  families() { return [...this.circles.values()].filter(c => !c.removed); }
+
+  /** The families this device is in now, by their logs. */
   activeCircles() { return [...this.circles.values()].filter(c => !c.removed && !c.state.empty); }
 
   // ---- storage ----
