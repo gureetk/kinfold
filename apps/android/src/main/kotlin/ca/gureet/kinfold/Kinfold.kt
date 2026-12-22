@@ -29,6 +29,7 @@ import ca.gureet.kinfold.store.AppStorage
 import ca.gureet.kinfold.store.Erase
 import ca.gureet.kinfold.store.KeystoreIdentityVault
 import ca.gureet.kinfold.store.KeystoreSealer
+import ca.gureet.kinfold.ui.MainActivity
 import ca.gureet.kinfold.widget.FamilyWidget
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -102,6 +103,8 @@ object Kinfold {
         override fun timeOfDay(ms: Long): String = Kinfold.timeOfDay(ms)
 
         override fun wallMs(): Long = System.currentTimeMillis()
+
+        override fun inFront(): Boolean = MainActivity.visible
     }
 
     fun init(app: Application) {

@@ -88,6 +88,8 @@ class SafetyServerTest {
 
         override fun wallMs(): Long = wall.elapsedNow().inWholeMilliseconds + 1_800_000_000_000L
 
+        override fun inFront(): Boolean = front
+
         override fun sharing(): Boolean = true
 
         override fun live(forMs: Long, everyMs: Long) {
@@ -118,6 +120,9 @@ class SafetyServerTest {
 
         @kotlin.concurrent.Volatile
         var livedMs = 0L
+
+        @kotlin.concurrent.Volatile
+        var front = true
         private val wall = TimeSource.Monotonic.markNow()
         val myName = name
     }
@@ -995,8 +1000,19 @@ class SafetyServerTest {
         until { a.family.ui.value.chat.size == 3 }
         assertEquals(1, chatAlerts(alex).size, "no notification while the chat is open")
         assertEquals(0, a.family.ui.value.chatUnread)
+
+        // The phone was locked with the chat open: a message is news again, until the person is back.
+        alex.front = false
+        assertTrue(m.family.chat.send("Are you there? Call me"))
+        until { chatAlerts(alex).size == 2 }
+        assertEquals("Are you there? Call me", chatAlerts(alex).last().text)
+        assertEquals(1, a.family.ui.value.chatUnread)
+        alex.front = true
+        a.family.chat.setViewing(true)
+        assertEquals(0, a.family.ui.value.chatUnread)
         a.family.chat.setViewing(false)
-        assertEquals(listOf("Alex", "Maya", "Maya"), a.family.ui.value.chat.map { it.name })
+        assertEquals(listOf("Alex", "Maya", "Maya", "Maya"), a.family.ui.value.chat.map { it.name })
+        until { m.family.ui.value.chat.size == 4 }
         assertEquals(a.family.ui.value.chat.map { it.id }, m.family.ui.value.chat.map { it.id }, "one order on both phones")
     }
 

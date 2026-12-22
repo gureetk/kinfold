@@ -4,11 +4,12 @@ import SwiftUI
 
 /**
  * The family's chat (plan §4, Phase 3): everyone in the family, end-to-end encrypted. Messages are
- * plain text, never fetched as links (PROTOCOL.md §8.1). While this view shows, new messages count
- * as read and don't notify. A long press on a message answers it.
+ * plain text, never fetched as links (PROTOCOL.md §8.1). While this view shows, with the app in
+ * front, new messages count as read and don't notify. A long press on a message answers it.
  */
 struct ChatView: View {
     @EnvironmentObject private var model: Model
+    @Environment(\.scenePhase) private var phase
     @State private var text = ""
     @State private var replyTo: ChatMessage?
     @FocusState private var typing: Bool
@@ -69,7 +70,9 @@ struct ChatView: View {
         }
         .navigationTitle("Chat")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { model.app.chatViewing(on: true) }
+        .onAppear { model.app.chatViewing(on: phase == .active) }
+        // Locking the phone or going to another app leaves the view where it is.
+        .onChange(of: phase) { _, now in model.app.chatViewing(on: now == .active) }
         .onDisappear { model.app.chatViewing(on: false) }
     }
 }

@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.ContactsContract
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
@@ -23,7 +22,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,15 +43,12 @@ import kotlinx.coroutines.withContext
 @Composable
 fun EmergencyContactsSection(family: FamilyState) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val act = rememberAct()
     var typing by remember { mutableStateOf(false) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val uri = result.data?.data ?: return@rememberLauncherForActivityResult
-        scope.launch {
-            val picked = withContext(Dispatchers.IO) { picked(context, uri) }
-            var ok = false
-            if (picked != null) tryHard("adding an emergency contact") { ok = Kinfold.family.contacts.add(picked.first, picked.second) }
-            if (!ok) Toast.makeText(context, "That contact can't be added: it may have no usable number, or be on the list already.", Toast.LENGTH_LONG).show()
+        act.run("adding an emergency contact", "That contact can't be added: it may have no usable number, or be on the list already.") {
+            withContext(Dispatchers.IO) { picked(context, uri) }?.let { (name, number) -> Kinfold.family.contacts.add(name, number) } == true
         }
     }
     Text("Emergency contacts", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
@@ -68,7 +63,12 @@ fun EmergencyContactsSection(family: FamilyState) {
                 Text(k.name)
                 Text(k.number, style = MaterialTheme.typography.bodySmall)
             }
-            TextButton(onClick = { scope.launch { tryHard("removing an emergency contact") { Kinfold.family.contacts.remove(k) } } }) { Text("Remove") }
+            TextButton(enabled = !act.busy, onClick = {
+                act.run("removing an emergency contact") {
+                    Kinfold.family.contacts.remove(k)
+                    true
+                }
+            }) { Text("Remove") }
         }
     }
     if (family.emergencyContacts.size < EmergencyContacts.MAX) {
@@ -86,6 +86,7 @@ fun EmergencyContactsSection(family: FamilyState) {
     } else {
         Text("That's the most this phone keeps: ${EmergencyContacts.MAX}.", style = MaterialTheme.typography.bodySmall)
     }
+    Failed(act)
     if (typing) {
         ContactDialog(onDismiss = { typing = false })
     }
@@ -93,10 +94,9 @@ fun EmergencyContactsSection(family: FamilyState) {
 
 @Composable
 private fun ContactDialog(onDismiss: () -> Unit) {
-    val scope = rememberCoroutineScope()
+    val act = rememberAct()
     var name by remember { mutableStateOf("") }
     var number by remember { mutableStateOf("") }
-    var failed by remember { mutableStateOf(false) }
     val valid = EmergencyContacts.cleanName(name) != null && EmergencyContacts.cleanNumber(number) != null
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -111,16 +111,12 @@ private fun ContactDialog(onDismiss: () -> Unit) {
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                 )
-                if (failed) Text("That number is on the list already.", color = MaterialTheme.colorScheme.error)
+                Failed(act)
             }
         },
         confirmButton = {
-            Button(enabled = valid, onClick = {
-                scope.launch {
-                    var ok = false
-                    tryHard("adding an emergency contact") { ok = Kinfold.family.contacts.add(name, number) }
-                    if (ok) onDismiss() else failed = true
-                }
+            Button(enabled = valid && !act.busy, onClick = {
+                act.run("adding an emergency contact", "That number is on the list already.", onDismiss) { Kinfold.family.contacts.add(name, number) }
             }) { Text("Add") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },

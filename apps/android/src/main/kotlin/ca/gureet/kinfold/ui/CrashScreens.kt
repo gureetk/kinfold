@@ -15,7 +15,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -27,7 +26,6 @@ import androidx.compose.ui.window.DialogProperties
 import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.app.FamilyState
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 /**
  * Crash detection's switch, on the drives screen: the person's own choice, off by default
@@ -35,7 +33,7 @@ import kotlinx.coroutines.launch
  */
 @Composable
 fun CrashDetectionChoice(family: FamilyState) {
-    val scope = rememberCoroutineScope()
+    val act = rememberAct()
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text("Crash detection")
@@ -47,9 +45,13 @@ fun CrashDetectionChoice(family: FamilyState) {
             )
         }
         Switch(checked = family.crashDetection, onCheckedChange = { on ->
-            scope.launch { tryHard("changing crash detection") { Kinfold.family.crashes.setEnabled(on) } }
+            act.run("changing crash detection") {
+                Kinfold.family.crashes.setEnabled(on)
+                true
+            }
         })
     }
+    Failed(act)
 }
 
 /**
@@ -58,7 +60,7 @@ fun CrashDetectionChoice(family: FamilyState) {
  */
 @Composable
 fun CrashCountdown(untilMs: Long) {
-    val scope = rememberCoroutineScope()
+    val act = rememberAct(untilMs)
     var left by remember { mutableLongStateOf(secondsLeft(untilMs)) }
     LaunchedEffect(untilMs) {
         while (true) {
@@ -71,7 +73,8 @@ fun CrashCountdown(untilMs: Long) {
         properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
         title = { Text("Did you crash?") },
         text = {
-            Text(
+            // A failure takes the countdown's place, which goes on: what matters then is that the button can be tapped again.
+            act.failed?.let { Failed(act) } ?: Text(
                 if (left > 0) "Your phone felt a hard impact, and the car stopped. Your family gets an SOS in $left seconds unless you say you're OK."
                 else "Sending your family an SOS…",
                 // TalkBack reads the countdown every 10 seconds and each of the last 5, not every second.
@@ -83,11 +86,22 @@ fun CrashCountdown(untilMs: Long) {
             )
         },
         confirmButton = {
-            Button(onClick = { scope.launch { tryHard("calling off the crash SOS") { Kinfold.family.crashes.ok() } } }) { Text("I'm OK") }
+            Button(enabled = !act.busy, onClick = {
+                act.run("calling off the crash SOS") {
+                    Kinfold.family.crashes.ok()
+                    true
+                }
+            }) { Text("I'm OK") }
         },
         dismissButton = {
             TextButton(
-                onClick = { scope.launch { tryHard("starting the crash SOS") { Kinfold.family.crashes.helpNow() } } },
+                enabled = !act.busy,
+                onClick = {
+                    act.run("starting the crash SOS") {
+                        Kinfold.family.crashes.helpNow()
+                        true
+                    }
+                },
                 colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
             ) { Text("Get help now") }
         },

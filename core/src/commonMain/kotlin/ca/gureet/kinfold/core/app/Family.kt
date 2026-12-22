@@ -686,24 +686,28 @@ class Family(internal val host: FamilyHost) {
         answered(ask.pending)
     }
 
-    /** Ends an invite nobody used, so its code no longer lets anyone ask. */
-    suspend fun endInvite(pending: PendingInvite) {
-        val c = client() ?: return
-        attempt("ending an invite") { c.endInvite(pending) }
+    /**
+     * Ends an invite nobody used, so its code no longer lets anyone ask. Throws while the server
+     * hasn't heard of it: the code works until then, and stays on the screen.
+     */
+    suspend fun endInvite(pending: PendingInvite): Boolean {
+        val c = client() ?: return false
+        c.endInvite(pending)
         closeInvite()
+        return true
     }
 
     /**
      * Asks [person]'s phones for frequent updates for a couple of minutes (§8.2 `live_req`), waking
      * an iPhone's location extension if it has no stream (§14.3).
      */
-    suspend fun askForLive(person: Bytes) {
-        val c = client() ?: return
-        val id = c.circles().firstOrNull() ?: return
-        val devices = c.state(id)?.members?.get(person)?.devices?.values?.filter { it.kind.receives }?.map { it.id } ?: return
-        if (devices.isEmpty()) return
+    suspend fun askForLive(person: Bytes): Boolean {
+        val c = client() ?: return false
+        val id = c.circles().firstOrNull() ?: return false
+        val devices = c.state(id)?.members?.get(person)?.devices?.values?.filter { it.kind.receives }?.map { it.id } ?: return false
+        if (devices.isEmpty()) return false
         val until = host.now() + LIVE_MS.toULong()
-        attempt("asking for live updates") {
+        return attemptSend("asking for live updates") {
             c.send(id, Payloads.liveRequest(until), to = devices, wake = Wake.LOCATE)
             log("live_req", "state" to "sent", "to" to b64(person), "devices" to devices.size)
         }

@@ -323,7 +323,7 @@ class MainActivity : ComponentActivity() {
                 onHealth = { go(Screen.Health) },
                 onSettings = { go(Screen.Settings) },
                 onMaps = { go(Screen.Maps) },
-                onLive = { Kinfold.scope.launch { Kinfold.family.askForLive(it) } },
+                onLive = Kinfold.family::askForLive,
                 onWatchAnswer = { on -> Kinfold.scope.launch { Kinfold.family.setWatchConsent(on) } },
                 onJoin = { go(Screen.JoinScan) },
                 onAlerts = { go(Screen.Alerts) },

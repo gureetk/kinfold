@@ -386,7 +386,7 @@ suspend fun Client.endInvite(pending: PendingInvite) {
  * The app shows the invite's terms and gets the person's agreement before calling this.
  */
 suspend fun Client.join(invite: Invite, name: String, timeoutMs: Long = 600_000L): Joined {
-    if (invite.serverUrl != serverUrl || invite.serverKey != serverKey) throw ClientException("the invite is for another server")
+    if (invite.serverUrl != serverUrl || invite.serverKey != serverKey) throw JoinException(JoinException.Why.OTHER_SERVER)
     val circleId = invite.circleId
     val inviteId = invite.inviteId(p)
     val termsCommit = invite.termsCommit(p)
@@ -401,11 +401,11 @@ suspend fun Client.join(invite: Invite, name: String, timeoutMs: Long = 600_000L
         authed { api.postJoinRequest(inviteId, request) }
         var result: ByteArray? = null
         while (result == null) {
-            if (monotonicMillis() > deadline) throw ClientException("no answer to the join request in time")
+            if (monotonicMillis() > deadline) throw JoinException(JoinException.Why.NO_ANSWER)
             result = authed { api.joinResult(inviteId, RESULT_WAIT_S) }
         }
         val (outcome, h) = Joining.openResult(p, invite.secret, result)
-        if (outcome != Joining.ADDED) throw ClientException("the inviter declined")
+        if (outcome != Joining.ADDED) throw JoinException(JoinException.Why.DECLINED)
         head = h
         sync(circleId)
         checkAdded(invite, inviteId, termsCommit, consent, head)
@@ -421,7 +421,7 @@ suspend fun Client.join(invite: Invite, name: String, timeoutMs: Long = 600_000L
             val seq = state.hashes.indexOf(head).toLong()
             return Joined(circleId, state.flags.none { it.first == seq && it.second == Reason.BAD_DETAILS })
         }
-        if (monotonicMillis() > deadline) throw ClientException("no welcome in time")
+        if (monotonicMillis() > deadline) throw JoinException(JoinException.Why.NO_WELCOME)
         if (fetchInbox() == 0) delay(WELCOME_POLL_MS)
     }
 }

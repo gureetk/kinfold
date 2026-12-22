@@ -195,4 +195,9 @@ internal class IosPlatformAdapter(private val storage: FileStorage, private val 
     override fun timeOfDay(ms: Long): String = ios.timeOfDay(ms)
 
     override fun wallMs(): Long = wallMillis()
+
+    /** Set by the app as its screen comes and goes; an extension has none. */
+    var front = false
+
+    override fun inFront(): Boolean = front
 }

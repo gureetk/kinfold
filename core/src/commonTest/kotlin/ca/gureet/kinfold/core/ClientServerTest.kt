@@ -7,6 +7,7 @@ import ca.gureet.kinfold.core.client.ClientException
 import ca.gureet.kinfold.core.client.ClientListener
 import ca.gureet.kinfold.core.client.Delivery
 import ca.gureet.kinfold.core.client.HttpRequest
+import ca.gureet.kinfold.core.client.JoinException
 import ca.gureet.kinfold.core.client.MemoryStorage
 import ca.gureet.kinfold.core.client.Names
 import ca.gureet.kinfold.core.client.Payloads
@@ -258,10 +259,10 @@ class ClientServerTest {
         // C asks to join with another invite, and A turns it down: C's join ends, and C is in no circle.
         val second = a.invite(circle, "Family", "A")
         val c = Client.forInvite(p, transport, MemoryStorage(), Invite.fromCode(second.code))
-        val cJoining = async { assertFailsWith<ClientException> { c.join(Invite.fromCode(second.code), "C", timeoutMs = 60_000) } }
+        val cJoining = async { assertFailsWith<JoinException> { c.join(Invite.fromCode(second.code), "C", timeoutMs = 60_000) } }
         while (a.joinAsks(second).isEmpty()) delay(200)
         a.decline(second)
-        assertEquals("the inviter declined", cJoining.await().message)
+        assertEquals(JoinException.Why.DECLINED, cJoining.await().why)
         assertEquals(emptyList(), c.circles())
         assertEquals(2, a.state(circle)!!.members.size)
 

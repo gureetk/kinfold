@@ -58,6 +58,71 @@ class ApiException(
 /** Something the client can't accept: an answer that doesn't parse, a log that doesn't verify. */
 open class ClientException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
+/** Why this phone didn't get into a family with an invite (PROTOCOL.md §9). */
+class JoinException(val why: Why) : ClientException(why.what) {
+    enum class Why(internal val what: String) {
+        /** The invite is for another server than the one this phone is a device of. */
+        OTHER_SERVER("the invite is for another server"),
+
+        /** Nobody answered the join request before the phone stopped waiting. */
+        NO_ANSWER("no answer to the join request in time"),
+
+        DECLINED("the inviter declined"),
+
+        /** The inviter let this phone in, but the family's keys didn't come in time. */
+        NO_WELCOME("no welcome in time"),
+    }
+}
+
+/** Why a device wasn't added to its person's account with a code (PROTOCOL.md §10), on either of the two. */
+class LinkException(val why: Why, cause: Throwable? = null) : ClientException(why.what, cause) {
+    enum class Why(internal val what: String) {
+        NOT_A_CODE("that isn't a code for adding a device"),
+
+        /** The phone that adds a browser or Home Assistant scanned the code that another phone shows for a new one. */
+        ADDS_A_PHONE("that code adds a phone or tablet: scan it with the new phone instead"),
+
+        /** The new phone scanned the code of a browser or Home Assistant. */
+        ADDS_NO_PHONE("that code is for adding a browser or a home hub, not a phone"),
+
+        OTHER_SERVER("that code is for another Kinfold server"),
+
+        /** Its time is over, or it was used. */
+        RAN_OUT("the code ran out or was used: show a new one"),
+
+        /** It says that it lasts longer than any code may. */
+        LASTS_TOO_LONG("that code claims to last longer than a code can: show a new one"),
+
+        ANSWERED_BEFORE("another phone answered that code first: show a new one"),
+
+        /** The person's other phone didn't answer in time. */
+        NO_ANSWER("the other phone didn't answer in time"),
+
+        /** What the other device sent isn't what it committed to, doesn't parse or doesn't open. */
+        DOES_NOT_CHECK_OUT("what the other device sent doesn't check out"),
+
+        /** The person chose Home Assistant, and a browser asks. */
+        IS_A_BROWSER("that's a web browser, not Home Assistant: start again and choose a browser"),
+
+        /** The person chose a browser, and Home Assistant asks. */
+        IS_HOME_ASSISTANT("that's Home Assistant, not a web browser: start again and choose Home Assistant"),
+
+        SERVER_TAKES_NO_HOME_ASSISTANT("your server doesn't take Home Assistant: whoever runs it can turn that on"),
+        FAMILY_ALLOWS_NO_HOME_ASSISTANT("your family doesn't allow Home Assistant yet: an admin turns it on in the family's settings"),
+        FAMILY_ALLOWS_NO_BROWSERS("no family you're in allows web browsers yet: an admin turns them on in the family's settings"),
+    }
+}
+
+/** Why a recovery kit opens nothing (PROTOCOL.md §10.4). */
+class KitException(val why: Why) : ClientException(why.what) {
+    enum class Why(internal val what: String) {
+        NOT_A_KIT("that isn't a recovery kit"),
+
+        /** The server knows no such device: a newer kit replaced this one, or it was removed. */
+        NOT_KNOWN("the server doesn't know this kit: a newer one replaced it, or it was removed"),
+    }
+}
+
 /** An answer from the server, to [what], that doesn't parse: what was asked may have been done. */
 internal class MalformedAnswerException(what: String) : ClientException("the server's answer ($what) is malformed")
 

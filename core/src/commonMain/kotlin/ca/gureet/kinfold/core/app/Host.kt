@@ -36,6 +36,9 @@ interface FamilyHost {
 
     /** [ms], a time today or lately, as the phone shows a time of day. */
     fun timeOfDay(ms: Long): String
+
+    /** Whether the app is on the screen now ([Platform.inFront]). */
+    fun inFront(): Boolean = true
 }
 
 /** What [FamilyEvents] asks the app to do. Plain calls, so that an app in any language can make them. */

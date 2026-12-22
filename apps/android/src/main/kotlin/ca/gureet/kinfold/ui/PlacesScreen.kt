@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 package ca.gureet.kinfold.ui
 
-import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -32,10 +31,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import ca.gureet.kinfold.Kinfold
+import ca.gureet.kinfold.core.app.FailureWords
 import ca.gureet.kinfold.core.app.FamilyState
 import ca.gureet.kinfold.core.app.FoundAddress
 import ca.gureet.kinfold.core.app.Place
@@ -57,8 +56,8 @@ private val RADII = longArrayOf(50, 75, 100, 150, 200, 250, 300, 400, 500, 750, 
  */
 @Composable
 fun PlacesScreen(family: FamilyState, onBack: () -> Unit) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val alerts = rememberAct()
+    val arrivals = rememberAct()
     var editing by remember { mutableStateOf<Place?>(null) }
     var adding by remember { mutableStateOf<NewPlace?>(null) }
     var searching by remember { mutableStateOf(false) }
@@ -82,13 +81,17 @@ fun PlacesScreen(family: FamilyState, onBack: () -> Unit) {
                     }
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Switch(checked = place.alerts, onCheckedChange = { on ->
-                            scope.launch { tryHard("changing a place's alerts") { Kinfold.family.places.setAlerts(place, on) } }
+                            alerts.run("changing a place's alerts") {
+                                Kinfold.family.places.setAlerts(place, on)
+                                true
+                            }
                         })
                         Text("Alerts", style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }
         }
+        Failed(alerts)
         val seen = family.myPosition
         Button(
             enabled = seen != null,
@@ -110,7 +113,10 @@ fun PlacesScreen(family: FamilyState, onBack: () -> Unit) {
                     Text("Each family member chooses which places they hear about.", style = MaterialTheme.typography.bodySmall)
                 }
                 Switch(checked = family.placeArrivals, onCheckedChange = { on ->
-                    scope.launch { tryHard("changing place sharing") { Kinfold.family.places.setSharing(on, family.placeArrivalsWhileApprox) } }
+                    arrivals.run("changing place sharing") {
+                        Kinfold.family.places.setSharing(on, family.placeArrivalsWhileApprox)
+                        true
+                    }
                 })
             }
         } else {
@@ -128,10 +134,14 @@ fun PlacesScreen(family: FamilyState, onBack: () -> Unit) {
                 checked = family.placeArrivalsWhileApprox,
                 enabled = family.placeArrivals,
                 onCheckedChange = { on ->
-                    scope.launch { tryHard("changing place sharing") { Kinfold.family.places.setSharing(family.placeArrivals, on) } }
+                    arrivals.run("changing place sharing") {
+                        Kinfold.family.places.setSharing(family.placeArrivals, on)
+                        true
+                    }
                 },
             )
         }
+        Failed(arrivals)
     }
     if (searching) {
         AddressSearchDialog(onDismiss = { searching = false }, onPick = { found ->
@@ -140,54 +150,53 @@ fun PlacesScreen(family: FamilyState, onBack: () -> Unit) {
         })
     }
     adding?.let { new ->
-        PlaceDialog(null, new.latE7, new.lonE7, startName = new.name, onDismiss = { adding = null }, onDone = { ok ->
-            adding = null
-            if (!ok) Toast.makeText(context, "Couldn't save the place. Check your connection and try again.", Toast.LENGTH_LONG).show()
-        })
+        PlaceDialog(null, new.latE7, new.lonE7, startName = new.name, onDone = { adding = null })
     }
     editing?.let { place ->
-        PlaceDialog(place, place.latE7, place.lonE7, onDismiss = { editing = null }, onDone = { ok ->
-            editing = null
-            if (!ok) Toast.makeText(context, "Couldn't save the change. Check your connection and try again.", Toast.LENGTH_LONG).show()
-        })
+        PlaceDialog(place, place.latE7, place.lonE7, onDone = { editing = null })
     }
 }
 
 /**
- * Makes a place at [latE7], [lonE7], or changes or deletes [place]. A teen sees someone else's
+ * Makes a place at [latE7], [lonE7], or changes or deletes [place], and stays until that is done
+ * or the person closes it. A teen sees someone else's
  * place without the means to change it (§8.2).
  */
 @Composable
-fun PlaceDialog(place: Place?, latE7: Long, lonE7: Long, startName: String = "", onDismiss: () -> Unit, onDone: (Boolean) -> Unit) {
-    val scope = rememberCoroutineScope()
+fun PlaceDialog(place: Place?, latE7: Long, lonE7: Long, startName: String = "", onDone: () -> Unit) {
+    val act = rememberAct()
     var name by remember { mutableStateOf(place?.name ?: startName) }
     var radius by remember { mutableLongStateOf(place?.radiusM ?: Places.DEFAULT_RADIUS_M) }
-    var busy by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     val canChange = place?.canChange ?: true
     // Someone else's place, which this person may only look at.
     val readOnly = place?.takeIf { !it.canChange }
     if (deleting && place != null) {
         AlertDialog(
-            onDismissRequest = { deleting = false },
+            onDismissRequest = { if (!act.busy) deleting = false },
             title = { Text("Delete ${place.name}?") },
-            text = { Text("It goes from every phone in the family, and nobody hears of arrivals there any more.") },
-            confirmButton = {
-                Button(onClick = {
-                    busy = true
-                    scope.launch {
-                        var ok = false
-                        tryHard("deleting a place") { ok = Kinfold.family.places.delete(place) }
-                        onDone(ok)
-                    }
-                }) { Text("Delete") }
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("It goes from every phone in the family, and nobody hears of arrivals there any more.")
+                    Failed(act)
+                }
             },
-            dismissButton = { TextButton(onClick = { deleting = false }) { Text("Keep it") } },
+            confirmButton = {
+                Button(enabled = !act.busy, onClick = { act.run("deleting a place", done = onDone) { Kinfold.family.places.delete(place) } }) {
+                    Text(if (act.busy) "Deleting…" else "Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !act.busy, onClick = {
+                    deleting = false
+                    act.say(null)
+                }) { Text("Keep it") }
+            },
         )
         return
     }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!act.busy) onDone() },
         title = { Text(if (place == null) "Add a place" else if (canChange) "Change ${place.name}" else place.name) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -203,33 +212,34 @@ fun PlaceDialog(place: Place?, latE7: Long, lonE7: Long, startName: String = "",
                     Text("${radiusText(readOnly.radiusM)}. Only an adult, or the teen who made it, can change it.")
                 }
                 if (place != null) DirectionsButton(place.latE7, place.lonE7, "Directions to ${place.name}")
+                Failed(act)
             }
         },
         confirmButton = {
             if (canChange) {
-                Button(enabled = !busy && name.isNotBlank(), onClick = {
-                    busy = true
-                    scope.launch {
-                        var ok = false
-                        tryHard("saving a place") {
-                            ok = if (place == null) {
-                                Kinfold.family.places.add(name, latE7, lonE7, radius) != null
-                            } else {
-                                Kinfold.family.places.change(place, name, latE7, lonE7, radius) != null
-                            }
+                Button(enabled = !act.busy && name.isNotBlank(), onClick = {
+                    act.run("saving a place", FailureWords.NOT_SAVED, onDone) {
+                        if (place == null) {
+                            Kinfold.family.places.add(name, latE7, lonE7, radius) != null
+                        } else {
+                            Kinfold.family.places.change(place, name, latE7, lonE7, radius) != null
                         }
-                        onDone(ok)
                     }
-                }) { Text(if (busy) "Saving…" else "Save") }
+                }) { Text(if (act.busy) "Saving…" else "Save") }
             } else {
-                TextButton(onClick = onDismiss) { Text("Close") }
+                TextButton(onClick = onDone) { Text("Close") }
             }
         },
         dismissButton = {
             if (canChange) {
                 Row {
-                    if (place != null) OutlinedButton(enabled = !busy, onClick = { deleting = true }) { Text("Delete") }
-                    TextButton(onClick = onDismiss) { Text("Cancel") }
+                    if (place != null) {
+                        OutlinedButton(enabled = !act.busy, onClick = {
+                            act.say(null)
+                            deleting = true
+                        }) { Text("Delete") }
+                    }
+                    TextButton(enabled = !act.busy, onClick = onDone) { Text("Cancel") }
                 }
             }
         },

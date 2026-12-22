@@ -24,7 +24,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,7 +41,6 @@ import ca.gureet.kinfold.core.app.Timeline
 import ca.gureet.kinfold.core.app.Units
 import ca.gureet.kinfold.core.wire.Bytes
 import ca.gureet.kinfold.map.TrailMap
-import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -160,7 +158,7 @@ fun distance(m: Long, units: Units = Kinfold.family.ui.value.units): String = un
 /** How many days of history this phone keeps: the person's choice, unless a teen's guardians decide. */
 @Composable
 fun HistoryChoice(family: FamilyState) {
-    val scope = rememberCoroutineScope()
+    val act = rememberAct()
     Text("History", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
     if (!family.canChooseHistory) {
         Text("Your guardians chose to keep ${family.historyDays} ${if (family.historyDays == 1) "day" else "days"} of history.")
@@ -173,7 +171,7 @@ fun HistoryChoice(family: FamilyState) {
                 Modifier.fillMaxWidth().selectable(
                     selected = family.historyDays == days,
                     role = Role.RadioButton,
-                    onClick = { scope.launch { tryHard("changing the history") { Kinfold.family.setHistoryDays(days) } } },
+                    onClick = { act.run("changing the history") { Kinfold.family.setHistoryDays(days) } },
                 ).padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -182,12 +180,13 @@ fun HistoryChoice(family: FamilyState) {
             }
         }
     }
+    Failed(act)
 }
 
 /** Metric or imperial, for every distance and speed the app shows (plan §11). */
 @Composable
 fun UnitsChoice(family: FamilyState) {
-    val scope = rememberCoroutineScope()
+    val act = rememberAct()
     Text("Units", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
     Column(Modifier.selectableGroup()) {
         for ((units, name) in listOf(Units.METRIC to "Metric: metres and kilometres", Units.IMPERIAL to "Imperial: feet and miles")) {
@@ -195,7 +194,12 @@ fun UnitsChoice(family: FamilyState) {
                 Modifier.fillMaxWidth().selectable(
                     selected = family.units == units,
                     role = Role.RadioButton,
-                    onClick = { scope.launch { tryHard("changing the units") { Kinfold.family.setUnits(units) } } },
+                    onClick = {
+                        act.run("changing the units") {
+                            Kinfold.family.setUnits(units)
+                            true
+                        }
+                    },
                 ).padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -204,4 +208,5 @@ fun UnitsChoice(family: FamilyState) {
             }
         }
     }
+    Failed(act)
 }

@@ -29,6 +29,30 @@ object TeenWords {
         if (rules.schedule.isNotEmpty()) add("Schedule times" to rules.tzText.ifEmpty { "No time zone" })
     }
 
+    /** Beside the speed a guardian chooses among [speeds]. */
+    const val SPEED = "Tell guardians when the phone moves faster than"
+
+    /** Beside the choice to hear of phone use, on or off. */
+    const val PHONE_USE = "Tell guardians when the phone is used in a moving car"
+
+    /** What both of these need to work, for the guardian who chooses them. */
+    const val DRIVE_ALERTS_NOTE = "The teen sees both in their rules. Neither goes out while they share approximately or have paused."
+
+    /**
+     * The speeds to choose a limit from, in km/h as the rules hold it: none (0), then round numbers
+     * in [units], with [now], the limit there is, which may have been chosen in others.
+     */
+    fun speeds(units: Units, now: Int = 0): List<Int> {
+        val round = when (units) {
+            Units.METRIC -> (50..150 step 10).toList()
+            Units.IMPERIAL -> (30..90 step 5).map { units.kmh(it) }
+        }
+        return (round + 0 + now).distinct().sorted()
+    }
+
+    /** One of [speeds] in words. */
+    fun speed(kmh: Int, units: Units): String = if (kmh == 0) "Off" else units.speed(kmh)
+
     /** A window's days and times: "Mon–Fri 15:00–18:00". */
     fun window(w: Window): String = days(w.days) + " " + clock(w.startMin) + "–" + clock(w.endMin)
 

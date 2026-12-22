@@ -35,7 +35,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.app.FamilyState
-import ca.gureet.kinfold.core.app.LinkEnd
 import ca.gureet.kinfold.core.app.LinkWords
 import ca.gureet.kinfold.core.app.SharedLink
 import ca.gureet.kinfold.core.app.Precision
@@ -67,11 +66,13 @@ fun LinksScreen(family: FamilyState, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var lasts by remember { mutableLongStateOf(DURATIONS.first().first) }
-    var busy by remember { mutableStateOf(false) }
-    var problem by remember { mutableStateOf<String?>(null) }
+    val act = rememberAct()
+    // How ending a link went, where there is something to add ([LinkWords.ended]).
+    var ended by remember { mutableStateOf<String?>(null) }
     var ending by remember { mutableStateOf<SharedLink?>(null) }
     val now by ticking()
-    LaunchedEffect(Unit) { tryHard("reading share links") { Kinfold.family.refreshLinks() } }
+    // Without the server's answer the list shows when each link was last known to be opened.
+    LaunchedEffect(Unit) { Kinfold.scope.launch { Kinfold.family.refreshLinks() } }
     val links = family.links.filter { it.expiresAt > Kinfold.now().toLong() }
     Page("Share by link", onBack) {
         Text(
@@ -112,7 +113,7 @@ fun LinksScreen(family: FamilyState, onBack: () -> Unit) {
         Column(Modifier.selectableGroup()) {
             for ((ms, label) in DURATIONS) {
                 Row(
-                    Modifier.fillMaxWidth().selectable(selected = lasts == ms, role = Role.RadioButton, enabled = !busy, onClick = { lasts = ms }).padding(vertical = 6.dp),
+                    Modifier.fillMaxWidth().selectable(selected = lasts == ms, role = Role.RadioButton, enabled = !act.busy, onClick = { lasts = ms }).padding(vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     RadioButton(selected = lasts == ms, onClick = null)
@@ -122,37 +123,26 @@ fun LinksScreen(family: FamilyState, onBack: () -> Unit) {
         }
         val full = links.size >= Shares.MAX_OPEN
         Button(
-            enabled = !busy && !full,
+            enabled = !act.busy && !full,
             modifier = Modifier.fillMaxWidth(),
             onClick = {
-                busy = true
-                problem = null
-                scope.launch {
-                    // In the app's scope, so that leaving the screen doesn't stop it.
-                    val link = Kinfold.scope.async {
-                        try {
-                            Links.make(context.applicationContext, lasts)
-                        } catch (e: Exception) {
-                            Kinfold.log.write("failed", "what" to "making a share link", "error" to Kinfold.describe(e))
-                            null
-                        }
-                    }.await()
-                    busy = false
-                    if (link == null) {
-                        problem = "Couldn't make a link. Check your connection and try again."
-                    } else {
-                        share(context, link)
-                    }
+                var link: SharedLink? = null
+                act.run("making a share link", "Couldn't make a link. Check your connection and try again.", { link?.let { share(context, it) } }) {
+                    link = Links.make(context.applicationContext, lasts)
+                    link != null
                 }
             },
-        ) { Text(if (busy) "Making a link…" else "Make a link and share it") }
+        ) { Text(if (act.busy) "Making a link…" else "Make a link and share it") }
         if (full) Text("You have ${Shares.MAX_OPEN} links open. End one to make another.", style = MaterialTheme.typography.bodySmall)
-        problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        Failed(act)
         if (links.isNotEmpty()) {
             Text("Open links", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
             for (link in links.asReversed()) {
                 LinkCard(link, now, onShare = { share(context, link) }, onEnd = { ending = link })
             }
+        }
+        ended?.let {
+            Text(it, color = MaterialTheme.colorScheme.error)
         }
     }
     ending?.let { link ->
@@ -163,11 +153,8 @@ fun LinksScreen(family: FamilyState, onBack: () -> Unit) {
             confirmButton = {
                 Button(onClick = {
                     ending = null
-                    scope.launch {
-                        var end = LinkEnd.FAILED
-                        tryHard("ending a share link") { end = Kinfold.family.endLink(link.linkId) }
-                        LinkWords.ended(end)?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
-                    }
+                    ended = null
+                    scope.launch { ended = LinkWords.ended(Kinfold.scope.async { Kinfold.family.endLink(link.linkId) }.await()) }
                 }) { Text("End it") }
             },
             dismissButton = { TextButton(onClick = { ending = null }) { Text("Keep it") } },

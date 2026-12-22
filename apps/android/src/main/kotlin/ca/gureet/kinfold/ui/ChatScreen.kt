@@ -27,12 +27,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -41,6 +39,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.app.Chat
 import ca.gureet.kinfold.core.app.ChatMessage
@@ -50,19 +49,19 @@ import kotlinx.coroutines.launch
 
 /**
  * The family's chat (plan §4, Phase 3): everyone in the family, end-to-end encrypted. Messages are
- * plain text, never fetched as links (PROTOCOL.md §8.1). While this screen shows, new messages
- * count as read and don't notify. A long press on a message answers it.
+ * plain text, never fetched as links (PROTOCOL.md §8.1). While this screen shows, with the app in
+ * front, new messages count as read and don't notify. A long press on a message answers it.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ChatScreen(family: FamilyState, onBack: () -> Unit) {
-    val scope = rememberCoroutineScope()
     var text by rememberSaveable { mutableStateOf("") }
     var replyTo by remember { mutableStateOf<ChatMessage?>(null) }
     val list = rememberLazyListState()
-    DisposableEffect(Unit) {
+    // Ends when the person leaves the app or locks the phone too, and starts again when they come back.
+    LifecycleStartEffect(Unit) {
         Kinfold.scope.launch { Kinfold.family.chat.setViewing(true) }
-        onDispose { Kinfold.scope.launch { Kinfold.family.chat.setViewing(false) } }
+        onStopOrDispose { Kinfold.scope.launch { Kinfold.family.chat.setViewing(false) } }
     }
     LaunchedEffect(family.chat.size) {
         if (family.chat.isNotEmpty()) list.animateScrollToItem(family.chat.size - 1)
@@ -91,7 +90,7 @@ fun ChatScreen(family: FamilyState, onBack: () -> Unit) {
                     }
                 }
                 items(family.chat, key = { it.account.hex + it.id.hex }) { m ->
-                    Bubble(m, onReply = { replyTo = m }, onRetry = { scope.launch { Kinfold.family.chat.resend(m.id) } }, onDiscard = { scope.launch { Kinfold.family.chat.discard(m.id) } })
+                    Bubble(m, onReply = { replyTo = m }, onRetry = { Kinfold.scope.launch { Kinfold.family.chat.resend(m.id) } }, onDiscard = { Kinfold.scope.launch { Kinfold.family.chat.discard(m.id) } })
                 }
             }
             replyTo?.let { r ->
@@ -116,7 +115,8 @@ fun ChatScreen(family: FamilyState, onBack: () -> Unit) {
                         val answering = replyTo?.id
                         text = ""
                         replyTo = null
-                        scope.launch { Kinfold.family.chat.send(sending, answering) }
+                        // In the app's scope, so that leaving the chat doesn't stop it. The message itself shows whether it went.
+                        Kinfold.scope.launch { Kinfold.family.chat.send(sending, answering) }
                     },
                 ) { Text("Send") }
             }

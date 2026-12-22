@@ -148,8 +148,10 @@ class Chat internal constructor(private val f: Family) {
             rec.messages.add(Kept(id, from, text, at, ChatState.SENT, replyTo))
             rec.messages.sortBy { it.at }
             trim()
-            if (viewing || mine) rec.seenAt = maxOf(rec.seenAt, at)
-            val shown = !viewing && !mine
+            // On the screen, it needs no notification: but a screen the person left the app from shows nothing.
+            val seen = viewing && f.host.inFront()
+            if (seen || mine) rec.seenAt = maxOf(rec.seenAt, at)
+            val shown = !seen && !mine
             // A night's messages that come in one after another ring once for each person who wrote.
             if (shown && !f.fresh(at)) {
                 val now = f.host.now().toLong()
@@ -165,7 +167,11 @@ class Chat internal constructor(private val f: Family) {
         f.refresh()
     }
 
-    /** The chat is on the screen, or no longer: while it is, everything counts as read. */
+    /**
+     * The chat is on the screen, or no longer: while it is, and the app is in front
+     * ([FamilyHost.inFront]), everything counts as read. The app says so again when the person comes
+     * back to it with the chat open.
+     */
     suspend fun setViewing(on: Boolean) {
         lock.withLock {
             viewing = on

@@ -9,6 +9,7 @@ import ca.gureet.kinfold.core.client.DeviceLink
 import ca.gureet.kinfold.core.client.IdentityLockedException
 import ca.gureet.kinfold.core.client.IdentityUse
 import ca.gureet.kinfold.core.client.IdentityVault
+import ca.gureet.kinfold.core.client.KitException
 import ca.gureet.kinfold.core.client.MemoryStorage
 import ca.gureet.kinfold.core.client.Names
 import ca.gureet.kinfold.core.client.Payloads
@@ -145,7 +146,7 @@ class DevicesServerTest {
         val nowRecovery = phone.state(circle)!!.members[phone.keys.accountId]!!.devices.values.single { it.kind == DeviceKind.RECOVERY }.id
         assertNotEquals(oldRecovery, nowRecovery)
         assertNotEquals(kit.code, newKit.code)
-        assertFailsWith<ClientException> { Client.recover(p, transport, MemoryStorage(), kit.code, othersLost = false) }
+        assertEquals(KitException.Why.NOT_KNOWN, assertFailsWith<KitException> { Client.recover(p, transport, MemoryStorage(), kit.code, othersLost = false) }.why)
         assertFalse(phone.circles().isEmpty())
     }
 
@@ -191,7 +192,7 @@ class DevicesServerTest {
         assertEquals(1, tablet.keys.chain.links.size, "the tablet has the chain")
         assertEquals(newIk, tablet.keys.cert.ikPub)
         assertFalse(a.hasRecoveryDevice(circle), "the kit under the old key is gone")
-        assertFailsWith<ClientException> { Client.recover(p, transport, MemoryStorage(), oldKit.code, othersLost = false) }
+        assertEquals(KitException.Why.NOT_KNOWN, assertFailsWith<KitException> { Client.recover(p, transport, MemoryStorage(), oldKit.code, othersLost = false) }.why)
 
         // ---- a phone linked afterwards, and a kit made afterwards ----
         val phone = linked(p, transport, a, "A's new phone", DeviceKind.PHONE)

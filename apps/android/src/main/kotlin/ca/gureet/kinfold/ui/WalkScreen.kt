@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 package ca.gureet.kinfold.ui
 
-import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -23,10 +22,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.app.FamilyState
@@ -34,9 +31,10 @@ import ca.gureet.kinfold.core.app.Precision
 import ca.gureet.kinfold.core.app.WalkView
 import ca.gureet.kinfold.core.app.Walks
 import ca.gureet.kinfold.core.wire.Bytes
-import kotlinx.coroutines.launch
 
 /** The lengths a walk can start with, in minutes. */
+private const val NOT_TOLD = "Your family wasn't told. Check your connection and try again."
+
 private val LENGTHS = intArrayOf(10, 15, 20, 30, 45, 60, 90)
 
 /**
@@ -47,14 +45,12 @@ private val LENGTHS = intArrayOf(10, 15, 20, 30, 45, 60, 90)
  */
 @Composable
 fun WalkScreen(family: FamilyState, onBack: () -> Unit, onHealth: () -> Unit) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val act = rememberAct()
     var minutes by remember { mutableIntStateOf(20) }
     var place by remember { mutableStateOf<Bytes?>(null) }
     var note by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-    fun failed() = Toast.makeText(context, "Your family wasn't told. Check your connection and try again.", Toast.LENGTH_LONG).show()
     Page("Safe walk", onBack) {
+        Failed(act)
         val mine = family.myWalk
         if (mine != null) {
             Text(
@@ -68,25 +64,13 @@ fun WalkScreen(family: FamilyState, onBack: () -> Unit, onHealth: () -> Unit) {
                     "Your family's phones expect you by ${Kinfold.timeOfDay(mine.untilMs)}, and alert them if you haven't said you're there. Your phone shares exactly until then."
                 },
             )
-            Button(enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = {
-                busy = true
-                scope.launch {
-                    var ok = false
-                    tryHard("ending a walk") { ok = Kinfold.family.walks.end() }
-                    busy = false
-                    if (!ok) Toast.makeText(context, "Your walk ended here; your family will be told once the phone reaches your server.", Toast.LENGTH_LONG).show()
-                }
+            Button(enabled = !act.busy, modifier = Modifier.fillMaxWidth(), onClick = {
+                act.run("ending a walk", "Your walk ended here. Your family will be told once the phone reaches your server.") { Kinfold.family.walks.end() }
             }) { Text("I'm there") }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (more in intArrayOf(10, 30)) {
-                    OutlinedButton(enabled = !busy, modifier = Modifier.weight(1f), onClick = {
-                        busy = true
-                        scope.launch {
-                            var ok = false
-                            tryHard("giving a walk more time") { ok = Kinfold.family.walks.extend(more) }
-                            busy = false
-                            if (!ok) failed()
-                        }
+                    OutlinedButton(enabled = !act.busy, modifier = Modifier.weight(1f), onClick = {
+                        act.run("giving a walk more time", NOT_TOLD) { Kinfold.family.walks.extend(more) }
                     }) { Text("$more more minutes") }
                 }
             }
@@ -126,14 +110,8 @@ fun WalkScreen(family: FamilyState, onBack: () -> Unit, onHealth: () -> Unit) {
                 Text("Sharing is off on this phone. Turn it on first.", color = MaterialTheme.colorScheme.error)
                 OutlinedButton(onClick = onHealth, modifier = Modifier.fillMaxWidth()) { Text("Sharing health") }
             }
-            Button(enabled = !busy && Kinfold.sharing, modifier = Modifier.fillMaxWidth(), onClick = {
-                busy = true
-                scope.launch {
-                    var ok = false
-                    tryHard("starting a walk") { ok = Kinfold.family.walks.start(minutes, place, note.trim().ifEmpty { null }) }
-                    busy = false
-                    if (!ok) failed()
-                }
+            Button(enabled = !act.busy && Kinfold.sharing, modifier = Modifier.fillMaxWidth(), onClick = {
+                act.run("starting a walk", NOT_TOLD) { Kinfold.family.walks.start(minutes, place, note.trim().ifEmpty { null }) }
             }) { Text("Start a $minutes-minute walk") }
         }
         if (family.walks.isNotEmpty()) {

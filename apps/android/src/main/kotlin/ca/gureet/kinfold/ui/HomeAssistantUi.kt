@@ -19,7 +19,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -30,7 +29,6 @@ import ca.gureet.kinfold.core.app.FamilyState
 import ca.gureet.kinfold.core.app.MyInstall
 import ca.gureet.kinfold.core.app.Place
 import ca.gureet.kinfold.core.app.PresenceAsk
-import kotlinx.coroutines.launch
 
 /**
  * The family's choice about Home Assistant (PROTOCOL.md §16.7): an admin's switch, which waits
@@ -118,13 +116,13 @@ fun InstallPlaceDialog(install: MyInstall, places: List<Place>, onDismiss: () ->
 @Composable
 fun PresenceAskDialog(ask: PresenceAsk?) {
     ask ?: return
-    val scope = rememberCoroutineScope()
-    var busy by remember(ask) { mutableStateOf(false) }
+    val act = rememberAct(ask)
     var withName by remember(ask) { mutableStateOf(true) }
     val whose = if (ask.ownerIsMe) "Your Home Assistant" else "${ask.owner}'s Home Assistant"
-    fun answer(block: suspend () -> Unit) {
-        busy = true
-        scope.launch { tryHard("answering about Home Assistant") { block() } }
+    // Answered, the question goes away by itself.
+    fun answer(block: suspend () -> Unit) = act.run("answering about Home Assistant") {
+        block()
+        true
     }
     AlertDialog(
         onDismissRequest = {},
@@ -141,15 +139,16 @@ fun PresenceAskDialog(ask: PresenceAsk?) {
                     Checkbox(checked = withName, onCheckedChange = null)
                     Text("Include my name")
                 }
+                Failed(act)
             }
         },
         confirmButton = {
-            Button(enabled = !busy, onClick = { answer { Kinfold.family.homeAssistant.answer(ask, allow = true, withName = withName) } }) { Text("Allow") }
+            Button(enabled = !act.busy, onClick = { answer { Kinfold.family.homeAssistant.answer(ask, allow = true, withName = withName) } }) { Text("Allow") }
         },
         dismissButton = {
             Row {
-                TextButton(enabled = !busy, onClick = { answer { Kinfold.family.homeAssistant.later(ask) } }) { Text("Not now") }
-                TextButton(enabled = !busy, onClick = { answer { Kinfold.family.homeAssistant.answer(ask, allow = false) } }) { Text("Don't allow") }
+                TextButton(enabled = !act.busy, onClick = { answer { Kinfold.family.homeAssistant.later(ask) } }) { Text("Not now") }
+                TextButton(enabled = !act.busy, onClick = { answer { Kinfold.family.homeAssistant.answer(ask, allow = false) } }) { Text("Don't allow") }
             }
         },
     )
@@ -160,7 +159,7 @@ fun PresenceAskDialog(ask: PresenceAsk?) {
 fun HomeAssistantSettings(family: FamilyState) {
     val shares = family.presence.shares
     if (shares.isEmpty()) return
-    val scope = rememberCoroutineScope()
+    val act = rememberAct()
     Text("Home Assistant", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
     Text("These hear whether you're at one place, and nothing else.", style = MaterialTheme.typography.bodySmall)
     for (s in shares) {
@@ -169,11 +168,17 @@ fun HomeAssistantSettings(family: FamilyState) {
                 Text(if (s.ownerIsMe) "Your Home Assistant" else "${s.owner}'s Home Assistant")
                 Text("Whether you're at ${s.place}" + if (s.withName) ", with your name" else "", style = MaterialTheme.typography.bodySmall)
             }
-            TextButton(onClick = { scope.launch { tryHard("stopping Home Assistant") { Kinfold.family.homeAssistant.stop(s.installId) } } }) {
+            TextButton(enabled = !act.busy, onClick = {
+                act.run("stopping Home Assistant") {
+                    Kinfold.family.homeAssistant.stop(s.installId)
+                    true
+                }
+            }) {
                 Text("Stop", color = MaterialTheme.colorScheme.error)
             }
         }
     }
+    Failed(act)
 }
 
 /** "Alex", "Alex and Sam", "Alex, Sam and Maya". */

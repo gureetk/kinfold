@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 package ca.gureet.kinfold.core.app
 
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 /**
@@ -42,6 +43,12 @@ enum class Units(val wire: String) {
     fun speed(kmh: Int): String = when (this) {
         METRIC -> "$kmh km/h"
         IMPERIAL -> "${(kmh * 1_000 / MILE_M).roundToLong()} mph"
+    }
+
+    /** The speed in km/h that [speed] shows as [n] of these units. */
+    fun kmh(n: Int): Int = when (this) {
+        METRIC -> n
+        IMPERIAL -> (n * MILE_M / 1_000).roundToInt()
     }
 
     /** The size of an approximate location's area, PROTOCOL.md §8.3's 2 km grid cell. */

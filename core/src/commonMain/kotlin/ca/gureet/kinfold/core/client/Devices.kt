@@ -66,8 +66,8 @@ object DeviceLinks {
 
     /** Refuses [expiresAt] for a code of [direction] at [now]: past, or further off than a code lasts. */
     internal fun checkLife(direction: Int, expiresAt: ULong, now: ULong) {
-        if (expiresAt <= now) throw ClientException("the code ran out: show a new one")
-        if (expiresAt - now > maxLifeMs(direction)) throw ClientException("that code claims to last longer than a code can: show a new one")
+        if (expiresAt <= now) throw LinkException(LinkException.Why.RAN_OUT)
+        if (expiresAt - now > maxLifeMs(direction)) throw LinkException(LinkException.Why.LASTS_TOO_LONG)
     }
 }
 
@@ -138,24 +138,24 @@ suspend fun Client.scanWebLink(code: String, kind: DeviceKind = DeviceKind.WEB):
     val link = try {
         LinkCode.fromCode(code)
     } catch (_: ProtocolException) {
-        throw ClientException("that isn't a code for adding a device")
+        throw LinkException(LinkException.Why.NOT_A_CODE)
     }
-    if (link.direction != Linking.FROM_NEW) throw ClientException("that code adds a phone or tablet: scan it with the new phone instead")
-    if (link.serverUrl != serverUrl || link.serverKey != serverKey) throw ClientException("that code is for another Kinfold server")
+    if (link.direction != Linking.FROM_NEW) throw LinkException(LinkException.Why.ADDS_A_PHONE)
+    if (link.serverUrl != serverUrl || link.serverKey != serverKey) throw LinkException(LinkException.Why.OTHER_SERVER)
     DeviceLinks.checkLife(link.direction, link.expiresAt, clock.now())
     if (kind == DeviceKind.HOME_ASSISTANT) {
-        if ("presence_devices" !in features) throw ClientException("your server doesn't take Home Assistant: whoever runs it can turn that on")
-        if (webCircles(kind).isEmpty()) throw ClientException("your family doesn't allow Home Assistant yet: an admin turns it on in the family's settings")
+        if ("presence_devices" !in features) throw LinkException(LinkException.Why.SERVER_TAKES_NO_HOME_ASSISTANT)
+        if (webCircles(kind).isEmpty()) throw LinkException(LinkException.Why.FAMILY_ALLOWS_NO_HOME_ASSISTANT)
     } else if (webCircles(kind).isEmpty()) {
-        throw ClientException("no family you're in allows web browsers yet: an admin turns them on in the family's settings")
+        throw LinkException(LinkException.Why.FAMILY_ALLOWS_NO_BROWSERS)
     }
     val linkId = Linking.linkId(p, link.secret)
     val offer = Linking.seal(p, link.secret, Linking.OFFER, keys.accountId.toByteArray() + keys.identityPub)
     try {
         authed { api.putLinkSlot(linkId, "offer", offer) }
     } catch (e: ApiException) {
-        if (e.status == 404 || e.status == 410) throw ClientException("the code ran out or was used: show a new one")
-        if (e.error == "slot_taken") throw ClientException("another phone answered that code first: show a new one")
+        if (e.status == 404 || e.status == 410) throw LinkException(LinkException.Why.RAN_OUT)
+        if (e.error == "slot_taken") throw LinkException(LinkException.Why.ANSWERED_BEFORE)
         throw e
     }
     return LinkOffer(link, linkId, kind)
@@ -185,11 +185,11 @@ suspend fun Client.awaitLinkAsk(offer: LinkOffer): LinkAsk? {
     val req = try {
         Linking.openRequest(p, secret, offer.link.direction, keys.accountId, commit, rOld, request, clock.now())
     } catch (e: RendezvousException) {
-        throw ClientException("the new device's request doesn't check out (${e.message})")
+        throw LinkException(LinkException.Why.DOES_NOT_CHECK_OUT, e)
     }
     // The person chose what they are adding before scanning (§10.1).
     if (offer.wanted != null && req.kind != offer.wanted) {
-        throw ClientException(if (req.kind == DeviceKind.WEB) "that's a web browser, not Home Assistant: start again and choose a browser" else "that's Home Assistant, not a web browser: start again and choose Home Assistant")
+        throw LinkException(if (req.kind == DeviceKind.WEB) LinkException.Why.IS_A_BROWSER else LinkException.Why.IS_HOME_ASSISTANT)
     }
     return LinkAsk(offer, req)
 }
@@ -232,7 +232,7 @@ private suspend fun Client.waitLinkSlot(offer: LinkOffer, slot: String): ByteArr
  * the person adds the device from another phone. A device without an X-Wing key is added as ever.
  */
 suspend fun Client.confirmLink(ask: LinkAsk, allowOlder: Boolean = false) {
-    if (clock.now() > ask.expiresAt) throw ClientException("the code ran out: start again")
+    if (clock.now() > ask.expiresAt) throw LinkException(LinkException.Why.RAN_OUT)
     if (keys.bundle.pq && ask.request.bundle.pq && !p.xwingReady()) throw PostQuantumLostException(PostQuantumLostException.LINKING)
     // Before the passcode: a device a family can't take now needn't ask for it.
     if (!ask.postQuantum) {
@@ -256,12 +256,12 @@ private suspend fun Client.confirmLink(ask: LinkAsk, seed: ByteArray, ik: Signin
     attempt { finishAdding() }.exceptionOrNull()?.let { listener.failed("settling a device that was being added", it) }
     // The passcode prompt lasts as long as its person takes: a code that ran out meanwhile adds
     // no device, and no family stops requiring post-quantum encryption for it.
-    if (clock.now() > ask.expiresAt) throw ClientException("the code ran out: start again")
+    if (clock.now() > ask.expiresAt) throw LinkException(LinkException.Why.RAN_OUT)
     // A circle still on an earlier identity key would refuse a certificate under the current one.
     finishRotation(seed)
     val req = ask.request
     val targets = linkTargets(ask)
-    if (targets.isEmpty()) throw ClientException("no family you're in allows ${if (req.kind == DeviceKind.WEB) "web browsers" else "Home Assistant"}")
+    if (targets.isEmpty()) throw LinkException(if (req.kind == DeviceKind.WEB) LinkException.Why.FAMILY_ALLOWS_NO_BROWSERS else LinkException.Why.FAMILY_ALLOWS_NO_HOME_ASSISTANT)
     val cert = DeviceCert.issue(p, ik, keys.accountId, req.dskPub.toByteArray(), req.kind, clock.now())
     // The admin was told what an older device means, and agreed (§16.7).
     val cleared = if (allowOlder && !req.bundle.pq) letOlderIn(targets) { st, _ -> addDeviceEntry(st, cert, req.bundle) } else emptyList()
@@ -457,17 +457,17 @@ class DeviceLink private constructor(
         val obj = try {
             Linking.openResponse(p, link.secret, checkNotNull(link.accountId), checkNotNull(link.ikPub), msg, half.deviceKey(p), Bytes.of(half.dskPub), kind)
         } catch (e: RendezvousException) {
-            throw ClientException("the other phone's answer doesn't check out (${e.message})")
+            throw LinkException(LinkException.Why.DOES_NOT_CHECK_OUT, e)
         }
         val (sender, suite) = Linking.sealedBy(msg)
-        val ik = obj.string("ik")?.let { Base64Url.decode(it) } ?: throw ClientException("the other phone sent no identity key")
+        val ik = obj.string("ik")?.let { Base64Url.decode(it) } ?: throw LinkException(LinkException.Why.DOES_NOT_CHECK_OUT)
         val cert = DeviceCert.parse(Base64Url.decode(obj.string("cert") ?: "") ?: ByteArray(0))
         val keys = try {
             // openResponse has checked that the chain proves the account (§10.3).
             val chain = IdentityChain.parse(obj.string("chain")?.let { Base64Url.decode(it) } ?: ByteArray(0))
             DeviceKeys.whole(p, kind, ik, chain, half, cert, storage.identityVault)
         } catch (_: ProtocolException) {
-            throw ClientException("the other phone's certificate doesn't fit this device's keys")
+            throw LinkException(LinkException.Why.DOES_NOT_CHECK_OUT)
         }
         val client = Client.adopt(p, transport, storage, clock, link.serverUrl, link.serverKey, keys)
         client.listener = listener
@@ -508,11 +508,11 @@ class DeviceLink private constructor(
             val link = try {
                 LinkCode.fromCode(code.trim())
             } catch (_: ProtocolException) {
-                throw ClientException("that isn't a code for adding a device")
+                throw LinkException(LinkException.Why.NOT_A_CODE)
             } catch (_: RendezvousException) {
-                throw ClientException("that isn't a code for adding a device")
+                throw LinkException(LinkException.Why.NOT_A_CODE)
             }
-            if (link.direction != Linking.FROM_EXISTING) throw ClientException("that code is for adding a browser or a home hub, not a phone")
+            if (link.direction != Linking.FROM_EXISTING) throw LinkException(LinkException.Why.ADDS_NO_PHONE)
             if (!Linking.kindFits(link.direction, kind)) throw ClientException("only a phone or tablet is added this way")
             if (!link.serverUrl.startsWith("https://") || link.serverUrl.endsWith("/")) throw ClientException("a server's address is https, without a trailing slash")
             val clock = TrustedClock()
@@ -529,13 +529,13 @@ class DeviceLink private constructor(
             val linkId = Linking.linkId(p, link.secret)
             api.putLinkSlot(linkId, "commit", Linking.seal(p, link.secret, Linking.COMMIT, Linking.commit(p, link.secret, rNew, body)))
             val pending = DeviceLink(p, transport, storage, clock, api, link, linkId, kind, half, "")
-            val nonce = pending.waitSlot("nonce", link.expiresAt) ?: throw ClientException("the other phone didn't answer in time")
+            val nonce = pending.waitSlot("nonce", link.expiresAt) ?: throw LinkException(LinkException.Why.NO_ANSWER)
             val rOld = try {
                 Linking.open(p, link.secret, Linking.NONCE, nonce)
             } catch (_: RendezvousException) {
-                throw ClientException("the other phone's answer doesn't check out")
+                throw LinkException(LinkException.Why.DOES_NOT_CHECK_OUT)
             }
-            if (rOld.size != 32) throw ClientException("the other phone's answer doesn't check out")
+            if (rOld.size != 32) throw LinkException(LinkException.Why.DOES_NOT_CHECK_OUT)
             api.putLinkSlot(linkId, "request", Linking.seal(p, link.secret, Linking.REQUEST, rNew + body))
             return DeviceLink(p, transport, storage, clock, api, link, linkId, kind, half, Linking.code(p, link.secret, rOld, rNew, body))
         }
