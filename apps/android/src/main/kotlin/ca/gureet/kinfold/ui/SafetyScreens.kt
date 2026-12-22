@@ -10,6 +10,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -61,6 +62,7 @@ import ca.gureet.kinfold.core.app.FamilyState
 import ca.gureet.kinfold.core.app.Person
 import ca.gureet.kinfold.core.app.PostQuantumWords
 import ca.gureet.kinfold.core.app.Precision
+import ca.gureet.kinfold.core.app.SafetyCodeWords
 import ca.gureet.kinfold.core.app.WaitWords
 import ca.gureet.kinfold.core.client.PostQuantum
 import ca.gureet.kinfold.family.Safety
@@ -509,11 +511,16 @@ fun AlertsScreen(family: FamilyState, onBack: () -> Unit) {
     LaunchedEffect(family.alerts.firstOrNull()?.id) {
         if (family.unseenAlerts > 0) Kinfold.family.alertsSeen()
     }
+    var comparing by remember { mutableStateOf<Person?>(null) }
+    comparing?.let { SafetyCodeDialog(it) { comparing = null } }
     Page("Alerts", onBack) {
         if (family.alerts.isEmpty()) {
             Text("Nothing yet. Check-ins, SOS, low batteries and changes in how people share show up here.")
         }
-        for (a in family.alerts) AlertRow(a)
+        for (a in family.alerts) {
+            AlertRow(a)
+            family.toCompare(a)?.let { TextButton(onClick = { comparing = it }, contentPadding = PaddingValues(start = 22.dp)) { Text(SafetyCodeWords.COMPARE) } }
+        }
     }
 }
 

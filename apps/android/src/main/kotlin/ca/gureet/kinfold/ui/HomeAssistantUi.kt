@@ -130,6 +130,7 @@ fun PresenceAskDialog(ask: PresenceAsk?) {
         onDismissRequest = {},
         title = { Text("Let Home Assistant know when you're at ${ask.place}?") },
         text = {
+            NoOverlays()
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("$whose would hear whether you're at ${ask.place} or away, and when that changed. It's for things like turning the lights on when you get home.")
                 Text("It never sees where you are, or anything else you share. You can stop it at any time in Settings.")

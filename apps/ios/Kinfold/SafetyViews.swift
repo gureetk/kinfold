@@ -530,6 +530,7 @@ struct SosBanners: View {
 /** The alerts list (plan §17, Alerts): newest first. Opening it marks every alert seen. */
 struct AlertsView: View {
     @EnvironmentObject private var model: Model
+    @State private var comparing: Comparing?
 
     var body: some View {
         let alerts = model.family?.alerts ?? []
@@ -539,18 +540,26 @@ struct AlertsView: View {
                     .foregroundStyle(.secondary)
             }
             ForEach(alerts, id: \.id) { a in
-                HStack(alignment: .top, spacing: 12) {
-                    Circle().fill(Self.colour(a.kind)).frame(width: 10, height: 10).padding(.top, 6)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(a.title).font(.headline)
-                        Text(a.text).font(.subheadline)
-                        Text(SettingsView.when(a.at)).font(.caption).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .top, spacing: 12) {
+                        Circle().fill(Self.colour(a.kind)).frame(width: 10, height: 10).padding(.top, 6)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(a.title).font(.headline)
+                            Text(a.text).font(.subheadline)
+                            Text(SettingsView.when(a.at)).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .accessibilityElement(children: .combine)
+                    if let person = model.family?.toCompare(alert: a) {
+                        Button(SafetyCodeWords.shared.COMPARE) { comparing = Comparing(person: person) }
+                            .buttonStyle(.borderless)
+                            .padding(.leading, 22)
                     }
                 }
-                .accessibilityElement(children: .combine)
             }
         }
+        .sheet(item: $comparing) { SafetyCodeSheet(person: $0.person) }
         .navigationTitle("Alerts")
         .onAppear { model.app.alertsSeen() }
         .onChange(of: alerts.first?.id) { _, _ in model.app.alertsSeen() }
@@ -560,6 +569,57 @@ struct AlertsView: View {
     private static func colour(_ kind: AlertKind) -> Color {
         if kind.urgent { return .red }
         return kind.wire == "battery" ? .orange : Brand.tangerine
+    }
+}
+
+/** Whose safety code shows, over Your family or the alerts. */
+struct Comparing: Identifiable {
+    let id = UUID()
+    let person: Person
+}
+
+/** The safety code with someone in the family (PROTOCOL.md §11), to compare with the one their phone shows. */
+struct SafetyCodeSheet: View {
+    let person: Person
+    @EnvironmentObject private var model: Model
+    @Environment(\.dismiss) private var dismiss
+    @State private var code: String?
+    @State private var gone = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if gone {
+                        Text(SafetyCodeWords.shared.GONE)
+                    } else {
+                        if let code {
+                            Text(code)
+                                .font(.system(.title3, design: .monospaced).weight(.medium))
+                                .padding()
+                                .frame(maxWidth: .infinity)
+                                .background(Brand.cream, in: RoundedRectangle(cornerRadius: 12))
+                        } else {
+                            ProgressView()
+                        }
+                        Text(SafetyCodeWords.shared.how(name: person.name))
+                        Text(SafetyCodeWords.shared.DIFFER).font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                .padding()
+            }
+            .navigationTitle(SafetyCodeWords.shared.title(name: person.name))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+        }
+        .onAppear {
+            model.app.safetyCode(account: person.accountId) { found in
+                code = found
+                gone = found == nil
+            }
+        }
     }
 }
 

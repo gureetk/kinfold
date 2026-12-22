@@ -26,6 +26,12 @@ If the admin's phone says under the code that the invite won't work on a new pho
 
 Kinfold takes codes only from its own camera scanner or the keyboard, never from a link or another app.
 
+### Comparing safety codes later
+
+Everyone in the family has a safety code with everyone else. Your family › **Safety code**, under the person's name, shows it, and their phone shows the same one under yours. Compare the two when you're together or on a video call. The same code means that nobody, the server included, has put a key of their own between you.
+
+The code changes when either of you replaces their account's key, as after losing a phone. Kinfold tells you, and **Compare safety codes** under that alert opens the new one. If nobody in fact replaced a key, or the codes still differ once both phones have been online, don't rely on what you see from each other until you have found out why.
+
 ### Your other phones, tablets and a web browser
 
 Your family › **Add a phone or tablet** shows a code for a minute or two. On the new device, choose **Add this phone to my account** and scan it. Both screens show six digits. If they match, tap **They match: add it** and confirm with your fingerprint, face or screen lock. The new device needs no invite, and the family sees it as yours.

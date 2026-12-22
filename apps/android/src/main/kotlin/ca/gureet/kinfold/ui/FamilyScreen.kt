@@ -3,9 +3,12 @@ package ca.gureet.kinfold.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -37,12 +40,15 @@ import ca.gureet.kinfold.core.app.MyDevice
 import ca.gureet.kinfold.core.app.MyInstall
 import ca.gureet.kinfold.core.app.Person
 import ca.gureet.kinfold.core.app.PostQuantumWords
+import ca.gureet.kinfold.core.app.SafetyCodeWords
 import ca.gureet.kinfold.core.client.ClientException
 import ca.gureet.kinfold.core.client.IdentityLockedException
 import ca.gureet.kinfold.core.client.PostQuantum
 import ca.gureet.kinfold.core.identity.DeviceKind
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * A step that takes someone or something out of the family, shown for a yes first; [check] is
@@ -81,6 +87,7 @@ fun FamilyScreen(
     var failed by remember { mutableStateOf<String?>(null) }
     var offerNewKey by remember { mutableStateOf(false) }
     var placing by remember { mutableStateOf<MyInstall?>(null) }
+    var comparing by remember { mutableStateOf<Person?>(null) }
 
     // Left, or removed from elsewhere: nothing more to show here.
     LaunchedEffect(family.circleId) { if (family.circleId == null) onBack() }
@@ -145,6 +152,8 @@ fun FamilyScreen(
         }
     }
 
+    comparing?.let { SafetyCodeDialog(it) { comparing = null } }
+
     Page("Your family", onBack) {
         failed?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         // §6.4: a family whose only admin has one phone and no recovery kit can be locked out for good.
@@ -169,7 +178,7 @@ fun FamilyScreen(
 
         Text("People", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
         for (p in family.people) {
-            PersonRow(p, canManage = admin && !p.isMe, busy = busy, onAdmin = { on ->
+            PersonRow(p, canManage = admin && !p.isMe, busy = busy, onSafetyCode = { comparing = p }, onAdmin = { on ->
                 act(if (on) "making them an admin" else "changing their role") { Kinfold.family.setAdmin(p.accountId, on) }
             }, onRemove = {
                 val name = p.name ?: "Someone"
@@ -386,8 +395,36 @@ private fun NewKeyDialog(family: FamilyState, onReplace: () -> Unit, onDismiss: 
     )
 }
 
+/** The safety code with [person] (PROTOCOL.md §11), to compare with the one their phone shows. */
 @Composable
-private fun PersonRow(p: Person, canManage: Boolean, busy: Boolean, onAdmin: (Boolean) -> Unit, onRemove: () -> Unit) {
+fun SafetyCodeDialog(person: Person, onClose: () -> Unit) {
+    var code by remember(person.accountId) { mutableStateOf<String?>(null) }
+    var gone by remember(person.accountId) { mutableStateOf(false) }
+    LaunchedEffect(person.accountId) {
+        // Thousands of hashes: not on the screen's own thread.
+        code = withContext(Dispatchers.Default) { Kinfold.family.safetyCode(person.accountId) }
+        gone = code == null
+    }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(SafetyCodeWords.title(person.name)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (gone) {
+                    Text(SafetyCodeWords.GONE)
+                } else {
+                    code?.let { SafetyCodeText(it) } ?: Text("Working it out…")
+                    Text(SafetyCodeWords.how(person.name))
+                    Text(SafetyCodeWords.DIFFER, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text("Done") } },
+    )
+}
+
+@Composable
+private fun PersonRow(p: Person, canManage: Boolean, busy: Boolean, onSafetyCode: () -> Unit, onAdmin: (Boolean) -> Unit, onRemove: () -> Unit) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text((p.name ?: "Someone") + if (p.isMe) " (you)" else "", style = MaterialTheme.typography.titleSmall)
@@ -399,6 +436,7 @@ private fun PersonRow(p: Person, canManage: Boolean, busy: Boolean, onAdmin: (Bo
                 ).joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall,
             )
+            if (!p.isMe) TextButton(onClick = onSafetyCode, contentPadding = PaddingValues(0.dp)) { Text(SafetyCodeWords.SHOW) }
             if (canManage) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     // A teen can't be an admin (§5.5); their guardians manage them in Rules.

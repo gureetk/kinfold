@@ -357,6 +357,7 @@ struct FamilyView: View {
     @State private var kit: String?
     @State private var offerNewKey = false
     @State private var placing: MyInstall?
+    @State private var comparing: Comparing?
 
     var body: some View {
         let state = model.family
@@ -394,6 +395,10 @@ struct FamilyView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text((p.name ?? "Someone") + (p.isMe ? " (you)" : "")).font(.headline)
                         Text(Self.roles(p)).font(.caption).foregroundStyle(.secondary)
+                        if !p.isMe {
+                            Button(SafetyCodeWords.shared.SHOW) { comparing = Comparing(person: p) }
+                                .buttonStyle(.borderless)
+                        }
                         if admin && !p.isMe {
                             HStack(spacing: 16) {
                                 // Apps offer admin only for adults (§6.4); a teen's guardians manage them in Rules.
@@ -613,6 +618,7 @@ struct FamilyView: View {
         .onChange(of: model.family?.circleId == nil) { _, gone in
             if gone { dismiss() }
         }
+        .sheet(item: $comparing) { SafetyCodeSheet(person: $0.person) }
         .sheet(isPresented: Binding(get: { kit != nil }, set: { if !$0 { kit = nil } })) {
             if let kit {
                 RecoveryKitView(kit: kit, note: model.family.flatMap { PostQuantumWords.shared.kitNote(f: $0) }) { self.kit = nil }
