@@ -17,8 +17,6 @@ import ca.gureet.kinfold.core.app.Move
 import ca.gureet.kinfold.core.app.Point
 import ca.gureet.kinfold.core.app.Segment
 import ca.gureet.kinfold.core.app.Stay
-import org.json.JSONArray
-import org.json.JSONObject
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.geometry.LatLngBounds
@@ -80,8 +78,8 @@ fun TrailMap(points: List<Point>, segments: List<Segment>, selected: Segment?, l
 }
 
 private fun addTrail(s: Style) {
-    s.addSource(GeoJsonSource(TRAIL, EMPTY))
-    s.addSource(GeoJsonSource(STAYS, EMPTY))
+    s.addSource(GeoJsonSource(TRAIL, GeoJson.EMPTY))
+    s.addSource(GeoJsonSource(STAYS, GeoJson.EMPTY))
     s.addLayer(
         LineLayer("trail_line", TRAIL).withProperties(
             PropertyFactory.lineColor("#E8701F"),
@@ -111,27 +109,11 @@ private fun addTrail(s: Style) {
     )
 }
 
-private fun line(points: List<Point>): String {
-    if (points.size < 2) return EMPTY
-    val coords = JSONArray()
-    for (p in points) coords.put(JSONArray().put(p.lonE7 / 1e7).put(p.latE7 / 1e7))
-    val feature = JSONObject().put("type", "Feature").put("properties", JSONObject())
-        .put("geometry", JSONObject().put("type", "LineString").put("coordinates", coords))
-    return JSONObject().put("type", "FeatureCollection").put("features", JSONArray().put(feature)).toString()
-}
+private fun line(points: List<Point>): String = GeoJson().apply { line(points.map { it.latE7 to it.lonE7 }) }.toString()
 
-private fun stays(stays: List<Stay>, label: (Stay) -> String): String {
-    val features = JSONArray()
-    for (s in stays) {
-        features.put(
-            JSONObject()
-                .put("type", "Feature")
-                .put("geometry", JSONObject().put("type", "Point").put("coordinates", JSONArray().put(s.lonE7 / 1e7).put(s.latE7 / 1e7)))
-                .put("properties", JSONObject().put("label", label(s))),
-        )
-    }
-    return JSONObject().put("type", "FeatureCollection").put("features", features).toString()
-}
+private fun stays(stays: List<Stay>, label: (Stay) -> String): String = GeoJson().apply {
+    for (s in stays) point(s.latE7, s.lonE7, "label" to label(s))
+}.toString()
 
 private fun fit(m: MapLibreMap, points: List<LatLng>, animate: Boolean = false) {
     val update = when {
@@ -144,4 +126,3 @@ private fun fit(m: MapLibreMap, points: List<LatLng>, animate: Boolean = false) 
 
 private const val TRAIL = "trail"
 private const val STAYS = "stays"
-private const val EMPTY = """{"type":"FeatureCollection","features":[]}"""

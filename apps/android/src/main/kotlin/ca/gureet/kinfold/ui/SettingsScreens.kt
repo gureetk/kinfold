@@ -215,7 +215,7 @@ private sealed interface HealthAnswer {
 @Composable
 fun ServerScreen(onBack: () -> Unit) {
     val context = LocalContext.current
-    val now by ticking()
+    val now by ticking(5_000)
     val connected by Connection.connected.collectAsState()
     val warning = remember(now) { Kinfold.home.reach.warning() }
     var asked by remember { mutableIntStateOf(0) }

@@ -34,6 +34,7 @@ import ca.gureet.kinfold.core.app.Person
 import ca.gureet.kinfold.core.app.Place
 import ca.gureet.kinfold.ui.ago
 import ca.gureet.kinfold.ui.initials
+import ca.gureet.kinfold.ui.ticking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.maplibre.android.MapLibre
@@ -67,12 +68,13 @@ import kotlin.math.sin
 @Composable
 fun FamilyMap(
     people: List<Person>,
-    nowMs: Long,
     modifier: Modifier = Modifier,
     places: List<Place> = emptyList(),
     onLongPress: ((latE7: Long, lonE7: Long) -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    // The ages beside the dots, and which of them are grey.
+    val nowMs by ticking(30_000)
     val regionVersion by Maps.changed.collectAsState()
     val view = rememberMapView()
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
@@ -113,7 +115,7 @@ fun FamilyMap(
         s.getSourceAs<GeoJsonSource>(PLACES)?.setGeoJson(placeAreas(places))
         s.getSourceAs<GeoJsonSource>(PLACE_NAMES)?.setGeoJson(placeNames(places))
     }
-    LaunchedEffect(style, people, nowMs / 30_000) {
+    LaunchedEffect(style, people, nowMs) {
         val s = style ?: return@LaunchedEffect
         s.getSourceAs<GeoJsonSource>(FAMILY)?.setGeoJson(geoJson(people, nowMs))
         val m = map ?: return@LaunchedEffect
@@ -129,8 +131,9 @@ fun FamilyMap(
 /** The data's credit, which the ODbL asks for, always on the map (plan §11). */
 @Composable
 internal fun BoxScope.MapCredit() {
+    val version by Maps.changed.collectAsState()
     Text(
-        if (Maps.file() != null) "© OpenStreetMap contributors · Natural Earth" else "Made with Natural Earth",
+        if (remember(version) { Maps.file() != null }) "© OpenStreetMap contributors · Natural Earth" else "Made with Natural Earth",
         style = MaterialTheme.typography.labelSmall,
         color = Color(0xFF4A463F),
         modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp).background(Color(0xB3FFFFFF)).padding(horizontal = 4.dp, vertical = 1.dp),
@@ -205,8 +208,8 @@ internal fun styleJson(context: Context, region: java.io.File?, dark: Boolean): 
 
 private fun addFamily(s: Style) {
     // The places first, so that people are drawn over them.
-    s.addSource(GeoJsonSource(PLACES, EMPTY))
-    s.addSource(GeoJsonSource(PLACE_NAMES, EMPTY))
+    s.addSource(GeoJsonSource(PLACES, GeoJson.EMPTY))
+    s.addSource(GeoJsonSource(PLACE_NAMES, GeoJson.EMPTY))
     s.addLayer(FillLayer("place_area", PLACES).withProperties(PropertyFactory.fillColor(PLACE_COLOUR), PropertyFactory.fillOpacity(0.15f)))
     s.addLayer(LineLayer("place_edge", PLACES).withProperties(PropertyFactory.lineColor(PLACE_COLOUR), PropertyFactory.lineWidth(2f)))
     s.addLayer(
@@ -219,7 +222,7 @@ private fun addFamily(s: Style) {
             PropertyFactory.textHaloWidth(2f),
         ),
     )
-    s.addSource(GeoJsonSource(FAMILY, EMPTY))
+    s.addSource(GeoJsonSource(FAMILY, GeoJson.EMPTY))
     s.addLayer(
         CircleLayer("family_dot", FAMILY).withProperties(
             PropertyFactory.circleRadius(15f),
@@ -252,66 +255,43 @@ private fun addFamily(s: Style) {
     )
 }
 
-/** The family as GeoJSON, for the map only: positions never go to the log. */
-private fun geoJson(people: List<Person>, nowMs: Long): String {
-    val features = JSONArray()
+/** Each of the family's phones: its person's initials, whose it is with its age, and its colour. */
+private fun geoJson(people: List<Person>, nowMs: Long): String = GeoJson().apply {
     for (p in people) for (pin in p.pins) {
         val s = pin.seen
         // One more than a minute ahead, as when this phone's clock is behind, could be any age.
         val stale = nowMs - s.ts !in -60_000..STALE_MS
         val who = if (p.isMe) "You" else p.name ?: "Someone"
-        features.put(
-            JSONObject()
-                .put("type", "Feature")
-                .put("geometry", JSONObject().put("type", "Point").put("coordinates", JSONArray().put(s.lonE7 / 1e7).put(s.latE7 / 1e7)))
-                .put(
-                    "properties",
-                    JSONObject()
-                        .put("initials", initials(p.name))
-                        .put("label", listOfNotNull(who, pin.device?.label, ago(nowMs, s.ts)).joinToString(" · "))
-                        .put("color", if (stale) "#9E978C" else if (p.isMe) "#1E2130" else "#E8701F"),
-                ),
+        point(
+            s.latE7,
+            s.lonE7,
+            "initials" to initials(p.name),
+            "label" to listOfNotNull(who, pin.device?.label, ago(nowMs, s.ts)).joinToString(" · "),
+            "color" to if (stale) "#9E978C" else if (p.isMe) "#1E2130" else "#E8701F",
         )
     }
-    return JSONObject().put("type", "FeatureCollection").put("features", features).toString()
-}
+}.toString()
 
-/** Each place as a circle of its radius, for the map only: places never go to the log. */
-private fun placeAreas(places: List<Place>): String {
-    val features = JSONArray()
+/** Each place as a circle of its radius. */
+private fun placeAreas(places: List<Place>): String = GeoJson().apply {
     for (p in places) {
         val lat = p.latE7 / 1e7
         val lon = p.lonE7 / 1e7
-        val ring = JSONArray()
-        for (i in 0..CIRCLE_POINTS) {
-            val a = 2 * PI * i / CIRCLE_POINTS
-            val dLat = p.radiusM * cos(a) / METRES_PER_DEGREE
-            val dLon = p.radiusM * sin(a) / (METRES_PER_DEGREE * cos(lat * PI / 180).coerceAtLeast(0.01))
-            ring.put(JSONArray().put(lon + dLon).put(lat + dLat))
-        }
-        features.put(
-            JSONObject()
-                .put("type", "Feature")
-                .put("geometry", JSONObject().put("type", "Polygon").put("coordinates", JSONArray().put(ring)))
-                .put("properties", JSONObject()),
+        area(
+            (0..CIRCLE_POINTS).map { i ->
+                val a = 2 * PI * i / CIRCLE_POINTS
+                val dLat = p.radiusM * cos(a) / METRES_PER_DEGREE
+                val dLon = p.radiusM * sin(a) / (METRES_PER_DEGREE * cos(lat * PI / 180).coerceAtLeast(0.01))
+                lat + dLat to lon + dLon
+            },
         )
     }
-    return JSONObject().put("type", "FeatureCollection").put("features", features).toString()
-}
+}.toString()
 
 /** Each place's name at its centre. */
-private fun placeNames(places: List<Place>): String {
-    val features = JSONArray()
-    for (p in places) {
-        features.put(
-            JSONObject()
-                .put("type", "Feature")
-                .put("geometry", JSONObject().put("type", "Point").put("coordinates", JSONArray().put(p.lonE7 / 1e7).put(p.latE7 / 1e7)))
-                .put("properties", JSONObject().put("name", p.name)),
-        )
-    }
-    return JSONObject().put("type", "FeatureCollection").put("features", features).toString()
-}
+private fun placeNames(places: List<Place>): String = GeoJson().apply {
+    for (p in places) point(p.latE7, p.lonE7, "name" to p.name)
+}.toString()
 
 /** Shows everyone who has a position, once; after that the person moves the map. Whether it did. */
 private fun fit(m: MapLibreMap, people: List<Person>): Boolean {
@@ -392,7 +372,6 @@ private class RenderLog {
 private const val FAMILY = "family"
 private const val PLACES = "places"
 private const val PLACE_NAMES = "place_names"
-private const val EMPTY = """{"type":"FeatureCollection","features":[]}"""
 
 /** The brand's tangerine, for places (plan §11). */
 private const val PLACE_COLOUR = "#E8701F"

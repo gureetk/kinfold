@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.HorizontalDivider
@@ -18,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,11 +38,76 @@ import ca.gureet.kinfold.core.app.Units
  */
 @Composable
 fun DrivesScreen(family: FamilyState, onBack: () -> Unit) {
+    var open by rememberSaveable { mutableStateOf<DriveCard?>(null) }
+    // This person's own first, then each other person's, by name.
+    val groups = remember(family.drives) {
+        family.drives.groupBy { it.account }.values.sortedWith(compareBy<List<DriveCard>>({ !it.first().mine }, { it.first().name }))
+    }
+    ListPage("Drives", onBack) {
+        item { DriveSettings(family) }
+        if (groups.isEmpty()) item { Text("No drives yet.", style = MaterialTheme.typography.titleMedium) }
+        for (cards in groups) {
+            val first = cards.first()
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        if (first.mine) "Your drives" else "${first.name}'s drives",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    DriveWords.week(cards, first.account, Kinfold.now().toLong(), family.units)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                }
+            }
+            items(cards) { d -> DriveRow(d, family.units, onClick = if (d.mine) ({ open = d }) else null) }
+        }
+    }
+    open?.let { d ->
+        val change = rememberAct(d.startMs)
+        AlertDialog(
+            onDismissRequest = { open = null },
+            title = { Text(d.title) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(whenText(d.startMs))
+                    Text(d.summary(family.units))
+                    Text(d.events)
+                    Text(
+                        if (d.sent) {
+                            "This drive's report went to the family. Marking it sends it again, saying so; deleting it here leaves theirs."
+                        } else {
+                            "This drive stayed on this phone."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Failed(change)
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !change.busy, onClick = {
+                    change.run("marking a drive", done = { open = null }) { Kinfold.family.drives.setPassenger(d.startMs, !d.passenger) }
+                }) { Text(if (d.passenger) "I was driving" else "I was a passenger") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(enabled = !change.busy, onClick = {
+                        change.run("deleting a drive", done = { open = null }) {
+                            Kinfold.family.drives.delete(d.startMs)
+                            true
+                        }
+                    }) { Text("Delete") }
+                    TextButton(onClick = { open = null }) { Text("Close") }
+                }
+            },
+        )
+    }
+}
+
+/** What drives are, who hears of this person's, and crash detection. */
+@Composable
+private fun DriveSettings(family: FamilyState) {
     val act = rememberAct()
-    val now by ticking()
-    var open by remember { mutableStateOf<DriveCard?>(null) }
     val sharing = family.driveSharing
-    Page("Drives", onBack) {
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text(
             "Kinfold notices a drive from how fast your phone moves, and keeps it on this phone as long as your history. " +
                 "It counts the distance, the time, the top speed held for 30 seconds, hard braking and quick starts, " +
@@ -86,60 +153,6 @@ fun DrivesScreen(family: FamilyState, onBack: () -> Unit) {
         HorizontalDivider()
         CrashDetectionChoice(family)
         HorizontalDivider()
-        if (family.drives.isEmpty()) {
-            Text("No drives yet.", style = MaterialTheme.typography.titleMedium)
-        }
-        // This person's own first, then each other person's, by name.
-        val groups = family.drives.groupBy { it.account }.values.sortedWith(compareBy<List<DriveCard>>({ !it.first().mine }, { it.first().name }))
-        for (cards in groups) {
-            val first = cards.first()
-            Text(
-                if (first.mine) "Your drives" else "${first.name}'s drives",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.primary,
-            )
-            DriveWords.week(cards, first.account, now, family.units)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-            for (d in cards) DriveRow(d, family.units, onClick = if (d.mine) ({ open = d }) else null)
-        }
-    }
-    open?.let { d ->
-        val change = rememberAct(d.startMs)
-        AlertDialog(
-            onDismissRequest = { open = null },
-            title = { Text(d.title) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(whenText(d.startMs))
-                    Text(d.summary(family.units))
-                    Text(d.events)
-                    Text(
-                        if (d.sent) {
-                            "This drive's report went to the family. Marking it sends it again, saying so; deleting it here leaves theirs."
-                        } else {
-                            "This drive stayed on this phone."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    Failed(change)
-                }
-            },
-            confirmButton = {
-                TextButton(enabled = !change.busy, onClick = {
-                    change.run("marking a drive", done = { open = null }) { Kinfold.family.drives.setPassenger(d.startMs, !d.passenger) }
-                }) { Text(if (d.passenger) "I was driving" else "I was a passenger") }
-            },
-            dismissButton = {
-                Row {
-                    TextButton(enabled = !change.busy, onClick = {
-                        change.run("deleting a drive", done = { open = null }) {
-                            Kinfold.family.drives.delete(d.startMs)
-                            true
-                        }
-                    }) { Text("Delete") }
-                    TextButton(onClick = { open = null }) { Text("Close") }
-                }
-            },
-        )
     }
 }
 

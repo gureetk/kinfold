@@ -6,6 +6,7 @@ import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
 import java.io.IOException
 import java.security.KeyStore
+import java.security.UnrecoverableKeyException
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -16,7 +17,7 @@ import javax.crypto.spec.GCMParameterSpec
 interface Sealer {
     fun seal(plain: ByteArray, aad: ByteArray): ByteArray
 
-    /** The content [seal] sealed; [AEADBadTagException] when [sealed] isn't that, for [aad], under this phone's key. */
+    /** The content [seal] sealed; [AEADBadTagException] when [sealed] isn't that, for [aad], under this phone's key, or the phone has no key any more. */
     fun open(sealed: ByteArray, aad: ByteArray): ByteArray
 
     companion object {
@@ -49,8 +50,10 @@ class KeystoreSealer(private val alias: String = "kinfold-storage") : Sealer {
 
     override fun open(sealed: ByteArray, aad: ByteArray): ByteArray {
         if (sealed.size < 1 + Sealer.NONCE + Sealer.TAG_BITS / 8 || sealed[0] != Sealer.FORMAT) throw AEADBadTagException("not a sealed file")
+        // Not a new key in its place: that opens nothing, and hides that this one is gone.
+        val key = key ?: existing() ?: throw AEADBadTagException("the key that sealed it is gone")
         val c = Cipher.getInstance(TRANSFORMATION)
-        c.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(Sealer.TAG_BITS, sealed, 1, Sealer.NONCE))
+        c.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(Sealer.TAG_BITS, sealed, 1, Sealer.NONCE))
         c.updateAAD(aad)
         return try {
             c.doFinal(sealed, 1 + Sealer.NONCE, sealed.size - 1 - Sealer.NONCE)
@@ -63,15 +66,24 @@ class KeystoreSealer(private val alias: String = "kinfold-storage") : Sealer {
 
     @Synchronized
     private fun key(): SecretKey {
-        key?.let { return it }
-        val ks = KeyStore.getInstance(KEYSTORE).apply { load(null) }
-        val k = (ks.getKey(alias, null) as? SecretKey) ?: try {
+        val k = key ?: existing() ?: try {
             generate(strongBox = true)
         } catch (_: StrongBoxUnavailableException) {
             generate(strongBox = false)
         }
         key = k
         return k
+    }
+
+    /** The key made before, or null when the Keystore has none, or none it can still use, as after some updates of the phone. */
+    @Synchronized
+    private fun existing(): SecretKey? {
+        val ks = KeyStore.getInstance(KEYSTORE).apply { load(null) }
+        return try {
+            ks.getKey(alias, null) as? SecretKey
+        } catch (_: UnrecoverableKeyException) {
+            null
+        }?.also { key = it }
     }
 
     private fun generate(strongBox: Boolean): SecretKey {

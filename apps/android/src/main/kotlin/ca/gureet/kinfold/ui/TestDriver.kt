@@ -151,14 +151,13 @@ object TestDriver {
                     for (l in Kinfold.family.ui.value.links) Log.i(TAG, "link ended ${Kinfold.family.endLink(l.linkId)}")
                 }
                 if (history) {
-                    // The phone's own history of the last hour, as counts, and its screen drawn.
+                    // The phone's own history of the last hour, as counts, and its screen, left open.
                     val me = Kinfold.family.ui.value.people.firstOrNull { it.isMe } ?: error("no person for this phone")
                     val now = Kinfold.now().toLong()
                     val points = Kinfold.family.history(me.accountId, now - 3_600_000, now + 60_000)
                     withContext(Dispatchers.Main) { activity.history(me.accountId) }
                     delay(5_000)
                     Kinfold.log.write("history", "points" to points.size, "segments" to Timeline.of(points).size)
-                    home(activity)
                 }
                 if (widget) {
                     val (rows, checkIn) = withContext(Dispatchers.Main) { FamilyWidget.drawnHere(activity) }

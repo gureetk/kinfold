@@ -21,7 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -46,9 +46,9 @@ private val LENGTHS = intArrayOf(10, 15, 20, 30, 45, 60, 90)
 @Composable
 fun WalkScreen(family: FamilyState, onBack: () -> Unit, onHealth: () -> Unit) {
     val act = rememberAct()
-    var minutes by remember { mutableIntStateOf(20) }
-    var place by remember { mutableStateOf<Bytes?>(null) }
-    var note by remember { mutableStateOf("") }
+    var minutes by rememberSaveable { mutableIntStateOf(20) }
+    var place by rememberSaveable { mutableStateOf<Bytes?>(null) }
+    var note by rememberSaveable { mutableStateOf("") }
     Page("Safe walk", onBack) {
         Failed(act)
         val mine = family.myWalk

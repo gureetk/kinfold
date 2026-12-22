@@ -30,7 +30,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -56,7 +55,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun ChatScreen(family: FamilyState, onBack: () -> Unit) {
     var text by rememberSaveable { mutableStateOf("") }
-    var replyTo by remember { mutableStateOf<ChatMessage?>(null) }
+    var replyTo by rememberSaveable { mutableStateOf<ChatMessage?>(null) }
     val list = rememberLazyListState()
     // Ends when the person leaves the app or locks the phone too, and starts again when they come back.
     LifecycleStartEffect(Unit) {

@@ -1,19 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 package ca.gureet.kinfold.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -50,10 +55,26 @@ import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.core.log.Role
 import ca.gureet.kinfold.core.rendezvous.Invite
 import ca.gureet.kinfold.qr.ScannerView
+import ca.gureet.kinfold.store.Erase
+
+/** [Page] for a long list, which draws only what shows of it. */
+@Composable
+fun ListPage(title: String, onBack: () -> Unit, content: LazyListScope.() -> Unit) {
+    PageFrame(title, onBack) { inner ->
+        LazyColumn(
+            Modifier.padding(inner).fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            content = content,
+        )
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Page(title: String, onBack: (() -> Unit)?, actions: @Composable () -> Unit = {}, content: @Composable () -> Unit) {
+private fun PageFrame(title: String, onBack: (() -> Unit)?, actions: @Composable () -> Unit = {}, content: @Composable (PaddingValues) -> Unit) {
+    // The phone's own Back does what this page's does, such as stopping what it waits for.
+    if (onBack != null) BackHandler(onBack = onBack)
     Scaffold(
         topBar = {
             TopAppBar(
@@ -62,7 +83,13 @@ fun Page(title: String, onBack: (() -> Unit)?, actions: @Composable () -> Unit =
                 actions = { actions() },
             )
         },
-    ) { inner ->
+        content = content,
+    )
+}
+
+@Composable
+fun Page(title: String, onBack: (() -> Unit)?, actions: @Composable () -> Unit = {}, content: @Composable () -> Unit) {
+    PageFrame(title, onBack, actions) { inner ->
         Column(
             Modifier.padding(inner).fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -105,6 +132,36 @@ fun StartScreen(resumed: Int, onSetUp: () -> Unit, onJoin: () -> Unit, onLink: (
     }
 }
 
+/**
+ * This phone was set up, and Android has lost the key that opens what Kinfold keeps, as happens
+ * after some updates of the phone. Nothing else can be shown, and nothing is written, until the
+ * person has chosen: to look again, or to erase it all and add the phone anew.
+ */
+@Composable
+fun KeysGoneScreen(onTryAgain: () -> Unit) {
+    val context = LocalContext.current
+    var asking by remember { mutableStateOf(false) }
+    Page("Kinfold", onBack = null) {
+        Text("This ${Kinfold.deviceKind.word} can't read its keys any more", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "Your family can't see where you are, and you don't hear from them here, SOS included. " +
+                "Add this ${Kinfold.deviceKind.word} to your family again from another of your phones, or use your recovery kit.",
+        )
+        Button(onClick = { asking = true }, modifier = Modifier.fillMaxWidth()) { Text("Start again on this ${Kinfold.deviceKind.word}") }
+        OutlinedButton(onClick = onTryAgain, modifier = Modifier.fillMaxWidth()) { Text("Look again") }
+        Text("Restarting the ${Kinfold.deviceKind.word} sometimes helps: try that first.", style = MaterialTheme.typography.bodySmall)
+    }
+    if (asking) {
+        AlertDialog(
+            onDismissRequest = { asking = false },
+            title = { Text("Start again?") },
+            text = { Text("Kinfold erases what it keeps here, which it can't read, and closes. Open it again to add this ${Kinfold.deviceKind.word}, or to use your recovery kit.") },
+            confirmButton = { Button(onClick = { Erase.everything(context.applicationContext) }) { Text("Erase and close") } },
+            dismissButton = { TextButton(onClick = { asking = false }) { Text("Cancel") } },
+        )
+    }
+}
+
 /** How the app names a device of this kind in a sentence. */
 val DeviceKind.word: String
     get() = when (this) {
@@ -138,6 +195,7 @@ fun ScanScreen(
     // Read again whenever the person comes back from the permission dialog.
     val allowed = remember(resumed) { camera() }
     var key by remember { mutableStateOf(0) }
+    var noCamera by remember { mutableStateOf(false) }
     fun take(text: String) {
         val code = text.trim()
         if (code.startsWith(prefix)) {
@@ -153,9 +211,14 @@ fun ScanScreen(
     Page(title, onBack) {
         Text(hint)
         Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(16.dp)), contentAlignment = Alignment.Center) {
-            if (allowed) {
+            if (noCamera) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("The camera didn't start. Another app may be using it: close that one, then try again.", textAlign = TextAlign.Center)
+                    OutlinedButton(onClick = { noCamera = false }) { Text("Try again") }
+                }
+            } else if (allowed) {
                 androidx.compose.runtime.key(key) {
-                    AndroidView(factory = { ScannerView(it) { text -> take(text) } }, modifier = Modifier.fillMaxSize())
+                    AndroidView(factory = { ScannerView(it, onFailed = { noCamera = true }) { text -> take(text) } }, modifier = Modifier.fillMaxSize())
                 }
             } else {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {

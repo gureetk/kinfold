@@ -53,6 +53,11 @@ object Maps {
     /** The region's file on the phone, once whole and checked. */
     fun file(): File? = File(dir, FILE).takeIf { it.isFile && Kinfold.regionId != null }
 
+    /** Whether [region], as the server has it now, is already the one on the phone. */
+    fun isNewest(region: Region): Boolean = region.id == Kinfold.regionId && Kinfold.regionSha == sha(region)
+
+    private fun sha(region: Region): String = Base64Url.encode(region.sha256.toByteArray())
+
     private fun part(): File = File(dir, "$FILE.part")
 
     fun list() {
@@ -76,11 +81,11 @@ object Maps {
         if (downloading?.isActive == true) return
         state.value = State.Downloading(region, 0, region.size)
         downloading = Kinfold.scope.launch {
-            val sha = Base64Url.encode(region.sha256.toByteArray())
+            val sha = sha(region)
             val part = part()
             // A part from another region, or from a version the server has since replaced, can't be resumed.
-            if (Kinfold.regionSha != sha) part.delete()
-            Kinfold.regionSha = sha
+            if (Kinfold.regionPartSha != sha) part.delete()
+            Kinfold.regionPartSha = sha
             val started = SystemClock.elapsedRealtime()
             val from = if (part.isFile) part.length() else 0L
             Kinfold.log.write("region", "state" to "downloading", "size" to region.size, "from" to from)
@@ -96,6 +101,8 @@ object Maps {
                 if (!part.renameTo(whole)) error("couldn't keep the region's file")
                 Kinfold.regionId = region.id
                 Kinfold.regionName = region.name
+                Kinfold.regionSha = sha
+                Kinfold.regionPartSha = null
                 val ms = SystemClock.elapsedRealtime() - started
                 Kinfold.log.write("region", "state" to "done", "size" to region.size, "from" to from, "took_ms" to ms)
                 version.value++
@@ -127,6 +134,7 @@ object Maps {
         Kinfold.regionId = null
         Kinfold.regionName = null
         Kinfold.regionSha = null
+        Kinfold.regionPartSha = null
         Kinfold.log.write("region", "state" to "removed")
         version.value++
         state.value = State.Idle

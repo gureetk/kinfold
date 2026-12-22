@@ -21,10 +21,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.ViewModelProvider
 import ca.gureet.kinfold.Kinfold
+import ca.gureet.kinfold.core.app.FamilyState
 import ca.gureet.kinfold.core.app.HearingWords
 import ca.gureet.kinfold.core.app.PostQuantumWords
 import ca.gureet.kinfold.core.app.sharingResumed
@@ -42,95 +44,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Where the person is in the app. */
-sealed interface Screen {
-    data object Start : Screen
-
-    data object SetUpScan : Screen
-
-    data class SetUpDetails(val code: String) : Screen
-
-    data object JoinScan : Screen
-
-    data class JoinTerms(val invite: Invite) : Screen
-
-    data object Joining : Screen
-
-    /** Adding this phone to an account the person has on another phone (§10). */
-    data object LinkScan : Screen
-
-    data object Linking : Screen
-
-    /** Recovering an account with a recovery kit (§10.4); the kit stays in memory only. */
-    data object RecoverScan : Screen
-
-    class RecoverDetails(val kit: String) : Screen
-
-    /** On the person's phone: adding another phone or tablet to their account. */
-    data object AddDevice : Screen
-
-    /**
-     * Scanning the code a web browser or Home Assistant install shows to be added to this person's
-     * account (§10, direction 2): the person chose which before scanning.
-     */
-    data class WebScan(val kind: DeviceKind) : Screen
-
-    data class AddWeb(val code: String, val kind: DeviceKind) : Screen
-
-    /** A recovery kit just made, shown once to print. */
-    class RecoveryKit(val kit: String) : Screen
-
-    data object Home : Screen
-
-    data object ShowInvite : Screen
-
-    data object Health : Screen
-
-    data object Settings : Screen
-
-    data object LiveAsks : Screen
-
-    data object Server : Screen
-
-    data object Maps : Screen
-
-    data object Sos : Screen
-
-    data object Alerts : Screen
-
-    data object Links : Screen
-
-    data class History(val account: Bytes) : Screen
-
-    data object AskPause : Screen
-
-    data class TeenRules(val account: Bytes) : Screen
-
-    /** Who is in the family: roles, removing someone or a lost device, leaving (§6.4). */
-    data object Family : Screen
-
-    /** The family's places, and what the family hears of this person's arrivals (§8.2). */
-    data object Places : Screen
-
-    /** The family's chat. */
-    data object Chat : Screen
-
-    /** Drives: this person's own and those shared with them. */
-    data object Drives : Screen
-
-    /** Safe walks: starting one, the person's own, and the family's. */
-    data object Walk : Screen
-}
-
 /**
  * The app's one activity, in Compose with Material 3. It keeps the connection open while it is in
  * front of the person, and asks for the permissions sharing needs when they choose to grant them.
  */
 class MainActivity : ComponentActivity() {
-    private val stack = mutableStateListOf<Screen>()
+    /** The screens that are open and the questions that wait, which outlive this activity. */
+    private val where by lazy { ViewModelProvider(this)[Where::class.java] }
 
-    /** The widget's Check in was tapped: the dialog shows over whatever screen is open, while the app is in front. */
-    private var askCheckIn by mutableStateOf(false)
+    /** [Kinfold.keysGone], for the screen. */
+    private var keysGone by mutableStateOf(Kinfold.keysGone)
 
     /** Bumped when the person comes back from a settings screen, so the health checks are read again. */
     var resumed by mutableStateOf(0)
@@ -156,24 +79,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** The permission Android no longer asks for, while the dialog says how to allow it in the app's settings. */
-    private var refused by mutableStateOf<String?>(null)
-
-    /** Of the permissions just asked for, those Android offered to explain first: it shows its question for these. */
-    private var explained = emptySet<String>()
-
-    /** Sharing turns on once the person has allowed the location it needs. */
-    private var sharingWaits = false
-
-    /** Sharing was just turned off, and the person hasn't said yet whether the phone stays connected. */
-    private var askStayConnected by mutableStateOf(false)
-
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
         Kinfold.log.write("permission", *result.map { (k, v) -> k.substringAfterLast('.').lowercase() to v }.toTypedArray())
         // After two refusals Android answers for the person, without showing them anything.
-        refused = result.keys.firstOrNull { result[it] == false && it !in explained && !shouldShowRequestPermissionRationale(it) }
-        if (sharingWaits && Health.mayLocate(this)) toggleSharing(true)
-        sharingWaits = false
+        where.refused = result.keys.firstOrNull { result[it] == false && it !in where.explained && !shouldShowRequestPermissionRationale(it) }
+        if (where.sharingWaits && Health.mayLocate(this)) toggleSharing(true)
+        where.sharingWaits = false
         resumed++
     }
 
@@ -183,7 +94,7 @@ class MainActivity : ComponentActivity() {
         // Any app may start the activity with an action of its choosing: only known ones are logged as they are.
         val why = intent?.action?.takeIf { it == Intent.ACTION_MAIN || it.startsWith("ca.gureet.kinfold.") } ?: if (intent?.action == null) "unknown" else "other"
         Kinfold.log.write("app", "state" to "opened", "why" to why, "restored" to (savedInstanceState != null))
-        if (stack.isEmpty()) stack.add(if (Kinfold.storage.hasDevice()) Screen.Home else Screen.Start)
+        where.start(if (Kinfold.storage.hasDevice()) Screen.Home else Screen.Start)
         setContent { KinfoldTheme { App() } }
         if (savedInstanceState == null) {
             opened(intent)
@@ -202,12 +113,13 @@ class MainActivity : ComponentActivity() {
     /**
      * A notification of an alert opens the alerts list; one of a message, the chat; one about
      * driving, the drives; one about the person's own devices, Your family. The widget's Check in
-     * opens the dialog, once the phone is set up.
+     * opens the dialog, once the phone is set up. Whatever screen the app was left on, unless
+     * leaving that one would lose something ([Where.open]).
      */
     private fun opened(intent: Intent?) {
         val to = when (intent?.getStringExtra(Notifications.OPEN)) {
             Notifications.OPEN_CHECKIN -> {
-                askCheckIn = stack.firstOrNull() == Screen.Home
+                where.askCheckIn = where.atHome
                 return
             }
             Notifications.OPEN_ALERTS -> Screen.Alerts
@@ -217,13 +129,13 @@ class MainActivity : ComponentActivity() {
             Notifications.OPEN_FAMILY -> Screen.Family
             else -> return
         }
-        if (stack.lastOrNull() == Screen.Home) go(to)
+        where.open(to)
     }
 
     override fun onStart() {
         super.onStart()
         visible = true
-        Connection.acquire(OWNER)
+        if (!keysGone) Connection.acquire(OWNER)
     }
 
     override fun onResume() {
@@ -235,17 +147,31 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         visible = false
-        askCheckIn = false
-        Connection.release(OWNER)
+        // Not when the phone is only turned.
+        if (!isChangingConfigurations) where.askCheckIn = false
+        if (!keysGone) Connection.release(OWNER)
         super.onStop()
     }
 
     @Composable
     private fun App() {
+        if (keysGone) {
+            KeysGoneScreen(onTryAgain = ::tryKeysAgain)
+            return
+        }
         val family by Kinfold.family.ui.collectAsState()
         val flow by Flows.state.collectAsState()
-        val screen = stack.lastOrNull() ?: Screen.Start
-        BackHandler(enabled = stack.size > 1) { back() }
+        val place = where.here ?: return
+        BackHandler(enabled = where.canGoBack) { leave(place) }
+        key(place) { place.Shown { At(place, family, flow) } }
+        where.over.Shown { Over(place.screen, family) }
+    }
+
+    /** The screen at [place]. */
+    @Composable
+    private fun At(place: Place, family: FamilyState, flow: Flows.Progress) {
+        val screen = place.screen
+        val back = { leave(place) }
         when (screen) {
             Screen.Start -> StartScreen(
                 resumed = resumed,
@@ -261,10 +187,10 @@ class MainActivity : ComponentActivity() {
                 resumed = resumed,
                 camera = ::cameraAllowed,
                 askCamera = { ask(Manifest.permission.CAMERA) },
-                onBack = ::back,
+                onBack = back,
                 onCode = { replace(Screen.SetUpDetails(it)) },
             )
-            is Screen.SetUpDetails -> SetUpScreen(flow, onBack = ::back, onSetUp = { name, circle -> Flows.setUp(screen.code, name, circle) }, onDone = { home(); go(Screen.Health) })
+            is Screen.SetUpDetails -> SetUpScreen(flow, onBack = back, onSetUp = { name, circle -> Flows.setUp(screen.code, name, circle) }, onDone = { home(); go(Screen.Health) })
             Screen.JoinScan -> ScanScreen(
                 title = "Scan the invite",
                 hint = "On a family member's phone, open Kinfold and choose Invite. Scan the code it shows.",
@@ -272,16 +198,16 @@ class MainActivity : ComponentActivity() {
                 resumed = resumed,
                 camera = ::cameraAllowed,
                 askCamera = { ask(Manifest.permission.CAMERA) },
-                onBack = ::back,
+                onBack = back,
                 // Invites are QR codes only (PROTOCOL.md §9.1): "paste this into Kinfold" is no message to trust.
                 typing = false,
                 onCode = { code -> invite(code)?.let { replace(Screen.JoinTerms(it)) } },
             )
-            is Screen.JoinTerms -> JoinTermsScreen(screen.invite, family.myName, onBack = ::back, onJoin = { name ->
+            is Screen.JoinTerms -> JoinTermsScreen(screen.invite, family.myName, onBack = back, onJoin = { name ->
                 Flows.join(screen.invite, name)
                 replace(Screen.Joining)
             })
-            Screen.Joining -> JoiningScreen(flow, onCancel = { Flows.cancel(); back() }, onDone = { home(); go(Screen.Health) })
+            Screen.Joining -> JoiningScreen(flow, onCancel = { Flows.cancel(); leave(place) }, onDone = { home(); go(Screen.Health) })
             Screen.LinkScan -> ScanScreen(
                 title = "Scan the code on your other phone",
                 hint = "On the phone or tablet you already use, open Kinfold, then Your family, and choose Add a phone or tablet. Scan the code it shows.",
@@ -289,14 +215,14 @@ class MainActivity : ComponentActivity() {
                 resumed = resumed,
                 camera = ::cameraAllowed,
                 askCamera = { ask(Manifest.permission.CAMERA) },
-                onBack = ::back,
+                onBack = back,
                 typing = false,
                 onCode = { code ->
                     Flows.linkThisPhone(code)
                     replace(Screen.Linking)
                 },
             )
-            Screen.Linking -> LinkingScreen(flow, onCancel = { Flows.cancel(); back() }, onDone = { home(); go(Screen.Health) })
+            Screen.Linking -> LinkingScreen(flow, onCancel = { Flows.cancel(); leave(place) }, onDone = { home(); go(Screen.Health) })
             Screen.RecoverScan -> ScanScreen(
                 title = "Scan your recovery kit",
                 hint = "Scan the code on the recovery kit you printed.",
@@ -304,7 +230,7 @@ class MainActivity : ComponentActivity() {
                 resumed = resumed,
                 camera = ::cameraAllowed,
                 askCamera = { ask(Manifest.permission.CAMERA) },
-                onBack = ::back,
+                onBack = back,
                 typing = false,
                 onCode = { replace(Screen.RecoverDetails(it)) },
             )
@@ -313,7 +239,7 @@ class MainActivity : ComponentActivity() {
                 flow,
                 family,
                 // Once it has started, recovering finishes: stopping half way would leave the account half changed.
-                onBack = { if (flow !is Flows.Progress.Working || !Flows.recovering) { Flows.reset(); back() } },
+                onBack = { if (flow !is Flows.Progress.Working || !Flows.recovering) { Flows.reset(); leave(place) } },
                 onDone = { home(); go(Screen.Health) },
             )
             Screen.Home -> HomeScreen(
@@ -340,38 +266,38 @@ class MainActivity : ComponentActivity() {
                 onWalk = { go(Screen.Walk) },
                 onStayConnected = ::stayConnected,
             )
-            Screen.ShowInvite -> InviteScreen(family, onBack = ::back)
-            Screen.Health -> HealthScreen(resumed, onBack = ::back, onFix = ::fix, onSharing = ::toggleSharing, onStayConnected = ::stayConnected)
+            Screen.ShowInvite -> InviteScreen(family, onBack = back)
+            Screen.Health -> HealthScreen(resumed, onBack = back, onFix = ::fix, onSharing = ::toggleSharing, onStayConnected = ::stayConnected)
             Screen.Settings -> SettingsScreen(
                 family,
-                onBack = ::back,
+                onBack = back,
                 onLiveAsks = { go(Screen.LiveAsks) },
                 onServer = { go(Screen.Server) },
                 onExport = ::export,
                 onSaveData = { saveData.launch("kinfold-data-${LocalDate.now()}.json") },
             )
-            Screen.LiveAsks -> LiveAsksScreen(family, onBack = ::back)
-            Screen.Server -> ServerScreen(onBack = ::back)
-            Screen.Maps -> MapsScreen(onBack = ::back)
-            Screen.Sos -> SosScreen(family, onBack = ::back)
-            Screen.Alerts -> AlertsScreen(family, onBack = ::back, onFamily = { go(Screen.Family) })
-            Screen.Links -> LinksScreen(family, onBack = ::back)
-            Screen.Places -> PlacesScreen(family, onBack = ::back)
-            Screen.Chat -> ChatScreen(family, onBack = ::back)
-            Screen.Drives -> DrivesScreen(family, onBack = ::back)
-            Screen.Walk -> WalkScreen(family, onBack = ::back, onHealth = { go(Screen.Health) })
-            is Screen.History -> HistoryScreen(family, screen.account, onBack = ::back)
-            Screen.AskPause -> AskPauseScreen(family, onBack = ::back)
-            is Screen.TeenRules -> TeenRulesScreen(family, screen.account, onBack = ::back)
+            Screen.LiveAsks -> LiveAsksScreen(family, onBack = back)
+            Screen.Server -> ServerScreen(onBack = back)
+            Screen.Maps -> MapsScreen(onBack = back)
+            Screen.Sos -> SosScreen(family, onBack = back)
+            Screen.Alerts -> AlertsScreen(family, onBack = back, onFamily = { go(Screen.Family) })
+            Screen.Links -> LinksScreen(family, onBack = back)
+            Screen.Places -> PlacesScreen(family, onBack = back)
+            Screen.Chat -> ChatScreen(family, onBack = back)
+            Screen.Drives -> DrivesScreen(family, onBack = back)
+            Screen.Walk -> WalkScreen(family, onBack = back, onHealth = { go(Screen.Health) })
+            is Screen.History -> HistoryScreen(family, screen.account, onBack = back)
+            Screen.AskPause -> AskPauseScreen(family, onBack = back)
+            is Screen.TeenRules -> TeenRulesScreen(family, screen.account, onBack = back)
             Screen.Family -> FamilyScreen(
                 family,
-                onBack = ::back,
+                onBack = back,
                 onAddDevice = { go(Screen.AddDevice) },
                 onAddWeb = { go(Screen.WebScan(DeviceKind.WEB)) },
                 onAddHomeAssistant = { go(Screen.WebScan(DeviceKind.HOME_ASSISTANT)) },
                 onKit = { go(Screen.RecoveryKit(it)) },
             )
-            Screen.AddDevice -> AddDeviceScreen(onBack = ::back)
+            Screen.AddDevice -> AddDeviceScreen(onBack = back)
             is Screen.WebScan -> ScanScreen(
                 title = if (screen.kind == DeviceKind.WEB) "Scan the browser's code" else "Scan Home Assistant's code",
                 hint = if (screen.kind == DeviceKind.WEB) {
@@ -383,55 +309,77 @@ class MainActivity : ComponentActivity() {
                 resumed = resumed,
                 camera = ::cameraAllowed,
                 askCamera = { ask(Manifest.permission.CAMERA) },
-                onBack = ::back,
+                onBack = back,
                 typing = false,
                 onCode = { code -> replace(Screen.AddWeb(code, screen.kind)) },
             )
-            is Screen.AddWeb -> AddWebScreen(screen.code, screen.kind, onBack = ::back)
-            is Screen.RecoveryKit -> RecoveryKitScreen(screen.kit, PostQuantumWords.kitNote(family), onBack = ::back, onDone = {
+            is Screen.AddWeb -> AddWebScreen(screen.code, screen.kind, onBack = back)
+            is Screen.RecoveryKit -> RecoveryKitScreen(screen.kit, PostQuantumWords.kitNote(family), onBack = back, onDone = {
                 Kinfold.scope.launch { Kinfold.family.kitDone() }
-                back()
+                leave(place)
             })
         }
-        // A possible crash's countdown shows over any screen, and so does checking in from the widget.
-        family.crashUntil?.let { CrashCountdown(it) }
-        if (askCheckIn && family.circleId != null) CheckInDialog(onDismiss = { askCheckIn = false })
-        if (askStayConnected) {
+    }
+
+    /** What can come up over any [screen]. A possible crash's countdown comes first, and nothing comes between the person and the SOS button. */
+    @Composable
+    private fun Over(screen: Screen, family: FamilyState) {
+        val crash = family.crashUntil
+        if (crash != null) {
+            CrashCountdown(crash)
+            return
+        }
+        if (screen != Screen.Sos) {
+            AsksDialog(family.asks)
+            if (family.asks.isEmpty()) PresenceAskDialog(family.presence.ask)
+        }
+        where.asks?.let { to ->
+            LeaveDialog(to, family, onStay = { where.asks = null }) {
+                where.asks = null
+                go(to)
+            }
+        }
+        if (where.askCheckIn && family.circleId != null) CheckInDialog(onDismiss = { where.askCheckIn = false })
+        if (where.askStayConnected) {
             AlertDialog(
-                onDismissRequest = { askStayConnected = false },
+                onDismissRequest = { where.askStayConnected = false },
                 title = { Text(HearingWords.STAY_TITLE) },
                 text = { Text(HearingWords.STAY) },
                 confirmButton = { Button(onClick = { stayConnected(true) }) { Text(HearingWords.STAY_YES) } },
                 dismissButton = { TextButton(onClick = { stayConnected(false) }) { Text(HearingWords.STAY_NO) } },
             )
         }
-        refused?.let { permission ->
+        where.refused?.let { permission ->
             AlertDialog(
-                onDismissRequest = { refused = null },
+                onDismissRequest = { where.refused = null },
                 title = { Text("Allow it in Android's settings") },
                 text = { Text(howToAllow(permission)) },
                 confirmButton = {
                     Button(onClick = {
-                        refused = null
+                        where.refused = null
                         startActivity(if (permission == Manifest.permission.POST_NOTIFICATIONS) notificationSettings() else appSettings())
                     }) { Text("Open settings") }
                 },
-                dismissButton = { TextButton(onClick = { refused = null }) { Text("Not now") } },
+                dismissButton = { TextButton(onClick = { where.refused = null }) { Text("Not now") } },
             )
         }
     }
 
-    private fun go(s: Screen) {
-        stack.add(s)
+    /** What kept the keys from opening may have been over in a moment. */
+    private fun tryKeysAgain() {
+        if (!Kinfold.start()) return
+        keysGone = false
+        Connection.acquire(OWNER)
+        SharingService.settle(this, "keys back")
     }
 
-    private fun replace(s: Screen) {
-        if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex)
-        stack.add(s)
-    }
+    private fun go(s: Screen) = where.go(s)
 
-    private fun back() {
-        if (stack.size > 1) stack.removeAt(stack.lastIndex) else finish()
+    private fun replace(s: Screen) = where.replace(s)
+
+    /** Back from [place]; from the first screen, out of the app. */
+    private fun leave(place: Place) {
+        if (!where.leave(place)) finish()
     }
 
     /** [account]'s history, over the home screen. */
@@ -443,8 +391,7 @@ class MainActivity : ComponentActivity() {
     /** The family's home screen alone on the stack: where getting in ends. */
     internal fun home() {
         Flows.reset()
-        stack.clear()
-        stack.add(Screen.Home)
+        where.home()
     }
 
     private fun invite(code: String): Invite? = try {
@@ -456,7 +403,7 @@ class MainActivity : ComponentActivity() {
     private fun cameraAllowed(): Boolean = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
     private fun ask(vararg p: String) {
-        explained = p.filter { shouldShowRequestPermissionRationale(it) }.toSet()
+        where.explained = p.filter { shouldShowRequestPermissionRationale(it) }.toSet()
         permissions.launch(arrayOf(*p))
     }
 
@@ -508,7 +455,7 @@ class MainActivity : ComponentActivity() {
         if (on) {
             // Approximate location will do: the family then hears that it is, and Sharing health offers the precise one.
             if (!Health.mayLocate(this)) {
-                sharingWaits = true
+                where.sharingWaits = true
                 ask(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
                 return
             }
@@ -517,14 +464,14 @@ class MainActivity : ComponentActivity() {
         } else {
             if (was) Kinfold.scope.launch { Kinfold.home.sharingStopped("app") }
             SharingService.turnOff(this)
-            askStayConnected = Kinfold.stayConnected == null
+            where.askStayConnected = Kinfold.stayConnected == null
         }
         resumed++
     }
 
     /** The person's answer on staying connected while they don't share. */
     private fun stayConnected(on: Boolean) {
-        askStayConnected = false
+        where.askStayConnected = false
         SharingService.stayConnected(this, on)
         resumed++
     }

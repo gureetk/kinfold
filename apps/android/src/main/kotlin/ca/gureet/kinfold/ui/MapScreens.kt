@@ -70,9 +70,10 @@ fun MapsScreen(onBack: () -> Unit) {
                         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(r.name, style = MaterialTheme.typography.titleMedium)
-                                Text(size(r.size) + if (r.id == Kinfold.regionId) " · on this phone" else "", style = MaterialTheme.typography.bodySmall)
+                                Text(size(r.size) + if (r.id == Kinfold.regionId) (if (Maps.isNewest(r)) " · on this phone" else " · on this phone, and there is a newer one") else "", style = MaterialTheme.typography.bodySmall)
                             }
-                            Button(onClick = { Maps.download(r) }) { Text(if (r.id == Kinfold.regionId) "Update" else "Download") }
+                            // The newest there is needs no button.
+                            if (!Maps.isNewest(r)) Button(onClick = { Maps.download(r) }) { Text(if (r.id == Kinfold.regionId) "Update" else "Download") }
                         }
                     }
                 }

@@ -36,9 +36,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,7 +51,6 @@ import androidx.compose.ui.unit.dp
 import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.app.AdmitWords
 import ca.gureet.kinfold.core.app.Ask
-import ca.gureet.kinfold.core.app.FailureWords
 import ca.gureet.kinfold.core.app.FamilyState
 import ca.gureet.kinfold.core.app.HearingWords
 import ca.gureet.kinfold.core.app.KitWords
@@ -59,7 +58,6 @@ import ca.gureet.kinfold.core.app.Person
 import ca.gureet.kinfold.core.app.PersonDevice
 import ca.gureet.kinfold.core.app.PostQuantumWords
 import ca.gureet.kinfold.core.app.Precision
-import ca.gureet.kinfold.core.app.ReachWarning
 import ca.gureet.kinfold.core.app.TeenTerms
 import ca.gureet.kinfold.core.app.Units
 import ca.gureet.kinfold.core.wire.Bytes
@@ -97,11 +95,10 @@ fun HomeScreen(
 ) {
     val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
-    var checkIn by remember { mutableStateOf(false) }
-    var newPlace by remember { mutableStateOf<Pair<Long, Long>?>(null) }
+    var checkIn by rememberSaveable { mutableStateOf(false) }
+    var newPlace by rememberSaveable { mutableStateOf<Pair<Long, Long>?>(null) }
     val me = family.people.firstOrNull { it.isMe }
     val healthy = remember(resumed, family) { Health.allGood(context) }
-    val now by ticking()
     val flow by Flows.state.collectAsState()
     val mapVersion by Maps.changed.collectAsState()
     val hasRegion = remember(mapVersion) { Maps.file() != null }
@@ -148,7 +145,7 @@ fun HomeScreen(
                 return@Column
             }
             Box(Modifier.fillMaxWidth().weight(1f)) {
-                FamilyMap(family.people, now, Modifier.fillMaxSize(), family.places, onLongPress = { lat, lon -> newPlace = lat to lon })
+                FamilyMap(family.people, Modifier.fillMaxSize(), family.places, onLongPress = { lat, lon -> newPlace = lat to lon })
                 // Plan §17: an extended Check in button in the brand's tangerine, and SOS in the error colour.
                 Row(Modifier.align(Alignment.BottomEnd).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     ExtendedFloatingActionButton(onClick = { checkIn = true }, containerColor = Brand.burnt, contentColor = Color.White) {
@@ -166,9 +163,9 @@ fun HomeScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 ForkBanner(family)
-                SosBanners(family, now, onMine = onSos)
+                SosBanners(family, onMine = onSos)
                 WalkBanners(family, onWalk)
-                remember(now) { Kinfold.home.reach.warning() }?.let { ReachBanner(it, onServer) }
+                ReachBanner(onServer)
                 PauseAsksCards(family)
                 me?.let { TeenCard(family, onAsk = onAskPause, onRules = { onTeenRules(it.accountId) }) }
                 LinksBanner(family, onLinks)
@@ -229,15 +226,13 @@ fun HomeScreen(
                         }
                     }
                 }
-                for (p in family.people) PersonCard(p, family.precision, family.units, now, onLive, onHistory, onTeenRules)
+                for (p in family.people) PersonCard(p, family.precision, family.units, onLive, onHistory, onTeenRules)
                 if (family.people.size <= 1 && me?.admin == true) {
                     Text("Nobody else is here yet. Tap Invite and have them scan the code with Kinfold.", style = MaterialTheme.typography.bodyMedium)
                 }
             }
         }
     }
-    AsksDialog(family.asks)
-    if (family.asks.isEmpty()) PresenceAskDialog(family.presence.ask)
     if (checkIn) CheckInDialog(onDismiss = { checkIn = false })
     newPlace?.let { (lat, lon) ->
         PlaceDialog(null, lat, lon, onDone = { newPlace = null })
@@ -246,7 +241,9 @@ fun HomeScreen(
 
 /** The phone can't reach its server (the core's [ca.gureet.kinfold.core.app.Reach]): what it means, and a tap to see more. */
 @Composable
-private fun ReachBanner(warning: ReachWarning, onServer: () -> Unit) {
+private fun ReachBanner(onServer: () -> Unit) {
+    val now by ticking(5_000)
+    val warning = remember(now) { Kinfold.home.reach.warning() } ?: return
     Card(
         onClick = onServer,
         modifier = Modifier.fillMaxWidth(),
@@ -262,8 +259,8 @@ private fun ReachBanner(warning: ReachWarning, onServer: () -> Unit) {
 /** A phone that is set up but in no circle: one that left, or whose setup or join stopped half way. */
 @Composable
 private fun NoFamily(family: FamilyState, flow: Flows.Progress, onJoin: () -> Unit) {
-    var name by remember { mutableStateOf(family.myName ?: "") }
-    var circle by remember { mutableStateOf("Family") }
+    var name by rememberSaveable { mutableStateOf(family.myName ?: "") }
+    var circle by rememberSaveable { mutableStateOf("Family") }
     when (flow) {
         is Flows.Progress.Working, is Flows.Progress.Waiting -> {
             Text("Getting in…")
@@ -283,21 +280,8 @@ private fun NoFamily(family: FamilyState, flow: Flows.Progress, onJoin: () -> Un
     }
 }
 
-/** The time now, once a second, for ages that count up on screen. */
 @Composable
-fun ticking(): androidx.compose.runtime.State<Long> {
-    val t = remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(1_000)
-            t.longValue = System.currentTimeMillis()
-        }
-    }
-    return t
-}
-
-@Composable
-private fun PersonCard(p: Person, precision: Precision, units: Units, nowMs: Long, onLive: suspend (Bytes) -> Boolean, onHistory: (Bytes) -> Unit, onTeenRules: (Bytes) -> Unit) {
+private fun PersonCard(p: Person, precision: Precision, units: Units, onLive: suspend (Bytes) -> Boolean, onHistory: (Bytes) -> Unit, onTeenRules: (Bytes) -> Unit) {
     val live = rememberAct(p.accountId)
     Card(Modifier.fillMaxWidth().clickable(onClickLabel = "Show the history") { onHistory(p.accountId) }) {
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -309,13 +293,13 @@ private fun PersonCard(p: Person, precision: Precision, units: Units, nowMs: Lon
                 val s = p.seen
                 if (s == null) {
                     val heard = p.heardAt
-                    Text(if (heard != null) "No position yet · heard from ${ago(nowMs, heard)}" else "No position yet")
+                    Text(if (heard != null) "No position yet · heard from ${age(heard)}" else "No position yet")
                 } else {
-                    Text(listOfNotNull(ago(nowMs, s.ts), units.accuracy(s.accM), if (p.byDevice.size > 1) p.seenFrom?.let { "from ${it.label}" } else null).joinToString(" · "))
+                    Text(listOfNotNull(age(s.ts), units.accuracy(s.accM), if (p.byDevice.size > 1) p.seenFrom?.let { "from ${it.label}" } else null).joinToString(" · "))
                 }
                 // Someone with several phones or tablets: each one, and what it last sent (plan §5).
                 if (p.byDevice.size > 1) {
-                    for (d in p.byDevice) Text(deviceLine(d, nowMs), style = MaterialTheme.typography.bodySmall)
+                    for (d in p.byDevice) Text(deviceLine(d), style = MaterialTheme.typography.bodySmall)
                 }
                 p.battery?.let { pct ->
                     val low = lowBattery(p)
@@ -344,15 +328,16 @@ private fun PersonCard(p: Person, precision: Precision, units: Units, nowMs: Lon
 }
 
 /** One of a person's devices: its name, when it last sent a position or was heard from, and its battery. */
-private fun deviceLine(d: PersonDevice, nowMs: Long): String {
+@Composable
+private fun deviceLine(d: PersonDevice): String {
     val seen = d.seen
     val heard = d.heardAt
     return listOfNotNull(
         d.label + if (d.thisPhone) " (this one)" else "",
         when {
-            seen != null && (heard == null || heard <= seen.ts) -> "position ${ago(nowMs, seen.ts)}"
-            seen != null -> "position ${ago(nowMs, seen.ts)}, heard from ${ago(nowMs, heard!!)}"
-            heard != null -> "no position, heard from ${ago(nowMs, heard)}"
+            seen != null && (heard == null || heard <= seen.ts) -> "position ${age(seen.ts)}"
+            seen != null && heard != null -> "position ${age(seen.ts)}, heard from ${age(heard)}"
+            heard != null -> "no position, heard from ${age(heard)}"
             else -> "nothing yet"
         },
         d.battery?.let { "$it%" + if (d.charging == true) " charging" else "" },
@@ -364,7 +349,7 @@ private fun deviceLine(d: PersonDevice, nowMs: Long): String {
  * a request fails, both buttons work again: each goes on from where the last try stopped.
  */
 @Composable
-private fun AsksDialog(asks: List<Ask>) {
+fun AsksDialog(asks: List<Ask>) {
     val ask = asks.firstOrNull() ?: return
     // The same person, though each look at the server makes a new Ask.
     val act = rememberAct(ask.ask.deviceId)
@@ -412,20 +397,11 @@ private fun AsksDialog(asks: List<Ask>) {
 fun InviteScreen(family: FamilyState, onBack: () -> Unit) {
     // The code carries the invite's secret and, where the server mints one, a registration token.
     NoScreenshots()
-    var failed by remember { mutableStateOf<String?>(null) }
+    val make = rememberAct()
     val cancel = rememberAct()
-    // Who the invite is for: null until chosen, unless one is showing already.
-    var teen by remember { mutableStateOf<Boolean?>(if (family.invite != null) false else null) }
-    var terms by remember { mutableStateOf<TeenTerms?>(null) }
-    LaunchedEffect(teen, terms) {
-        if (family.invite != null || teen == null || (teen == true && terms == null)) return@LaunchedEffect
-        try {
-            if (Kinfold.family.invite(terms) == null) failed = "Couldn't make the invite: check the guardians and the date."
-        } catch (e: Exception) {
-            Kinfold.log.write("invite", "state" to "failed", "error" to Kinfold.describe(e))
-            failed = FailureWords.of(e)
-        }
-    }
+    // Whether the invite is for a teen, whose terms the person chooses first.
+    var teen by rememberSaveable { mutableStateOf(false) }
+    fun make(terms: TeenTerms?) = make.run("making an invite", "Couldn't make the invite: check the guardians and the date.") { Kinfold.family.invite(terms) != null }
     LaunchedEffect(Unit) {
         // The server tells this phone when someone asks; looking now and then covers a missed event.
         while (true) {
@@ -467,36 +443,21 @@ fun InviteScreen(family: FamilyState, onBack: () -> Unit) {
                 }) { Text("Cancel the invite") }
                 Failed(cancel)
             }
-            failed != null -> Text(failed ?: "")
-            teen == null -> {
+            teen -> {
+                TeenInviteForm(family, make.busy) { make(it) }
+                Failed(make)
+            }
+            else -> {
                 Text("Who are you inviting?", style = MaterialTheme.typography.titleMedium)
-                Button(onClick = { teen = false }, modifier = Modifier.fillMaxWidth()) { Text("An adult") }
+                Button(enabled = !make.busy, onClick = { make(null) }, modifier = Modifier.fillMaxWidth()) { Text(if (make.busy) "Making the invite…" else "An adult") }
                 Text("Adults choose how they share, and see everyone.", style = MaterialTheme.typography.bodySmall)
-                OutlinedButton(onClick = { teen = true }, modifier = Modifier.fillMaxWidth()) { Text("A teen") }
+                Failed(make)
+                OutlinedButton(enabled = !make.busy, onClick = { teen = true }, modifier = Modifier.fillMaxWidth()) { Text("A teen") }
                 Text("A teen shares with the family under rules their guardians set: they ask before they pause.", style = MaterialTheme.typography.bodySmall)
             }
-            teen == true && terms == null -> TeenInviteForm(family) { terms = it }
-            else -> Text("Making the invite…")
         }
     }
-    AsksDialog(family.asks)
-    if (family.asks.isEmpty()) PresenceAskDialog(family.presence.ask)
 }
 
 fun initials(name: String?): String =
     name?.split(' ', '-')?.filter { it.isNotBlank() }?.take(2)?.joinToString("") { it.take(1).uppercase() }?.ifEmpty { null } ?: "?"
-
-/**
- * "just now", "5 min ago", "3 h ago", "2 days ago". A time more than a minute ahead, as when this
- * phone's clock is behind, is never worded as one gone by.
- */
-fun ago(nowMs: Long, thenMs: Long): String {
-    val d = nowMs - thenMs
-    return when {
-        d < -60_000 -> "at an unclear time"
-        d < 60_000 -> "just now"
-        d < 3_600_000 -> "${d / 60_000} min ago"
-        d < 86_400_000 -> "${d / 3_600_000} h ago"
-        else -> "${d / 86_400_000} days ago"
-    }
-}

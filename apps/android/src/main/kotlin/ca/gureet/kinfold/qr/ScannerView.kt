@@ -9,6 +9,7 @@ import android.graphics.ImageFormat
 import android.graphics.Matrix
 import android.graphics.RectF
 import android.graphics.SurfaceTexture
+import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
@@ -24,6 +25,7 @@ import android.util.Size
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
+import ca.gureet.kinfold.Kinfold
 import java.util.concurrent.Executor
 import kotlin.math.abs
 import kotlin.math.max
@@ -32,10 +34,11 @@ import kotlin.math.max
  * The app's own QR scanner, on Android's camera API and ZXing: a preview of the back camera, and
  * its frames read on the phone until one holds a QR code, which goes to [onCode] once. Codes come
  * only from here, pointed at a screen or a printout, never from a link or another app (PROTOCOL.md
- * §10.1). Needs the camera permission before it is shown.
+ * §10.1). Needs the camera permission before it is shown. [onFailed] hears that the camera can't be
+ * used, as while another app has it.
  */
 @SuppressLint("ViewConstructor")
-class ScannerView(context: Context, private val onCode: (String) -> Unit) : TextureView(context), TextureView.SurfaceTextureListener {
+class ScannerView(context: Context, private val onFailed: () -> Unit, private val onCode: (String) -> Unit) : TextureView(context), TextureView.SurfaceTextureListener {
     private val cm = context.getSystemService(CameraManager::class.java)
     private var thread: HandlerThread? = null
     private var handler: Handler? = null
@@ -69,12 +72,35 @@ class ScannerView(context: Context, private val onCode: (String) -> Unit) : Text
         if (visibility != View.VISIBLE) close() else surfaceTexture?.let { if (camera == null) open(it) }
     }
 
-    @SuppressLint("MissingPermission") // checked first
+    /** Opens the camera, or says that it can't be: another app may hold it, or have taken it away. */
     private fun open(st: SurfaceTexture) {
         if (camera != null || done) return
+        try {
+            openCamera(st)
+        } catch (e: CameraAccessException) {
+            failed(e)
+        } catch (e: SecurityException) {
+            failed(e)
+        } catch (e: IllegalArgumentException) {
+            // The camera's ID went, as when a phone turns one off.
+            failed(e)
+        }
+    }
+
+    private fun failed(why: Exception?) {
+        Kinfold.log.write("camera", "state" to "failed", "error" to why?.let { Kinfold.describe(it) })
+        post {
+            if (done) return@post
+            close()
+            onFailed()
+        }
+    }
+
+    @SuppressLint("MissingPermission") // checked first
+    private fun openCamera(st: SurfaceTexture) {
         if (context.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return
         val id = cm.cameraIdList.firstOrNull { cm.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK }
-            ?: cm.cameraIdList.firstOrNull() ?: return
+            ?: cm.cameraIdList.firstOrNull() ?: return failed(null)
         val map = cm.getCameraCharacteristics(id).get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return
         val shown = closest(map.getOutputSizes(SurfaceTexture::class.java), 1280, 720)
         val read = closest(map.getOutputSizes(ImageFormat.YUV_420_888), 1280, 720)
@@ -92,6 +118,8 @@ class ScannerView(context: Context, private val onCode: (String) -> Unit) : Text
             id,
             object : CameraDevice.StateCallback() {
                 override fun onOpened(device: CameraDevice) {
+                    // The screen went while the camera was opening.
+                    if (handler !== h) return device.close()
                     camera = device
                     configure(device, Surface(st), r.surface, h)
                 }
@@ -99,18 +127,20 @@ class ScannerView(context: Context, private val onCode: (String) -> Unit) : Text
                 override fun onDisconnected(device: CameraDevice) {
                     device.close()
                     if (camera == device) camera = null
+                    if (handler === h) failed(null)
                 }
 
                 override fun onError(device: CameraDevice, error: Int) {
                     device.close()
                     if (camera == device) camera = null
+                    if (handler === h) failed(null)
                 }
             },
             h,
         )
     }
 
-    private fun configure(device: CameraDevice, shown: Surface, read: Surface, h: Handler) {
+    private fun configure(device: CameraDevice, shown: Surface, read: Surface, h: Handler) = try {
         val request = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
             addTarget(shown)
             addTarget(read)
@@ -134,11 +164,9 @@ class ScannerView(context: Context, private val onCode: (String) -> Unit) : Text
                 override fun onConfigureFailed(s: CameraCaptureSession) {}
             },
         )
-        try {
-            device.createCaptureSession(config)
-        } catch (_: Exception) {
-            // The camera closed meanwhile.
-        }
+        device.createCaptureSession(config)
+    } catch (_: Exception) {
+        // The camera closed meanwhile.
     }
 
     /** One frame: its brightness plane, read at most about seven times a second. */

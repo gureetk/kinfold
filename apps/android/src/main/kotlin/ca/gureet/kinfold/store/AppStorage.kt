@@ -91,6 +91,17 @@ class AppStorage(private val dir: File, private val sealer: Sealer, override val
      */
     fun hasDevice(): Boolean = file(DEVICE).exists() && file(SERVER).exists()
 
+    /**
+     * Whether the device's own keys open. If they don't, the key in the Keystore that seals every
+     * secret file is gone, and what this phone keeps can't be read any more.
+     */
+    fun keysOpen(): Boolean = try {
+        read(DEVICE)
+        true
+    } catch (_: StorageDamagedException) {
+        false
+    }
+
     private fun file(name: String): File {
         require(NAME.matches(name)) { "a storage name is lower-case letters, digits and hyphens" }
         return File(dir, name)

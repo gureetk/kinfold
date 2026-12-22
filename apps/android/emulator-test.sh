@@ -85,6 +85,21 @@ await() {
     echo "Seen after $waited s: $2"
 }
 
+# Waits up to $2 seconds for the screen to show $1. A screen that moves can't be read, and is asked again.
+shows() {
+    waited=0
+    until adb shell uiautomator dump /data/local/tmp/screen.xml > /dev/null 2>&1 &&
+        adb shell cat /data/local/tmp/screen.xml 2> /dev/null | tr -d '\n' | grep -q -E "$1"; do
+        waited=$((waited + 2))
+        if [ "$waited" -gt "$2" ]; then
+            echo "The last screen read: $(adb shell cat /data/local/tmp/screen.xml 2> /dev/null | tr -d '\n' | grep -o -E 'text="[^"]+"' | tr '\n' ' ')" >&2
+            fail "the screen didn't show in $2 s: $1"
+        fi
+        sleep 2
+    done
+    echo "On the screen after $waited s: $1"
+}
+
 # Opens the app after its process ended. Until Android has noticed the end, it hands the start to the
 # activity that is gone, and nothing opens: so again, until the app runs.
 open_again() {
@@ -182,6 +197,16 @@ await journal '"e":"hb".*"flags":\["sharing"\]' 60 $((exact + 1))
 # History: the phone kept its own walk, and its history screen draws it.
 adb shell am start -n "$activity" --ez history true
 await applog '"e":"history".*"points":[1-9][0-9]*' 60
+
+# Android makes the activity anew, here for larger text, as when the phone is turned: the person is
+# where they were. A notification then opens its screen from there, and not only from the home screen.
+turned=$(applog | grep -c '"e":"app","state":"opened".*"restored":true' || true)
+adb shell settings put system font_scale 1.15
+await applog '"e":"app","state":"opened".*"restored":true' 30 $((turned + 1))
+shows 'text="Your history"' 60
+adb shell am start -n "$activity" --es open alerts
+shows 'text="Alerts".*text="Back"|text="Back".*text="Alerts"' 60
+adb shell settings put system font_scale 1.0
 
 # The home-screen widget, inflated as a launcher would: both people, and Check in.
 adb shell am start -n "$activity" --ez widget true

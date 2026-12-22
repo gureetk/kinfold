@@ -79,6 +79,10 @@ class SharingService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (Kinfold.keysGone) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         // A null intent means Android restarted the service after ending the process.
         val why = intent?.getStringExtra(WHY) ?: "restarted by Android"
         val first = instance == null
@@ -302,7 +306,7 @@ class SharingService : Service() {
          * needn't run. False if Android wouldn't let it start, as it may in the background.
          */
         fun settle(context: Context, why: String, at: Long = 0): Boolean {
-            if (!Kinfold.storage.hasDevice()) return true
+            if (!Kinfold.isSetUp) return true
             Watchdog.ensure(context)
             val running = instance
             if (running != null && why != KEEPALIVE) {

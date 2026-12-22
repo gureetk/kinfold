@@ -18,7 +18,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,7 +80,7 @@ fun HomeAssistantSection(family: FamilyState, admin: Boolean, busy: Boolean, onA
 /** Which of the family's places one of this person's installs sits at (§8.2). Everyone is asked again once it changes. */
 @Composable
 fun InstallPlaceDialog(install: MyInstall, places: List<Place>, onDismiss: () -> Unit, onChoose: (Place) -> Unit) {
-    var chosen by remember(install) { mutableStateOf(places.firstOrNull { it.id == install.placeId }) }
+    var chosen by rememberSaveable(install) { mutableStateOf(places.firstOrNull { it.id == install.placeId }) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Where is Home Assistant?") },
@@ -117,7 +117,7 @@ fun InstallPlaceDialog(install: MyInstall, places: List<Place>, onDismiss: () ->
 fun PresenceAskDialog(ask: PresenceAsk?) {
     ask ?: return
     val act = rememberAct(ask)
-    var withName by remember(ask) { mutableStateOf(true) }
+    var withName by rememberSaveable(ask) { mutableStateOf(true) }
     val whose = if (ask.ownerIsMe) "Your Home Assistant" else "${ask.owner}'s Home Assistant"
     // Answered, the question goes away by itself.
     fun answer(block: suspend () -> Unit) = act.run("answering about Home Assistant") {

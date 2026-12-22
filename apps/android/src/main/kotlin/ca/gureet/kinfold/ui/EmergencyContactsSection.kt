@@ -21,7 +21,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,7 +44,7 @@ import kotlinx.coroutines.withContext
 fun EmergencyContactsSection(family: FamilyState) {
     val context = LocalContext.current
     val act = rememberAct()
-    var typing by remember { mutableStateOf(false) }
+    var typing by rememberSaveable { mutableStateOf(false) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val uri = result.data?.data ?: return@rememberLauncherForActivityResult
         act.run("adding an emergency contact", "That contact can't be added: it may have no usable number, or be on the list already.") {
@@ -95,8 +95,8 @@ fun EmergencyContactsSection(family: FamilyState) {
 @Composable
 private fun ContactDialog(onDismiss: () -> Unit) {
     val act = rememberAct()
-    var name by remember { mutableStateOf("") }
-    var number by remember { mutableStateOf("") }
+    var name by rememberSaveable { mutableStateOf("") }
+    var number by rememberSaveable { mutableStateOf("") }
     val valid = EmergencyContacts.cleanName(name) != null && EmergencyContacts.cleanNumber(number) != null
     AlertDialog(
         onDismissRequest = onDismiss,

@@ -24,6 +24,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,21 +57,28 @@ fun HistoryScreen(family: FamilyState, account: Bytes, onBack: () -> Unit) {
     val name = if (person?.isMe == true) "Your" else (person?.name ?: "Someone") + "'s"
     val zone = ZoneId.systemDefault()
     val today = LocalDate.now(zone)
-    var back by remember { mutableIntStateOf(0) }
+    var back by rememberSaveable { mutableIntStateOf(0) }
     var points by remember { mutableStateOf<List<Point>>(emptyList()) }
     var segments by remember { mutableStateOf<List<Segment>>(emptyList()) }
     var selected by remember { mutableStateOf<Segment?>(null) }
-    var loaded by remember { mutableStateOf(false) }
+    // The day that [points] are of.
+    var shown by remember { mutableStateOf<LocalDate?>(null) }
     // Again when the day changes, and when a new position arrives today.
     LaunchedEffect(account, back, if (back == 0) person?.seen?.ts else null) {
         val day = today.minusDays(back.toLong())
         val from = day.atStartOfDay(zone).toInstant().toEpochMilli()
         val to = day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        // Another day's trail doesn't stay under this one's name while it loads.
+        if (shown != day) {
+            points = emptyList()
+            segments = emptyList()
+            selected = null
+        }
         val ps = Kinfold.family.history(account, from, to)
         points = ps
         segments = Timeline.of(ps)
         if (selected?.let { it.from < from || it.to >= to } != false) selected = null
-        loaded = true
+        shown = day
     }
     Page("$name history", onBack) {
         // Directions to where they are now, in the person's own maps app.
@@ -86,7 +94,7 @@ fun HistoryScreen(family: FamilyState, account: Bytes, onBack: () -> Unit) {
         }
         TrailMap(points, segments, selected, label = { "${Kinfold.timeOfDay(it.from)} – ${Kinfold.timeOfDay(it.to)}" }, modifier = Modifier.fillMaxWidth().height(300.dp))
         when {
-            !loaded -> Text("Reading the history…")
+            shown != today.minusDays(back.toLong()) -> Text("Reading the history…")
             segments.isEmpty() -> Text(
                 if (points.isEmpty()) "No positions on this day." else "Not enough positions on this day to say where they stayed.",
                 style = MaterialTheme.typography.bodyMedium,
