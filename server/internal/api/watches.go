@@ -316,8 +316,12 @@ func (s *Server) endWatches(q *request, tx store.Tx, circle []byte, ns *memberlo
 // ends watches whose grant has run out, and wakes, then reports, devices that have gone
 // quiet: once per silence. A run reports at most one silence to each watching account, so
 // that its phones have one alert each in flight at most; a second silence that falls due
-// in the same run is reported by the next.
+// in the same run is reported by the next. It runs only while the clock is synchronized: by one
+// that runs ahead, every watched device would have gone quiet.
 func (s *Server) CheckSilences() error {
+	if !s.cfg.Clock.Synced() {
+		return nil
+	}
 	now := s.cfg.Clock.Now()
 	q := &request{now: now}
 	return s.update(q, func(tx store.Tx) error {

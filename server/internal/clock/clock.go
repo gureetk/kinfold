@@ -3,7 +3,7 @@
 // Package clock is the server's time: the wall clock in milliseconds, whether it is
 // synchronized, and a fake for tests. Phones build their trusted time on the server's
 // (PROTOCOL.md §8.4), so a server whose clock isn't synchronized answers nothing but its
-// health check (API.md §2).
+// health check, and tells no time at all (API.md §2).
 package clock
 
 import (

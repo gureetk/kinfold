@@ -48,7 +48,7 @@ Section numbers written "spec §…" point into PROTOCOL.md. Where the two docum
 | P+K | A phone or tablet, or the account's recovery device |
 
 - **Circle access.** A call that names a circle succeeds only for an active device of that circle at the server's current head (with one exception in §6), registered under the account the circle's log gives it (§5). Everyone else gets 404, the same answer as for a circle that doesn't exist.
-- **Server time.** Every response carries `Kinfold-Time`, the server's clock in milliseconds as the response goes out: for a call that waits (`wait`), when the wait ended, not when the call came in. Devices build their trusted time on it, forward only, and on the signed time a login gives (§5), the only one that sets a device's clock back (spec §8.4).
+- **Server time.** Every response of a server whose clock is synchronized carries `Kinfold-Time`, the server's clock in milliseconds as the response goes out: for a call that waits (`wait`), when the wait ended, not when the call came in. While its clock isn't synchronized, a server sends the header with no response (§2). Devices build their trusted time on it, forward only, and on the signed time a login gives (§5), the only one that sets a device's clock back (spec §8.4).
 - **API revision.** Clients send `Kinfold-Api: 1` with every call under `/v1/`. A server that no longer supports a client's revision answers 426; a call without the header, or naming a revision above the discovery document's `api.max`, gets 400 `bad_request`.
 - **Posting twice is safe.** Every call that stores a protocol object succeeds again when the same bytes are sent again, with the answer the first call got. Clients retry after a lost reply without changing anything. An envelope is checked again before it counts as a repeat (spec §7.6 steps 1 to 8), so one that has since expired, or whose sender has since left, is refused like any other.
 - **No cross-origin access.** The server sends no CORS headers. The browser map talks to `kinfold-web`, which forwards its requests and sets the headers a browser can't, such as `Authorization` on a WebSocket.
@@ -86,7 +86,7 @@ Errors are JSON: `{"error": "<code>", "message": "<text for developers>"}` plus 
 | 503 | `repair_mode` | A normal log append or object write, or a new circle, while the server is in repair mode (§6) |
 | 503 | `unavailable` | The server is starting, stopping, or its clock isn't synchronized; or the search add-on isn't answering (§13) |
 
-A server whose clock isn't synchronized MUST NOT answer anything but `/healthz`: a wrong `Kinfold-Time` would mislead every phone.
+A server whose clock isn't synchronized MUST NOT answer anything but `/healthz`, which answers 503 too, and MUST NOT tell anyone its time: none of its responses carries `Kinfold-Time`, those 503s included, and it sends no `time` message on a stream (§7). A wrong time would mislead every phone. For servers that haven't been updated, a client MUST NOT take the time from a response with status 503.
 
 ---
 
@@ -279,7 +279,7 @@ A recipient with an open stream gets the record at once whatever the header says
 | 0x03 `log` | server → device | `circle_id[16] ‖ u64 seq ‖ head[32]`: the circle's log has grown; fetch it |
 | 0x04 `push` | server → device | A `Push` (spec §14.2), signed but neither padded nor sealed: the connection is already the device's. Used for silence alerts |
 | 0x05 `event` | server → device | JSON, below |
-| 0x06 `time` | server → device | `u64` server time. Sent on connecting and at least every 15 minutes |
+| 0x06 `time` | server → device | `u64` server time. Sent on connecting and at least every 15 minutes, but never while the server's clock isn't synchronized (§2) |
 | 0x10 `post` | device → server | `u32 id ‖ u8 wake ‖ upload`, the upload as `POST /v1/circles/{id}/envelopes` takes it, with wake 0 none, 1 notify, 2 locate. Only with the `stream_post` feature |
 | 0x11 `result` | server → device | `u32 id ‖ u16 status ‖ JSON`: the answer the upload call would have given |
 
@@ -544,6 +544,8 @@ What has run out is refused at once and deleted by a sweep every minute:
 - a stored object whose latest revision a device wrote that stopped being a receiving device at least 30 days ago: its bytes go, and its ID and `rev` stay, so that a later revision continues from them (spec §8.7).
 
 A silence check runs once a minute.
+
+Neither runs while the server's clock isn't synchronized (§2). By a clock that runs ahead, messages that nobody has collected yet would have run out, and every watched phone would have gone quiet.
 
 ---
 

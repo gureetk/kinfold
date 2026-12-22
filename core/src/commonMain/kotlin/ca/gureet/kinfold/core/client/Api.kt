@@ -450,7 +450,8 @@ class ServerApi(private val transport: Transport, val url: String, private val c
     /**
      * One call: the API revision under `/v1/`, the session unless [auth] is false (logging in
      * sends none), the server's clock taken from `Kinfold-Time`, and any status outside 2xx thrown
-     * as an [ApiException].
+     * as an [ApiException]. A 503 gives no time: it is what a server answers while its clock isn't
+     * synchronized, and one that hasn't been updated says its wrong time with it (API.md §2).
      */
     private suspend fun call(
         method: String,
@@ -468,7 +469,7 @@ class ServerApi(private val transport: Transport, val url: String, private val c
         if (contentType != null) h["Content-Type"] = contentType
         h.putAll(headers)
         val r = transport.exchange(HttpRequest(method, url + path, h, body, max, TIMEOUT_MS + waitS * 1000L))
-        r.header("Kinfold-Time")?.toULongOrNull()?.let { clock.observe(it) }
+        if (r.status != UNAVAILABLE) r.header("Kinfold-Time")?.toULongOrNull()?.let { clock.observe(it) }
         if (r.status !in 200..299) throw errorOf(r.status, r.body, r.header("Retry-After")?.toLongOrNull())
         return r
     }
@@ -476,6 +477,8 @@ class ServerApi(private val transport: Transport, val url: String, private val c
     companion object {
         /** The API revision this client speaks (API.md §1). */
         const val API_REVISION = "1"
+
+        private const val UNAVAILABLE = 503
 
         private const val JSON = "application/json"
         private const val OCTETS = "application/octet-stream"

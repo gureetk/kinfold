@@ -19,7 +19,7 @@ You see the same through the `kinfold` commands and the web console: IDs, kinds,
 - A small Linux machine that stays on: a cheap VPS, or a computer at home. The server is one Go program with SQLite. A family uses little CPU and memory; plan for a few GB of disk for maps and backups.
 - A domain name for it, such as `kinfold.example.org`, pointed at the machine. The phones reach the server by that name, over HTTPS.
 - Ports 80 and 443 open to the internet, for the certificate and the phones. If the family reaches the server only over a VPN, Caddy can get the certificate through your DNS provider instead (see the comment in `server/deploy/Caddyfile`).
-- The machine's clock kept in sync (systemd-timesyncd or chrony). The server answers nothing but its health check while the clock isn't synchronized.
+- The machine's clock kept in sync (systemd-timesyncd or chrony). While the clock isn't synchronized the server answers no phone, tells nobody the time, and neither deletes what has run out nor alerts about quiet phones. If you install it without Docker, have the server wait for network time when the machine starts: `sudo systemctl enable systemd-time-wait-sync` with systemd-timesyncd, or `chrony-wait` with chrony, where your distribution has it.
 
 ## Installing it with Docker Compose
 
@@ -139,6 +139,6 @@ Android phones keep their own connection to the server. iPhones need Apple's pus
 ## When something's wrong
 
 - **A phone says it can't reach the server.** Check `https://your.server/healthz` from outside: it answers `{"ok":true}`. If it doesn't, check the machine, the DNS name and the certificate (`docker compose logs caddy`).
-- **The server answers only `/healthz`.** Its clock isn't synchronized. Turn on time sync on the machine.
+- **Every answer is a 503 that says the server's clock isn't synchronized, `/healthz` too.** Turn on time sync on the machine. It is normal for a moment after the machine starts, until network time has set the clock.
 - **Nobody can join.** Turn on member tokens (see "Letting the family in").
 - **An iPhone hears about alerts late.** See "iPhones and notifications".

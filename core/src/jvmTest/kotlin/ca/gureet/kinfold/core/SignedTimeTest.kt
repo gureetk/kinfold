@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 package ca.gureet.kinfold.core
 
+import ca.gureet.kinfold.core.client.ApiException
 import ca.gureet.kinfold.core.client.Client
+import ca.gureet.kinfold.core.client.ServerApi
+import ca.gureet.kinfold.core.client.TrustedClock
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.envelope.Envelope
 import ca.gureet.kinfold.core.envelope.EnvelopeHeader
@@ -10,6 +13,8 @@ import ca.gureet.kinfold.core.wire.encode
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -63,6 +68,25 @@ class SignedTimeTest {
         later.receive(record)
         assertTrue(saw.delivered.isEmpty(), "the old SOS isn't delivered again")
         assertEquals(listOf("expired"), saw.refused.map { it.code })
+    }
+
+    /**
+     * A server whose clock isn't set yet answers 503, and one that hasn't been updated says its
+     * time with it: a phone takes none from a 503 (API.md §2), and goes on by the time it had.
+     */
+    @Test
+    fun aServerWithoutASetClockMovesNoPhonesTime() = runBlocking {
+        val t = two(p)
+        t.a.login()
+        val before = t.a.clock.now()
+        t.server.unsignedSkew = 10L * 3_600_000L
+        t.server.unavailable = true
+        assertEquals(503, assertFailsWith<ApiException> { t.a.sync(t.circle) }.status)
+        val moved = t.a.clock.now() - before
+        assertTrue(moved < 60_000UL, "a 503 moved trusted time by $moved ms")
+        val fresh = TrustedClock(saved = before)
+        assertFailsWith<ApiException> { ServerApi(t.server, TEST_URL, fresh).discovery() }
+        assertFalse(fresh.hasHeard, "a new process has heard no time either")
     }
 
     /**

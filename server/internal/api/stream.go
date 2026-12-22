@@ -392,7 +392,14 @@ func (s *Server) runStream(st *stream, cursor uint64, upgrade *http.Request) {
 		s.readPosts(ctx, st, upgrade, write)
 	}()
 	defer func() { <-reading }() // a post under way finishes before the stream does
-	sendTime := func() error { return write(wire.Concat([]byte{msgTime}, wire.U64(s.cfg.Clock.Now()))) }
+	// While the server's clock isn't synchronized the stream says no time, as responses don't
+	// (stampTime): the first tick after it is synchronized again does.
+	sendTime := func() error {
+		if !s.cfg.Clock.Synced() {
+			return nil
+		}
+		return write(wire.Concat([]byte{msgTime}, wire.U64(s.cfg.Clock.Now())))
+	}
 	// records sends every record after the cursor, then a cursor if it sent any, or always.
 	records := func(always bool) error {
 		sent := false
