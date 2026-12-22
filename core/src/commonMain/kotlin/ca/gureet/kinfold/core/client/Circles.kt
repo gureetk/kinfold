@@ -130,6 +130,7 @@ suspend fun Client.invite(
 ): PendingInvite {
     require(guardianNames.isEmpty() || guardianNames.size == terms.guardians.size) { "one name for each guardian, or none" }
     require(guardianNames.none { '\n' in it }) { "a guardian's name has no line breaks" }
+    lock.withLock { checkConfirmed(circleId) }
     val secret = Bytes.of(p.random(16))
     val salt = Bytes.of(p.random(16))
     val inviteId = Joining.inviteId(p, secret)

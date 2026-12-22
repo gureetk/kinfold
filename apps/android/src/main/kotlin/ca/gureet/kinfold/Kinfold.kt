@@ -10,6 +10,7 @@ import ca.gureet.kinfold.core.app.Home
 import ca.gureet.kinfold.core.app.Platform
 import ca.gureet.kinfold.core.client.Client
 import ca.gureet.kinfold.core.client.DeviceLink
+import ca.gureet.kinfold.core.client.KitLook
 import ca.gureet.kinfold.core.client.OkHttpTransport
 import ca.gureet.kinfold.core.client.Recovered
 import ca.gureet.kinfold.core.crypto.Primitives
@@ -135,8 +136,11 @@ object Kinfold {
     /** This phone as its person's, once their other phone confirmed; null if it didn't in time. */
     suspend fun finishLink(link: DeviceLink): Client? = home.finishLink(link)
 
-    /** This phone as its person's, from a recovery kit read by this app's own scanner (PROTOCOL.md §10.4). */
-    suspend fun recover(code: String, othersLost: Boolean): Recovered = home.recover(code, othersLost, deviceKind)
+    /** What a recovery kit read by this app's own scanner opens (PROTOCOL.md §10.4), to show before [recover]. */
+    suspend fun lookIntoKit(code: String): KitLook = home.lookIntoKit(code)
+
+    /** This phone as its person's, in the families [only] of those the kit opened (PROTOCOL.md §10.4). */
+    suspend fun recover(look: KitLook, othersLost: Boolean, only: List<Bytes>): Recovered = home.recover(look, othersLost, deviceKind, only)
 
     /** What this device is to the family: a tablet if its screen is a tablet's (600 dp across or more). */
     val deviceKind: DeviceKind

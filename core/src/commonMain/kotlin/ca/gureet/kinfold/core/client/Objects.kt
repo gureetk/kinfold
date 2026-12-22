@@ -648,6 +648,7 @@ private suspend fun Client.sealOwn(circleId: Bytes, objectId: Bytes, rev: ULong,
     val state = liveState(circleId) ?: throw ClientException("this device isn't a member of the circle")
     val me = state.device(keys.deviceId)?.takeIf { it.kind in WRITERS } ?: throw ClientException("only a phone or tablet in the circle writes stored objects")
     checkCanSend(circleId)
+    checkConfirmed(circleId)
     // Nothing new is sealed under a secret a departed member holds.
     if (state.rekeyPending) throw ClientException("the circle waits for an admin's phone to start a new epoch")
     val secret = liveSecrets(circleId)[state.epoch]

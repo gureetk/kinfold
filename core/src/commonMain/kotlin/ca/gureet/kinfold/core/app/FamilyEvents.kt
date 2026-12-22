@@ -90,6 +90,10 @@ class FamilyEvents(private val family: Family, private val host: FamilyHost, pri
         family.lostNotRemoved()
     }
 
+    override suspend fun confirmed(circleId: Bytes, over: Boolean) {
+        family.confirmed(over)
+    }
+
     override suspend fun notRequiredAgain(circleId: Bytes) {
         family.notRequiredAgain()
     }

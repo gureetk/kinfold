@@ -40,6 +40,7 @@ import ca.gureet.kinfold.core.client.finishRotation
 import ca.gureet.kinfold.core.client.grantOf
 import ca.gureet.kinfold.core.client.invite
 import ca.gureet.kinfold.core.client.joinAsks
+import ca.gureet.kinfold.core.client.kitIsOld
 import ca.gureet.kinfold.core.client.leave
 import ca.gureet.kinfold.core.client.makeRecoveryKit
 import ca.gureet.kinfold.core.client.offerLink
@@ -61,6 +62,8 @@ import ca.gureet.kinfold.core.client.sealIdentity
 import ca.gureet.kinfold.core.client.setAdmin
 import ca.gureet.kinfold.core.client.shareInfo
 import ca.gureet.kinfold.core.client.shares
+import ca.gureet.kinfold.core.client.stopWaiting
+import ca.gureet.kinfold.core.client.waitingFor
 import ca.gureet.kinfold.core.client.watches
 import ca.gureet.kinfold.core.log.Options
 import ca.gureet.kinfold.core.log.MemberTerms
@@ -339,8 +342,17 @@ data class FamilyState(
      * family until the server serves its history again.
      */
     val branched: Boolean = false,
+    /**
+     * While this phone, recovered with a kit, waits for its family to confirm the list of people
+     * and devices the server gave it (PROTOCOL.md §10.4): whom it waits for. It sends the family
+     * nothing but an SOS meanwhile, so this is not one of the reasons in [stopped];
+     * [Family.sendAnyway] ends the wait, once the person has checked.
+     */
+    val waiting: Waiting? = null,
+    /** Whether the person's recovery kit is due for replacing (§10.4, [Client.kitIsOld]). */
+    val kitOld: Boolean = false,
 ) {
-    /** Whether this phone has stopped sending to the family: [forkedBy], [cutBack] or [branched]. */
+    /** Whether this phone has stopped sending to the family, an SOS included: [forkedBy], [cutBack] or [branched]. */
     val stopped: Boolean get() = forkedBy != null || cutBack || branched
 }
 
@@ -486,7 +498,10 @@ class Family(internal val host: FamilyHost) {
         // A recovery still at work takes the lost devices out itself, before this phone sends the
         // family anything (§10.4): the round that follows it does the rest.
         if (c.recovering) return
-        attempt("renewing the device's key") {
+        // A phone recovered with a kit sends the family nothing until it has heard from everyone
+        // in it (§10.4), a new key for itself included.
+        val waits = c.circles().firstOrNull()?.takeIf { c.waitingFor(it) != null }
+        if (waits == null) attempt("renewing the device's key") {
             val r = c.renewKeys()
             if (r.rotated || r.published > 0 || r.dropped > 0) {
                 log("key", "state" to "renewed", "why" to why, "rotated" to r.rotated, "published" to r.published, "dropped" to r.dropped, "kept" to c.keys.retired.size)
@@ -499,6 +514,13 @@ class Family(internal val host: FamilyHost) {
         // Devices its person said were lost when recovering this phone, or removed since, that it
         // couldn't take out then (§10.4): before anything gives the account's other phones its key.
         attempt("removing lost devices") { c.removeLost() }
+        // While it waits it asks for the secrets it lacks, and what follows waits too.
+        if (waits != null && c.state(waits)?.device(c.keys.deviceId) != null) {
+            askForSecrets(c, waits)
+            checkDeadlines()
+            refresh()
+            return
+        }
         // A replaced identity key that some circle didn't take yet (§6.4).
         attempt("replacing the account's key") {
             val r = c.finishRotation()
@@ -521,10 +543,7 @@ class Family(internal val host: FamilyHost) {
         } else {
             requireTried(c, failed = false)
         }
-        attempt("asking for epoch secrets") {
-            val asked = c.askForMissingSecrets(id)
-            if (asked.isNotEmpty()) log("refresh", "state" to "asked", "epochs" to asked.size)
-        }
+        askForSecrets(c, id)
         val nowMs = host.now().toLong()
         val name = rec.myName
         val devices = st.receivingDevices().map { b64(it.id) }.sorted()
@@ -561,6 +580,11 @@ class Family(internal val host: FamilyHost) {
         drives.tick()
         checkDeadlines()
         refresh()
+    }
+
+    private suspend fun askForSecrets(c: Client, id: Bytes) = attempt("asking for epoch secrets") {
+        val asked = c.askForMissingSecrets(id)
+        if (asked.isNotEmpty()) log("refresh", "state" to "asked", "epochs" to asked.size)
     }
 
     /** Checks what falls due about now ([FamilyState.deadlines]): safe walks and "not there by" checks. */
@@ -2436,6 +2460,32 @@ class Family(internal val host: FamilyHost) {
         refresh()
     }
 
+    /**
+     * Someone this phone waits for after a recovery confirmed the list it was given (§10.4). With
+     * the last of them, [over], it tells the person, and sends the family what waited.
+     */
+    suspend fun confirmed(over: Boolean) {
+        log("recovery", "state" to if (over) "confirmed" else "heard_from")
+        if (over) {
+            addAlert(AlertKind.FAMILY, client()?.keys?.accountId, WaitWords.OVER_TITLE, WaitWords.OVER)
+            waited("confirmed")
+        }
+        refresh()
+    }
+
+    /** Lets this phone send to the family without waiting any longer (§10.4), once the person has checked who is in it. */
+    suspend fun sendAnyway() {
+        val c = client() ?: return
+        val id = c.circles().firstOrNull() ?: return
+        c.stopWaiting(id)
+        log("recovery", "state" to "sent_anyway")
+        refresh()
+        waited("not waiting for the family")
+    }
+
+    /** What this phone held back while it waited goes now; not on the caller's own coroutine, which may be the stream's. */
+    private fun waited(why: String) = background.launch { maintain(why) }
+
     /** The circle's log grew: tells of what changed (§6.8), and someone may have joined. */
     suspend fun logChanged() {
         if (client()?.let { outOfFamily(it) } == true) return
@@ -2632,9 +2682,17 @@ class Family(internal val host: FamilyHost) {
             forkedBy = forkedBy,
             cutBack = id?.let { c.behind(it) } == true,
             branched = id?.let { c.branched(it) } == true,
+            waiting = id?.let { c.waitingFor(it) }?.let { Waiting(it.accounts, it.devices) },
+            kitOld = st != null && kitOld(c, id, st),
             deadlines = deadlines,
         )
     }
+
+    /** The last answer of [Client.kitIsOld], which reads the whole log, and the log's end it was for. */
+    private var kitOldAt: Pair<Bytes, Boolean>? = null
+
+    private suspend fun kitOld(c: Client, id: Bytes, st: CircleState): Boolean =
+        (kitOldAt?.takeIf { it.first == st.head } ?: (st.head to c.kitIsOld(id)).also { kitOldAt = it }).second
 
     /** The name this phone knows for [account], or null. */
     suspend fun nameOf(account: Bytes): String? = lock.withLock { rec.names[b64(account)] }

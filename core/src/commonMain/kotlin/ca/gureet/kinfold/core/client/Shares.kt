@@ -42,6 +42,7 @@ object Shares {
  */
 suspend fun Client.createShare(lastsMs: Long): DeviceShare {
     require(lastsMs > 0 && lastsMs <= Shares.MAX_MS) { "a share link lasts at most a day" }
+    checkConfirmed()
     val secret = Bytes.of(p.random(16))
     val linkId = ShareLinks.linkId(p, secret)
     val now = clock.now()

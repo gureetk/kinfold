@@ -44,6 +44,7 @@ class RotationProgress(
  * log lists, from this phone and from each that gets it, a lost one included.
  */
 suspend fun Client.rotateIdentity(): RotationProgress {
+    checkConfirmed()
     if (devicesStillIn().isNotEmpty()) {
         removeLost()
         if (devicesStillIn().isNotEmpty()) throw DeviceStillInException()

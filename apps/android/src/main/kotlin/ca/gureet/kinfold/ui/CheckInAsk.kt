@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.dp
 import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.app.AskOutcome
 import ca.gureet.kinfold.core.app.Person
+import ca.gureet.kinfold.core.app.WaitWords
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 
@@ -49,10 +50,10 @@ fun AskToCheckIn(person: Person) {
                             AskOutcome.SENT -> "Asked. Their phone shows it; they check in if they want to."
                             AskOutcome.TOO_SOON -> null
                             AskOutcome.CANT -> "Their phone can't show an ask yet."
-                            AskOutcome.NOT_SENT -> if (Kinfold.family.ui.value.stopped) {
-                                "Not sent: this phone has stopped sending to your family."
-                            } else {
-                                "Couldn't reach your server. Try again in a moment."
+                            AskOutcome.NOT_SENT -> when {
+                                Kinfold.family.ui.value.stopped -> "Not sent: this phone has stopped sending to your family."
+                                Kinfold.family.ui.value.waiting != null -> WaitWords.NOT_YET
+                                else -> "Couldn't reach your server. Try again in a moment."
                             }
                         }
                     }

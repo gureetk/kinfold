@@ -34,6 +34,10 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
     /** While a recovery kit is used (§10.4), and until the person has read [recoverNote]. */
     @Published private(set) var recovering = false
     @Published private(set) var recoverNote: String?
+    /** What the kit just scanned opens (§10.4), while the person looks at it: in memory only. */
+    @Published private(set) var kitLook: KitLook?
+    /** The kit being read or looked at. */
+    private var kit: String?
     /** After a recovery that opened the family: the offer of a new identity key (§10.4). */
     @Published private(set) var offerNewKey = false
     @Published private(set) var authorization: CLAuthorizationStatus = .notDetermined
@@ -203,18 +207,45 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
         })
     }
 
-    /** Makes this phone the person's from a recovery kit read by the app's own scanner. */
-    func recover(kit: String, myName: String, othersLost: Bool) {
+    /** Reads what a recovery kit from the app's own scanner opens, for the person to see. [again] is what to say when it changed since they looked. */
+    func lookIntoKit(_ kit: String, again: String? = nil) {
+        self.kit = kit
+        kitLook = nil
+        flowError = nil
+        flow = "Reading your kit"
+        app.lookIntoKit(code: kit) { [weak self] look, error in
+            // The person may have left, or scanned another.
+            guard let self, self.kit == kit else { return }
+            self.flow = nil
+            self.kitLook = look
+            self.flowError = error ?? again
+        }
+    }
+
+    /** Makes this phone the person's in the families [only] of those the kit opened. When these have changed since, the kit is read again. */
+    func recover(kit: String, look: KitLook, myName: String, othersLost: Bool, only: [Bytes]) {
         flowError = nil
         recovering = true
         flow = "Recovering your account"
-        app.recover(code: kit, myName: myName, othersLost: othersLost, tablet: UIDevice.current.userInterfaceIdiom == .pad) { [weak self] error, note, newKey in
+        app.recover(look: look, myName: myName, othersLost: othersLost, only: only, tablet: UIDevice.current.userInterfaceIdiom == .pad, moved: { [weak self] in
+            self?.recovering = false
+            self?.lookIntoKit(kit, again: KitWords.shared.MOVED)
+        }, done: { [weak self] error, note, newKey in
             self?.flow = nil
             self?.flowError = error
             self?.recoverNote = note
             self?.offerNewKey = newKey.boolValue
             if note == nil && !newKey.boolValue { self?.recovering = false }
-        }
+        })
+    }
+
+    /** The screen that showed what a kit opens is gone, and the kit with it. */
+    func forgetKit() {
+        guard !recovering else { return }
+        kit = nil
+        kitLook = nil
+        flow = nil
+        flowError = nil
     }
 
     /** The person read what recovering said. */

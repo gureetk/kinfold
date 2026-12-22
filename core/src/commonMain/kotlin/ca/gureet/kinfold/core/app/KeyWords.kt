@@ -25,8 +25,15 @@ object KeyWords {
         return knows + gets + "Your safety code changes and your family is told." + if (hasKit) " Your kit stops working, so make a new one afterwards." else ""
     }
 
-    /** Why the key can't be replaced yet, or null when it can: a device the person took out is still in the family, and would get it. */
+    /**
+     * Why the key can't be replaced yet, or null when it can: this phone waits for its family
+     * itself ([WaitWords]), or a device the person took out is still in the family, and would get it.
+     */
     fun waits(f: FamilyState): String? {
+        if (f.waiting != null) {
+            return "Your recovery kit, and any phone you lost, still know your account's key. You can replace it in Your family once your family's phones have confirmed this one, " +
+                "and then make a new recovery kit. This phone tells you when they have."
+        }
         val out = f.myDevices.filter { it.leaving && it.kind != DeviceKind.RECOVERY }.map { name(it) }
         if (out.isEmpty()) return null
         val one = out.size == 1

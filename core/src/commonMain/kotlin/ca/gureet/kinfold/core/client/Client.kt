@@ -245,6 +245,12 @@ interface ClientListener {
     suspend fun lostNotRemoved() {}
 
     /**
+     * This phone, recovered with a kit, waits for [circleId]'s people before it sends to them, and
+     * heard from one of them ([waitingFor], PROTOCOL.md §10.4). Once [over], it sends as ever.
+     */
+    suspend fun confirmed(circleId: Bytes, over: Boolean) {}
+
+    /**
      * This phone stopped [circleId] requiring post-quantum encryption to let in a device that can't
      * use it, the device wasn't added after all, and this phone can't make the family require it
      * again: it can no longer use X-Wing itself, so it couldn't write the epoch that follows
@@ -1055,7 +1061,9 @@ class Client private constructor(
     /** Forgets [id] and everything kept for it; false if this device held nothing for it. */
     internal suspend fun dropCircle(id: Bytes): Boolean {
         lock.withLock {
-            if (views.remove(id) == null) return false
+            val v = views.remove(id) ?: return false
+            // A server can show whoever recovers with a kit made before this that the account is still in.
+            if (v.state.members[keys.accountId]?.devices?.values?.any { it.kind == DeviceKind.RECOVERY } == true) storage.write(Names.KIT_OLD, byteArrayOf(1))
             objectViews.remove(id)
             for (name in Names.ofCircle(id)) storage.delete(name)
             storage.write(Names.CIRCLES, frames(*views.keys.map { it.toByteArray() }.toTypedArray()))
@@ -1071,6 +1079,9 @@ class Client private constructor(
 
     /** The epoch secrets this device holds for [circleId], for a caller holding [lock]. */
     internal fun liveSecrets(circleId: Bytes): Map<Long, ByteArray> = views[circleId]?.secrets ?: emptyMap()
+
+    /** The circles this device is in, for a caller holding [lock]. */
+    internal fun liveCircles(): List<Bytes> = views.keys.toList()
 
     /** The raw entries of [circleId]'s verified log, from `GENESIS`. */
     internal suspend fun entries(circleId: Bytes): List<ByteArray> = lock.withLock { views[circleId]?.entries?.toList() ?: notMember() }
@@ -1118,7 +1129,11 @@ class Client private constructor(
                 val v = views[circleId] ?: notMember()
                 // A device may always leave; nothing else goes on a membership in doubt (§7.7).
                 if (!leaving) checkCanSend(circleId)
-                build(v.state, v.secrets).also { checkOwn(v.state, v.secrets, it) }
+                build(v.state, v.secrets).also {
+                    // A phone that waits for its family (§10.4) takes devices and people out, and appends nothing else.
+                    if (!leaving && !takesOut(it)) checkConfirmed(circleId)
+                    checkOwn(v.state, v.secrets, it)
+                }
             }
             try {
                 authed { api.append(circleId, raw) }
@@ -1152,6 +1167,7 @@ class Client private constructor(
         lock.withLock {
             val v = views[circleId] ?: notMember()
             checkCanSend(circleId)
+            checkConfirmed(circleId)
             checkWithoutPqOnly(v.state, v.secrets, build)
         }
     }
@@ -1509,6 +1525,7 @@ class Client private constructor(
         val v = views[circleId] ?: notMember()
         if (v.state.device(keys.deviceId) == null) throw ClientException("this device is no longer in the circle")
         checkCanSend(circleId)
+        if (!goesWhileWaiting(payload.string("t"))) checkConfirmed(circleId)
         val presence = to?.singleOrNull()?.let { v.state.device(it) }?.takeIf { it.kind.isPresence }
         val recipients = if (to == null) {
             Envelopes.circleRecipients(v.state, keys.deviceId)
@@ -1691,8 +1708,10 @@ class Client private constructor(
                 if (t == "refresh_req") answerRefreshSoon(circleId, receipt.payload)
                 if (t == "ik") takeIdentity(receipt.payload)
                 val h = receipt.envelope.header
+                val wait = heardFrom(circleId, receipt.sender, t, h.logHead)
                 if (stateDiffers(circleId, h.logHead, receipt.payload)) listener.stateDiffers(circleId, receipt.sender)
                 listener.delivered(Delivery(circleId, receipt.sender, h.kind, receipt.payload, h.sentAt, h.seq, receivedAt, clock.now()))
+                if (wait != null) listener.confirmed(circleId, over = wait.over)
             }
         }
     }
@@ -1973,7 +1992,8 @@ class Client private constructor(
     /**
      * Throws [ForkedException] while [circleId] is marked as forked, and [ClientException] while
      * this device holds less of its log than it has verified: either way the membership it would
-     * send to is in doubt. Under [lock].
+     * send to is in doubt. Under [lock]. A phone that waits for its family sends a little all the
+     * same, so that is asked apart from this ([checkConfirmed]).
      */
     internal fun checkCanSend(circleId: Bytes) {
         val v = views[circleId] ?: return
@@ -2216,7 +2236,8 @@ class Client private constructor(
          * [adopt], for a phone recovered with a kit (§10.4), whose keys are in [storage] already.
          * [logs] is each circle the kit added it to, with that circle's verified log as the
          * recovery read it, the phone's own `ADD_DEVICE` at its end; [lost] is the devices its
-         * person said were lost ([keepLost]). Both are kept before the storage names a server,
+         * person said were lost ([keepLost]). Both, and whom the phone waits for in each circle
+         * before it sends anything ([waitForFamily]), are kept before the storage names a server,
          * which is what makes it a device that a later start loads: so a phone that stops here, or
          * whose first fetch of a log fails or comes back short, still holds every circle with
          * itself and the lost devices in it, and the list of what to take out.
@@ -2234,7 +2255,10 @@ class Client private constructor(
         ): Client {
             check(storage.read(Names.SERVER) == null) { "this storage already holds a device" }
             val client = Client(p, transport, storage, clock, url, key, keys)
-            for ((id, log) in logs) client.addCircle(id, log = log)
+            for ((id, log) in logs) {
+                client.addCircle(id, log = log)
+                client.waitForFamily(id, lost.filter { it.first == id }.map { it.second }.toSet())
+            }
             client.keepLost(lost)
             writeServer(storage, url, key)
             // What earlier tries added is in the list now.
@@ -2344,7 +2368,7 @@ internal object Names {
 
     /** Everything kept for one circle, which goes when the device forgets it. */
     fun ofCircle(id: Bytes): List<String> =
-        listOf(log(id), logTop(id), forked(id), branched(id), letThrough(id), secrets(id), replay(id), objects(id), objectState(id), pqSince(id), olderDay(id))
+        listOf(log(id), logTop(id), forked(id), branched(id), letThrough(id), secrets(id), replay(id), objects(id), objectState(id), pqSince(id), olderDay(id), waiting(id))
 
     /** The seq and hash of the highest entry of a circle's log this device has verified (§6.7). */
     fun logTop(circleId: Bytes): String = "logtop-" + circleId.hex
@@ -2383,6 +2407,12 @@ internal object Names {
      * (§10.4, [removeLost]), and those removed from this phone since that didn't go at once ([keepRemoving]).
      */
     const val LOST = "lost"
+
+    /** Whom a phone recovered with a kit still waits for in a circle before it sends there (§10.4, [FamilyWait]). */
+    fun waiting(circleId: Bytes): String = "waiting-" + circleId.hex
+
+    /** Present once the account has left a circle its recovery kit opens, until there is a new kit ([kitIsOld]). */
+    const val KIT_OLD = "kit-old"
 
     /** Devices this phone was going to be, in recoveries and links that were cut short ([HalfAdded]). */
     const val HALF_ADDED = "half-added"

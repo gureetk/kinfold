@@ -159,7 +159,7 @@ class LostPhoneServerTest {
     fun aRecoveryKilledAnywhereCanStartAgain() = withServer { transport, code ->
         val first = Client.setUp(p, transport, MemoryStorage(), code())
         val circle = first.createCircle("Home")
-        val kit = first.makeRecoveryKit()
+        var kit = first.makeRecoveryKit()
 
         // The disk after each write and each request of a recovery, as if the app were killed there.
         val disk = Disk()
@@ -171,12 +171,14 @@ class LostPhoneServerTest {
         assertTrue(halves.any { it.read(Names.DEVICE) != null && it.read(Names.CIRCLES) == null })
         assertTrue(halves.any { it.read(Names.LOST) != null || it.read(Names.CIRCLES) != null })
 
-        for (h in halves) {
+        for ((i, h) in halves.withIndex()) {
+            // Each try logs in twice as the kit's device, which the server allows 10 times a minute.
+            if (i % 4 == 3) kit = first.makeRecoveryKit()
             val phone = Phone(h)
             assertFalse(phone.hasDevice(), "${h.names()} is no phone yet")
             val home = Home(p, transport, h, phone, phone)
             assertNull(home.loadClient())
-            val again = home.recover(kit.code, othersLost = false, DeviceKind.PHONE).client
+            val again = home.recover(home.lookIntoKit(kit.code), othersLost = false, DeviceKind.PHONE).client
             assertTrue(phone.hasDevice())
             // What the try before left in the family is out, though the person has lost nothing.
             assertEquals(setOf(first.keys.deviceId), again.others(circle))

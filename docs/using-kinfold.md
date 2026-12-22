@@ -36,7 +36,11 @@ If your server offers the family web map, a family's admins can allow web browse
 
 Make a recovery kit while you still have your phone: Your family › **Make a recovery kit**. Print it and keep it somewhere safe. It holds what's needed to make a new phone yours, so treat it like a key to your house.
 
-On a new phone, choose **Use a recovery kit** and scan it with the camera: a kit can't be typed in. The phone asks whether your old phones are lost. If you say yes, they are taken out of the family. Everyone is told.
+On a new phone, choose **Use a recovery kit** and scan it with the camera: a kit can't be typed in. The phone first shows what your server says about your family: how many people are in it, the day each joined, and your own devices. Check it before you go on. If it still counts someone who was taken out, or shows a family you left, your server is showing an old list. You can leave out a family you left. The phone then asks whether your old phones are lost. If you say yes, they are taken out of the family. Everyone is told.
+
+Your new phone then waits until the other phones in your family have confirmed that list. They do it by themselves, mostly within half an hour, and later if one is off. Until then your phone sends no location, messages or check-ins. An SOS still goes to everyone in the family. It tells you when it is done. If someone's phone stays off, check with your family that the people and devices in Your family are right, and then choose **Send without waiting**.
+
+Make a new kit, and destroy the old paper, whenever someone was taken out of your family or you left one. Your family says so when it's time.
 
 After a phone is lost or a kit was used, replace your account's key: Your family › **Replace your account's key**. The lost phone and the old kit stop working, and your safety code changes. The family is told. If the lost phone is still in the family, because your phone couldn't take it out yet, Your family says so, and the key can be replaced once it is gone.
 

@@ -212,14 +212,17 @@ struct LinkThisPhoneView: View {
 }
 
 /**
- * On a new phone: scan a recovery kit, then the person's name and whether their old phones and
- * tablets are lost, before anything is sent. The kit stays in this screen's memory only.
+ * On a new phone: scan a recovery kit, then see each family it opens as the server shows it
+ * (PROTOCOL.md §10.4), with the person's name and whether their old phones and tablets are lost,
+ * before anything is written. The kit stays in memory only, for as long as this screen.
  */
 struct RecoverView: View {
     @EnvironmentObject private var model: Model
     @State private var kit: String?
     @State private var name = ""
     @State private var lost: Bool?
+    /** The families the person leaves out, by their place in the list; none to begin with. */
+    @State private var out: Set<Int> = []
 
     var body: some View {
         Form {
@@ -234,15 +237,55 @@ struct RecoverView: View {
                 }
             } else if kit == nil {
                 Section {
-                    ScanOnly(prefix: "KFR0") { kit = $0 }
+                    ScanOnly(prefix: "KFR0") {
+                        kit = $0
+                        model.lookIntoKit($0)
+                    }
                 } footer: {
                     Text("Scan the code on the recovery kit you printed.")
                 }
-            } else {
+            } else if let kit, model.kitLook == nil {
+                Section {
+                    if let flow = model.flow {
+                        HStack {
+                            ProgressView()
+                            Text(flow)
+                        }
+                    } else {
+                        if let error = model.flowError {
+                            Text(error).foregroundStyle(.red)
+                        }
+                        Button("Try Again") { model.lookIntoKit(kit) }
+                    }
+                }
+            } else if let kit, let look = model.kitLook {
+                if look.families.isEmpty {
+                    Section { Text(KitWords.shared.NONE) }
+                }
+                ForEach(Array(look.families.enumerated()), id: \.offset) { i, f in
+                    Section {
+                        Text(KitWords.shared.people(f: f, date: Self.day))
+                        Text(KitWords.shared.devices(f: f, date: Self.day))
+                        if let warning = KitWords.shared.warning(f: f, nowMs: Int64(Date().timeIntervalSince1970 * 1000), date: Self.day) {
+                            Text(warning).foregroundStyle(.red)
+                        }
+                        if look.families.count > 1 {
+                            Toggle("Join this family", isOn: Binding(get: { !out.contains(i) }, set: { on in out = on ? out.subtracting([i]) : out.union([i]) }))
+                        }
+                    } header: {
+                        Text(KitWords.shared.title(index: Int32(i), count: Int32(look.families.count)))
+                    } footer: {
+                        if i == look.families.count - 1 {
+                            Text(KitWords.shared.INTRO + (look.families.count > 1 ? " " + KitWords.shared.LEAVE_OUT : ""))
+                        }
+                    }
+                }
                 Section {
                     TextField("Your name", text: $name)
                 } footer: {
-                    Text("This \(thisDeviceWord) becomes yours, in your family. Everyone in the family is told that your recovery kit was used.")
+                    if !look.families.isEmpty {
+                        Text("This \(thisDeviceWord) becomes yours, in your family. Everyone in the family is told that your recovery kit was used.")
+                    }
                 }
                 Section("Are your old phones and tablets lost?") {
                     Picker("Your old phones and tablets", selection: $lost) {
@@ -267,7 +310,12 @@ struct RecoverView: View {
                         }
                     } else {
                         Button("Recover") {
-                            if let kit, let lost { model.recover(kit: kit, myName: name.trimmed, othersLost: lost) }
+                            if let lost {
+                                model.recover(
+                                    kit: kit, look: look, myName: name.trimmed, othersLost: lost,
+                                    only: look.families.enumerated().filter { !out.contains($0.offset) }.map { $0.element.circleId }
+                                )
+                            }
                         }
                         .disabled(name.trimmed.isEmpty || lost == nil)
                     }
@@ -277,17 +325,25 @@ struct RecoverView: View {
                 }
             }
         }
+        // What it opens may be other families when it is read again.
+        .onChange(of: model.kitLook == nil) { out = [] }
+        .onDisappear { model.forgetKit() }
         .navigationTitle("Recover your account")
         // Once it has started, recovering finishes: stopping half way would leave the account half changed.
         .navigationBarBackButtonHidden(model.recovering)
+    }
+
+    /** A date as the phone writes it. */
+    private static func day(_ ms: KotlinLong) -> String {
+        Date(timeIntervalSince1970: Double(ms.int64Value) / 1000).formatted(date: .long, time: .omitted)
     }
 }
 
 /**
  * After a recovery, the offer §10.4 asks for: the kit and any lost phone still know the account's
  * identity key, so the person can replace it here, after the passcode, Face ID or Touch ID, and then
- * make a new kit. While a lost phone is still in the family, which would get the new key, it says
- * so instead.
+ * make a new kit. While this phone waits for its family's phones to confirm it, or a lost phone is
+ * still in the family and would get the new key, it says so instead.
  */
 private struct NewKeyOffer: View {
     @EnvironmentObject private var model: Model

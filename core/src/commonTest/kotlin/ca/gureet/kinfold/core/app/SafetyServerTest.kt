@@ -306,7 +306,8 @@ class SafetyServerTest {
     /**
      * Maya adds a tablet, then recovers onto a new phone with a kit (§10), each through the app's
      * own [Home], whose new client's first catch-up tells the family: each finishes and knows the
-     * family.
+     * family. The recovered phone waits until the others' apps have confirmed the family it was
+     * shown, which they do by themselves, tells its person, and sends what waited (§10.4).
      */
     private suspend fun CoroutineScope.devices(p: Primitives, server: TestServer, m: Home): List<Job> {
         val tab = Phone("Maya", "Apple iPad13,1")
@@ -327,11 +328,14 @@ class SafetyServerTest {
         val kit = m.family.makeRecoveryKit()
         val new = Phone("Maya")
         val r = Home(p, server.transport, MemoryStorage(), new, new)
-        val recovered = r.recover(kit, othersLost = false, DeviceKind.PHONE)
+        val recovered = r.recover(r.lookIntoKit(kit), othersLost = false, DeviceKind.PHONE)
         assertTrue(r.client === recovered.client)
         assertEquals(1, recovered.circles.size)
         r.family.started(recovered.client)
         val newStream = launch { recovered.client.runStream(pingIntervalMs = 2_000) }
+        until { r.family.ui.value.waiting == null && new.notified.any { it.title == WaitWords.OVER_TITLE } }
+        assertTrue(new.lines.any { "heard_from" in it }, "it waited for more than one phone")
+        assertFalse(r.family.ui.value.stopped)
         until { r.family.ui.value.myName == "Maya" && r.family.ui.value.people.any { it.name == "Sam" } }
         // Each of Maya's phones and tablets is named as its own profile names it, and the two
         // phones that name themselves alike are numbered in the order they joined.

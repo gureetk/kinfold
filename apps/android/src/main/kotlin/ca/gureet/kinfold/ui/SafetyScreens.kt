@@ -61,6 +61,7 @@ import ca.gureet.kinfold.core.app.FamilyState
 import ca.gureet.kinfold.core.app.Person
 import ca.gureet.kinfold.core.app.PostQuantumWords
 import ca.gureet.kinfold.core.app.Precision
+import ca.gureet.kinfold.core.app.WaitWords
 import ca.gureet.kinfold.core.client.PostQuantum
 import ca.gureet.kinfold.family.Safety
 import ca.gureet.kinfold.share.Probes
@@ -292,10 +293,10 @@ fun CheckInDialog(onDismiss: () -> Unit) {
                             onDismiss()
                         }
                         Safety.Outcome.NO_POSITION -> problem = "Kinfold couldn't tell where you are. Check that location is on, and try again outside if you can."
-                        Safety.Outcome.NOT_SENT -> problem = if (Kinfold.family.ui.value.stopped) {
-                            "Not sent: this phone has stopped sending to your family. Call them."
-                        } else {
-                            "Couldn't reach your server. Try again in a moment."
+                        Safety.Outcome.NOT_SENT -> problem = when {
+                            Kinfold.family.ui.value.stopped -> "Not sent: this phone has stopped sending to your family. Call them."
+                            Kinfold.family.ui.value.waiting != null -> WaitWords.NOT_YET
+                            else -> "Couldn't reach your server. Try again in a moment."
                         }
                     }
                 }
@@ -359,6 +360,7 @@ fun ForkBanner(family: FamilyState) {
         when {
             family.cutBack -> CutBackBanner()
             family.branched -> BranchedBanner()
+            family.waiting != null -> WaitingBanner(family)
             family.postQuantum == PostQuantum.LOST -> PostQuantumLostBanner()
         }
         return
@@ -389,6 +391,41 @@ fun ForkBanner(family: FamilyState) {
                     asking = false
                     scope.launch { tryHard("sending again") { Kinfold.family.sendAgain() } }
                 }) { Text("Send again") }
+            },
+            dismissButton = { TextButton(onClick = { asking = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+/**
+ * This phone was recovered with a kit and waits for its family's phones to confirm the list of
+ * people and devices the server gave it (PROTOCOL.md §10.4). The person can let it send at once,
+ * after a question that says what they should have checked.
+ */
+@Composable
+private fun WaitingBanner(family: FamilyState) {
+    val scope = rememberCoroutineScope()
+    var asking by remember { mutableStateOf(false) }
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer, contentColor = MaterialTheme.colorScheme.onTertiaryContainer),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(WaitWords.TITLE, style = MaterialTheme.typography.titleMedium)
+            Text(WaitWords.text(family))
+            OutlinedButton(onClick = { asking = true }) { Text(WaitWords.SEND) }
+        }
+    }
+    if (asking) {
+        AlertDialog(
+            onDismissRequest = { asking = false },
+            title = { Text(WaitWords.ASK_TITLE) },
+            text = { Text(WaitWords.ASK) },
+            confirmButton = {
+                TextButton(onClick = {
+                    asking = false
+                    scope.launch { tryHard("sending without waiting") { Kinfold.family.sendAnyway() } }
+                }) { Text(WaitWords.SEND) }
             },
             dismissButton = { TextButton(onClick = { asking = false }) { Text("Cancel") } },
         )

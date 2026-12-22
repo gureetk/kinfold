@@ -59,6 +59,8 @@ import ca.gureet.kinfold.core.app.Precision
 import ca.gureet.kinfold.core.app.ReachWarning
 import ca.gureet.kinfold.core.app.TeenTerms
 import ca.gureet.kinfold.core.app.Units
+import ca.gureet.kinfold.core.app.WaitWords
+import ca.gureet.kinfold.core.client.WaitingException
 import ca.gureet.kinfold.core.wire.Bytes
 import ca.gureet.kinfold.map.FamilyMap
 import ca.gureet.kinfold.map.Maps
@@ -399,7 +401,7 @@ fun InviteScreen(family: FamilyState, onBack: () -> Unit) {
             if (Kinfold.family.invite(terms) == null) failed = "Couldn't make the invite: check the guardians and the date."
         } catch (e: Exception) {
             Kinfold.log.write("invite", "state" to "failed", "error" to Kinfold.describe(e))
-            failed = "Couldn't make an invite: " + Kinfold.describe(e)
+            failed = if (e is WaitingException) WaitWords.NOT_YET else "Couldn't make an invite: " + Kinfold.describe(e)
         }
     }
     LaunchedEffect(Unit) {

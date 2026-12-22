@@ -4,6 +4,8 @@ package ca.gureet.kinfold.core.app
 import ca.gureet.kinfold.core.client.Client
 import ca.gureet.kinfold.core.client.IdentityLockedException
 import ca.gureet.kinfold.core.client.Joined
+import ca.gureet.kinfold.core.client.KitLook
+import ca.gureet.kinfold.core.client.KitMovedException
 import ca.gureet.kinfold.core.client.LinkAsk
 import ca.gureet.kinfold.core.client.PendingInvite
 import ca.gureet.kinfold.core.client.PostQuantumLostException
@@ -13,6 +15,7 @@ import ca.gureet.kinfold.core.client.Regions
 import ca.gureet.kinfold.core.client.StreamChange
 import ca.gureet.kinfold.core.client.TransportException
 import ca.gureet.kinfold.core.client.UrlSessionTransport
+import ca.gureet.kinfold.core.client.WaitingException
 import ca.gureet.kinfold.core.client.apnsRegistration
 import ca.gureet.kinfold.core.client.join
 import ca.gureet.kinfold.core.client.monotonicMillis
@@ -528,16 +531,42 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
     }
 
     /**
-     * Makes this phone the person's from a recovery kit read by this app's own scanner (PROTOCOL.md
-     * §10.4), taking their other phones and tablets out if [othersLost]. [done] gets what went
+     * What a recovery kit read by this app's own scanner opens (PROTOCOL.md §10.4), for the person
+     * to see before [recover]; nothing is changed. [done] gets it, or null and what went wrong.
+     */
+    fun lookIntoKit(code: String, done: (KitLook?, String?) -> Unit) {
+        scope.launch {
+            try {
+                done(home.lookIntoKit(code), null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("recovery", "state" to "not_read", "error" to describe(e))
+                done(null, explain(e))
+            }
+        }
+    }
+
+    /**
+     * Makes this phone the person's in the families [only] of those the kit opened ([look]), taking
+     * their other phones and tablets out if [othersLost]. [moved] is called instead of [done] when
+     * what the kit opens has changed since they looked, and nothing was done. [done] gets what went
      * wrong, or null, something to read before going on, if anything, and whether to offer a new
      * identity key ([rotateIdentity]), as §10.4 asks after a recovery that opened the family.
      */
-    fun recover(code: String, myName: String, othersLost: Boolean, tablet: Boolean, done: (String?, String?, Boolean) -> Unit) {
+    fun recover(
+        look: KitLook,
+        myName: String,
+        othersLost: Boolean,
+        only: List<Bytes>,
+        tablet: Boolean,
+        moved: () -> Unit,
+        done: (String?, String?, Boolean) -> Unit,
+    ) {
         if (flow?.isActive == true) return
         flow = scope.launch {
             try {
-                val r = home.recover(code, othersLost, if (tablet) DeviceKind.TABLET else DeviceKind.PHONE)
+                val r = home.recover(look, othersLost, if (tablet) DeviceKind.TABLET else DeviceKind.PHONE, only)
                 log("recovery", "state" to "recovered", "circles" to r.circles.size, "missed" to r.missed.size, "others_lost" to othersLost)
                 family.setMyName(myName)
                 family.started(r.client)
@@ -545,7 +574,7 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
                 done(
                     null,
                     when {
-                        r.circles.isEmpty() -> "Your kit couldn't open your family: a newer kit may have replaced it. This phone is set up, and someone in the family can invite you again."
+                        r.circles.isEmpty() -> "This phone is set up, in no family yet. Someone in yours can invite you again."
                         r.missed.isNotEmpty() -> "Your kit couldn't open every family you were in. For those, someone there can invite you again."
                         else -> null
                     },
@@ -553,6 +582,9 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
                 )
             } catch (e: CancellationException) {
                 throw e
+            } catch (_: KitMovedException) {
+                log("recovery", "state" to "moved")
+                moved()
             } catch (e: Exception) {
                 log("recovery", "state" to "failed", "error" to describe(e))
                 // A kit can't add a phone without post-quantum encryption where the family requires it (§16.7).
@@ -584,6 +616,7 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
         return when {
             // This phone lost X-Wing and the new device has it: the words say what to do instead.
             e is PostQuantumLostException -> m
+            e is WaitingException -> WaitWords.NOT_YET
             m.contains("declined") -> "The inviter didn't let this phone in."
             m.contains("no answer") -> "Nobody let this phone in in time. Ask for a new invite."
             m.contains("another server") -> "That invite is for another server than the one this phone uses."
@@ -916,6 +949,11 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
     /** Lets the phone send to the family again after a fork (PROTOCOL.md §7.7), once the person has checked. */
     fun sendAgain() {
         scope.launch { family.attempt("sending again") { family.sendAgain() } }
+    }
+
+    /** Lets a phone recovered with a kit send to its family without waiting for them to confirm it (PROTOCOL.md §10.4), once the person has checked. */
+    fun sendAnyway() {
+        scope.launch { family.attempt("sending without waiting") { family.sendAnyway() } }
     }
 
     // ---- share links ----
