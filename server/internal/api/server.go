@@ -156,9 +156,14 @@ const MaxCirclesPerAccount = 8
 var Retention = store.Retention{Removals: RemovedReadLife, Results: ResultKeep, ClosedCircles: ClosedKeep,
 	Orphans: OrphanLife, CircleBytes: CircleBytes, AccountShare: AccountShare}
 
-// Sweep deletes what has run out (API.md §15). The server runs it every minute.
+// Sweep deletes what has run out (API.md §15). The server runs it every minute. It deletes
+// nothing while the clock isn't synchronized: by a clock that runs ahead, messages nobody has
+// collected yet would have run out.
 func (s *Server) Sweep() (store.Swept, error) {
 	var n store.Swept
+	if !s.cfg.Clock.Synced() {
+		return n, nil
+	}
 	err := s.cfg.Store.Update(func(tx store.Tx) (err error) {
 		n, err = tx.Sweep(s.cfg.Clock.Now(), Retention)
 		return err
@@ -271,10 +276,9 @@ func (s *Server) update(q *request, fn func(store.Tx) error) error {
 
 // serve runs the checks every call shares (API.md §1, §2), then fn.
 func (s *Server) serve(w http.ResponseWriter, r *http.Request, fn func(*request) error) {
-	now := s.cfg.Clock.Now()
-	w.Header().Set("Kinfold-Time", strconv.FormatUint(now, 10))
+	s.stampTime(w)
 	w.Header().Set("Cache-Control", "no-store")
-	req := &request{w: w, r: r, now: now}
+	req := &request{w: w, r: r, now: s.cfg.Clock.Now()}
 	err := func() error {
 		if r.URL.Path != "/healthz" && !s.cfg.Clock.Synced() {
 			return &apiError{status: http.StatusServiceUnavailable, code: "unavailable", msg: "the server's clock isn't synchronized"}
@@ -295,7 +299,13 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, fn func(*request)
 // stampTime sets Kinfold-Time to the server's clock as a response goes out (API.md §1). serve
 // sets it as the request comes in; a call that waited for something (`wait`) would otherwise
 // carry a time that many seconds old, and set back the trusted time of the device that reads it.
+// While the clock isn't synchronized the response carries none: a device would build its trusted
+// time on a wrong one (§2).
 func (s *Server) stampTime(w http.ResponseWriter) {
+	if !s.cfg.Clock.Synced() {
+		w.Header().Del("Kinfold-Time")
+		return
+	}
 	w.Header().Set("Kinfold-Time", strconv.FormatUint(s.cfg.Clock.Now(), 10))
 }
 

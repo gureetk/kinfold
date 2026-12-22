@@ -103,6 +103,9 @@ internal class LyingServer(private val p: Primitives, private val key: SigningKe
     /** How much further ahead its unsigned times are than its signed ones, as from someone who can answer for it without its key. */
     var unsignedSkew = 0L
 
+    /** Answers everything with 503 and its time, as a server whose clock isn't synchronized did before API.md §2 forbade it. */
+    var unavailable = false
+
     /**
      * Entries that reach the log just ahead of the next one a client posts, as from another
      * member's device. That post is refused as a conflict (API.md §8), and the client reads them.
@@ -120,6 +123,7 @@ internal class LyingServer(private val p: Primitives, private val key: SigningKe
         val body = request.body ?: ByteArray(0)
         val now = (System.currentTimeMillis() + skew + unsignedSkew).toULong()
         return when {
+            unavailable -> HttpResponse(503, mapOf("Kinfold-Time" to now.toString()), Json.Obj(mapOf("error" to Json.Str("unavailable"))).encode())
             path == "/v1/auth/challenge" -> {
                 val asked = assertNotNull(Json.parseObject(body, Json.Limits.MESSAGE))
                 val device = Bytes.of(Base64Url.decode(asked.string("device_id")!!)!!)

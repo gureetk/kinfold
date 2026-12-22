@@ -128,7 +128,9 @@ export class Api {
       sent = JSON.stringify(body);
     }
     const res = await this.fetch(this.base + path, { method, headers, body: sent, cache: 'no-store', credentials: 'omit', redirect: 'error' });
-    const t = Number(res.headers.get('Kinfold-Time'));
+    // Not from a 503: it is what a server answers while its clock isn't synchronized, and one that
+    // hasn't been updated says its wrong time with it (API.md §2).
+    const t = res.status === 503 ? 0 : Number(res.headers.get('Kinfold-Time'));
     if (Number.isSafeInteger(t) && t > 0) this.clock.observe(t);
     const bytes = new Uint8Array(await res.arrayBuffer());
     if (!res.ok) {

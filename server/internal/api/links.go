@@ -116,8 +116,12 @@ func (m *mailboxes) open2(now uint64) (n int, soonest uint64, unclaimed string) 
 }
 
 // SweepLinks forgets the mailboxes that have ended: they are gone within a minute of it
-// (API.md §15). The server runs it every minute.
+// (API.md §15). The server runs it every minute, and like Sweep it forgets nothing while the
+// clock isn't synchronized.
 func (s *Server) SweepLinks() int {
+	if !s.cfg.Clock.Synced() {
+		return 0
+	}
 	now := s.cfg.Clock.Now()
 	s.links.mu.Lock()
 	var gone []string

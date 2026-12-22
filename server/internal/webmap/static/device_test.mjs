@@ -877,5 +877,20 @@ if (K.xwingAvailable()) {
   console.log('device_test: this Node has no X-Wing, so no X-Wing wrap was opened');
 }
 
+// A server whose clock isn't synchronized answers 503, and one that hasn't been updated says its
+// time with it: the page takes none from a 503 (API.md §2), and goes on by the time it had.
+{
+  const clock = new TrustedClock(NOW);
+  let status = 503;
+  const answer = async () => new Response('{}', { status, headers: { 'Kinfold-Time': String(NOW + DAY) } });
+  const api = new Api('/api', { fetch: answer, clock });
+  let said = null;
+  try { await api.call('GET', '/.well-known/kinfold', { auth: false }); } catch (e) { said = e.status; }
+  check('a 503 gives no time', said === 503 && !clock.heard);
+  status = 404;
+  try { await api.call('GET', '/nothing', { auth: false }); } catch { /* 404 */ }
+  check('any other answer does', clock.heard && clock.now() >= NOW + DAY);
+}
+
 if (failed) process.exit(1);
 console.log('device.mjs: ok');
