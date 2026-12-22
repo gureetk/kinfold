@@ -396,15 +396,16 @@ const ctx = (me, st = state(), now = NOW + 60_000) => ({ state: st, me: toHex(me
   const mine = { accountId: ADULT, deviceId: id(11), kind: 1 }, teens = { accountId: TEEN, deviceId: id(21), kind: 1 };
   const missed = (over = {}) => ({ circleId: circle, sender, goes: 1, misses: [mine], ...over });
   const f = F.emptyFamily();
-  check('unheard: shown the first time', F.unheard(f, missed(), NOW) === true && f.events.length === 1);
+  check('unheard: shown the first time', F.unheard(f, missed(), NOW, NOW) === true && f.events.length === 1);
   const e = f.events[0];
   check('unheard: whose device, how many it still sends to, and whom it misses', e.k === 'unheard' && e.account === toHex(OTHER) && e.device === toHex(id(41))
     && e.kind === 1 && e.goes === 1 && JSON.stringify(e.misses) === JSON.stringify([{ account: toHex(ADULT), kind: 1 }]));
   check('unheard: and nothing else', Object.keys(e).sort().join() === 'account,device,family,goes,id,k,kind,misses,ts');
-  check('unheard: not again within the day, nor after a reload', F.unheard(f, missed(), NOW + DAY - 1) === false && F.unheard(structuredClone(f), missed(), NOW + 1) === false);
-  check('unheard: another family is another notice', F.unheard(f, missed({ circleId: id(8) }), NOW) === true);
+  check('unheard: not again within the day, nor after a reload', F.unheard(f, missed(), NOW, NOW + DAY - 1) === false && F.unheard(structuredClone(f), missed(), NOW, NOW + 1) === false);
+  check('unheard: another family is another notice', F.unheard(f, missed({ circleId: id(8) }), NOW, NOW) === true);
   check('unheard: a `downgraded` one of the same device has its own limit', F.downgraded(f, { circleId: circle, sender }, NOW) === true && f.events.length === 3);
-  check('unheard: a day later it is shown again', F.unheard(f, missed(), NOW + DAY) === true && f.events.length === 4);
+  check('unheard: whatever the server\'s time says', F.unheard(f, missed(), NOW + 40 * DAY, NOW + 1) === false && F.unheard(f, missed(), NOW - 40 * DAY, NOW + 1) === false);
+  check('unheard: a day later it is shown again', F.unheard(f, missed(), NOW, NOW + DAY) === true && f.events.length === 4);
 
   const g = F.emptyFamily();
   delete g.unheardAt;
@@ -413,7 +414,7 @@ const ctx = (me, st = state(), now = NOW + 60_000) => ({ state: st, me: toHex(me
   check('left out: shown the first time', F.leftOut(g, out(mine), NOW) === true && g.events[0].k === 'left_out' && g.events[0].misses.length === 1);
   check('left out: not again, however long it goes on', F.leftOut(g, out(mine), NOW + 30 * DAY) === false && g.events.length === 1);
   check('left out: one more is news', F.leftOut(g, out(mine, teens), NOW) === true && g.events[0].misses.length === 2);
-  check('left out: and an older record takes the other', F.unheard(g, missed(), NOW + 1) === true);
+  check('left out: and an older record takes the other', F.unheard(g, missed(), NOW, NOW + 1) === true);
   check('banner: both are in it', F.bannerNotices(g, NOW + 2).map(x => x.k).join() === 'unheard,left_out,left_out');
   F.prune(g, [state()], toHex(GUARDIAN), NOW);
   check('left out: kept while both are in the family', g.leftOut.length === 2);

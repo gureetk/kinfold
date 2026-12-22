@@ -288,7 +288,7 @@ async function start() {
   };
   device.listeners.onDowngraded = r => told(F.downgraded(family, r, api.clock.now()));
   // One goes by the family as it was before a change this browser has long known (§7.6), or leaves someone out (§7.2).
-  device.listeners.onUnheard = r => told(F.unheard(family, r, api.clock.now()));
+  device.listeners.onUnheard = r => told(F.unheard(family, r, api.clock.now(), device.wallNow()));
   device.listeners.onLeftOut = r => told(F.leftOut(family, r, api.clock.now()));
   device.listeners.onRefused = r => {
     if (r.error === 'downgraded' && r.sender && r.circleId) device.listeners.onDowngraded(r);
