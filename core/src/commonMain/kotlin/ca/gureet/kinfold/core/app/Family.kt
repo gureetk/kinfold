@@ -2332,25 +2332,37 @@ class Family(internal val host: FamilyHost) {
     }
 
     /**
-     * [sender], whose signature verified, sent this phone something in [circleId] without
-     * post-quantum encryption when the family's log says it should have used it (§7.6
-     * `downgraded`), and this phone refused it. A server that keeps the family's changes from
-     * that device is how that comes about, so the person is told, naming the device: at most
-     * once a day for each device in each circle. It is logged by device ID only.
+     * [sender], whose signature verified, sent something in [circleId] without post-quantum
+     * encryption when the family's log says it should have used it (§7.6 `downgraded`): to this
+     * phone, which refused it, or, with [receivers], to those devices, beside a sound copy that
+     * this phone opened. A server that keeps the family's changes from [sender] is how that comes
+     * about, and one that does needn't deliver such a copy to the device it is for, so every phone
+     * that can tell does. The person is told, naming the device: at most once a day for each
+     * device in each circle, however it was noticed. It is logged by device ID only.
      *
      * The day is counted by this phone's own clock ([Mend.tellAgain]). The server delivers the
      * envelope, and can deliver it again, so by trusted time, which it moves, it could also tell the
      * person as often as it liked.
      */
-    suspend fun downgraded(circleId: Bytes, sender: Device) {
+    suspend fun downgraded(circleId: Bytes, sender: Device, receivers: List<Device> = emptyList()) {
         val key = b64(circleId) + "/" + b64(sender.id)
         val wall = wallNow()
         val due = lock.withLock { Mend.tellAgain(rec.downgradedAt, key, DOWNGRADED_EVERY_MS, wall).also { if (it) save() } }
-        log("downgraded", "device" to b64(sender.id), "told" to due)
+        log("downgraded", "device" to b64(sender.id), "others" to receivers.size, "told" to due)
         if (!due) return
-        val mine = sender.accountId == client()?.keys?.accountId
+        val me = client()?.keys?.accountId
+        val mine = sender.accountId == me
         val word = deviceWord(sender.kind)
         val theirs = if (mine) "Your $word" else "${nameOrSomeone(sender.accountId)}'s $word"
+        val what = when (receivers.size) {
+            0 -> "A message from it wasn't protected against future quantum computers, though it should have been, so this phone didn't open it."
+            1 -> {
+                val to = receivers.single()
+                val whose = if (to.accountId == me) "your" else "${nameOrSomeone(to.accountId)}'s"
+                "A message it sent to $whose ${deviceWord(to.kind)} wasn't protected against future quantum computers, though it should have been."
+            }
+            else -> "A message it sent to ${receivers.size} of your family's devices wasn't protected against future quantum computers, though it should have been."
+        }
         val check = if (mine) {
             "Check that your $word sees the same people and devices in the family as this phone"
         } else {
@@ -2360,8 +2372,7 @@ class Family(internal val host: FamilyHost) {
             AlertKind.DOWNGRADED,
             sender.accountId,
             "$theirs sent without post-quantum encryption",
-            "A message from it wasn't protected against future quantum computers, though it should have been, so this phone didn't open it. " +
-                "Your server may be keeping your family's changes from that device. " +
+            "$what Your server may be keeping your family's changes from that device. " +
                 "$check, and if it keeps happening, tell whoever runs your server.",
             sender.id,
         )

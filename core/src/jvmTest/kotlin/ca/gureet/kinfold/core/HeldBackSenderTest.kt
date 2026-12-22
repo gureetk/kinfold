@@ -91,14 +91,18 @@ class HeldBackSenderTest {
         }
     }
 
-    /** A's stored records for the circle: device ID to (`pq_seq`, the time A's own clock gave it). */
-    private fun stored(t: Two): Map<Bytes, Pair<Long, Long>> {
+    /** A's stored records for the circle, each a device ID, a `pq_seq`, and the time A's own clock gave it. */
+    private fun records(t: Two): List<Triple<Bytes, Long, Long>> {
         val raw = assertNotNull(t.storage.read(Names.pqSince(t.circle)), "A keeps its records")
         assertEquals(1, raw[0].toInt(), "the stored form's version")
         assertEquals(0, (raw.size - 1) % 32)
         val r = Reader(raw.copyOfRange(1, raw.size))
-        return (0 until (raw.size - 1) / 32).associate { Bytes.of(r.bytes(16)) to (r.u64().toLong() to r.u64().toLong()) }
+        return List((raw.size - 1) / 32) { Triple(Bytes.of(r.bytes(16)), r.u64().toLong(), r.u64().toLong()) }
     }
+
+    /** [records] by device ID, where there is one for each device. */
+    private fun stored(t: Two): Map<Bytes, Pair<Long, Long>> =
+        records(t).also { all -> assertEquals(all.size, all.distinctBy { it.first }.size, "one record for each device") }.associate { it.first to (it.second to it.third) }
 
     /** Both phones publish X-Wing keys, A's first, so that only B's entry is past the head B knows. */
     private suspend fun bothPublish(t: Two): Known {
@@ -205,33 +209,40 @@ class HeldBackSenderTest {
     }
 
     /**
-     * A record that another process of this device noted for an entry past this process's log is
-     * left as it is: a process with an older log never replaces a newer record, and judges by the
-     * log alone meanwhile.
+     * The processes of a device share its records, and one can hold more of the log than another.
+     * Once B's phone was removed and added again, it has two: for the entry this process knows, and
+     * for the one another process has read. Neither takes the other's place, so each process ends
+     * B's day by its own clock.
      */
     @Test
-    fun aRecordPastThisLogStands() = runBlocking<Unit> {
+    fun eachEntryKeepsItsOwnRecord() = runBlocking<Unit> {
         val t = two(p, wall = wall)
         t.a.login()
-        // As from a process that has read further: B's X-Wing key at an entry this one hasn't seen.
-        val later = encode {
+        // As from processes that read further, and from one that noted an entry this log is past.
+        val others = listOf(Triple(t.b.deviceId, 1L, 11_111L), Triple(t.b.deviceId, 99L, 12_345L))
+        t.storage.write(Names.pqSince(t.circle), encode {
             u8(1)
-            bytes(t.b.deviceId)
-            u64(99UL)
-            u64(12_345UL)
-        }
-        t.storage.write(Names.pqSince(t.circle), later)
+            for ((id, seq, at) in others) {
+                bytes(id)
+                u64(seq.toULong())
+                u64(at.toULong())
+            }
+        })
         val known = bothPublish(t)
-        val records = stored(t)
-        assertEquals(99L to 12_345L, records.getValue(t.b.deviceId), "the later record stands")
-        assertEquals(2L, records.getValue(t.a.keys.deviceId).first, "and A's own is noted beside it")
+        val records = records(t)
+        assertEquals(others, records.filter { it.first == t.b.deviceId && it.second != 3L }, "the others' records stand")
+        val noted = records.single { it.first == t.b.deviceId && it.second == 3L }.third
+        assertTrue(noted in (wall() - minute)..wall(), "and this process notes the entry it holds beside them")
+        assertEquals(2L, records.single { it.first == t.a.keys.deviceId }.second)
+        assertEquals(4, records.size)
 
-        // It isn't for the entry this log holds, so B's day is judged by the log's times alone.
-        ahead = 40 * day
+        // So B's day ends by A's own clock, whatever time the server signs B.
         val old = assertNotNull(t.a.state(t.circle)!!.device(t.b.deviceId)!!.pqAt) + minute.toULong()
         t.a.receive(fromB(t, known, 1UL, old))
         assertEquals(1, t.saw.delivered.size, t.saw.refused.toString())
-        assertNull(t.saw.refused.firstOrNull())
-        assertEquals(99L to 12_345L, stored(t).getValue(t.b.deviceId))
+        ahead = day + minute
+        t.a.receive(fromB(t, known, 2UL, old))
+        assertEquals(listOf(Reason.DOWNGRADED), t.saw.refused)
+        assertEquals(records, records(t))
     }
 }

@@ -1919,12 +1919,13 @@ async function envelopeSteps1to10(ctx, raw) {
 }
 
 /**
- * The suite the log allows for one receiver's body, as that receiver judges it (§7.6 step 11): null,
- * 'bad_wraps' or 'downgraded'. sender and receiver are device records in the receiver's current log;
+ * The suite the log allows for one receiver's body (§7.6 step 11): null, 'bad_wraps' or 'downgraded'.
+ * The device that judges is that receiver, or another recipient of the same envelope (downgradedFor),
+ * and everything it judges by is its own: sender and receiver are device records in its current log;
  * headSeq is the seq of the envelope's log_head in that log, the log as the sender saw it. suite is
- * one the receiver supports.
+ * one it supports.
  *
- * receiverSince and senderSince, optional, are the receiver's own records for the two devices: when,
+ * receiverSince and senderSince, optional, are that device's own records for the two devices: when,
  * by its own wall clock (ms), the entry at that device's pq_seq first stood in its verified log, or
  * null where it holds none for that pq_seq. wallNow, optional, is that wall clock now (ms). Without a
  * wall clock, as in the vectors, only the log's times are judged. The envelope's ttl_s plays no part:
@@ -1964,6 +1965,22 @@ export function pqRecord(records, device) {
 }
 
 /**
+ * §7.6, on an envelope this device accepted: the other recipients whose entries name suite 0x0001 where
+ * the log no longer allowed it, by this device's log, records and wall clock, as { member, device }.
+ * Every recipient's suite is among what the sender signed, so each receiver can tell of a downgrade
+ * that a dishonest server keeps from the device it was for. Only 'downgraded' counts, never
+ * 'bad_wraps', which can be the honest sealing of a sender that knew a device before it was removed and
+ * added again. A device the log no longer holds, and a suite §3.1 doesn't define, aren't judged.
+ */
+function downgradedFor(v, ctx, sender) {
+  const headSeq = ctx.state.hashes.get(toHex(v.log_head)), senderSince = pqRecord(ctx.pqRecords, sender.device);
+  return v.recipients.filter(x => x.suite === SUITE && !bytesEqual(x.device_id, ctx.deviceId))
+    .map(x => findDevice(ctx.state, x.device_id))
+    .filter(d => d && suiteRefusal(SUITE, sender.device, d.device, v.sent_at, headSeq,
+      pqRecord(ctx.pqRecords, d.device), senderSince, ctx.wallNow) === 'downgraded');
+}
+
+/**
  * §7.6 step 11 on a parsed copy: find this device's recipient, check its suite against the log, check
  * its body against the signed hash, and open it. Returns { secret } or { error }.
  */
@@ -1990,8 +2007,10 @@ async function openWrapBody(v, ctx, sender) {
  * receiver's clock), deviceId, keys: Map keyIdHex -> {key, pub}, replay: Map from newReplayRecord(),
  * and for step 11's day, all optional: pqRecords (the receiver's own records, see pqRecord), pqSince (its
  * record for its own device alone, where it keeps no others) and wallNow (its own wall clock, ms) }.
- * Returns { ok: true, payload, payloadBytes, padded, envelope }, { ok: false, error, sender }, or
- * { ok: false, held: true } for a payload that must wait for this client's private state. A refusal
+ * Returns { ok: true, payload, payloadBytes, padded, envelope, downgradedFor }, { ok: false, error,
+ * sender }, or { ok: false, held: true } for a payload that must wait for this client's private state.
+ * downgradedFor lists the other recipients the sender sealed a copy to without post-quantum encryption
+ * when it should have used it, which the caller tells its person as it does a 'downgraded' refusal. A refusal
  * from step 7 on carries the sender, { member, device } from the receiver's log, since the signature
  * has verified (§7.6); an earlier one carries none. Steps 5 and 7's "fetch new log entries first" is
  * the caller's job.
@@ -2014,7 +2033,7 @@ export async function receiveEnvelope(ctx, raw) {
   if (may === 'hold') return { ok: false, held: true };   // neither accepted nor refused: keep it and try again later
   if (!may) return fail('not_allowed');
   ctx.replay.set(replayKey, { sentAt: v.sent_at });
-  return { ok: true, payload, payloadBytes, padded, envelope: v, replayKey };
+  return { ok: true, payload, payloadBytes, padded, envelope: v, replayKey, downgradedFor: downgradedFor(v, ctx, sender) };
 }
 
 /**

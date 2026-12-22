@@ -593,6 +593,9 @@ check('state: lost wins over the logs', postQuantumState(true, 'ready', true, fa
    * on a head that lacked one of their X-Wing keys: the browser's own, or the phone's for `late:
    * 'sender'`, as when the server tells a phone that its UPDATE_KEY failed and goes on taking its
    * envelopes. record is the browser's own record for that key, wall its own clock at the delivery.
+   *
+   * With late: 'other', the browser's copy is sound, as it has no X-Wing key in the log, and the late key
+   * is that of a tablet that the envelope names as well, beside a watch that the log doesn't hold.
    */
   async function delivery({ late = 'receiver', record, wall = SENT, sentAt = SENT } = {}) {
     const { d } = await linked(true);
@@ -606,25 +609,31 @@ check('state: lost wins over the logs', postQuantumState(true, 'ready', true, fa
       device_id: phoneId, dsk_pub: phoneDsk.pub, kind: K.KIND.PHONE, dek_pub: phoneDek.pub, pq_pub: new Uint8Array(1216),
       key_id: await K.keyIdOf(phoneDek.pub, new Uint8Array(1216)), pq_seq: own ? 1n : 5n, pq_at: BigInt(own ? NOW - 40 * DAY : KEY_AT),
     };
-    const c = await inFamily(d, { pqSeq: own ? 5n : 1n, pqAt: own ? KEY_AT : NOW - 40 * DAY });
-    c.state.members.set('p', { account_id: phoneAccount, devices: new Map([[K.toHex(phoneId), phone]]) });
+    const other = late === 'other';
+    if (other) phone.pq_seq = 1n, phone.pq_at = BigInt(NOW - 40 * DAY);
+    const c = await inFamily(d, other ? { xwing: false } : { pqSeq: own ? 5n : 1n, pqAt: own ? KEY_AT : NOW - 40 * DAY });
+    const tabletId = K.randomBytes(16);
+    const tablet = { ...phone, device_id: tabletId, kind: K.KIND.TABLET, pq_seq: 5n, pq_at: BigInt(KEY_AT) };
+    c.state.members.set('p', { account_id: phoneAccount, devices: new Map([[K.toHex(phoneId), phone], ...(other ? [[K.toHex(tabletId), tablet]] : [])]) });
     const head = K.randomBytes(32);
     c.state.circle_id = c.id;
     c.state.hashes = new Map([[K.toHex(head), 4n]]);   // the head the phone signed holds one of the two keys, not the late one
-    if (record !== undefined) c.pqRecords.set(K.toHex(own ? d.deviceId : phoneId), { seq: 5, at: record });
+    if (record !== undefined) c.pqRecords.set(K.toHex(own ? d.deviceId : other ? tabletId : phoneId), { seq: 5, at: record });
     const header = {
       kind: 1, circle_id: c.id, sender_device_id: phoneId, seq: 1n, sent_at: BigInt(sentAt), ttl_s: 3600, log_head: head,
     };
     const me = { device_id: d.deviceId, key_id: K.fromHex(d.rec.deks.at(-1).keyId), dek_pub: b.dek_pub, pq_pub: b.pq_pub, suite: K.SUITE };
+    const gone = { ...me, device_id: K.randomBytes(16) };
     const { upload } = await K.sealEnvelope({
-      header, recipients: [me], payload: enc.encode(JSON.stringify({ t: 'hb', ts: sentAt, flags: ['sharing'] })), signer: phoneDsk, senderPq: false,
+      header, recipients: other ? [me, { ...me, device_id: tabletId }, gone] : [me], payload: enc.encode(JSON.stringify({ t: 'hb', ts: sentAt, flags: ['sharing'] })), signer: phoneDsk, senderPq: false,
     });
-    const got = { delivered: [], refused: [] };
+    const got = { delivered: [], refused: [], told: [] };
+    d.listeners.onDowngraded = x => got.told.push(x);
     d.listeners.onDelivery = x => got.delivered.push(x);
     d.listeners.onRefused = x => got.refused.push(x);
     await d.receiveNow(K.concat(K.u64(BigInt(NOW)), K.copyFor(upload, d.deviceId)));
     await d.flush();
-    return { got, phone, phoneAccount, sentAt, opened: got.delivered.length === 1 && got.refused.length === 0,
+    return { got, phone, phoneAccount, tabletId, sentAt, opened: got.delivered.length === 1 && got.refused.length === 0,
       downgraded: got.delivered.length === 0 && got.refused.length === 1 && got.refused[0].error === 'downgraded' };
   }
 
@@ -658,7 +667,18 @@ check('state: lost wins over the logs', postQuantumState(true, 'ready', true, fa
     check(`${late}: and a month later`, (await delivery({ ...held, wall: KEY_AT + 30 * DAY })).downgraded);
     // A record ahead of the clock means the clock was set back since: the day counts from the clock.
     check(`${late}: a record ahead of the clock is lowered to it`, (await delivery({ late, record: SENT + 5 * DAY, wall: SENT })).opened);
+    check(`${late}: nobody else's copy is spoken of`, open.got.told.length === 0 && past.got.told.length === 0);
   }
+
+  // Another device's copy, beside a sound one of the browser's own: opened, and told when the other's day is over.
+  const inTime = await delivery({ late: 'other', record: KEY_AT, sentAt: KEY_AT + HOUR, wall: KEY_AT + DAY });
+  check('other: within the tablet\'s day: opened, nobody named', inTime.opened && inTime.got.told.length === 0);
+  const weak = await delivery({ late: 'other', record: KEY_AT, sentAt: KEY_AT + HOUR, wall: KEY_AT + DAY + 1 });
+  check('other: a millisecond later: opened, and told once', weak.opened && weak.got.told.length === 1);
+  const [told] = weak.got.told;
+  check('other: it names the sender', K.bytesEqual(told.sender.deviceId, weak.phone.device_id) && K.bytesEqual(told.sender.accountId, weak.phoneAccount));
+  check('other: and the tablet alone, not the device the log doesn\'t hold', told.receivers.length === 1
+    && K.bytesEqual(told.receivers[0].deviceId, weak.tabletId) && told.receivers[0].kind === K.KIND.TABLET);
 }
 
 // ---- what can't be handled at once (§7.6) ----

@@ -15,8 +15,18 @@ import ca.gureet.kinfold.core.wire.Padding
 
 /** What became of an envelope a device received (PROTOCOL.md §7.6). */
 sealed class Receipt {
-    /** Every check passed: act on [payload]. The pair (sender, seq) is now in the replay record. */
-    class Accepted(val envelope: Envelope, val sender: Device, val payload: Json.Obj) : Receipt()
+    /**
+     * Every check passed: act on [payload]. The pair (sender, seq) is now in the replay record.
+     * [downgradedFor] are the other devices whose copies [sender] sealed with the older suite where
+     * the log no longer allowed it (§7.6): this device's own copy was sound, and its person is told
+     * all the same, since the server needn't have delivered those copies to anyone.
+     */
+    class Accepted(
+        val envelope: Envelope,
+        val sender: Device,
+        val payload: Json.Obj,
+        val downgradedFor: List<Device> = emptyList(),
+    ) : Receipt()
 
     /**
      * Every check up to step 15 passed, but the sender rule for this payload needs roles, and this
@@ -71,10 +81,11 @@ object Envelopes {
     const val PQ_GRACE_MS: ULong = 86_400_000UL
 
     /**
-     * The suite the log allows for one receiver's body, as that receiver judges it (§7.6): null,
-     * `bad_wraps` or `downgraded`. [sender] and [receiver] are devices in the receiver's verified
-     * log, and [headSeq] is the `seq` of the envelope's `log_head` in it: the log as the sender saw
-     * it. [suite] is 0x0001 or 0x0002: step 11 has already refused any other.
+     * The suite the log allows for the body sealed to [receiver], as this device judges it (§7.6):
+     * null, `bad_wraps` or `downgraded`. [sender] and [receiver], which is this device or another
+     * recipient ([downgradedFor]), are devices in this device's verified log, and [headSeq] is the
+     * `seq` of the envelope's `log_head` in it: the log as the sender saw it. [suite] is 0x0001 or
+     * 0x0002: step 11 has already refused any other.
      *
      * Where both devices had their X-Wing keys at that head, the suite is X-Wing, with no grace: the
      * sender's own signed head shows it knew both keys. Otherwise it is X25519; and where both have
@@ -129,19 +140,29 @@ object Envelopes {
     }
 
     /**
-     * A receiver's own record for one device (§7.6): the entry at [seq] of a circle's log gave the
-     * device its X-Wing key, and first stood in the receiver's verified log at [at], by the
-     * receiver's own wall clock.
+     * The other recipients of [env] whose entries name the older suite where the log no longer
+     * allowed it, as this device, [me], judges them by [suiteRefusal] (§7.6). Every recipient's
+     * suite is among what the sender signed, so each receiver can tell of a downgrade that a
+     * dishonest server keeps from the device it was for. Only `downgraded` counts: `bad_wraps` can
+     * be the honest sealing of a sender that knew a device before it was removed and added again. A
+     * device that [state] no longer holds, and a suite this version doesn't know, aren't judged.
      */
-    class PqRecord(val seq: Long, val at: ULong)
+    private fun downgradedFor(env: Envelope, sender: Device, me: Bytes, state: CircleState, headSeq: Long, own: OwnClock?): List<Device> =
+        env.recipients.filter { it.id != me && it.suite == Protocol.SUITE }.mapNotNull { state.device(it.id) }.filter {
+            suiteRefusal(Protocol.SUITE, sender, it, env.header.sentAt, headSeq, own?.since(it), own?.since(sender), own?.now) == Reason.DOWNGRADED
+        }
+
+    /** The entry at [seq] of a circle's log, which gave [device] its X-Wing key: the device's `pq_seq` (§6.1). */
+    data class PqEntry(val device: Bytes, val seq: Long)
 
     /**
-     * What a receiver holds outside the log for step 11's day (§7.6): its [records], by device ID,
-     * and its wall clock [now], which no server sets.
+     * What a receiver holds outside the log for step 11's day (§7.6): its own [records], each the
+     * time by its wall clock at which an entry first stood in its verified log, and that wall
+     * clock [now], which no server sets.
      */
-    class OwnClock(val records: Map<Bytes, PqRecord>, val now: ULong) {
-        /** The record for [device], if it is for the entry that gave the device its current X-Wing key. */
-        fun since(device: Device?): ULong? = device?.let { d -> records[d.id]?.takeIf { it.seq == d.pqSeq }?.at }
+    class OwnClock(val records: Map<PqEntry, ULong>, val now: ULong) {
+        /** The record for the entry that gave [device] its current X-Wing key, if there is one. */
+        fun since(device: Device?): ULong? = device?.pqSeq?.let { records[PqEntry(device.id, it)] }
     }
 
     /**
@@ -203,7 +224,7 @@ object Envelopes {
             SenderRules.Verdict.ALLOWED -> {}
         }
         replay.add(env.header.sender, env.header.seq, env.header.sentAt)
-        return Receipt.Accepted(env, sender, payload)
+        return Receipt.Accepted(env, sender, payload, downgradedFor(env, sender, me, state, headSeq, own))
     }
 
     /**

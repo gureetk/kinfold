@@ -230,7 +230,8 @@ function pqFamily(st) {
 /** What the banner says of an event (family.mjs pqNotices), in a line. */
 function noticeLine(e) {
   if (e.k === 'downgraded') {
-    return `${eventText(e)}, though it should have used it, so this browser didn't open it. Your server may be keeping your family's changes from that device.`;
+    const what = e.to ? `${eventText(e)} to ${receiversOf(e)}, though it should have used it.` : `${eventText(e)}, though it should have used it, so this browser didn't open it.`;
+    return `${what} Your server may be keeping your family's changes from that device.`;
   }
   const word = DEVICE_WORDS[e.kind] ?? 'device';
   return `${eventText(e)}, because that ${word} can no longer use it. Remove the ${word} from your family and add it again.`;
@@ -274,14 +275,17 @@ async function start() {
     saveSoon();
     renderSoon();
   };
-  device.listeners.onRefused = r => {
-    // A device sent without post-quantum encryption when its log shows it knew it should have (§7.6): a server may be holding its changes back.
-    if (r.error !== 'downgraded' || !r.sender || !r.circleId) return;
+  // A device sent without post-quantum encryption when it should have used it (§7.6), to this browser or to
+  // others: a server may be holding its family's changes back.
+  device.listeners.onDowngraded = r => {
     if (F.downgraded(family, r, api.clock.now())) {
       // Kept at once: a reload must not show it again.
       if (!gone) store.put('family', family).catch(() => {});
       renderSoon();
     }
+  };
+  device.listeners.onRefused = r => {
+    if (r.error === 'downgraded' && r.sender && r.circleId) device.listeners.onDowngraded(r);
   };
   device.listeners.onLinkedClassical = r => {
     // The phone that linked this browser had lost X-Wing (§10.3): the person is told, and the banner keeps it for a day.
@@ -615,6 +619,13 @@ function deviceOf(e) {
   return `${e.account === me() ? 'Your' : `${nameOf(e.account)}'s`} ${DEVICE_WORDS[e.kind] ?? 'device'}${named ? ` “${named}”` : ''}`;
 }
 
+/** The devices a `downgraded` event's sender sealed too weakly for, beside this browser's own copy: "Sam's phone", or how many. */
+function receiversOf(e) {
+  if (e.to.length !== 1) return `${e.to.length} of your family's devices`;
+  const [to] = e.to;
+  return `${to.account === me() ? 'your' : `${nameOf(to.account)}'s`} ${DEVICE_WORDS[to.kind] ?? 'device'}`;
+}
+
 /** What more a `downgraded` event (PROTOCOL.md §7.6) or a `linked_classical` one (§10.3) says, in the apps' words. */
 function eventDetail(e) {
   if (e.k === 'linked_classical') {
@@ -626,8 +637,10 @@ function eventDetail(e) {
   const check = e.account === me()
     ? `Check that your ${DEVICE_WORDS[e.kind] ?? 'device'} sees the same people and devices in the family as this browser`
     : 'Check with them in person that you both see the same people and devices in the family';
-  return 'A message from it wasn\'t protected against future quantum computers, though it should have been, so this browser didn\'t open it. '
-    + `Your server may be keeping your family's changes from that device. ${check}, and if it keeps happening, tell whoever runs your server.`;
+  const what = e.to
+    ? `A message it sent to ${receiversOf(e)} wasn't protected against future quantum computers, though it should have been.`
+    : 'A message from it wasn\'t protected against future quantum computers, though it should have been, so this browser didn\'t open it.';
+  return `${what} Your server may be keeping your family's changes from that device. ${check}, and if it keeps happening, tell whoever runs your server.`;
 }
 
 function eventText(e) {

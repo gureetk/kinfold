@@ -94,13 +94,14 @@ function dropStaleDowngrades(f, now) {
 }
 
 /**
- * An envelope whose sender's signature verified was refused as `downgraded` (§7.6): it was sealed
- * without post-quantum encryption when the family's log shows the sender knew both ends had it,
- * which an honest server never delivers, so a server may be keeping the family's changes from that
- * device. Adds an event naming the sender, at most once a day for each sender device in each
- * family; false if it was shown within the day. r = { circleId, sender: { accountId, deviceId, kind } }
- * from the device's refusal, and now is trusted time. What the envelope held is never read, so
- * nothing of it is kept, only who sent it.
+ * An envelope whose sender's signature verified was sealed without post-quantum encryption when the
+ * family's log says the sender should have used it (§7.6 `downgraded`), which an honest server never
+ * delivers, so a server may be keeping the family's changes from that device. It was so for this
+ * browser, which refused it, or for r.receivers, beside a sound copy that this browser opened. Adds
+ * an event naming the sender, at most once a day for each sender device in each family, however it
+ * was noticed; false if it was shown within the day. r = { circleId, sender, receivers? }, each device
+ * { accountId, deviceId, kind }, from the device's refusal or its onDowngraded, and now is trusted
+ * time. Nothing of what the envelope held is kept, only who sent it and to whom.
  */
 export function downgraded(f, r, now) {
   const account = hex(r.sender.accountId), device = hex(r.sender.deviceId), family = hex(r.circleId);
@@ -109,7 +110,8 @@ export function downgraded(f, r, now) {
   const key = `${family}/${device}`;
   if (key in seen) return false;
   seen[key] = now;
-  event(f, { ts: now, family, account, k: 'downgraded', device, kind: r.sender.kind });
+  const to = r.receivers?.map(d => ({ account: hex(d.accountId), kind: d.kind }));
+  event(f, { ts: now, family, account, k: 'downgraded', device, kind: r.sender.kind, ...(to ? { to } : {}) });
   return true;
 }
 

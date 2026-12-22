@@ -70,14 +70,17 @@ class OlderDevicesDayTest {
         return assertNotNull(postQuantumCleared(t.a.entries(t.circle))).at
     }
 
-    /** A's stored record of the entry that opened the day: its `seq`, and the time A's own clock gave it. */
-    private fun stored(t: Two): Pair<Long, Long> {
-        val raw = assertNotNull(t.storage.read(Names.olderDay(t.circle)), "A keeps its record")
-        assertEquals(17, raw.size)
+    /** A's stored records of the entries that opened a day: the `seq` of each, and the time A's own clock gave it. */
+    private fun records(t: Two): Map<Long, Long> {
+        val raw = assertNotNull(t.storage.read(Names.olderDay(t.circle)), "A keeps its records")
+        assertEquals(0, (raw.size - 1) % 16)
         assertEquals(1, raw[0].toInt(), "the stored form's version")
         val r = Reader(raw.copyOfRange(1, raw.size))
-        return r.u64().toLong() to r.u64().toLong()
+        return List((raw.size - 1) / 16) { r.u64().toLong() to r.u64().toLong() }.toMap()
     }
+
+    /** The one of [records] for the last day. */
+    private fun stored(t: Two): Pair<Long, Long> = records(t).maxBy { it.key }.toPair()
 
     /**
      * The server signs A the time of the entry that opened the day, at every login. A's trusted time
@@ -143,6 +146,7 @@ class OlderDevicesDayTest {
         // record comes back with it, and the day runs from there.
         open(t)
         assertTrue(stored(t).second >= before + day)
+        assertEquals(listOf(seq, stored(t).first), records(t).keys.sorted(), "the first day's record stands, for a process that hasn't read further")
         ahead = 0
         assertNotNull(a.olderDevicesUntil(t.circle))
         assertTrue(stored(t).second <= wall(), "a record ahead of the clock is lowered to it")
@@ -150,6 +154,26 @@ class OlderDevicesDayTest {
         assertNotNull(a.olderDevicesUntil(t.circle))
         ahead = day + minute
         assertNull(a.olderDevicesUntil(t.circle))
+        assertTrue(a.requirePostQuantum(t.circle))
+    }
+
+    /**
+     * Another process of A's phone has read further, and noted a later day. This one still notes
+     * the day it knows, beside that, and ends it by its own clock.
+     */
+    @Test
+    fun anotherProcesssLaterDayTakesNoDaysRecord() = runBlocking {
+        val t = family()
+        val a = t.a
+        t.storage.write(Names.olderDay(t.circle), encode { u8(1); u64(99UL); u64(12_345UL) })
+        open(t)
+        val seq = assertNotNull(postQuantumCleared(a.entries(t.circle))).seq
+        assertEquals(setOf(seq, 99L), records(t).keys)
+        assertEquals(12_345L, records(t)[99L])
+        ahead = day - minute
+        assertNotNull(a.olderDevicesUntil(t.circle), "a minute of the day is left")
+        ahead = day + minute
+        assertNull(a.olderDevicesUntil(t.circle), "the day is over by A's own clock")
         assertTrue(a.requirePostQuantum(t.circle))
     }
 

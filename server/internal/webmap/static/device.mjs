@@ -496,6 +496,8 @@ function leave(c) {
  * receivedAt }) for every payload that passed every check of §7.6; onObject({ circleId, objectId,
  * payload, author }) for every stored object accepted (§8.7); onChange() whenever a family's log,
  * this device or its stream changed; onAlert(push) for a silence alert (§14.2); onRefused(what);
+ * onDowngraded({ circleId, sender, receivers }) before the onDelivery of an envelope whose copies for
+ * other devices the sender should have sealed with post-quantum encryption and didn't (§7.6);
  * onLinkedClassical({ circleId, sender }) once, when the first sync shows that the phone that linked
  * this browser had an X-Wing key and answered with suite 0x0001 (§10.3).
  */
@@ -512,7 +514,7 @@ export class WebDevice {
     this.missed = false;
     /** The envelopes being handled now, so that a log fetched for one doesn't start on it again. */
     this.handling = new Set();
-    this.listeners = { onDelivery() {}, onObject() {}, onChange() {}, onAlert() {}, onRefused() {}, onLinkedClassical() {} };
+    this.listeners = { onDelivery() {}, onObject() {}, onChange() {}, onAlert() {}, onRefused() {}, onDowngraded() {}, onLinkedClassical() {} };
     this.stream = null;
     this.streamState = 'closed';
     this.xwing = PQ;
@@ -911,6 +913,11 @@ export class WebDevice {
     const v = r.envelope;
     const sender = K.findDevice(c.state, v.sender_device_id);
     const t = r.payload.t;
+    // This browser's copy was sound, but others' weren't, and a server that holds the log back from the
+    // sender needn't have shown them to anyone: who sealed them, and for whom (§7.6).
+    if (r.downgradedFor.length) {
+      this.listeners.onDowngraded({ circleId: c.id, sender: senderOf(sender), receivers: r.downgradedFor.map(senderOf) });
+    }
     let step = 'log';
     try {
       if (t === 'welcome' || t === 'refresh') {

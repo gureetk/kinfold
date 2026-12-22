@@ -189,12 +189,13 @@ def _common_checks(raw: bytes, state, now: int, seen) -> dict:
 
 def suite_refusal(suite: int, sender, receiver, sent_at: int, head_seq: int,
                   receiver_since=None, sender_since=None, wall_now=None):
-    """The suite the log allows for one receiver's body, as that receiver judges it (7.6): None,
-    "bad_wraps" or "downgraded". sender and receiver are Devices in its current log; head_seq is
-    the seq of the envelope's log_head in that log, the log as the sender saw it. suite is one
-    the receiver supports (0x0001 or 0x0002).
+    """The suite the log allows for one receiver's body (7.6): None, "bad_wraps" or "downgraded".
+    The device that judges is that receiver, or another recipient of the same envelope
+    (downgraded_for), and everything it judges by is its own: sender and receiver are Devices in
+    its current log; head_seq is the seq of the envelope's log_head in that log, the log as the
+    sender saw it. suite is one it supports (0x0001 or 0x0002).
 
-    receiver_since and sender_since are the receiver's own records for the two devices: when, by
+    receiver_since and sender_since are that device's own records for the two devices: when, by
     its own wall clock (ms), the entry at that device's pq_seq first stood in its verified log, or
     None where it holds none for that pq_seq. wall_now is that wall clock now; without a wall
     clock, as in the vectors, only the log's times are judged. The envelope's ttl_s plays no part:
@@ -231,6 +232,27 @@ def pq_record(records, device):
     its own wall clock). A record for another pq_seq is not this device's."""
     kept = (records or {}).get(device.device_id) if device is not None else None
     return kept[1] if kept is not None and kept[0] == device.pq_seq else None
+
+
+def downgraded_for(raw: bytes, state, me: bytes, records=None, wall_now=None) -> list:
+    """For an envelope that device `me` accepted (open_envelope), given its copy: the device IDs of the
+    other recipients whose entries name suite 0x0001 where the log no longer allowed it (7.6), by
+    `me`'s log, records and wall clock. Every recipient's suite is among what the sender signed, so
+    each receiver can tell of a downgrade that a dishonest server keeps from the device it was for.
+    Only "downgraded" counts, never "bad_wraps", which can be the honest sealing of a sender that
+    knew a device before it was removed and added again. A device the log no longer holds, and a
+    suite that 3.1 doesn't define, aren't judged."""
+    env = read_recipients(parse_envelope(raw))
+    sender, head_seq = state.device(env["sender"]), state.hashes.index(env["log_head"])
+    out = []
+    for rid, _, suite, _ in env["recipients"]:
+        dev = state.device(rid)
+        if rid == me or suite != SUITE or dev is None:
+            continue
+        if suite_refusal(suite, sender, dev, env["sent_at"], head_seq, pq_record(records, dev),
+                         pq_record(records, sender), wall_now) == "downgraded":
+            out.append(rid)
+    return out
 
 
 def open_wrap_body(env: dict, state, me: bytes, my_keys: dict, records=None, wall_now=None):

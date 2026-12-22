@@ -363,6 +363,14 @@ const ctx = (me, st = state(), now = NOW + 60_000) => ({ state: st, me: toHex(me
   check('and so is the same device in another family', F.downgraded(f, refusal({ circleId: id(8) }), NOW + 2000) === true && f.events.length === 3);
   check('a day later it is shown again', F.downgraded(f, refusal(), NOW + DAY) === true && f.events.length === 4);
   check('and then not again', F.downgraded(f, refusal(), NOW + DAY + 1) === false);
+  // Noticed by another's copy, beside a sound one of this browser's: the same notice, under the same limit, with whom it was for.
+  const others = { circleId: circle, sender, receivers: [{ accountId: ADULT, deviceId: id(11), kind: 1 }, { accountId: OTHER, deviceId: id(42), kind: 2 }] };
+  check('another\'s copy: not within the day of its own', F.downgraded(f, others, NOW + DAY + 2) === false);
+  const g2 = F.emptyFamily();
+  check('another\'s copy: shown, with whom it was for', F.downgraded(g2, others, NOW) === true && g2.events[0].k === 'downgraded'
+    && g2.events[0].device === toHex(id(41)) && JSON.stringify(g2.events[0].to) === JSON.stringify([{ account: toHex(ADULT), kind: 1 }, { account: toHex(OTHER), kind: 2 }]));
+  check('another\'s copy: and nothing else', Object.keys(g2.events[0]).sort().join() === 'account,device,family,id,k,kind,to,ts');
+  check('another\'s copy: its own refusal is then no news within the day', F.downgraded(g2, refusal(), NOW + 1) === false && g2.events.length === 1);
   // A clock that was moved far ahead can't silence it: a stamp more than a day away is forgotten.
   const ahead = F.emptyFamily();
   F.downgraded(ahead, refusal(), NOW + 30 * DAY);
