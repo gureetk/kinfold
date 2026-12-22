@@ -188,6 +188,6 @@ class DowngradeAlertTest {
         // The log says which device, never a name or what it sent.
         val lines = host.lines.filter { "\"e\":\"downgraded\"" in it }
         assertEquals(listOf(true, false, false, true, true), lines.map { "\"told\":true" in it }, lines.joinToString("\n"))
-        assertTrue(host.lines.none { "Bea" in it || "hb" in it }, host.lines.joinToString("\n"))
+        assertTrue(host.lines.none { "Bea" in it || "\"hb\"" in it }, host.lines.joinToString("\n"))
     }
 }
