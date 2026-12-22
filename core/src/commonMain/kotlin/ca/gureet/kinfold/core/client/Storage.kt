@@ -104,6 +104,13 @@ class StorageLockedException : IllegalStateException("the phone hasn't been unlo
  */
 class StorageDamagedException(val name: String, val bytes: Int, cause: Throwable? = null) : IllegalStateException("$name doesn't open", cause)
 
+/**
+ * [name] can't be read, and nothing else that is sealed: the key that sealed this phone's files is
+ * gone, or isn't the one there now. The app asks its person to start again; until then nothing is
+ * written or moved, as a restart of the phone may bring the key back.
+ */
+class StorageKeyException(name: String, cause: Throwable? = null) : IllegalStateException("can't open $name without the phone's storage key", cause)
+
 /** A [Storage] in memory, for tests and for devices that keep nothing. */
 class MemoryStorage : Storage {
     private val files = HashMap<String, ByteArray>()

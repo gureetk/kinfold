@@ -4,6 +4,7 @@ package ca.gureet.kinfold.core.app
 import ca.gureet.kinfold.core.client.Names
 import ca.gureet.kinfold.core.client.Storage
 import ca.gureet.kinfold.core.client.StorageDamagedException
+import ca.gureet.kinfold.core.client.StorageKeyException
 
 /**
  * Reads the files of the app's own records. One that can't be read is put aside, under its name
@@ -14,15 +15,15 @@ import ca.gureet.kinfold.core.client.StorageDamagedException
 internal class KeptFiles(private val storage: Storage, private val damaged: (file: String, bytes: Int, why: String) -> Unit = { _, _, _ -> }) {
     /**
      * What [name] holds as [decode] reads it, or null if there is none or it can't be read. [decode]
-     * gives null for what it can't make out. While the phone is locked, and when the key that seals
-     * its files is gone, this throws as [Storage.read] does, and nothing is moved. [lost] is called
-     * once the file is put aside.
+     * gives null for what it can't make out. While the phone is locked this throws as [Storage.read]
+     * does, and when the key that seals its files is gone, [StorageKeyException]; nothing is moved.
+     * [lost] is called once the file is put aside.
      */
     fun <T : Any> read(name: String, aside: String = name + ASIDE, lost: () -> Unit = {}, decode: (ByteArray) -> T?): T? {
         val data = try {
             storage.read(name) ?: return null
         } catch (e: StorageDamagedException) {
-            if (!keysOpen()) throw e
+            if (!keysOpen()) throw StorageKeyException(name, e)
             return putAside(name, aside, e.bytes, "seal", lost)
         }
         val made = try {

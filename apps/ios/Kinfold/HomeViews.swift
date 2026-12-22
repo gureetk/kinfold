@@ -554,6 +554,11 @@ struct MapsView: View {
                         }
                     }
                     if !credit.isEmpty { Text(credit).font(.caption) }
+                case let .starting(offer):
+                    HStack {
+                        ProgressView()
+                        Text(offer.name)
+                    }
                 case let .downloading(offer, have, total):
                     Text(offer.name)
                     ProgressView(value: Double(have), total: Double(max(total, 1)))

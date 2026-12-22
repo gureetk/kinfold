@@ -126,11 +126,11 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
     /**
      * iOS may start the app in the background before the phone was first unlocked since it started,
      * when none of its files can be read. What it is asked to do then comes to nothing, until
-     * [unlocked]. Anything else that goes wrong unseen ends the app, as it would without this.
+     * [unlocked]. Anything else nobody caught, such as a full phone, is a mistake to find in the
+     * log, and no reason to end the app that listens for an SOS.
      */
     private val scope = MainScope() + CoroutineExceptionHandler { _, e ->
-        if (e !is StorageLockedException) throw e
-        log("storage", "state" to "locked")
+        if (e is StorageLockedException) log("storage", "state" to "locked") else log("failed", "what" to "work in the background", "error" to describe(e))
     }
     private val storage = FileStorage(dir, sealer, vault)
 
@@ -192,9 +192,13 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
                 hooks.familyChanged(it)
             }
         }
-        scope.launch { family.refresh() }
+        // Without its keys, the family would be read as damaged, and written anew.
+        scope.launch { if (keysOpen()) family.refresh() }
         log("process", "state" to "start")
     }
+
+    /** Whether what this phone keeps can be read: not once the key that sealed it is gone ([FileStorage.keysOpen]). True on a phone not set up. */
+    fun keysOpen(): Boolean = !storage.hasDevice() || storage.keysOpen()
 
     /** Trusted time once there is a client, the phone's clock before. */
     fun now(): Long = home.now().toLong()

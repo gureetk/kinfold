@@ -37,6 +37,8 @@
      * - `-KinfoldTestSheets YES`: once the test writes Documents/run-sheets, open the check-in sheet,
      *   show the question after a possible crash and take it away, then act as a tapped notification
      *   does, and log whether the question was in front of the sheet and whether the tap closed it;
+     * - `-KinfoldTestLostKey YES`, on a phone set up before: take the key of its files away before the
+     *   app asks for it, then start again as the screen that says so does;
      * - `-KinfoldTestDelete YES`: once the test writes Documents/run-delete, make the export Settings
      *   saves and log its size, then delete the account as Settings does, which erases what the app
      *   keeps; the log after it is a new one.
@@ -53,6 +55,7 @@
         /** Before the app opens its files. */
         static func beforeKeys() {
             if active, d.bool(forKey: "KinfoldTestOldKey") { oldKey = KeychainSealer.leaveOldKey() }
+            if active, d.bool(forKey: "KinfoldTestLostKey") { KeychainSealer.leaveNoKey() }
         }
 
         static func run(_ model: Model) {
@@ -60,6 +63,9 @@
             model.app.log(event: "test", keys: ["state"], values: ["start"])
             if let oldKey {
                 model.app.log(event: "test", keys: ["state", "moved"], values: ["old_key", KotlinBoolean(value: KeychainSealer.hasMoved(oldKey))])
+            }
+            if d.bool(forKey: "KinfoldTestLostKey") {
+                return model.keysGone ? model.startAgain() : failed(model, "the key isn't gone")
             }
             if d.bool(forKey: "KinfoldTestWatch") { model.app.setWatchConsent(on: true) { _ in } }
             if let code = d.string(forKey: "KinfoldTestSetup") {

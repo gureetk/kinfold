@@ -23,7 +23,17 @@ final class Locator: NSObject, CLLocationManagerDelegate {
 
     private let manager = CLLocationManager()
     private let places = PlaceWatch()
+    /** iOS ended the updates by itself, and they start again after so many seconds. For the log. */
+    var onEnded: ((Int) -> Void)?
+
     private var updates: Task<Void, Never>?
+    /** Whether location should be on: from [start] until [stop], also while iOS has ended the updates. */
+    private var wanted = false
+    /** Counts the runs of updates, so that the end of an earlier one isn't taken for the end of this one. */
+    private var run = 0
+    private var pause = Locator.firstPause
+    private static let firstPause: TimeInterval = 5
+    private static let longestPause: TimeInterval = 300
     private var session: CLBackgroundActivitySession?
     private var liveTimer: Timer?
     private var liveUntil = Date.distantPast
@@ -36,7 +46,7 @@ final class Locator: NSObject, CLLocationManagerDelegate {
             self.onCrossing?(inside)
             // The core decides from the fix whether the person arrived or left. None while
             // location is off: a crossing iOS reports before the app removes its watch.
-            if self.updates != nil { self.manager.requestLocation() }
+            if self.wanted { self.manager.requestLocation() }
         }
         places.onWatching = { [weak self] count in self?.onWatching?(count) }
     }
@@ -57,28 +67,53 @@ final class Locator: NSObject, CLLocationManagerDelegate {
 
     var status: CLAuthorizationStatus { manager.authorizationStatus }
 
+    /** Whether [start] was called, and [stop] not since. */
+    var on: Bool { wanted }
+
     func start() {
+        wanted = true
         guard updates == nil else { return }
-        session = CLBackgroundActivitySession()
+        if session == nil { session = CLBackgroundActivitySession() }
         manager.startMonitoringSignificantLocationChanges()
         places.start()
+        run += 1
+        let mine = run
         updates = Task { [weak self] in
             do {
                 for try await update in CLLocationUpdate.liveUpdates() {
                     if Task.isCancelled { break }
                     guard let location = update.location else { continue }
                     DispatchQueue.main.async {
-                        self?.places.moved(location)
-                        self?.onFix?(location)
+                        guard let self, self.run == mine else { return }
+                        self.pause = Self.firstPause
+                        self.places.moved(location)
+                        self.onFix?(location)
                     }
                 }
             } catch {
-                // The updates ended; start() makes new ones.
+                // They ended with an error, which says no more than that they did.
             }
+            DispatchQueue.main.async { self?.ended(mine) }
+        }
+    }
+
+    /** The updates of run [mine] ended. Unless [stop] ended them, new ones start after a pause, longer each time none came. */
+    private func ended(_ mine: Int) {
+        guard mine == run, wanted else { return }
+        updates = nil
+        let wait = pause
+        pause = min(pause * 2, Self.longestPause)
+        onEnded?(Int(wait))
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+            guard let self, self.wanted, self.run == mine else { return }
+            self.start()
         }
     }
 
     func stop() {
+        wanted = false
+        run += 1
+        pause = Self.firstPause
         updates?.cancel()
         updates = nil
         session?.invalidate()
@@ -265,19 +300,20 @@ final class PlaceWatch {
         sync()
     }
 
+    /** The [limit] of [spots] nearest to [near], or any of them while it isn't known where the phone is. */
+    static func nearest(_ spots: [Spot], to near: CLLocation?) -> [Spot] {
+        guard spots.count > limit else { return spots }
+        guard let near else { return Array(spots.prefix(limit)) }
+        return Array(spots.sorted { $0.location.distance(from: near) < $1.location.distance(from: near) }.prefix(limit))
+    }
+
     private func sync() {
         guard let monitor, let on else { return }
         var want: [Spot] = []
         if on {
             guard let spots else { return }
-            want = spots
-            if want.count > Self.limit {
-                if let near {
-                    want.sort { $0.location.distance(from: near) < $1.location.distance(from: near) }
-                }
-                want = Array(want.prefix(Self.limit))
-                pickedNear = near
-            }
+            want = Self.nearest(spots, to: near)
+            if spots.count > Self.limit { pickedNear = near }
         }
         let chosen = want
         let keys = Set(chosen.map(\.key))

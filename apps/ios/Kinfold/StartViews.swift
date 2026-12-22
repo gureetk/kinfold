@@ -76,6 +76,53 @@ struct StartView: View {
     }
 }
 
+/**
+ * This phone was set up, and the key that opens what Kinfold keeps is no longer in its Keychain.
+ * Nothing else can be shown, and nothing is written, until the person has chosen: to look again, or
+ * to erase it all and add the phone anew.
+ */
+struct KeysGoneView: View {
+    @EnvironmentObject private var model: Model
+    @State private var asking = false
+    @State private var erasing = false
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("This \(thisDeviceWord) can't read its keys any more").font(.headline)
+                Text("Your family can't see where you are, and you don't hear from them here, SOS included. Add this \(thisDeviceWord) to your family again from another of your phones, or use your recovery kit.")
+                Button {
+                    asking = true
+                } label: {
+                    Text(erasing ? "Erasing…" : "Start again on this \(thisDeviceWord)").frame(maxWidth: .infinity)
+                }
+                .prominentButton()
+                Button {
+                    model.lookForKeys()
+                } label: {
+                    Text("Look again").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                Text("Restarting the \(thisDeviceWord) sometimes helps: try that first.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+            .disabled(erasing)
+            .padding()
+            .navigationTitle("Kinfold")
+        }
+        .confirmationDialog("Start again?", isPresented: $asking, titleVisibility: .visible) {
+            Button("Erase", role: .destructive) {
+                erasing = true
+                model.startAgain()
+            }
+        } message: {
+            Text("Kinfold erases what it keeps here, which it can't read. Then you can add this \(thisDeviceWord), or use your recovery kit.")
+        }
+    }
+}
+
 /** A code typed or pasted, or scanned with the camera. */
 struct CodeField: View {
     let title: String

@@ -74,6 +74,12 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
     let maps = Maps()
     private let driving = Driving()
     private(set) var app: IosApp!
+    private var sealer: KeychainSealer
+    /**
+     * This phone was set up and can't read its keys any more. Until the person has chosen what to
+     * do (KeysGoneView), nothing connects, shares or writes a file.
+     */
+    @Published private(set) var keysGone = false
     private let defaults = Shared.defaults
     private let paths = NWPathMonitor()
     private var path: NWPath?
@@ -81,14 +87,14 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
     private var unlocking: NSObjectProtocol?
 
     private override init() {
-        super.init()
         // Before anything reads the files: those that an erase cut short left can't be opened.
-        let halfErased = UserDefaults.standard.bool(forKey: Self.erasingKey)
-        if halfErased { Self.eraseStored(log) }
+        let halfErased = UserDefaults.standard.bool(forKey: Model.erasingKey)
+        if halfErased { Model.eraseStored(Shared.log) }
         #if DEBUG
             TestDriver.beforeKeys()
         #endif
-        let sealer = KeychainSealer()
+        sealer = KeychainSealer(dir: Shared.storageDirectory)
+        super.init()
         app = IosApp(dir: Shared.storageDirectory.path, sealer: sealer, vault: EnclaveVault.forThisDevice, ios: self, hooks: self)
         if sealer.failure != 0 {
             // Without the key, nothing secret can be kept: setting up and joining fail.
@@ -105,6 +111,7 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
         }
         // Without the app group, the extensions can't open the device's files: pushes show the fixed text.
         app.log(event: "storage", keys: ["app_group", "key"], values: [KotlinBoolean(value: Shared.inGroup), sealer.place])
+        lookAtKeys()
         maps.model = self
         driving.start(app)
         locator.onFix = { [weak self] location in self?.fix(location) }
@@ -113,6 +120,9 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
         }
         locator.onWatching = { [weak self] count in
             self?.app.log(event: "region", keys: ["watching"], values: [KotlinInt(value: Int32(count))])
+        }
+        locator.onEnded = { [weak self] seconds in
+            self?.app.log(event: "location", keys: ["state", "again_s"], values: ["ended", KotlinInt(value: Int32(seconds))])
         }
         locator.onAuthorization = { [weak self] status in
             self?.authorization = status
@@ -144,7 +154,7 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
     /** At launch, with a screen or without one: sharing goes on where it was. */
     func launched(byLocation: Bool) {
         app.log(event: "launch", keys: ["version", "build", "by_location", "sharing", "sos"], values: [Self.version, Self.build, KotlinBoolean(value: byLocation), KotlinBoolean(value: sharingOn), KotlinBoolean(value: app.sosOn)])
-        if sharingOn || app.sosOn || app.sosEndOwed {
+        if needsLocation && !keysGone {
             locator.start()
             app.connect()
         }
@@ -153,15 +163,42 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
         #endif
     }
 
-    /** The files can be read at last, and the app goes on as if it had just started. */
+    /** Whether the location runs, and with it the app in the background: for sharing, and for an SOS until the family has heard that it ended. */
+    private var needsLocation: Bool { sharingOn || app.sosOn || app.sosEndOwed }
+
+    private func lookAtKeys() {
+        keysGone = sealer.gone || !app.keysOpen()
+        if keysGone { app.log(event: "keychain", keys: ["state", "status"], values: ["gone", KotlinInt(value: sealer.failure)]) }
+    }
+
+    /** The person asks to look for the keys again, as after a restart. */
+    func lookForKeys() {
+        lookAtKeys()
+        if !keysGone { goOn() }
+    }
+
+    /** The files can be read, and the app goes on as if it had just started. */
+    private func goOn() {
+        app.unlocked()
+        // For an SOS too, once the family as it is on the phone says there is one (familyChanged).
+        if sharingOn { locator.start() }
+    }
+
+    /** The person starts again on a phone that lost its keys: erased, it can be added or recover as a new one. */
+    func startAgain() {
+        stopSharing(told: false)
+        erase {}
+    }
+
+    /** The files can be read at last. */
     private func unlocked() {
         guard let unlocking else { return }
         NotificationCenter.default.removeObserver(unlocking)
         self.unlocking = nil
         // An erase that was cut short, which the settings couldn't tell while the phone was locked.
         if UserDefaults.standard.bool(forKey: Self.erasingKey) { return erase {} }
-        if sharingOn { locator.start() }
-        app.unlocked()
+        lookAtKeys()
+        if !keysGone { goOn() }
     }
 
     /** The person tapped a notification: [open] says which screen shows, and the sheets over it close. */
@@ -176,6 +213,7 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
         case .active:
             // On the screen, so unlocked, whether or not iOS has said so.
             unlocked()
+            if keysGone { return }
             app.connect()
             app.pollAsks()
             settingsChanged()
@@ -185,7 +223,7 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
             showCheckIn = false
             // Sharing keeps the app running in the background; without it, iOS suspends the app
             // soon, and the stream would only die there.
-            if !sharingOn && !app.sosOn && !app.sosEndOwed { app.disconnect() }
+            if !needsLocation { app.disconnect() }
         default:
             break
         }
@@ -439,7 +477,7 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
 
     /** Stops the location that ran for an SOS alone, once nothing is left to say of it. */
     private func stopIfDone() {
-        if !sharingOn && !app.sosOn && !app.sosEndOwed { locator.stop() }
+        if !needsLocation { locator.stop() }
     }
 
     func setPrecision(_ wire: String, done: @escaping (String?) -> Void) {
@@ -624,7 +662,10 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
         showFamily = false
         showCheckIn = false
         widgetShown = nil
-        let sealer = KeychainSealer()
+        // The next account's phone registers for pushes of its own.
+        pushesAsked = false
+        keysGone = false
+        sealer = KeychainSealer(dir: Shared.storageDirectory)
         app = IosApp(dir: Shared.storageDirectory.path, sealer: sealer, vault: EnclaveVault.forThisDevice, ios: self, hooks: self)
         driving.start(app)
         let left = (try? FileManager.default.contentsOfDirectory(atPath: Shared.storageDirectory.path))?.count ?? 0
@@ -691,6 +732,8 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
             stopIfDone()
         }
         family = state
+        // An SOS was on when the phone restarted, and its files could only now be read.
+        if needsLocation && !locator.on { locator.start() }
         crashWindow.show(until: state.crashUntil?.int64Value, self)
         let widget = Self.widget(state)
         if widget != widgetShown, WidgetFile.write(widget) { widgetShown = widget }
@@ -698,7 +741,7 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
         let keys = state.deadlines.map { "\($0.id)-\($0.atMs)" }
         if keys != deadlineKeys {
             deadlineKeys = keys
-            Shared.syncDeadlines(state.deadlines)
+            Deadlines.sync(state.deadlines, now: app.now())
         }
         locator.watch(places: state.places.map {
             PlaceWatch.Spot(key: "\($0.id.hex)-\($0.latE7)-\($0.lonE7)-\($0.leaveRadiusM)", latE7: $0.latE7, lonE7: $0.lonE7, radiusM: $0.leaveRadiusM)

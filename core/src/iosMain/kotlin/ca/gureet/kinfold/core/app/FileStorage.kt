@@ -6,24 +6,21 @@ import ca.gureet.kinfold.core.client.IdentityUse
 import ca.gureet.kinfold.core.client.IdentityVault
 import ca.gureet.kinfold.core.client.Storage
 import ca.gureet.kinfold.core.client.StorageDamagedException
+import ca.gureet.kinfold.core.client.StorageKeyException
 import ca.gureet.kinfold.core.client.StorageLockedException
 import ca.gureet.kinfold.core.crypto.toByteArray
 import ca.gureet.kinfold.core.crypto.toNSData
 import platform.Foundation.NSData
 import platform.Foundation.NSDataWritingAtomic
 import platform.Foundation.NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication
+import platform.Foundation.NSError
 import platform.Foundation.NSFileHandle
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSFileProtectionCompleteUntilFirstUserAuthentication
 import platform.Foundation.NSFileProtectionKey
-import platform.Foundation.closeFile
 import platform.Foundation.dataWithContentsOfFile
 import platform.Foundation.fileHandleForReadingAtPath
 import platform.Foundation.fileHandleForWritingAtPath
-import platform.Foundation.readDataToEndOfFile
-import platform.Foundation.seekToEndOfFile
-import platform.Foundation.seekToFileOffset
-import platform.Foundation.synchronizeFile
 import platform.Foundation.writeData
 import platform.Foundation.writeToFile
 import platform.posix.EACCES
@@ -42,6 +39,8 @@ import platform.posix.open
 import platform.posix.pread
 import platform.posix.pwrite
 import platform.posix.rename
+import kotlinx.cinterop.CPointer
+import kotlinx.cinterop.ObjCObjectVar
 import kotlinx.cinterop.ULongVar
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.convert
@@ -115,6 +114,15 @@ interface IosSealer {
 @ThreadLocal
 private val held = HashMap<String, Int>()
 
+/** iOS couldn't do something with a file: [what], and its error's [domain] and [code], for the log. A full phone is NSCocoaErrorDomain 640. */
+class StorageFailedException(what: String, val domain: String, val code: Long) : IllegalStateException("can't $what: $domain $code")
+
+/** Runs [call], which gives false and an error when iOS couldn't do it, and then throws. Foundation's older calls raise an Objective-C exception instead, which ends the app. */
+private fun asked(what: String, call: (CPointer<ObjCObjectVar<NSError?>>) -> Boolean) = memScoped {
+    val error = alloc<ObjCObjectVar<NSError?>>()
+    if (!call(error.ptr)) throw StorageFailedException(what, error.value?.domain ?: "unknown", error.value?.code ?: 0)
+}
+
 /**
  * The client's [Storage] and the app's own records on iOS: one file per name in [dir], inside the
  * app group's container, which only the app and its extensions read and which iCloud and iTunes
@@ -152,7 +160,7 @@ class FileStorage private constructor(private val dir: String, private val seale
         val data = NSData.dataWithContentsOfFile(path(name)) ?: return missing(name)
         if (!sealed(name)) return data.toByteArray()
         val plain = sealer.open(data, name)
-            ?: throw if (sealer.hasKey()) StorageDamagedException(name, data.length.toInt()) else IllegalStateException("can't open $name without the phone's storage key")
+            ?: throw if (sealer.hasKey()) StorageDamagedException(name, data.length.toInt()) else StorageKeyException(name)
         return plain.toByteArray()
     }
 
@@ -160,11 +168,13 @@ class FileStorage private constructor(private val dir: String, private val seale
         require(!sealed(name)) { "a sealed file is read whole" }
         val h = NSFileHandle.fileHandleForReadingAtPath(path(name)) ?: return missing(name)
         try {
-            if (h.seekToEndOfFile() < from.toULong()) return null
-            h.seekToFileOffset(from.toULong())
-            return h.readDataToEndOfFile().toByteArray()
+            if (h.end(name) < from.toULong()) return null
+            asked("read $name") { h.seekToOffset(from.toULong(), it) }
+            var data: NSData? = null
+            asked("read $name") { error -> h.readDataToEndOfFileAndReturnError(error).also { data = it } != null }
+            return data!!.toByteArray()
         } finally {
-            h.closeFile()
+            h.closeAndReturnError(null)
         }
     }
 
@@ -177,16 +187,15 @@ class FileStorage private constructor(private val dir: String, private val seale
         val bytes = data.toNSData()
         val out = if (sealed(name)) sealer.seal(bytes, name) ?: throw IllegalStateException("can't seal $name") else bytes
         changing(name) {
-            if (!out.writeToFile(path(name), NSDataWritingAtomic or NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication, null)) {
-                throw IllegalStateException("can't write $name")
-            }
+            asked("write $name") { out.writeToFile(path(name), NSDataWritingAtomic or NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication, it) }
         }
     }
 
     /**
      * Adds to the end of [name] under its lock, so that the app's and an extension's additions to
      * one file never interleave. Each may still add what the other just added; the client skips an
-     * entry it holds already when it reads the file back.
+     * entry it holds already when it reads the file back. What was added only in part, as on a full
+     * phone, is taken off again, so that the next addition doesn't follow half an entry.
      */
     override fun append(name: String, data: ByteArray) {
         // The client appends only to its logs, replay records and objects, which aren't sealed.
@@ -196,11 +205,15 @@ class FileStorage private constructor(private val dir: String, private val seale
             if (!fm.fileExistsAtPath(p) && !fm.createFileAtPath(p, null, PROTECTED)) throw IllegalStateException("can't create $name")
             val h = NSFileHandle.fileHandleForWritingAtPath(p) ?: throw IllegalStateException("can't open $name")
             try {
-                h.seekToEndOfFile()
-                h.writeData(data.toNSData())
-                h.synchronizeFile()
+                val end = h.end(name)
+                try {
+                    asked("add to $name") { h.writeData(data.toNSData(), it) && h.synchronizeAndReturnError(it) }
+                } catch (e: StorageFailedException) {
+                    h.truncateAtOffset(end, null)
+                    throw e
+                }
             } finally {
-                h.closeFile()
+                h.closeAndReturnError(null)
             }
         }
     }
@@ -208,12 +221,15 @@ class FileStorage private constructor(private val dir: String, private val seale
     override fun delete(name: String) {
         // One that isn't there needs no lock, which would leave a file behind.
         if (!fm.fileExistsAtPath(path(name))) return
-        changing(name) { fm.removeItemAtPath(path(name), null) }
+        changing(name) {
+            // The other process may have deleted it meanwhile.
+            if (fm.fileExistsAtPath(path(name))) asked("delete $name") { fm.removeItemAtPath(path(name), it) }
+        }
     }
 
     override fun move(name: String, to: String) = changing(name) {
         changing(to) {
-            if (rename(path(name), path(to)) != 0 && errno != ENOENT) throw IllegalStateException("can't move $name")
+            if (rename(path(name), path(to)) != 0 && errno != ENOENT) throw StorageFailedException("move $name", "POSIX", errno.toLong())
         }
     }
 
@@ -267,7 +283,7 @@ class FileStorage private constructor(private val dir: String, private val seale
         memScoped {
             val next = alloc<ULongVar>()
             next.value = count(fd) + 1UL
-            if (pwrite(fd, next.ptr, sizeOf<ULongVar>().convert(), 0) != sizeOf<ULongVar>()) throw IllegalStateException("can't count a change of $name")
+            if (pwrite(fd, next.ptr, sizeOf<ULongVar>().convert(), 0) != sizeOf<ULongVar>()) throw StorageFailedException("count a change of $name", "POSIX", errno.toLong())
         }
         block()
     }
@@ -293,6 +309,27 @@ class FileStorage private constructor(private val dir: String, private val seale
      * first unlocked.
      */
     fun hasDevice(): Boolean = fm.fileExistsAtPath(path(DEVICE)) && fm.fileExistsAtPath(path(SERVER))
+
+    /**
+     * Whether the device's own keys open. If they don't, though the phone gives a key, that isn't
+     * the key that sealed them, and what this phone keeps can't be read any more. True while it
+     * can't be told, as before the phone is first unlocked.
+     */
+    fun keysOpen(): Boolean = try {
+        read(DEVICE)
+        true
+    } catch (_: StorageDamagedException) {
+        false
+    } catch (_: IllegalStateException) {
+        true
+    }
+
+    /** How long the open file is, which is where it then stands. */
+    private fun NSFileHandle.end(name: String): ULong = memScoped {
+        val end = alloc<ULongVar>()
+        asked("read $name") { seekToEndReturningOffset(end.ptr, it) }
+        end.value
+    }
 
     private fun path(name: String): String {
         require(NAME.matches(name)) { "a storage name is lower-case letters, digits and hyphens" }

@@ -11,8 +11,10 @@ import ca.gureet.kinfold.core.push.PushMessage
 import ca.gureet.kinfold.core.push.PushReceipt
 import ca.gureet.kinfold.core.wire.Base64Url
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.plus
 
 /** What a push came to, for the extension that opened it. */
 class PushOutcome(
@@ -52,7 +54,8 @@ class PushOutcome(
  * goes on (IosApp). The envelope sequence number is safe across the processes ([FileStorage.next]).
  */
 class IosExtension(dir: String, sealer: IosSealer, private val ios: IosPlatform, private val sharing: Boolean, private val route: String) {
-    private val scope = MainScope()
+    /** Without a handler, what nobody caught would end the extension before it has said anything. */
+    private val scope = MainScope() + CoroutineExceptionHandler { _, e -> log("failed", "what" to "work in an extension", "error" to describe(e)) }
     private val storage = FileStorage.forExtension(dir, sealer)
     private val startedMs = monotonicMillis()
     private val hooks = PushHooks(sharing)
@@ -65,6 +68,9 @@ class IosExtension(dir: String, sealer: IosSealer, private val ios: IosPlatform,
     fun log(event: String, keys: List<String>, values: List<Any>) = platform.log(event, keys.zip(values))
 
     private fun log(event: String, vararg fields: Pair<String, Any?>) = platform.log(event, fields.toList())
+
+    /** Trusted time, as [IosApp.now]. */
+    fun now(): Long = home.now().toLong()
 
     /** How long this extension has run, in milliseconds. */
     fun ranMs(): Long = monotonicMillis() - startedMs
@@ -135,8 +141,7 @@ class IosExtension(dir: String, sealer: IosSealer, private val ios: IosPlatform,
                 log("failed", "what" to "answering a location push", "error" to describe(e))
                 false
             }
-            home.family.flush()
-            changed()
+            settle()
             done(sent)
         }
     }
@@ -153,10 +158,21 @@ class IosExtension(dir: String, sealer: IosSealer, private val ios: IosPlatform,
                 false
             }
             // A position sent with it is kept, so that the app doesn't send it again.
-            home.family.flush()
-            changed()
+            settle()
             done(sent)
         }
+    }
+
+    /** Writes what is still to be kept, and tells the app. iOS waits for the answer either way. */
+    private suspend fun settle() {
+        try {
+            home.family.flush()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log("failed", "what" to "keeping what an extension did", "error" to describe(e))
+        }
+        changed()
     }
 
     /** Tells the app that the files changed under it. */

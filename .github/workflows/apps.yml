@@ -302,6 +302,14 @@ jobs:
           build "generic/platform=iOS" CODE_SIGNING_ALLOWED=NO
           ls -l "$RUNNER_TEMP"/dd/Build/Products/*/
 
+      # The same on both runners, so one of them runs them.
+      - name: The app's own tests
+        if: matrix.role == 'creator'
+        run: |
+          xcodebuild -project apps/ios/Kinfold.xcodeproj -scheme Kinfold -configuration Debug \
+            -destination "platform=iOS Simulator,id=$SIMULATOR" -derivedDataPath "$RUNNER_TEMP/dd" -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" \
+            -disableAutomaticPackageResolution CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual test
+
       - name: The app in the simulator as the ${{ matrix.role }}, against a server and the harness
         working-directory: apps/ios
         env:

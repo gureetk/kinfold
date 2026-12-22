@@ -3,9 +3,14 @@ package ca.gureet.kinfold.core
 
 import ca.gureet.kinfold.core.app.FileStorage
 import ca.gureet.kinfold.core.app.IosSealer
+import ca.gureet.kinfold.core.app.StorageFailedException
+import ca.gureet.kinfold.core.client.StorageKeyException
 import ca.gureet.kinfold.core.crypto.toByteArray
 import ca.gureet.kinfold.core.crypto.toNSData
 import ca.gureet.kinfold.core.wire.encode
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -16,6 +21,13 @@ import platform.Foundation.NSFileManager
 import platform.Foundation.NSTemporaryDirectory
 import platform.Foundation.NSUUID
 import platform.Foundation.create
+import platform.posix.RLIMIT_FSIZE
+import platform.posix.SIGXFSZ
+import platform.posix.SIG_IGN
+import platform.posix.getrlimit
+import platform.posix.rlimit
+import platform.posix.setrlimit
+import platform.posix.signal
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -75,6 +87,62 @@ class FileStorageTest {
         s.delete("cursor")
         assertNull(s.read("cursor"))
         NSFileManager.defaultManager.removeItemAtPath(d, null)
+    }
+
+    /**
+     * An addition that doesn't fit, as on a full phone, is an error the caller can catch, and leaves
+     * the file as it was. The limit on a file's size stands in for the full phone: the first bytes
+     * go in and the rest don't, as there.
+     */
+    @Test
+    fun whatDoesNotFitIsAnErrorAndLeavesNoHalfEntry() {
+        val d = dir()
+        val s = FileStorage(d, Plain)
+        s.append("log-ab", ByteArray(20) { 1 })
+        s.write("app-family", byteArrayOf(5))
+        memScoped {
+            val was = alloc<rlimit>()
+            getrlimit(RLIMIT_FSIZE, was.ptr)
+            val small = alloc<rlimit>()
+            small.rlim_cur = 32UL
+            small.rlim_max = was.rlim_max
+            signal(SIGXFSZ, SIG_IGN)
+            setrlimit(RLIMIT_FSIZE, small.ptr)
+            try {
+                assertFailsWith<StorageFailedException> { s.append("log-ab", ByteArray(40) { 2 }) }
+                assertFailsWith<StorageFailedException> { s.write("app-family", ByteArray(40)) }
+            } finally {
+                setrlimit(RLIMIT_FSIZE, was.ptr)
+            }
+        }
+        assertContentEquals(ByteArray(20) { 1 }, s.read("log-ab"))
+        assertContentEquals(byteArrayOf(5), s.read("app-family"))
+        s.append("log-ab", byteArrayOf(3))
+        assertContentEquals(ByteArray(20) { 1 } + 3, s.readFrom("log-ab", 0))
+        NSFileManager.defaultManager.removeItemAtPath(d, null)
+    }
+
+    /** The device's keys open with the key that sealed them, and with no other. */
+    @Test
+    fun keysThatAnotherKeySealedDoNotOpen() {
+        val d = dir()
+        val s = FileStorage(d, Plain)
+        assertTrue(s.keysOpen(), "none yet")
+        s.write("device", byteArrayOf(1))
+        assertTrue(s.keysOpen())
+        assertFalse(FileStorage(d, Other(key = true)).keysOpen())
+        assertTrue(FileStorage(d, Other(key = false)).keysOpen(), "without a key now, it can't be told")
+        assertFailsWith<StorageKeyException> { FileStorage(d, Other(key = false)).read("device") }
+        NSFileManager.defaultManager.removeItemAtPath(d, null)
+    }
+
+    /** Opens nothing [Plain] sealed: another key, or with [key] false, none. */
+    private class Other(private val key: Boolean) : IosSealer {
+        override fun seal(data: NSData, name: String): NSData? = null
+
+        override fun open(data: NSData, name: String): NSData? = null
+
+        override fun hasKey(): Boolean = key
     }
 
     /** What the app's replay record gained while an extension ran. */
