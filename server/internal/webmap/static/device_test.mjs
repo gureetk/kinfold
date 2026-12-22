@@ -14,7 +14,7 @@
 
 import {
   Api, ApiError, TrustedClock, WebDevice, Linking, NotSavedError, IDLE_LIMIT, RENEW_EVERY, BUNDLE_LIFE, FEATURES, LINK_LIFE,
-  postQuantumState, holdsLostDevice, dropStrayProbe, KEEP_RETIRED, troublesOf, BEHIND_TELL,
+  MISSING_LIMIT, postQuantumState, holdsLostDevice, dropStrayProbe, KEEP_RETIRED, troublesOf, BEHIND_TELL,
 } from './device.mjs';
 import { MemoryStore } from './store.mjs';
 import * as K from './kinfold.mjs';
@@ -67,14 +67,15 @@ async function device(usedAt, serverNow) {
 // Forgetting clears the store, and nothing saved after brings anything back.
 {
   const { d, store } = await device(NOW, NOW);
-  d.saveReplaySoon();
+  d.page = { changes: () => ({ puts: [['family', { names: { a: 'Ann' } }]], drops: [], done() {} }) };
+  d.saveSoon();
   await d.forget();
   check('the store is empty', (await store.keys()).length === 0);
   await d.saveDevice();
   await d.saveCircle({ id: new Uint8Array(16).fill(2) });
   await d.saveCursor('c');
-  d.saveReplaySoon();
-  await d.flush();
+  d.saveSoon();
+  await d.commit();
   await new Promise(r => setTimeout(r, 2100));
   check('and stays empty', (await store.keys()).length === 0);
 }
@@ -648,7 +649,7 @@ check('state: lost wins over the logs', postQuantumState(true, 'ready', true, fa
     d.listeners.onDelivery = x => got.delivered.push(x);
     d.listeners.onRefused = x => got.refused.push(x);
     await d.receiveNow(K.concat(K.u64(BigInt(NOW)), K.copyFor(upload, d.deviceId)));
-    await d.flush();
+    await d.commit();
     return { got, phone, phoneAccount, tabletId, sentAt, opened: got.delivered.length === 1 && got.refused.length === 0,
       downgraded: got.delivered.length === 0 && got.refused.length === 1 && got.refused[0].error === 'downgraded' };
   }
@@ -781,7 +782,7 @@ check('state: lost wins over the logs', postQuantumState(true, 'ready', true, fa
   wall.now += 3 * DAY;
   await d.queue.run(() => d.retryPending());
   check('unheard: one that waited here is judged by when it came', got.opened === 5 && got.unheard.length === 1 && c.pending.length === 0);
-  clearTimeout(d.replayTimer);
+  clearTimeout(d.saveTimer);
 }
 
 // ---- what can't be handled at once (§7.6) ----
@@ -882,6 +883,7 @@ check('state: lost wins over the logs', postQuantumState(true, 'ready', true, fa
     net.fail.add(K.toHex(c.id));
     await d.onStreamMessage(frame(1, rec));
     await d.onStreamMessage(frame(2, enc.encode('1')));
+    await d.commit();
     check('a log that can\'t be fetched: the message waits', got.seqs.length === 0 && c.pending.length === 1 && c.pending[0].why === 'log'
       && got.refused.length === 1 && got.refused[0].what === 'log' && await d.store.get('cursor') === '1');
     await d.onStreamMessage(frame(1, rec));
@@ -956,7 +958,7 @@ check('state: lost wins over the logs', postQuantumState(true, 'ready', true, fa
     await d.receive(net.inbox[0]);
     check('and not again', got.seqs.join() === '1');
     clearTimeout(d.retryTimer);
-    clearTimeout(d.replayTimer);
+    clearTimeout(d.saveTimer);
   }
 
   // A teen's request waits for the family's secrets; an older version kept such envelopes apart.
@@ -976,7 +978,7 @@ check('state: lost wins over the logs', postQuantumState(true, 'ready', true, fa
     k.state.locked = false;
     await next.queue.run(() => next.nowReady(k));
     check('and opened once the secret is there', again.seqs.join() === '1' && k.pending.length === 0);
-    clearTimeout(next.replayTimer);
+    clearTimeout(next.saveTimer);
   }
 
   // One device can't push out what another sent, and there is an end to it.
@@ -1011,7 +1013,7 @@ check('state: lost wins over the logs', postQuantumState(true, 'ready', true, fa
     net.inbox.push(rec);
     await d.fetchInbox();
     check('and the inbox brings it again', got.seqs.join() === '1' && await d.store.get('cursor') === '1');
-    clearTimeout(d.replayTimer);
+    clearTimeout(d.saveTimer);
   }
 
   // ---- what stands between the browser and a family's log (§6.7, §7.7) ----
@@ -1046,7 +1048,7 @@ check('state: lost wins over the logs', postQuantumState(true, 'ready', true, fa
     net.shows.clear();
     await d.catchUp();
     check(`${what}: over once a fetch works`, kinds(d, bad) === '' && (await stored(d, bad)).trouble === null);
-    clearTimeout(d.replayTimer);
+    clearTimeout(d.saveTimer);
   }
 
   // A browser just linked, whose family's log can't be had yet, is in that family: the page mustn't forget it.
@@ -1058,9 +1060,155 @@ check('state: lost wins over the logs', postQuantumState(true, 'ready', true, fa
     await d.catchUp();
     check('a log that never came: the family stays, and its trouble is told', d.families().length === 1 && d.activeCircles().length === 0
       && kinds(d, d.families()[0]) === 'failed' && !d.inEveryLog());
-    d.api.call = async () => { throw new ApiError(404, 'not_found', ''); };
-    await d.queue.run(() => d.sync(c));
-    check('a server that knows of no such family: it is left', d.families().length === 0 && c.trouble === null);
+    clearTimeout(d.saveTimer);
+  }
+
+  // A server that says it doesn't have the family may have been restored, or something else answers at its
+  // address: the browser keeps everything and asks again, and forgets the family only after 30 days of nothing
+  // else, by the server's clock.
+  {
+    const { d, got } = await browser();
+    const p = await phone(), c = await family(d, [p]);
+    c.secrets.set(0, K.randomBytes(32));
+    const secrets = c.secrets.size, start = d.api.clock.now();
+    d.api.tokenEnds = Infinity;
+    const call = d.api.call;
+    const gone = async () => { throw new ApiError(404, 'not_found', ''); };
+    d.api.call = async (method, path) => (path.includes('/log') ? gone() : call(method, path));
+    await d.catchUp();
+    check('a 404: the family stays, with its secrets, and its trouble is told', d.families().length === 1 && c.secrets.size === secrets
+      && !c.state.empty && kinds(d, c) === 'missing' && (await stored(d, c)).missingSince >= start && d.stoppedSending(c));
+    d.api.clock.observe(start + MISSING_LIMIT - HOUR_MS);
+    await d.catchUp();
+    check('nearly 30 days of it: still', d.families().length === 1 && c.secrets.size === secrets);
+    d.api.call = call;
+    await d.catchUp();
+    check('the family is back: all is well', kinds(d, c) === '' && c.missingSince === null && (await stored(d, c)).missingSince === null && got.seqs.length === 0);
+    d.api.call = async (method, path) => (path.includes('/log') ? gone() : call(method, path));
+    d.api.clock.observe(start + 2 * MISSING_LIMIT);
+    await d.catchUp();
+    check('and the days start again', d.families().length === 1);
+    d.api.clock.observe(start + 3 * MISSING_LIMIT + HOUR_MS);
+    await d.catchUp();
+    const kept = await stored(d, c);
+    check('30 days of nothing else: it is forgotten, and the page can say so', d.families().length === 0 && c.missing && kept.missing
+      && kept.secrets.size === 0 && kept.state.empty && c.trouble === null);
+    await d.dismiss(c);
+    check('until the person has read it', !(await stored(d, c)).missing);
+    clearTimeout(d.saveTimer);
+  }
+
+  // ---- what a page closed at any moment finds again ----
+
+  // Twenty messages one after another, saved at every moment there is between them, and the page closed at
+  // any of those: whatever the store has then, with what the server gives after its cursor, is every
+  // message, each once.
+  {
+    const { d, net } = await browser();
+    const p = await phone(), c = await family(d, [p]);
+    c.next = null;
+    const page = { seqs: [], changed: false };
+    d.page = { changes: () => (page.changed ? (page.changed = false, { puts: [['family', [...page.seqs]]], drops: [], done(ok) { page.changed ||= !ok; } }) : null) };
+    d.listeners.onDelivery = x => { page.seqs.push(Number(x.seq)); page.changed = true; };
+    const copies = [], had = new Set();
+    const write = d.store.write.bind(d.store);
+    d.store.write = async (...a) => {
+      await write(...a);
+      const { map } = d.store, is = `${map.get('cursor')}/${map.get('replay')?.size}/${map.get('family')?.length}/${map.get('circle:' + K.toHex(c.id))?.pending.length}`;
+      if (had.has(is)) return;
+      had.add(is);
+      const s = new MemoryStore();
+      s.map = new Map([...d.store.map].map(([k, v]) => [k, structuredClone(v)]));
+      copies.push(s);
+    };
+    for (let i = 1; i <= 20; i++) {
+      const rec = await record(d, p, c, i);
+      net.inbox.push(rec);
+      let there = false;
+      const went = d.onStreamMessage(frame(1, rec)).then(() => { there = true; });
+      while (!there) {
+        d.unsaved.replay = true;
+        await d.commit();
+        await new Promise(r => { setImmediate(r); });
+      }
+      await went;
+      await d.onStreamMessage(frame(2, enc.encode(String(i))));
+      if (i % 4 === 0) await d.commit();
+    }
+    let whole = true, twice = false, behind = 0;
+    for (const s of copies) {
+      const next = await WebDevice.load(d.api, s, d.xwing);
+      next.wallNow = () => d.wall;
+      const seqs = (await s.get('family')) ?? [];
+      const had = new Set(seqs), upTo = Number(next.cursor ?? 0);
+      if (had.size < upTo) whole = false;
+      behind = Math.max(behind, upTo - had.size);
+      next.listeners.onDelivery = x => seqs.push(Number(x.seq));
+      serve(next, net);
+      await next.fetchInbox();
+      if (new Set(seqs).size !== 20) whole = false;
+      if (seqs.length !== 20) twice = true;
+      clearTimeout(next.saveTimer);
+    }
+    check(`closed at any moment, nothing is lost (${copies.length} moments, ${behind} behind)`, whole);
+    check('and nothing counts twice', !twice);
+    clearTimeout(d.saveTimer);
+  }
+
+  // Secrets can take a while: until this browser has them, no save says that their message was taken.
+  {
+    const { d } = await browser();
+    const p = await phone(), c = await family(d, [p]);
+    let during = null;
+    d.takeSecrets = async () => {
+      d.unsaved.replay = true;
+      await d.commit();
+      during = (await d.store.get('replay')).size;
+    };
+    await d.receive(await record(d, p, c, 1, { payload: { t: 'refresh', secrets: {} } }));
+    await d.commit();
+    check('a message being handled isn\'t saved as taken, and is once it was', during === 0 && (await d.store.get('replay')).size === 1);
+    clearTimeout(d.saveTimer);
+  }
+
+  // A save that fails leaves what was there, and the next one has everything.
+  {
+    const { d, net, got } = await browser();
+    const p = await phone(), c = await family(d, [p]);
+    d.noteTimes(c);
+    await d.saveCircle(c);
+    net.inbox.push(await record(d, p, c, 1), await record(d, p, c, 2));
+    const write = d.store.write.bind(d.store);
+    d.store.write = async () => { throw new Error('QuotaExceededError'); };
+    let threw = false;
+    try { await d.fetchInbox(); } catch { threw = true; }
+    check('nothing can be saved: the inbox isn\'t read past', threw && got.seqs.join() === '1,2' && await d.store.get('cursor') === undefined
+      && await d.store.get('replay') === undefined);
+    d.store.write = write;
+    await d.commit();
+    check('then all of it is', await d.store.get('cursor') === '2' && (await d.store.get('replay')).size === 2);
+    clearTimeout(d.saveTimer);
+  }
+
+  // The time of last use is saved once an hour, and what every family's log says of leaving is told.
+  {
+    const { d } = await browser();
+    await family(d, [await phone()]);
+    let saves = 0;
+    d.saveDevice = async () => { saves++; };
+    d.rec.usedAt = d.api.clock.now();
+    for (let i = 0; i < 5; i++) await d.touch();
+    check('in use, minute after minute: nothing to save', saves === 0);
+    d.rec.usedAt -= HOUR_MS + 1;
+    await d.touch();
+    await d.touch();
+    check('and once an hour', saves === 1);
+    d.append = async () => { throw new TypeError('Failed to fetch'); };
+    check('leaving that no server heard of', await d.remove() === false && d.gone && (await d.store.keys()).length === 0);
+    const { d: other } = await browser();
+    await family(other, [await phone()]);
+    other.append = async () => {};
+    check('leaving that worked', await other.remove() === true);
   }
 
   // What only the inbox lacks is about no family, and thrown.
@@ -1150,7 +1298,7 @@ check('state: lost wins over the logs', postQuantumState(true, 'ready', true, fa
     for (let i = 0; i < 12; i++) await d.noteHidden(c, { member: { account_id: p.account }, device: p.device }, K.randomBytes(32));
     await d.noteHidden(c, { member: { account_id: q.account }, device: q.device }, K.randomBytes(32));
     check('eight kept for one device, and another\'s beside them', c.hidden.length === 9);
-    clearTimeout(d.replayTimer);
+    clearTimeout(d.saveTimer);
   }
 
   // The head that was let through comes again, and says nothing more.
@@ -1194,7 +1342,7 @@ check('state: lost wins over the logs', postQuantumState(true, 'ready', true, fa
     check('a wrong secret is dropped, a right one kept', [...c.secrets.keys()].join() === '0' && (await stored(d, c)).secrets.size === 1 && net.sent.length === 1);
     await d.receive(await record(d, p, c, 1, { payload: { t: 'refresh', head: K.b64uEncode(c.state.head), first: 1, epochs: [K.b64uEncode(right)] } }));
     check('and the right one is taken', K.bytesEqual(c.secrets.get(1) ?? empty, right));
-    clearTimeout(d.replayTimer);
+    clearTimeout(d.saveTimer);
   }
 
   // A phone counts its envelopes in each family apart (§7.1), so one number of its comes once in each.
@@ -1206,7 +1354,7 @@ check('state: lost wins over the logs', postQuantumState(true, 'ready', true, fa
     check('one number in two families is two messages', got.seqs.join() === '1,1' && got.refused.length === 0);
     for (const r of [first, second]) await d.receive(r);
     check('and in each it counts once', got.seqs.join() === '1,1');
-    clearTimeout(d.replayTimer);
+    clearTimeout(d.saveTimer);
 
     // A page before this one kept the pairs with no family, from when phones numbered over all of theirs.
     const pairs = new Map([[`${K.toHex(p.device.device_id)}:7`, { sentAt: BigInt(NOW) }], [`${K.toHex(two.id)}:${K.toHex(p.device.device_id)}:8`, { sentAt: BigInt(NOW) }]]);
@@ -1216,7 +1364,7 @@ check('state: lost wins over the logs', postQuantumState(true, 'ready', true, fa
     const again = listen(next);
     for (const c of [one, two]) for (const seq of [7, 8]) await next.receive(await record(next, p, next.circles.get(K.toHex(c.id)), seq));
     check('what such a page took isn\'t taken again', again.seqs.join() === '8' && again.refused.length === 0);
-    clearTimeout(next.replayTimer);
+    clearTimeout(next.saveTimer);
   }
 }
 
@@ -1492,6 +1640,8 @@ if (K.xwingAvailable()) {
   check('a 503 gives no time', said === 503 && !clock.heard);
   status = 404;
   try { await api.call('GET', '/nothing', { auth: false }); } catch { /* 404 */ }
+  const slow = new Api('/api', { fetch: async (url, o) => { check('a call has an end', o.signal instanceof AbortSignal && !o.signal.aborted); return answer(); }, clock });
+  try { await slow.call('GET', '/nothing', { auth: false }); } catch { /* 404 */ }
   check('any other answer does', clock.heard && clock.now() >= NOW + DAY);
 }
 

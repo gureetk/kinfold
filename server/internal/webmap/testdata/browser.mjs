@@ -6,7 +6,8 @@
 // or Chromium, headless, twice on the same profile: the first launch makes the browser's X-Wing
 // key the way the web map does, keeps the device record in IndexedDB and reads it back after
 // reopening the database; the second, a real restart, reads it back again. Each time, what is
-// sealed to the key as read back must open.
+// sealed to the key as read back must open. The first launch also checks how the page saves and how
+// its lists change (browser_page.mjs).
 //
 // It needs nothing but Node and the browser: a static server on 127.0.0.1, which browsers count as
 // a secure context, and the DevTools pipe, only to close the browser cleanly.

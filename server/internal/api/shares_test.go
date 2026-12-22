@@ -180,7 +180,7 @@ func TestShares(t *testing.T) {
 }
 
 // The viewer's cryptography passes the vectors' share_link group, and its map's style and
-// circles their checks, run by Node when it is installed.
+// circles and what its page says their checks, run by Node when it is installed.
 func TestViewerScript(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -191,7 +191,7 @@ func TestViewerScript(t *testing.T) {
 		t.Fatal(err)
 	}
 	vec, _ = filepath.Abs(vec)
-	for _, args := range [][]string{{"share_test.mjs", vec}, {"mapstyle_test.mjs"}} {
+	for _, args := range [][]string{{"share_test.mjs", vec}, {"mapstyle_test.mjs"}, {"viewer_test.mjs"}} {
 		cmd := exec.Command(node, args...)
 		cmd.Dir = "viewer"
 		if out, err := cmd.CombinedOutput(); err != nil {
