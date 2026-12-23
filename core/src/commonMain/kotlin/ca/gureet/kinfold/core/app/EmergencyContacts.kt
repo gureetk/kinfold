@@ -79,21 +79,27 @@ class EmergencyContacts internal constructor(private val f: Family) {
 
         private fun digits(s: String) = s.filter { it in '0'..'9' }
 
-        internal fun encode(list: List<EmergencyContact>): ByteArray = Json.Obj(
-            linkedMapOf(
-                "v" to Json.Num(1),
-                "contacts" to Json.Arr(list.map { Json.Arr(listOf(Json.Str(it.name), Json.Str(it.number))) }),
-            ),
-        ).encode()
+        internal fun encode(list: List<EmergencyContact>): ByteArray = record {
+            "v" set 1
+            "contacts" set Json.Arr(
+                list.map {
+                    record {
+                        "name" set it.name
+                        "number" set it.number
+                    }
+                },
+            )
+        }.encode()
 
         internal fun decode(data: ByteArray): List<EmergencyContact>? {
             val o = Json.parseObject(data, Json.Limits.MESSAGE) ?: return null
-            return o["contacts"].items?.mapNotNull { j ->
-                val a = j.items ?: return@mapNotNull null
-                val name = a.getOrNull(0).str?.let(::cleanName) ?: return@mapNotNull null
-                val number = a.getOrNull(1).str?.let(::cleanNumber) ?: return@mapNotNull null
-                EmergencyContact(name, number)
-            }?.take(MAX) ?: emptyList()
+            return ArrayList<EmergencyContact>().also { list ->
+                o["contacts"].recordsInto(list) { c ->
+                    val name = c["name"].str?.let(::cleanName)
+                    val number = c["number"].str?.let(::cleanNumber)
+                    if (name == null || number == null) null else EmergencyContact(name, number)
+                }
+            }.take(MAX)
         }
     }
 }

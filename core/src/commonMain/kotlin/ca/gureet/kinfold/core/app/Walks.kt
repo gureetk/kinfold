@@ -79,7 +79,7 @@ class Walks internal constructor(private val f: Family) {
         val moment = f.moment()
         val now = moment.at
         val w = Mine(Bytes.of(Random.nextBytes(ID_BYTES)), now, now + forMin * minuteMs, place, note?.let(::cleanNote), asked = false, from = moment)
-        val running = lock.withLock { rec.mine }?.takeIf { moment.past(it.untilMs, it.from ?: moment) < OVER_AFTER_MS }
+        val running = lock.withLock { rec.mine }?.takeIf { moment.past(it.untilMs, it.from) < OVER_AFTER_MS }
         if (!tellStart(c, id, w, now, listOfNotNull(owedEnd(w, now), running?.let { owedStart(it, now) }))) return false
         f.log("walk", "state" to "started", "min" to forMin, "place" to (place != null), "note" to (w.note != null))
         f.refresh()
@@ -177,11 +177,11 @@ class Walks internal constructor(private val f: Family) {
             val before = rec.encode()
             rec.mine = rec.mine?.let { w ->
                 val back = w.startedMs - m.atMost(w.startedMs)
-                w.copy(startedMs = w.startedMs - back, untilMs = w.untilMs - back, from = w.from?.back(back)?.mended(now))
+                w.copy(startedMs = w.startedMs - back, untilMs = w.untilMs - back, from = w.from.back(back).mended(now))
             }
             val theirs = rec.theirs.mapNotNull { t ->
                 val back = t.ts - (m.report(t.ts) ?: return@mapNotNull null)
-                t.copy(ts = t.ts - back, untilMs = t.untilMs - back, from = t.from?.back(back)?.mended(now))
+                t.copy(ts = t.ts - back, untilMs = t.untilMs - back, from = t.from.back(back).mended(now))
             }
             rec.theirs.clear()
             rec.theirs.addAll(theirs)
@@ -193,7 +193,7 @@ class Walks internal constructor(private val f: Family) {
     /** Whether the person's own walk is under way at [now], so that the phone shares exactly (§8.2). */
     internal fun sharingExactly(now: Moment): Boolean {
         val w = rec.mine ?: return false
-        return now.past(w.untilMs, w.from ?: now) < OVER_AFTER_MS
+        return now.past(w.untilMs, w.from) < OVER_AFTER_MS
     }
 
     /** When the person's own walk started, if one is under way. */
@@ -211,8 +211,8 @@ class Walks internal constructor(private val f: Family) {
         val now = f.moment()
         lock.withLock {
             val before = rec.encode()
-            rec.mine = rec.mine?.let { w -> w.copy(from = (w.from ?: now).kept(now)) }
-            for (i in rec.theirs.indices) rec.theirs[i] = rec.theirs[i].let { t -> t.copy(from = (t.from ?: now).kept(now)) }
+            rec.mine = rec.mine?.let { w -> w.copy(from = w.from.kept(now)) }
+            for (i in rec.theirs.indices) rec.theirs[i] = rec.theirs[i].let { t -> t.copy(from = t.from.kept(now)) }
             if (!before.contentEquals(rec.encode())) save()
         }
         mine(c, now)
@@ -222,7 +222,7 @@ class Walks internal constructor(private val f: Family) {
     private suspend fun mine(c: Client, moment: Moment) {
         val now = moment.at
         val w = lock.withLock { rec.mine } ?: return
-        val past = moment.past(w.untilMs, w.from ?: moment)
+        val past = moment.past(w.untilMs, w.from)
         if (past >= OVER_AFTER_MS) {
             lock.withLock {
                 if (rec.mine == w) {
@@ -365,7 +365,7 @@ class Walks internal constructor(private val f: Family) {
             rec.mine to rec.theirs.toList()
         }
         fun placeOf(id: Bytes?): String? = id?.let { p -> places.firstOrNull { it.id == p }?.name }
-        val own = mine?.let { WalkView(me, nameOf(me), true, it.startedMs, it.untilMs, placeOf(it.place), it.note, now.past(it.untilMs, it.from ?: now) >= 0) }
+        val own = mine?.let { WalkView(me, nameOf(me), true, it.startedMs, it.untilMs, placeOf(it.place), it.note, now.past(it.untilMs, it.from) >= 0) }
         val others = theirs.map { WalkView(it.account, nameOf(it.account), false, it.ts, it.untilMs, placeOf(it.place), it.note, it.past(now) >= lateAfterMs) }
             .sortedBy { it.untilMs }
         val unfollowed = st?.members?.values?.filter { m ->
@@ -408,25 +408,73 @@ class Walks internal constructor(private val f: Family) {
         f.host.storage.write(FILE, rec.encode())
     }
 
-    /** The person's own walk. [from] is when this phone last set [untilMs], by its clocks; null in records from before it was kept. */
+    /** The person's own walk. [from] is when this phone last set [untilMs], by its clocks. */
     internal data class Mine(
-        val id: Bytes, val startedMs: Long, val untilMs: Long, val place: Bytes?, val note: String?, val asked: Boolean, val from: Moment? = null,
-    )
+        val id: Bytes, val startedMs: Long, val untilMs: Long, val place: Bytes?, val note: String?, val asked: Boolean, val from: Moment,
+    ) {
+        fun encode(): Json.Obj = record {
+            "id" set id
+            "started" set startedMs
+            "until" set untilMs
+            "place" set place
+            "note" set note
+            "asked" set asked
+            "from" set Moment.toJson(from)
+        }
+
+        companion object {
+            fun decode(o: Json.Obj): Mine? = Mine(
+                o["id"].bytes ?: return null, o["started"].num ?: return null, o["until"].num ?: return null, o["place"].bytes, o["note"].str,
+                o["asked"].bool ?: return null, Moment.of(o["from"]) ?: return null,
+            )
+        }
+    }
 
     /**
-     * Someone's walk, and the envelope that last told of it: the [device] it came from (null in records
-     * from before it was kept), its `seq`, and when this phone heard it, by its clocks ([from]; null as before).
+     * Someone's walk, and the envelope that last told of it: the [device] it came from, its `seq`,
+     * and when this phone heard it, by its clocks ([from]).
      */
     internal data class Theirs(
-        val account: Bytes, val id: Bytes, val ts: Long, val untilMs: Long, val place: Bytes?, val note: String?, val alerted: Boolean, val device: Bytes?, val seq: ULong,
-        val from: Moment? = null,
+        val account: Bytes, val id: Bytes, val ts: Long, val untilMs: Long, val place: Bytes?, val note: String?, val alerted: Boolean, val device: Bytes, val seq: ULong,
+        val from: Moment,
     ) {
         /** How far [now] is past the walk's end. */
-        fun past(now: Moment): Long = now.past(untilMs, from ?: now)
+        fun past(now: Moment): Long = now.past(untilMs, from)
+
+        fun encode(): Json.Obj = record {
+            "account" set account
+            "id" set id
+            "ts" set ts
+            "until" set untilMs
+            "place" set place
+            "note" set note
+            "alerted" set alerted
+            "device" set device
+            "seq" set seq
+            "from" set Moment.toJson(from)
+        }
+
+        companion object {
+            fun decode(o: Json.Obj): Theirs? = Theirs(
+                o["account"].bytes ?: return null, o["id"].bytes ?: return null, o["ts"].num ?: return null, o["until"].num ?: return null,
+                o["place"].bytes, o["note"].str, o["alerted"].bool ?: return null, o["device"].bytes ?: return null, o["seq"].ulong ?: return null,
+                Moment.of(o["from"]) ?: return null,
+            )
+        }
     }
 
     /** A walk of [account]'s that this phone heard the end of, at [at]. */
-    internal data class Ended(val account: Bytes, val id: Bytes, val at: Long)
+    internal data class Ended(val account: Bytes, val id: Bytes, val at: Long) {
+        fun encode(): Json.Obj = record {
+            "account" set account
+            "id" set id
+            "at" set at
+        }
+
+        companion object {
+            fun decode(o: Json.Obj): Ended? = Ended(o["account"].bytes ?: return null, o["id"].bytes ?: return null, o["at"].num ?: return null)
+        }
+    }
 
     companion object {
         const val FILE = "app-walks"
@@ -464,64 +512,20 @@ internal class WalkRecords {
     /** The walks whose end this phone has heard, and when: a start of one that comes later, held back or sent again, begins nothing. */
     val ended = ArrayList<Walks.Ended>()
 
-    fun encode(): ByteArray = Json.Obj(
-        linkedMapOf<String, Json>(
-            "v" to Json.Num(1),
-            "ended" to Json.Arr(ended.map { Json.Arr(listOf(Json.Str(b64(it.account)), Json.Str(b64(it.id)), Json.Num(it.at))) }),
-            "theirs" to Json.Arr(
-                theirs.map { t ->
-                    Json.Arr(
-                        listOf(
-                            Json.Str(b64(t.account)), Json.Str(b64(t.id)), Json.Num(t.ts), Json.Num(t.untilMs), t.place?.let { Json.Str(b64(it)) } ?: Json.Null,
-                            orNull(t.note), Json.Bool(t.alerted), t.device?.let { Json.Str(b64(it)) } ?: Json.Null, Json.Str(t.seq.toString()),
-                            Moment.toJson(t.from),
-                        ),
-                    )
-                },
-            ),
-        ).also { m ->
-            mine?.let { w ->
-                m["mine"] = Json.Arr(
-                    listOf(
-                        Json.Str(b64(w.id)), Json.Num(w.startedMs), Json.Num(w.untilMs), w.place?.let { Json.Str(b64(it)) } ?: Json.Null,
-                        orNull(w.note), Json.Bool(false), Json.Bool(w.asked), Moment.toJson(w.from),
-                    ),
-                )
-            }
-        },
-    ).encode()
+    fun encode(): ByteArray = record {
+        "v" set 1
+        "mine" set mine?.encode()
+        "ended" set Json.Arr(ended.map { it.encode() })
+        "theirs" set Json.Arr(theirs.map { it.encode() })
+    }.encode()
 
     companion object {
-
         fun decode(data: ByteArray?): WalkRecords? {
             val o = data?.let { Json.parseObject(it, Json.Limits.MESSAGE) } ?: return null
             val r = WalkRecords()
-            o["mine"].items?.let { a ->
-                val id = a.getOrNull(0).bytes
-                val started = a.getOrNull(1).num
-                val until = a.getOrNull(2).num
-                // An earlier version kept a walk that had ended until the family knew, marked in the sixth place.
-                if (id != null && started != null && until != null && !(a.getOrNull(5).bool == true)) {
-                    r.mine = Walks.Mine(id, started, until, a.getOrNull(3).bytes, a.getOrNull(4).str, (a.getOrNull(6).bool == true), Moment.of(a.getOrNull(7)))
-                }
-            }
-            o["ended"].items?.forEach { j ->
-                val a = j.items ?: return@forEach
-                r.ended.add(Walks.Ended(a.getOrNull(0).bytes ?: return@forEach, a.getOrNull(1).bytes ?: return@forEach, a.getOrNull(2).num ?: return@forEach))
-            }
-            o["theirs"].items?.forEach { j ->
-                val a = j.items ?: return@forEach
-                val account = a.getOrNull(0).bytes ?: return@forEach
-                val id = a.getOrNull(1).bytes ?: return@forEach
-                val ts = a.getOrNull(2).num ?: return@forEach
-                val until = a.getOrNull(3).num ?: return@forEach
-                r.theirs.add(
-                    Walks.Theirs(
-                        account, id, ts, until, a.getOrNull(4).bytes, a.getOrNull(5).str, (a.getOrNull(6).bool == true), a.getOrNull(7).bytes,
-                        a.getOrNull(8).str?.toULongOrNull() ?: 0UL, Moment.of(a.getOrNull(9)),
-                    ),
-                )
-            }
+            r.mine = (o["mine"] as? Json.Obj)?.let { Walks.Mine.decode(it) }
+            o["ended"].recordsInto(r.ended) { Walks.Ended.decode(it) }
+            o["theirs"].recordsInto(r.theirs) { Walks.Theirs.decode(it) }
             return r
         }
     }

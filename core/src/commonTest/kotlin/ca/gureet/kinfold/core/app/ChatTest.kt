@@ -170,7 +170,7 @@ class ChatTest {
     }
 
     @Test
-    fun aChatInOneFileIsTakenIn() = blocking {
+    fun aChatInOneFileIsSplit() = blocking {
         val storage = Counting()
         val old = ChatRecords()
         old.messages.addAll((1..400).map { message(it) })

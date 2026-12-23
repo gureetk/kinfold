@@ -232,11 +232,7 @@ class DeviceKeys private constructor(
     }
 
     companion object {
-        /** 5 since a device can have X-Wing keys; 4 had none, 3 held the identity key's seed as it is, 2 no chain either, and 1 no retired keys either. */
-        private const val FORMAT = 5
-        private const val FORMAT_WITHOUT_XWING = 4
-        private const val FORMAT_PLAIN_IDENTITY = 3
-        private const val FORMAT_WITHOUT_RETIRED = 1
+        private const val FORMAT = 1
 
         /** The first byte of the identity key as kept: its seed follows as it is, or what the vault made of it. */
         private const val PLAIN: Byte = 0
@@ -360,41 +356,34 @@ class DeviceKeys private constructor(
             build(p, kind, sealedOf(vault, ikSeed), p.crypto.ed25519(ikSeed).publicKey, half.dskSeed, half.dekPrivate, half.pq?.seed, cert, half.bundle, emptyList(), chain)
 
         /**
-         * Keys from [encode], or from a format before X-Wing keys, before the identity key could be
-         * sealed, or the chain or retired keys were kept; `malformed` if [data] isn't such a record. An identity key
-         * kept as it is stays so until [Client.sealIdentity] seals it.
+         * Whether [data], a device's keys as its storage gives them, is in the format of this
+         * version: what another version left can't be read, no more than what doesn't open.
+         */
+        fun isReadable(data: ByteArray): Boolean = data.firstOrNull() == FORMAT.toByte()
+
+        /**
+         * Keys from [encode]; `malformed` if [data] isn't such a record. An identity key kept as it
+         * is stays so until [Client.sealIdentity] seals it.
          */
         suspend fun decode(p: Primitives, data: ByteArray): DeviceKeys {
             val r = Reader(data)
-            val format = r.u8()
-            if (format !in FORMAT_WITHOUT_RETIRED..FORMAT) malformed()
+            if (r.u8() != FORMAT) malformed()
             val kind = DeviceKind.of(r.u8()) ?: malformed()
-            val ikSealed: ByteArray
-            val ikPub: ByteArray
-            if (format >= FORMAT_WITHOUT_XWING) {
-                ikSealed = r.vec16()
-                ikPub = r.bytes(32)
-                if (ikSealed.isEmpty() || (ikSealed[0] != PLAIN && ikSealed[0] != SEALED)) malformed()
-            } else {
-                val seed = r.bytes(32)
-                ikSealed = byteArrayOf(PLAIN) + seed
-                ikPub = p.crypto.ed25519(seed).publicKey
-            }
+            val ikSealed = r.vec16()
+            val ikPub = r.bytes(32)
+            if (ikSealed.isEmpty() || (ikSealed[0] != PLAIN && ikSealed[0] != SEALED)) malformed()
             val dskSeed = r.bytes(32)
             val dekPrivate = r.bytes(32)
-            val pqSeed = if (format == FORMAT && r.flag()) r.bytes(32) else null
+            val pqSeed = if (r.flag()) r.bytes(32) else null
             val cert = DeviceCert.read(r)
             val bundle = KeyBundle.read(r)
             val retired = ArrayList<Kept>()
-            if (format != FORMAT_WITHOUT_RETIRED) {
-                repeat(r.u8()) {
-                    val seed = r.bytes(32)
-                    val at = r.u64()
-                    val pq = if (format == FORMAT && r.flag()) XWingKeyPair(r.bytes(32), r.bytes(XWING_PUBLIC_KEY)) else null
-                    retired.add(Kept(seed, at, pq))
-                }
+            repeat(r.u8()) {
+                val seed = r.bytes(32)
+                val at = r.u64()
+                retired.add(Kept(seed, at, if (r.flag()) XWingKeyPair(r.bytes(32), r.bytes(XWING_PUBLIC_KEY)) else null))
             }
-            val chain = if (format >= FORMAT_PLAIN_IDENTITY) IdentityChain.parse(r.vec16()) else IdentityChain.EMPTY
+            val chain = IdentityChain.parse(r.vec16())
             r.finish()
             return build(p, kind, ikSealed, ikPub, dskSeed, dekPrivate, pqSeed, cert, bundle, retired, chain)
         }

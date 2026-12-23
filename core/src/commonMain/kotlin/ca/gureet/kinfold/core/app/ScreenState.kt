@@ -414,8 +414,7 @@ internal class ScreenState(private val f: Family) {
             historyDays = f.myHistoryDays(st, me),
             canChooseHistory = !teen,
             scheduledUntil = adult.until.takeIf { !teen },
-            // Records from before devices were kept apart don't say where the person's position came from.
-            myPosition = rec.seenBy[b64(thisPhone)] ?: rec.seen[b64(me)]?.takeIf { rec.seenFrom[b64(me)] == null },
+            myPosition = rec.seenBy[b64(thisPhone)],
             myDevices = mine?.devices?.values?.map { d -> MyDevice(d.id, d.kind, d.id == thisPhone, labels[d.id], d.id in leaving) }
                 ?.sortedBy { !it.thisPhone } ?: emptyList(),
         )

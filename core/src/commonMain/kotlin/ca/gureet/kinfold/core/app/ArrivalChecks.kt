@@ -66,7 +66,7 @@ class ArrivalChecks internal constructor(private val f: Family) {
             if (rec.checks.size >= MAX_CHECKS) return@withLock false
             val key = Base64Url.encode(Random.nextBytes(ID_BYTES))
             // Only times after this one fall due: one set for 8:45 at 9:00 waits for tomorrow.
-            rec.checks.add(Check(key, account, place, days, atMin, tz, doneMs = now.at, from = now))
+            rec.checks.add(Check(key, account, place, days, atMin, tz, doneMs = now.at, from = now, ownDoneMs = 0))
             save()
             true
         }
@@ -108,7 +108,7 @@ class ArrivalChecks internal constructor(private val f: Family) {
         val now = f.moment()
         val due = lock.withLock {
             val before = rec.encode()
-            for (i in rec.checks.indices) rec.checks[i] = rec.checks[i].let { k -> k.copy(from = (k.from ?: now).kept(now)) }
+            for (i in rec.checks.indices) rec.checks[i] = rec.checks[i].let { k -> k.copy(from = k.from.kept(now)) }
             if (!before.contentEquals(rec.encode())) save()
             rec.checks.mapNotNull { due(it, now) }
         }
@@ -232,7 +232,7 @@ class ArrivalChecks internal constructor(private val f: Family) {
             var changed = m.reports(rec.heard, { it.ts }) { h, t -> h.copy(ts = t) }
             for (i in rec.checks.indices) {
                 val k = rec.checks[i]
-                val next = k.copy(doneMs = m.atMost(k.doneMs), from = k.from?.mended(now))
+                val next = k.copy(doneMs = m.atMost(k.doneMs), from = k.from.mended(now))
                 if (next == k) continue
                 rec.checks[i] = next
                 changed = true
@@ -255,17 +255,46 @@ class ArrivalChecks internal constructor(private val f: Family) {
 
     /**
      * A check, and what it was last looked at for: [doneMs] by trusted time, and [ownDoneMs] by the
-     * phone's own clocks since then, which count from [from] (null in records from before it was kept).
+     * phone's own clocks since then, which count from [from].
      */
     internal data class Check(
         val id: String, val account: Bytes, val place: Bytes, val days: Int, val atMin: Int, val tz: String, val doneMs: Long,
-        val from: Moment? = null, val ownDoneMs: Long = 0L,
+        val from: Moment, val ownDoneMs: Long,
     ) {
         /** The time at [now] by whichever of the phone's clocks has counted furthest from [from]: trusted time or later. */
-        fun time(now: Moment): Long = from?.let { it.at + now.since(it) } ?: now.at
+        fun time(now: Moment): Long = from.at + now.since(from)
+
+        fun encode(): Json.Obj = record {
+            "id" set id
+            "account" set account
+            "place" set place
+            "days" set days
+            "at_min" set atMin
+            "tz" set tz
+            "done" set doneMs
+            "from" set Moment.toJson(from)
+            "own_done" set ownDoneMs
+        }
+
+        companion object {
+            fun decode(o: Json.Obj): Check? = Check(
+                o["id"].str ?: return null, o["account"].bytes ?: return null, o["place"].bytes ?: return null, o["days"].int ?: return null,
+                o["at_min"].int ?: return null, o["tz"].str ?: return null, o["done"].num ?: return null, Moment.of(o["from"]) ?: return null,
+                o["own_done"].num ?: return null,
+            )
+        }
     }
 
-    internal data class Heard(val arrive: Boolean, val ts: Long)
+    internal data class Heard(val arrive: Boolean, val ts: Long) {
+        fun encode(): Json.Obj = record {
+            "arrive" set arrive
+            "ts" set ts
+        }
+
+        companion object {
+            fun decode(o: Json.Obj): Heard? = Heard(o["arrive"].bool ?: return null, o["ts"].num ?: return null)
+        }
+    }
 
     internal enum class Where { THERE, AWAY, UNKNOWN }
 
@@ -336,45 +365,18 @@ internal class CheckRecords {
     val checks = ArrayList<ArrivalChecks.Check>()
     val heard = LinkedHashMap<String, ArrivalChecks.Heard>()
 
-    fun encode(): ByteArray = Json.Obj(
-        linkedMapOf(
-            "v" to Json.Num(1),
-            "checks" to Json.Arr(
-                checks.map { k ->
-                    Json.Arr(
-                        listOf(
-                            Json.Str(k.id), Json.Str(b64(k.account)), Json.Str(b64(k.place)), Json.Num(k.days.toLong()), Json.Num(k.atMin.toLong()),
-                            Json.Str(k.tz), Json.Num(k.doneMs), Moment.toJson(k.from), Json.Num(k.ownDoneMs),
-                        ),
-                    )
-                },
-            ),
-            "heard" to Json.Obj(heard.mapValues { (_, h) -> Json.Arr(listOf(Json.Bool(h.arrive), Json.Num(h.ts))) }),
-        ),
-    ).encode()
+    fun encode(): ByteArray = record {
+        "v" set 1
+        "checks" set Json.Arr(checks.map { it.encode() })
+        "heard" set Json.Obj(heard.mapValues { it.value.encode() })
+    }.encode()
 
     companion object {
-
         fun decode(data: ByteArray?): CheckRecords? {
             val o = data?.let { Json.parseObject(it, Json.Limits.MESSAGE) } ?: return null
             val r = CheckRecords()
-            o["checks"].items?.forEach { j ->
-                val a = j.items ?: return@forEach
-                val id = a.getOrNull(0).str ?: return@forEach
-                val account = a.getOrNull(1).bytes ?: return@forEach
-                val place = a.getOrNull(2).bytes ?: return@forEach
-                val days = a.getOrNull(3).num?.toInt() ?: return@forEach
-                val atMin = a.getOrNull(4).num?.toInt() ?: return@forEach
-                val tz = a.getOrNull(5).str ?: return@forEach
-                val done = a.getOrNull(6).num ?: return@forEach
-                r.checks.add(ArrivalChecks.Check(id, account, place, days, atMin, tz, done, Moment.of(a.getOrNull(7)), a.getOrNull(8).num ?: 0L))
-            }
-            o["heard"].fields?.forEach { (k, v) ->
-                val a = v.items ?: return@forEach
-                val arrive = a.getOrNull(0).bool ?: return@forEach
-                val ts = a.getOrNull(1).num ?: return@forEach
-                r.heard[k] = ArrivalChecks.Heard(arrive, ts)
-            }
+            o["checks"].recordsInto(r.checks) { ArrivalChecks.Check.decode(it) }
+            o["heard"].recordsInto(r.heard) { ArrivalChecks.Heard.decode(it) }
             return r
         }
     }

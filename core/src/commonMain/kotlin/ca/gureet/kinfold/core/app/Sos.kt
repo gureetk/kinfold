@@ -303,8 +303,8 @@ internal class SosCalls(private val f: Family) {
 
 /**
  * Someone's latest SOS message: going on or ended, when it started, and its position. And the
- * envelope it came in, which says what comes after it: the [device] it came
- * from (null in records from before it was kept), its `seq`, and when it counts as sent, [at].
+ * envelope it came in, which says what comes after it: the [device] it came from, its `seq`, and
+ * when it counts as sent, [at].
  */
 internal class SosRec(
     val active: Boolean,
@@ -313,7 +313,7 @@ internal class SosRec(
     val position: Seen?,
     val note: String?,
     val crash: Boolean,
-    val device: String?,
+    val device: String,
     val seq: ULong,
     val at: Long,
 ) {
@@ -326,26 +326,28 @@ internal class SosRec(
     /** Whether the SOS is still going on at [nowMs]: nobody ended it, and its last message isn't [Family.SOS_LASTS_MS] old. */
     fun goesOn(nowMs: Long): Boolean = active && nowMs - at < Family.SOS_LASTS_MS
 
-    fun encode(): Json = Json.Arr(
-        listOf(
-            Json.Bool(active), Json.Num(startedAt),
-            orNull(position?.ts), orNull(position?.latE7), orNull(position?.lonE7), orNull(position?.accM), orNull(note), Json.Bool(crash),
-            // As text: a sequence number may be past what a JSON number holds exactly.
-            orNull(device), Json.Str(seq.toString()), Json.Num(at),
-        ),
-    )
+    fun encode(): Json.Obj = record {
+        "active" set active
+        "started" set startedAt
+        "position" set position?.let { Records.seenJson(it) }
+        "note" set note
+        "crash" set crash
+        "device" set device
+        "seq" set seq
+        "at" set at
+    }
 
     companion object {
-        fun decode(j: Json): SosRec? {
-            val a = j.items ?: return null
-            if (a.size < 7) return null
-            val n = a.subList(1, 6).map { it.num }
-            val startedAt = n[0] ?: return null
-            return SosRec(
-                a[0].bool ?: return null, startedAt, Records.position(n[1], n[2], n[3], n[4]), a[6].str, a.getOrNull(7).bool == true,
-                a.getOrNull(8).str, a.getOrNull(9).str?.toULongOrNull() ?: 0UL, a.getOrNull(10).num ?: n[1] ?: startedAt,
-            )
-        }
+        fun decode(o: Json.Obj): SosRec? = SosRec(
+            o["active"].bool ?: return null,
+            o["started"].num ?: return null,
+            Records.seenOf(o["position"]),
+            o["note"].str,
+            o["crash"].bool ?: return null,
+            o["device"].str ?: return null,
+            o["seq"].ulong ?: return null,
+            o["at"].num ?: return null,
+        )
     }
 }
 
@@ -375,32 +377,32 @@ internal class MySos(
     /** Whether [at] says where the person is in this SOS, and not only where they were before it. */
     fun isFresh(at: Seen): Boolean = at.ts >= startedAt - FRESH_MS
 
-    fun encode(): Json = Json.Arr(
-        listOf(
-            Json.Num(startedAt), Json.Bool(delivered), Json.Num(sentAt), orNull(last?.latE7), orNull(last?.lonE7), orNull(last?.accM), orNull(last?.ts),
-            orNull(cause), Json.Bool(woken), Json.Bool(heard), Json.Num(heardAt), Json.Bool(placed),
-        ),
-    )
+    fun encode(): Json.Obj = record {
+        "started" set startedAt
+        "last" set last?.let { Records.seenJson(it) }
+        "cause" set cause
+        "delivered" set delivered
+        "woken" set woken
+        "heard" set heard
+        "heard_at" set heardAt
+        "sent_at" set sentAt
+        "placed" set placed
+    }
 
     companion object {
         /** A position taken this long before the SOS started is as good as a new one. */
         private const val FRESH_MS = 60_000L
 
-        fun decode(a: List<Json>): MySos? {
-            val n = a.map { it.num }
-            if (n.size < 7) return null
-            val startedAt = n[0] ?: return null
-            val sentAt = n[2] ?: return null
-            val delivered = a[1].bool ?: false
-            return MySos(
-                startedAt, Records.position(n[6], n[3], n[4], n[5]), a.getOrNull(7).str, delivered,
-                // Kept by a version before these: told of, and rung for, once its start had gone.
-                woken = a.getOrNull(8).bool ?: delivered,
-                heard = a.getOrNull(9).bool ?: delivered,
-                heardAt = a.getOrNull(10).num ?: sentAt,
-                sentAt = sentAt,
-                placed = a.getOrNull(11).bool ?: delivered,
-            )
-        }
+        fun decode(o: Json.Obj): MySos? = MySos(
+            o["started"].num ?: return null,
+            Records.seenOf(o["last"]),
+            o["cause"].str,
+            o["delivered"].bool ?: return null,
+            o["woken"].bool ?: return null,
+            o["heard"].bool ?: return null,
+            o["heard_at"].num ?: return null,
+            o["sent_at"].num ?: return null,
+            o["placed"].bool ?: return null,
+        )
     }
 }

@@ -79,7 +79,7 @@ class NamesTest {
         )
         assertEquals(1, told.size)
         assertEquals("", told.single().filter { it in hidden })
-        // One kept by an app from before is put right as it is read again.
+        // One that got into the file all the same is put right as it is read again.
         val old = host.storage.read(Family.FILE)!!.decodeToString().replace("AliceEverything is fine", "Alice\\u202e")
         host.storage.write(Family.FILE, old.encodeToByteArray())
         assertEquals("Alice", Family(Host(host.storage)).nameOf(alice))

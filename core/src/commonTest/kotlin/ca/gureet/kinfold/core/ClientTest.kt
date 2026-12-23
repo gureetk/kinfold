@@ -295,7 +295,12 @@ class ClientTest {
         assertContentEquals(k.identityPub, back.identityPub)
         assertContentEquals(k.encryption.publicKey, back.encryption.publicKey)
         assertFailsWith<ProtocolException> { DeviceKeys.decode(p, k.encode() + byteArrayOf(0)) }
-        assertFailsWith<ProtocolException> { DeviceKeys.decode(p, byteArrayOf(6) + k.encode().copyOfRange(1, k.encode().size)) }
+        // Another version's keys can't be read, and that shows without trying to.
+        val other = byteArrayOf(2) + k.encode().copyOfRange(1, k.encode().size)
+        assertFailsWith<ProtocolException> { DeviceKeys.decode(p, other) }
+        assertFalse(DeviceKeys.isReadable(other))
+        assertFalse(DeviceKeys.isReadable(ByteArray(0)))
+        assertTrue(DeviceKeys.isReadable(k.encode()))
     }
 
     @Test
@@ -325,18 +330,6 @@ class ClientTest {
     }
 
     private fun contains(data: ByteArray, part: ByteArray): Boolean = (0..data.size - part.size).any { i -> part.indices.all { data[i + it] == part[it] } }
-
-    /**
-     * [k]'s record, with no retired keys, as an older format kept it: format 4 without the flag
-     * for an X-Wing key after the encryption key; before that, the seed in place of the sealed
-     * key and its public half too, and [cut] bytes fewer at the end.
-     */
-    private fun legacy(k: DeviceKeys, format: Int, cut: Int): ByteArray {
-        val e = k.encode()
-        assertEquals(listOf(5, 0, 33, 0, 0), e.slice(listOf(0, 2, 3, 4, 133)).map { it.toInt() }, "format 5, a seed kept as it is, no X-Wing key")
-        if (format == 4) return byteArrayOf(4) + e.copyOfRange(1, 133) + e.copyOfRange(134, e.size)
-        return byteArrayOf(format.toByte(), e[1]) + e.copyOfRange(5, 37) + e.copyOfRange(69, 133) + e.copyOfRange(134, e.size - cut)
-    }
 
     @Test
     fun aNewIdentityKeyKeepsTheAccountAndItsChain() = sync {
@@ -390,27 +383,6 @@ class ClientTest {
         assertEquals(r.keyId, back.keyId)
         assertEquals(setOf(k.keyId, r.keyId), back.hpkeKeys.keys)
         assertEquals(r.retired.map { it.lastCurrentAt }, back.retired.map { it.lastCurrentAt })
-        // A device kept before the identity key could be sealed reads as one whose key isn't
-        // sealed yet; one kept before the chain was kept, as one with none; one kept before keys
-        // were retired, as one with no retired keys either. The last bytes are the retired count
-        // and an empty chain's length.
-        val first = k.encode()
-        assertEquals(listOf(0, 0, 0), first.takeLast(3).map { it.toInt() })
-        val classical = DeviceKeys.decode(p, legacy(k, 4, 0))
-        assertEquals(k.keyId, classical.keyId)
-        assertNull(classical.encryptionPq)
-        assertContentEquals(first, classical.encode(), "read back, it is kept as format 5")
-        val plain = DeviceKeys.decode(p, legacy(k, 3, 0))
-        assertEquals(k.keyId, plain.keyId)
-        assertFalse(plain.identitySealed)
-        assertContentEquals(k.identityPub, plain.identityPub)
-        assertContentEquals(first, plain.encode(), "read back, it is kept as format 5")
-        val noChain = DeviceKeys.decode(p, legacy(k, 2, 2))
-        assertEquals(k.keyId, noChain.keyId)
-        assertTrue(noChain.chain.links.isEmpty())
-        val old = DeviceKeys.decode(p, legacy(k, 1, 3))
-        assertEquals(k.keyId, old.keyId)
-        assertEquals(emptyList(), old.retired)
         // 32 days after it was last current the old key goes, unless a log still holds it.
         val rotatedAt = now + 7UL * day
         assertEquals(1, r.withRetired(emptySet(), rotatedAt + 31UL * day).retired.size)
@@ -424,19 +396,6 @@ class ClientTest {
         assertEquals(listOf(early), r.withRetired(emptySet(), early).retired.map { it.lastCurrentAt })
         assertEquals(listOf(early), r.withRetired(setOf(k.keyId), early).retired.map { it.lastCurrentAt })
         assertEquals(0, r.withRetired(emptySet(), early).withRetired(emptySet(), early + 33UL * day).retired.size)
-    }
-
-    @Test
-    fun aRecordFromBeforeXWingKeepsItsRetiredKeys() = sync {
-        val now = 1_794_571_200_000UL
-        val r = DeviceKeys.create(p, DeviceKind.PHONE, now).rotated(p, now + 1000UL)
-        // Format 4 had no flag for an X-Wing key, after the encryption key or after a retired key.
-        val e = r.encode()
-        assertEquals(listOf(5, 0, 1, 0, 0, 0), e.slice(listOf(0, 133, e.size - 44, e.size - 3, e.size - 2, e.size - 1)).map { it.toInt() })
-        val four = byteArrayOf(4) + e.copyOfRange(1, 133) + e.copyOfRange(134, e.size - 3) + e.copyOfRange(e.size - 2, e.size)
-        val back = DeviceKeys.decode(p, four)
-        assertEquals(r.hpkeKeys.keys, back.hpkeKeys.keys)
-        assertContentEquals(e, back.encode())
     }
 
     @Test
@@ -600,7 +559,7 @@ class ClientTest {
         val storage = MemoryStorage()
         assertEquals(1UL, storage.next("seq", 1UL))
         assertEquals(2UL, storage.next("seq", 1UL))
-        // The sequence number as clients before Storage.next kept it: a u64, the next one to use.
+        // Kept as a u64, the next one to use.
         storage.write("seq", encode { u64(41UL) })
         assertEquals(41UL, storage.next("seq", 1UL))
         assertContentEquals(encode { u64(42UL) }, storage.read("seq"))

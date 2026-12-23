@@ -4,7 +4,6 @@ package ca.gureet.kinfold.core.client
 import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.rendezvous.ShareLinks
 import ca.gureet.kinfold.core.wire.Bytes
-import ca.gureet.kinfold.core.wire.Reader
 import ca.gureet.kinfold.core.wire.encode
 import ca.gureet.kinfold.core.wire.malformed
 import ca.gureet.kinfold.core.wire.readAll
@@ -163,15 +162,12 @@ private class Kept(val secret: Bytes, val createdAt: ULong, val expiresAt: ULong
 /** The links kept, those that ended here included, after [change], counted up to now. Called holding the client's lock. */
 private fun Client.keptShares(change: (List<Kept>) -> List<Kept> = { it }): List<Kept> {
     val now = clock.moment()
-    val old = storageRead(Names.SHARES)
     var kept = emptyList<Kept>()
     storageUpdate(Names.LINKS) { raw ->
         val before = raw?.let(::decodeLinks) ?: emptyList()
-        val taken = old?.let { takeOver(it, now) }.orEmpty().filter { o -> before.none { it.secret == o.secret } }
-        kept = change((before + taken).mapNotNull { k -> k.copy(from = k.from.copy(mono = linkClocks[k.secret]).kept(now, wallMargin = 0)).at(now) })
+        kept = change(before.mapNotNull { k -> k.copy(from = k.from.copy(mono = linkClocks[k.secret]).kept(now, wallMargin = 0)).at(now) })
         encodeLinks(kept).takeUnless { if (raw == null) kept.isEmpty() else it.contentEquals(raw) }
     }
-    if (old != null) storageDelete(Names.SHARES)
     linkClocks.clear()
     for (k in kept) k.from.mono?.let { linkClocks[k.secret] = it }
     return kept
@@ -201,20 +197,3 @@ private fun decodeLinks(raw: ByteArray): List<Kept> = attempt {
         out
     }
 }.getOrDefault(emptyList())
-
-/**
- * The links of a [Names.SHARES] file, `secret[16] ‖ u64 created_at ‖ u64 expires_at` one after
- * another. It doesn't say what the wall clock read when each was made, so what is left of each
- * counts from now, and is a day at most, for its end may have been set by a clock that was ahead.
- */
-private fun takeOver(raw: ByteArray, now: Moment): List<Kept> {
-    val out = ArrayList<Kept>()
-    val r = Reader(raw)
-    while (r.remaining >= 32) {
-        val secret = Bytes.of(r.bytes(16))
-        val created = r.u64()
-        val expires = r.u64()
-        out.add(Kept(secret, created, expires, now, (expires.toLong() - now.at).coerceIn(0, Shares.MAX_MS), ended = false))
-    }
-    return out
-}

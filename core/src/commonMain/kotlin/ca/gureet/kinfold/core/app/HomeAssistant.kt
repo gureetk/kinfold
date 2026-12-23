@@ -427,9 +427,22 @@ internal class PresenceRecords {
     fun encode(): ByteArray = Json.Obj(
         linkedMapOf(
             "v" to Json.Num(1),
-            "homes" to Json.Obj(LinkedHashMap(homes.mapValues { (_, h) -> Json.Arr(listOf(Json.Str(h.place), Json.Num(h.at))) })),
+            "homes" to Json.Obj(
+                homes.mapValues { (_, h) ->
+                    record {
+                        "place" set h.place
+                        "at" set h.at
+                    }
+                },
+            ),
             "consents" to Json.Obj(
-                LinkedHashMap(consents.mapValues { (_, c) -> Json.Arr(listOf(Json.Str(c.terms.key), Json.Num(c.at), Json.Bool(c.withName))) }),
+                consents.mapValues { (_, c) ->
+                    record {
+                        "terms" set c.terms.key
+                        "at" set c.at
+                        "with_name" set c.withName
+                    }
+                },
             ),
             "declined" to Json.Obj(LinkedHashMap(declined.mapValues { Json.Str(it.value) })),
             "asked" to Json.Obj(LinkedHashMap(asked.mapValues { Json.Num(it.value) })),
@@ -445,13 +458,13 @@ internal class PresenceRecords {
             val r = PresenceRecords()
             fun fields(name: String) = o[name].fields.orEmpty().filterKeys { Base64Url.decode(it) != null }
             for ((k, v) in fields("homes")) {
-                val a = v.items ?: continue
-                r.homes[k] = InstallHome(a.getOrNull(0).str ?: continue, a.getOrNull(1).num ?: continue)
+                val h = v as? Json.Obj ?: continue
+                r.homes[k] = InstallHome(h["place"].str ?: continue, h["at"].num ?: continue)
             }
             for ((k, v) in fields("consents")) {
-                val a = v.items ?: continue
-                val terms = a.getOrNull(0).str?.let { Terms.of(it) } ?: continue
-                r.consents[k] = Consent(terms, a.getOrNull(1).num ?: continue, a.getOrNull(2).bool ?: true)
+                val c = v as? Json.Obj ?: continue
+                val terms = c["terms"].str?.let { Terms.of(it) } ?: continue
+                r.consents[k] = Consent(terms, c["at"].num ?: continue, c["with_name"].bool ?: continue)
             }
             for ((k, v) in fields("declined")) v.str?.let { r.declined[k] = it }
             for ((k, v) in fields("asked")) v.num?.let { r.asked[k] = it }

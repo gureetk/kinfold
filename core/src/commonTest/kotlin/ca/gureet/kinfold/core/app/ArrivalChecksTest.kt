@@ -75,7 +75,7 @@ class ArrivalChecksTest {
     @Test
     fun theRecordsKeepWhatTheyHold() {
         val r = CheckRecords()
-        r.checks.add(ArrivalChecks.Check("a", Bytes.zero(16), Bytes.zero(8), 31, 525, "America/Toronto", 42))
+        r.checks.add(ArrivalChecks.Check("a", Bytes.zero(16), Bytes.zero(8), 31, 525, "America/Toronto", 42, Moment(42), 0))
         r.checks.add(ArrivalChecks.Check("b", Bytes.zero(16), Bytes.zero(8), 1, 0, "UTC", 42, Moment(40, 39), 41))
         r.heard["x.y"] = Heard(true, 7)
         val back = CheckRecords.decode(r.encode())!!

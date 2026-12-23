@@ -5,7 +5,6 @@ import ca.gureet.kinfold.core.client.Client
 import ca.gureet.kinfold.core.client.ClientListener
 import ca.gureet.kinfold.core.client.Delivery
 import ca.gureet.kinfold.core.client.MemoryStorage
-import ca.gureet.kinfold.core.client.Names
 import ca.gureet.kinfold.core.client.Payloads
 import ca.gureet.kinfold.core.client.Transport
 import ca.gureet.kinfold.core.client.admit
@@ -16,7 +15,6 @@ import ca.gureet.kinfold.core.client.joinAsks
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.rendezvous.Invite
 import ca.gureet.kinfold.core.wire.Bytes
-import ca.gureet.kinfold.core.wire.encode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -24,7 +22,6 @@ import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -75,7 +72,6 @@ class EnvelopeNumbersServerTest {
         val other = numbers(b, second, 2)
         assertEquals(listOf(first.last() + 1UL), numbers(b, home, 1), "what went to the second circle counts there alone")
         assertEquals(listOf(other.last() + 1UL), numbers(b, second, 1))
-        assertNull(storage.read(Names.SEQ))
 
         // A circle left and joined again goes on from where it was: the others still hold those numbers.
         val secrets = b.secrets(home)
@@ -83,15 +79,6 @@ class EnvelopeNumbersServerTest {
         assertTrue(b.dropCircle(home))
         b.addCircle(home, secrets, entries)
         assertEquals(listOf(first.last() + 2UL), numbers(b, home, 1))
-
-        // A device that counted over all its circles until now goes on in each from there.
-        for (id in listOf(home, second)) storage.delete(Names.seq(id))
-        storage.write(Names.SEQ, encode { u64(500UL) })
-        val updated = assertNotNull(Client.load(p, transport, storage))
-        updated.login()
-        assertEquals(listOf(500UL, 501UL), numbers(updated, home, 2))
-        assertEquals(listOf(500UL), numbers(updated, second, 1))
-        assertEquals(listOf(502UL), numbers(updated, home, 1))
     }
 
     /** Lets the phone that [joiner] gives for the invite into [circle]. */

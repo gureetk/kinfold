@@ -23,8 +23,6 @@ import ca.gureet.kinfold.core.client.postShare
 import ca.gureet.kinfold.core.client.shares
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.payload.Json
-import ca.gureet.kinfold.core.wire.Base64Url
-import ca.gureet.kinfold.core.wire.encode
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -351,38 +349,6 @@ class LinksEndTest {
         a.link()
         assertEquals(2, a.deletes)
         assertEquals(1, a.c.shares().size)
-    }
-
-    // ---- the file it was in ----
-
-    /** `shares`, as phones kept it before: each link goes on for what is left of it, a day at most. */
-    @Test
-    fun linksFromBeforeGoOn() = runBlocking<Unit> {
-        val a = phone(holds = true)
-        val now = a.c.clock.now()
-        val hour = p.random(16)
-        val far = p.random(16)
-        a.t.storage.write(
-            Names.SHARES,
-            encode {
-                for ((secret, lasts) in listOf(hour to HOUR, far to 9 * 24 * HOUR)) {
-                    bytes(secret)
-                    u64(now)
-                    u64(now + lasts.toULong())
-                }
-            },
-        )
-        a.restart()
-        val links = a.c.shares()
-        assertEquals(listOf(hour.toList(), far.toList()), links.map { it.secret.toByteArray().toList() })
-        assertNull(a.t.storage.read(Names.SHARES))
-        for (l in links) a.open.add(Base64Url.encode(l.linkId.toByteArray()))
-        assertEquals(2, a.fix())
-        a.wait(61 * MINUTE)
-        assertEquals(1, a.fix(), "the hour is over")
-        a.restart()
-        a.wait(23 * HOUR)
-        assertEquals(0, a.fix(), "and so is a day")
     }
 
     // ---- a phone that has stopped sending ----

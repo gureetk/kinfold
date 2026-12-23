@@ -138,7 +138,7 @@ private suspend fun Client.openIdentity(use: IdentityUse): ByteArray {
 
 /**
  * Seals the identity key where it is kept as it is and the device now has a passcode or screen
- * lock: after an update from a version that kept it so, or once the person sets a lock (§4.1).
+ * lock, which the person may have set since the key was made (§4.1).
  * Asks nobody. True if it sealed it.
  */
 suspend fun Client.sealIdentity(): Boolean = lock.withLock {

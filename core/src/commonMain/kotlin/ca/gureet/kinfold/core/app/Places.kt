@@ -492,6 +492,23 @@ internal class Fence(
         pending = null
         return true
     }
+
+    fun encode(): Json.Obj = record {
+        "inside" set inside
+        "pending" set pending
+        "pending_since" set pendingSince
+        "lat" set latE7
+        "lon" set lonE7
+        "radius" set radiusM
+        "since" set since
+    }
+
+    companion object {
+        fun decode(o: Json.Obj): Fence? = Fence(
+            o["inside"].bool, o["pending"].bool, o["pending_since"].num ?: return null, o["lat"].num ?: return null, o["lon"].num ?: return null,
+            o["radius"].num ?: return null, o["since"].num ?: return null,
+        )
+    }
 }
 
 /** What [Places] keeps in `app-places`. */
@@ -508,21 +525,7 @@ internal class PlaceRecords {
     fun encode(): ByteArray = Json.Obj(
         linkedMapOf(
             "v" to Json.Num(1),
-            "fences" to Json.Obj(
-                fences.mapValues { (_, f) ->
-                    Json.Arr(
-                        listOf(
-                            orNull(f.inside),
-                            orNull(f.pending),
-                            Json.Num(f.pendingSince),
-                            Json.Num(f.latE7),
-                            Json.Num(f.lonE7),
-                            Json.Num(f.radiusM),
-                            Json.Num(f.since),
-                        ),
-                    )
-                },
-            ),
+            "fences" to Json.Obj(fences.mapValues { it.value.encode() }),
             "quiet" to Json.Arr(quiet.map { Json.Str(it) }),
             "send" to Json.Bool(send),
             "approx" to Json.Bool(whileApprox),
@@ -537,11 +540,7 @@ internal class PlaceRecords {
         fun decode(data: ByteArray?): PlaceRecords? {
             val o = data?.let { Json.parseObject(it, Json.Limits.MESSAGE) } ?: return null
             val r = PlaceRecords()
-            o["fences"].fields?.forEach { (k, v) ->
-                val a = v.items ?: return@forEach
-                if (a.size < 6) return@forEach
-                r.fences[k] = Fence(a[0].bool, a[1].bool, a[2].num ?: 0, a[3].num ?: 0, a[4].num ?: 0, a[5].num ?: 0, a.getOrNull(6).num ?: 0)
-            }
+            o["fences"].recordsInto(r.fences) { Fence.decode(it) }
             o["quiet"].items?.forEach { it.str?.let { s -> r.quiet.add(s) } }
             r.send = o["send"].bool ?: true
             r.whileApprox = o["approx"].bool ?: false

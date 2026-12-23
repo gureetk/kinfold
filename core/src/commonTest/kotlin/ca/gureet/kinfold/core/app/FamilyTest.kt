@@ -454,10 +454,6 @@ class FamilyTest {
         assertEquals(mapOf("a" to 3L), back.teens.tamperAt)
         assertEquals(setOf("a"), back.teens.guarded)
         assertEquals(mapOf("a" to 30), back.grantMin)
-        // Records from before teens: nothing.
-        val old = Records.decode("""{"precision":"exact"}""".encodeToByteArray()) ?: error("didn't decode")
-        assertTrue(old.teens.asks.isEmpty())
-        assertEquals(0, old.teens.choiceAt)
     }
 
     /**

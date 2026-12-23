@@ -228,7 +228,23 @@ class Chat internal constructor(private val f: Family) {
         files.write(rec)
     }
 
-    internal data class Kept(val id: Bytes, val account: Bytes, val text: String, val at: Long, val state: ChatState, val replyTo: Bytes?)
+    internal data class Kept(val id: Bytes, val account: Bytes, val text: String, val at: Long, val state: ChatState, val replyTo: Bytes?) {
+        fun encode(): Json.Obj = record {
+            "id" set id
+            "account" set account
+            "text" set text
+            "at" set at
+            "state" set state.name.lowercase()
+            "reply_to" set replyTo
+        }
+
+        companion object {
+            fun decode(o: Json.Obj): Kept? = Kept(
+                o["id"].bytes ?: return null, o["account"].bytes ?: return null, o["text"].str ?: return null, o["at"].num ?: return null,
+                o["state"].str?.let { s -> ChatState.entries.firstOrNull { it.name.lowercase() == s } } ?: return null, o["reply_to"].bytes,
+            )
+        }
+    }
 
     companion object {
         internal const val FILE = "app-chat"
@@ -325,44 +341,20 @@ internal class ChatRecords {
     val rang = LinkedHashMap<String, Long>()
 
     /** The record with [messages], or only some of them. */
-    fun encode(messages: List<Chat.Kept> = this.messages): ByteArray = Json.Obj(
-        linkedMapOf(
-            "v" to Json.Num(1),
-            "seen" to Json.Num(seenAt),
-            "rang" to Json.Obj(rang.mapValues { Json.Num(it.value) }),
-            "messages" to Json.Arr(
-                messages.map { m ->
-                    Json.Arr(
-                        listOf(
-                            Json.Str(b64(m.id)),
-                            Json.Str(b64(m.account)),
-                            Json.Str(m.text),
-                            Json.Num(m.at),
-                            Json.Str(m.state.name.lowercase()),
-                            m.replyTo?.let { Json.Str(b64(it)) } ?: Json.Null,
-                        ),
-                    )
-                },
-            ),
-        ),
-    ).encode()
+    fun encode(messages: List<Chat.Kept> = this.messages): ByteArray = record {
+        "v" set 1
+        "seen" set seenAt
+        "rang" set numbers(rang)
+        "messages" set Json.Arr(messages.map { it.encode() })
+    }.encode()
 
     companion object {
         fun decode(data: ByteArray?): ChatRecords? {
             val o = data?.let { Json.parseObject(it, Json.Limits.MESSAGE) } ?: return null
             val r = ChatRecords()
             r.seenAt = o["seen"].num ?: 0
-            o["rang"].fields?.forEach { (k, v) -> v.num?.let { r.rang[k] = it } }
-            o["messages"].items?.forEach { j ->
-                val a = j.items ?: return@forEach
-                if (a.size < 6) return@forEach
-                val id = a[0].bytes ?: return@forEach
-                val account = a[1].bytes ?: return@forEach
-                val text = a[2].str ?: return@forEach
-                val at = a[3].num ?: return@forEach
-                val state = a[4].str?.let { s -> ChatState.entries.firstOrNull { it.name.lowercase() == s } } ?: return@forEach
-                r.messages.add(Chat.Kept(id, account, text, at, state, a[5].bytes))
-            }
+            o["rang"].numbersInto(r.rang)
+            o["messages"].recordsInto(r.messages) { Chat.Kept.decode(it) }
             return r
         }
     }

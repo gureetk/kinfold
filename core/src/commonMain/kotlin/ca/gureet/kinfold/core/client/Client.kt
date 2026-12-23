@@ -1790,11 +1790,9 @@ class Client private constructor(
     /**
      * The next envelope sequence number in [circleId], stored as used before it is (§7.1). Through
      * [Storage.next], so that an iPhone's app extensions, which send as the same device, never
-     * take a number the app took. A device that counted over all its circles before goes on in each
-     * from the number it had reached, so that none is used twice.
+     * take a number the app took.
      */
-    private fun nextSeq(circleId: Bytes): ULong =
-        storage.next(Names.seq(circleId), storage.read(Names.SEQ)?.let { raw -> readAll(raw) { u64() } } ?: 1UL)
+    private fun nextSeq(circleId: Bytes): ULong = storage.next(Names.seq(circleId), 1UL)
 
     /**
      * [upload], with the wake-up while the server has one left for this device. Once it hasn't, it
@@ -2442,7 +2440,7 @@ class Client private constructor(
      */
     private fun readForks(v: CircleView): Map<Bytes, Bytes> = decodeForks(storage.read(Names.forked(v.id))).filterKeys { !v.state.hasEntry(it) }
 
-    /** `device ‖ head` for each, as an older version wrote the one it kept. */
+    /** `device ‖ head` for each. */
     private fun decodeForks(raw: ByteArray?): Map<Bytes, Bytes> {
         val all = LinkedHashMap<Bytes, Bytes>()
         for (i in 0 until (raw?.size ?: 0) / 48) {
@@ -2683,12 +2681,8 @@ class Client private constructor(
         /** The clock as another process left it (§8.4): its trusted time, highest time and signed clock. */
         private class SavedTimes(val trusted: ULong, val highest: ULong, val signed: ULong)
 
-        /** The stored clock: `u64 trusted ‖ u64 highest ‖ u64 signed`, where older versions wrote the first alone, or the first two. */
-        private fun readClock(raw: ByteArray): SavedTimes = readAll(raw) {
-            val trusted = u64()
-            val highest = if (remaining >= 8) u64() else 0UL
-            SavedTimes(trusted, highest, if (remaining >= 8) u64() else trusted)
-        }
+        /** The stored clock: `u64 trusted ‖ u64 highest ‖ u64 signed`. */
+        private fun readClock(raw: ByteArray): SavedTimes = readAll(raw) { SavedTimes(u64(), u64(), u64()) }
 
         /** Refusals that mean the device's log is behind: catch up and try again. */
         private val RESYNC = setOf(Reason.UNKNOWN_LOG_HEAD, Reason.SENDER_NOT_ACTIVE)
@@ -2869,9 +2863,6 @@ internal object Names {
     const val DEVICE = "device"
     const val PENDING_TOKEN = "pending-token"
     const val CLOCK = "clock"
-
-    /** The next envelope number of a device that counted over all its circles, before each had a counter of its own ([seq]). Never written now. */
-    const val SEQ = "seq"
     const val CURSOR = "cursor"
     const val CIRCLES = "circles"
     const val PUSH = "push"
@@ -2879,9 +2870,6 @@ internal object Names {
     const val INVITES = "invites"
     /** The share links this device made ([Kept]), each with the secret its address carries. */
     const val LINKS = "links"
-
-    /** The same before how long each lasts was kept: taken over once, and deleted. */
-    const val SHARES = "shares"
     const val SHARE_SEQ = "share-seq"
 
     /** The certificate of the account's recovery device, once this phone has made a kit (§10.4). */
