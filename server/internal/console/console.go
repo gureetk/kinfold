@@ -21,7 +21,6 @@ package console
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
@@ -34,10 +33,13 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/gureetk/kinfold/server/internal/kcrypto"
 )
 
 const (
@@ -64,8 +66,6 @@ type Config struct {
 	BackupDir string
 	// Now is time.Now if nil.
 	Now func() time.Time
-	// Random is crypto/rand if nil.
-	Random io.Reader
 }
 
 // Console serves the web console.
@@ -90,9 +90,6 @@ type session struct {
 func New(cfg Config) *Console {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
-	}
-	if cfg.Random == nil {
-		cfg.Random = rand.Reader
 	}
 	c := &Console{cfg: cfg, hosts: map[string]bool{}, client: &http.Client{Transport: cfg.Admin, Timeout: 10 * time.Minute},
 		sessions: map[[32]byte]*session{}}
@@ -173,13 +170,8 @@ func sameOrigin(r *http.Request) bool {
 
 // ---- sessions ----
 
-func (c *Console) random() string {
-	b := make([]byte, 32)
-	if _, err := io.ReadFull(c.cfg.Random, b); err != nil {
-		panic(err) // crypto/rand doesn't fail
-	}
-	return base64.RawURLEncoding.EncodeToString(b)
-}
+// secret is a new one, such as a session's.
+func secret() string { return base64.RawURLEncoding.EncodeToString(kcrypto.Random(32)) }
 
 // session is the request's session, which it keeps alive, or nil.
 func (c *Console) session(r *http.Request) *session {
@@ -221,14 +213,14 @@ func (c *Console) login(w http.ResponseWriter, r *http.Request) {
 		c.signin(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	id, now := c.random(), c.cfg.Now()
+	id, now := secret(), c.cfg.Now()
 	c.mu.Lock()
 	for k, s := range c.sessions {
 		if now.Sub(s.used) >= IdleLife || now.Sub(s.opened) >= MaxLife {
 			delete(c.sessions, k)
 		}
 	}
-	c.sessions[sha256.Sum256([]byte(id))] = &session{csrf: c.random(), opened: now, used: now}
+	c.sessions[sha256.Sum256([]byte(id))] = &session{csrf: secret(), opened: now, used: now}
 	c.mu.Unlock()
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: id, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode,
 		Secure: r.TLS != nil})
@@ -461,21 +453,21 @@ func (c *Console) tokens(r *http.Request) (result, error) {
 	return result{page: "tokens", title: "Setup and tokens", data: list}, err
 }
 
-// number reads a whole number from lo to hi from a form, def if it was left empty.
-func number(r *http.Request, name string, lo, hi, def int) (int, error) {
+// number reads a whole number from 1 to hi from a form, def if it was left empty.
+func number(r *http.Request, name string, hi, def int) (int, error) {
 	v := strings.TrimSpace(r.PostFormValue(name))
 	if v == "" {
 		return def, nil
 	}
 	n, err := strconv.Atoi(v)
-	if err != nil || n < lo || n > hi {
-		return 0, fmt.Errorf("%s is a whole number from %d to %d", strings.ReplaceAll(name, "_", " "), lo, hi)
+	if err != nil || n < 1 || n > hi {
+		return 0, fmt.Errorf("%s is a whole number from 1 to %d", strings.ReplaceAll(name, "_", " "), hi)
 	}
 	return n, nil
 }
 
 func (c *Console) makeSetup(r *http.Request, _ *session) (result, error) {
-	hours, err := number(r, "hours", 1, 720, 24)
+	hours, err := number(r, "hours", 720, 24)
 	if err != nil {
 		return result{}, err
 	}
@@ -494,7 +486,7 @@ func (c *Console) makeSetup(r *http.Request, _ *session) (result, error) {
 }
 
 func (c *Console) makeToken(r *http.Request, _ *session) (result, error) {
-	days, err := number(r, "days", 1, 30, 7)
+	days, err := number(r, "days", 30, 7)
 	if err != nil {
 		return result{}, err
 	}
@@ -691,16 +683,8 @@ func (c *Console) settings(r *http.Request) (result, error) {
 		_, set := l.Set[name]
 		out.Limits = append(out.Limits, limit{name, v, set})
 	}
-	sortLimits(out.Limits)
+	slices.SortFunc(out.Limits, func(a, b limit) int { return strings.Compare(a.Name, b.Name) })
 	return result{page: "settings", title: "Settings", data: out}, nil
-}
-
-func sortLimits(l []limit) {
-	for i := 1; i < len(l); i++ {
-		for j := i; j > 0 && l[j].Name < l[j-1].Name; j-- {
-			l[j], l[j-1] = l[j-1], l[j]
-		}
-	}
 }
 
 func (c *Console) changeSettings(r *http.Request, _ *session) (result, error) {
@@ -722,7 +706,7 @@ func (c *Console) changeLimit(r *http.Request, _ *session) (result, error) {
 	n := 0
 	if r.PostFormValue("reset") == "" {
 		var err error
-		if n, err = number(r, "value", 1, 1_000_000, -1); err != nil || n < 0 {
+		if n, err = number(r, "value", 1_000_000, -1); err != nil || n < 0 {
 			return result{}, errors.New("a limit is a whole number from 1 to 1,000,000")
 		}
 	}
@@ -736,7 +720,7 @@ func (c *Console) changeLimit(r *http.Request, _ *session) (result, error) {
 }
 
 func (c *Console) startRepair(r *http.Request, _ *session) (result, error) {
-	hours, err := number(r, "hours", 1, 72, 72)
+	hours, err := number(r, "hours", 72, 72)
 	if err != nil {
 		return result{}, err
 	}

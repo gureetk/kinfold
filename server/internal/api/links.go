@@ -327,11 +327,9 @@ func (s *Server) getLinkSlot(q *request) error {
 	if !ok {
 		return errNotFound
 	}
-	wait := 0
-	if v := q.r.URL.Query().Get("wait"); v != "" {
-		if wait, err = strconv.Atoi(v); err != nil || wait < 0 {
-			return badRequest("bad wait")
-		}
+	wait, err := q.wait()
+	if err != nil {
+		return err
 	}
 	phoneSide := !slot.byPhone // the phone reads what the new device writes
 	if phoneSide {
@@ -340,7 +338,6 @@ func (s *Server) getLinkSlot(q *request) error {
 		}
 	}
 	return s.longPoll(q, "link/"+string(id)+"/"+name, wait, func() (bool, error) {
-		q.now = s.cfg.Clock.Now()
 		s.links.mu.Lock()
 		m, err := s.linkBox(q, id)
 		if err == nil && phoneSide && (m.account == nil || !bytes.Equal(m.account, q.dev.Account)) {
@@ -358,7 +355,7 @@ func (s *Server) getLinkSlot(q *request) error {
 			return false, err
 		}
 		s.stampTime(q.w)
-		writeBytes(q.w, http.StatusOK, got)
+		writeBytes(q.w, got)
 		return true, nil
 	})
 }

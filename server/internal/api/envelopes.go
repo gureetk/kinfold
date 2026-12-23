@@ -5,9 +5,9 @@ package api
 import (
 	"bytes"
 	"crypto/sha256"
+	"errors"
 	"log/slog"
 	"net/http"
-	"strconv"
 
 	"github.com/gureetk/kinfold/server/internal/envelope"
 	"github.com/gureetk/kinfold/server/internal/memberlog"
@@ -196,7 +196,7 @@ func (s *Server) storeEnvelope(q *request, id []byte, wake string, raw []byte) (
 			// that a phone that sent too many positions can still send an SOS. The limit of each
 			// minute holds for it too.
 			if ok, wait := s.limiter.allow("envelope/hour/"+string(q.dev.ID), l.EnvelopesPerHour, hour, q.now); !ok {
-				if full, _ := s.limiter.full(notifyKey(q.dev.ID), l.WakeNotify, hour, q.now); wake != "notify" || full {
+				if full, _ := s.limiter.full(notifyKey(q.dev.ID), l.WakeNotify, q.now); wake != "notify" || full {
 					return rateLimited(wait)
 				}
 			}
@@ -207,7 +207,7 @@ func (s *Server) storeEnvelope(q *request, id []byte, wake string, raw []byte) (
 			return firstErr(h.err, sn.err)
 		}
 		if err != nil {
-			if r, ok := err.(*envelope.Refused); ok {
+			if r, ok := errors.AsType[*envelope.Refused](err); ok {
 				return refused(r.Reason, headOf(c.State))
 			}
 			return err
@@ -273,13 +273,9 @@ func (s *Server) inbox(q *request) error {
 	if err != nil {
 		return err
 	}
-	limit := maxInboxPage
-	if v := q.r.URL.Query().Get("limit"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 {
-			return badRequest("bad limit")
-		}
-		limit = min(n, maxInboxPage)
+	limit, err := q.limit(maxInboxPage)
+	if err != nil {
+		return err
 	}
 	var envs []store.Envelope
 	var more bool
@@ -310,6 +306,6 @@ func (s *Server) inbox(q *request) error {
 	if more {
 		q.w.Header().Set("Kinfold-More", "1")
 	}
-	writeBytes(q.w, http.StatusOK, out)
+	writeBytes(q.w, out)
 	return nil
 }

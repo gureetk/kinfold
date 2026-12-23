@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/gureetk/kinfold/server/internal/datadir"
+	"github.com/gureetk/kinfold/server/internal/kcrypto"
 	"github.com/gureetk/kinfold/server/internal/store"
 )
 
@@ -103,7 +104,7 @@ func (a *Admin) writeBackup(snapshot func(path string) error, file string, now u
 			os.Remove(tmp)
 		}
 	}()
-	db := filepath.Join(a.DataDir, "backup-"+hex.EncodeToString(a.random(8))+".db") // datadir.Tidy knows the name
+	db := filepath.Join(a.DataDir, "backup-"+hex.EncodeToString(kcrypto.Random(8))+".db") // datadir.Tidy knows the name
 	if err := snapshot(db); err != nil {
 		return 0, err
 	}

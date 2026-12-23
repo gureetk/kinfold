@@ -236,23 +236,21 @@ func (s *Server) latestShare(q *request) error {
 			return badRequest("bad after")
 		}
 	}
-	wait := 0
-	if v := q.r.URL.Query().Get("wait"); v != "" {
-		if wait, err = strconv.Atoi(v); err != nil || wait < 0 {
-			return badRequest("bad wait")
-		}
+	wait, err := q.wait()
+	if err != nil {
+		return err
 	}
 	return s.longPoll(q, "share/"+string(id), wait, func() (bool, error) {
 		var sh store.Share
 		err := s.cfg.Store.View(func(tx store.Tx) (err error) {
-			sh, err = shareLive(tx, id, s.cfg.Clock.Now())
+			sh, err = shareLive(tx, id, q.now)
 			return err
 		})
 		if err != nil || sh.Update == nil || sh.Seq <= after {
 			return false, err
 		}
 		s.stampTime(q.w)
-		writeBytes(q.w, http.StatusOK, sh.Update)
+		writeBytes(q.w, sh.Update)
 		return true, nil
 	})
 }

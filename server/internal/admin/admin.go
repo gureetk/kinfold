@@ -2,15 +2,14 @@
 
 // Package admin is the operator's API (API.md §16): JSON over HTTP on a Unix socket that
 // file permissions protect, never on the network. It handles nothing encrypted and shows
-// no location, name or role. So far it covers what a first device needs: setup codes and
-// registration tokens, plus the settings, operators, repair mode, the map files, the
-// accounts, devices and circles as far as the server knows them, and the one-time links that
-// open the web console in kinfold-web.
+// no location, name or role. It covers setup codes and registration tokens, the settings and
+// limits, operators, backups and repair mode, the map files, the accounts, devices and circles
+// as far as the server knows them, and the one-time links that open the web console in
+// kinfold-web.
 package admin
 
 import (
 	"crypto/ed25519"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -29,6 +28,7 @@ import (
 	"github.com/gureetk/kinfold/server/internal/clock"
 	"github.com/gureetk/kinfold/server/internal/httplog"
 	"github.com/gureetk/kinfold/server/internal/identity"
+	"github.com/gureetk/kinfold/server/internal/kcrypto"
 	"github.com/gureetk/kinfold/server/internal/store"
 	"github.com/gureetk/kinfold/server/internal/tiles"
 	"github.com/gureetk/kinfold/server/internal/wire"
@@ -70,9 +70,6 @@ type Admin struct {
 
 // Handler returns the HTTP handler to serve on the admin socket.
 func (a *Admin) Handler() http.Handler {
-	if a.Random == nil {
-		a.Random = rand.Reader
-	}
 	m := http.NewServeMux()
 	m.HandleFunc("POST /setup", a.wrap(a.setup))
 	m.HandleFunc("POST /tokens", a.wrap(a.createToken))
@@ -152,10 +149,7 @@ func decode(r *http.Request, v any) error {
 }
 
 func (a *Admin) newToken(tx store.Tx, life uint64) ([]byte, store.Token, error) {
-	tok := make([]byte, 32)
-	if _, err := io.ReadFull(a.Random, tok); err != nil {
-		return nil, store.Token{}, err
-	}
+	tok := kcrypto.Random(32)
 	now := a.Clock.Now()
 	h := sha256.Sum256(tok)
 	t := store.Token{Hash: h[:], CreatedAt: now, ExpiresAt: now + life}
@@ -390,8 +384,10 @@ func (a *Admin) startRepair(r *http.Request) (int, any, error) {
 	if err := decode(r, &in); err != nil {
 		return 0, nil, err
 	}
-	if in.Hours == 0 || in.Hours > MaxRepairHours {
+	if in.Hours == 0 {
 		in.Hours = MaxRepairHours
+	} else if in.Hours > MaxRepairHours {
+		return 0, nil, &httpError{http.StatusBadRequest, fmt.Sprintf("repair mode lasts at most %d hours", MaxRepairHours)}
 	}
 	var st store.Settings
 	err := a.Store.Update(func(tx store.Tx) error {
@@ -616,12 +612,6 @@ func (a *Admin) listCircles(*http.Request) (int, any, error) {
 
 // ---- health ----
 
-func (a *Admin) random(n int) []byte {
-	b := make([]byte, n)
-	io.ReadFull(a.Random, b)
-	return b
-}
-
 // status is the running server's health, repair mode and last backup.
 func (a *Admin) status(r *http.Request) (int, any, error) {
 	if a.API == nil {
@@ -761,7 +751,7 @@ const (
 // before it opens a session. Codes live in memory only, so a restart forgets them.
 func (a *Admin) createLink(*http.Request) (int, any, error) {
 	now := a.Clock.Now()
-	code := a.random(32)
+	code := kcrypto.Random(32)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.links == nil {

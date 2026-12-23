@@ -686,6 +686,11 @@ func TestInvites(t *testing.T) {
 	// 45 minutes on, past the half hour asked for the second time, the invite is still open.
 	e.clk.Advance(2_700_000)
 	expect(t, e.octets("POST", path2+"/requests", join(mk(2), 1), sam), http.StatusCreated, "")
+	// One that ends while someone waits for its result is gone for them too, not still open.
+	go func() { got <- e.do(call{method: "GET", path: path2 + "/result?wait=1", token: sam}) }()
+	time.Sleep(100 * time.Millisecond)
+	e.clk.Advance(1_200_000)
+	expect(t, <-got, http.StatusGone, "gone")
 	// A result is kept for a day after it is written.
 	e.clk.Advance(api.ResultKeep)
 	sam = e.login(by("sam/phone"))

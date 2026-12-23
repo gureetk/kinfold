@@ -8,7 +8,6 @@ package api
 
 import (
 	"crypto/ed25519"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -76,8 +75,6 @@ type Config struct {
 	Store store.Store
 	// Limits are the rate limits; zero values take the defaults of API.md §3.
 	Limits Limits
-	// Random is the source of challenges, tokens and session tokens; crypto/rand if nil.
-	Random io.Reader
 	// Stream sets the stream's intervals; zero values take the defaults of API.md §7.
 	Stream StreamTimes
 	// Push is how the server reaches push hosts (API.md §12).
@@ -128,9 +125,6 @@ type Server struct {
 
 // New returns a Server.
 func New(cfg Config) *Server {
-	if cfg.Random == nil {
-		cfg.Random = rand.Reader
-	}
 	cfg.Stream = cfg.Stream.withDefaults()
 	cfg.Push = cfg.Push.withDefaults()
 	s := &Server{cfg: cfg, mux: http.NewServeMux(), limiter: newLimiter(cfg.Limits.withDefaults()), waits: newHub(),
@@ -416,10 +410,10 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	json.NewEncoder(w).Encode(v)
 }
 
-func writeBytes(w http.ResponseWriter, status int, b []byte) {
+func writeBytes(w http.ResponseWriter, b []byte) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", strconv.Itoa(len(b)))
-	w.WriteHeader(status)
+	w.WriteHeader(http.StatusOK)
 	w.Write(b)
 }
 
@@ -484,6 +478,33 @@ func (q *request) pathID(name string) ([]byte, error) {
 		return nil, badRequest("bad " + name)
 	}
 	return id, nil
+}
+
+// limit is ?limit=, the most entries to answer with; most if it is missing or more than that.
+func (q *request) limit(most int) (int, error) {
+	n, err := q.count("limit", most)
+	if err != nil || n < 1 {
+		return 0, badRequest("bad limit")
+	}
+	return min(n, most), nil
+}
+
+// wait is ?wait=, the seconds a call may wait for its answer (longPoll); none if it is missing.
+func (q *request) wait() (int, error) {
+	n, err := q.count("wait", 0)
+	if err != nil || n < 0 {
+		return 0, badRequest("bad wait")
+	}
+	return n, nil
+}
+
+// count is the whole number of the query parameter name, or def if it is missing.
+func (q *request) count(name string, def int) (int, error) {
+	v := q.r.URL.Query().Get(name)
+	if v == "" {
+		return def, nil
+	}
+	return strconv.Atoi(v)
 }
 
 // ---- sessions (API.md §1, §5) ----
@@ -578,15 +599,6 @@ func (s *Server) signedIn(q *request, who int) error {
 // signedInOrRemoved is signedIn for the calls a removed device may still make.
 func (s *Server) signedInOrRemoved(q *request, who int) error {
 	return s.cfg.Store.View(func(tx store.Tx) error { return s.sessionOrRemoved(q, tx, who) })
-}
-
-// random returns n random bytes.
-func (s *Server) random(n int) []byte {
-	b := make([]byte, n)
-	if _, err := io.ReadFull(s.cfg.Random, b); err != nil {
-		panic("api: no randomness: " + err.Error())
-	}
-	return b
 }
 
 // ---- rate limits (API.md §3) ----
@@ -722,7 +734,7 @@ func (l *limiter) allow(key string, limit int, length, now uint64) (bool, int) {
 
 // full says whether key has reached limit in its current window, without counting a call,
 // and the seconds to wait if so. A budget that counts only what succeeds uses it with note.
-func (l *limiter) full(key string, limit int, length, now uint64) (bool, int) {
+func (l *limiter) full(key string, limit int, now uint64) (bool, int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	w := l.count[key]
@@ -803,6 +815,7 @@ func (s *Server) longPoll(q *request, key string, wait int, read func() (answere
 	deadline := time.Now().Add(time.Duration(min(wait, MaxWaitSeconds)) * time.Second)
 	for {
 		woken, release := s.waits.wait(key)
+		q.now = s.cfg.Clock.Now() // what it waits for may end, and so may its session
 		answered, err := read()
 		if err != nil || answered {
 			release()

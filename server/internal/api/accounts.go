@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gureetk/kinfold/server/internal/identity"
+	"github.com/gureetk/kinfold/server/internal/kcrypto"
 	"github.com/gureetk/kinfold/server/internal/store"
 	"github.com/gureetk/kinfold/server/internal/wire"
 )
@@ -233,6 +234,8 @@ func (s *Server) register(q *request) error {
 		}
 		if _, err := tx.Account(cert.AccountID); err == nil {
 			return alreadyRegistered()
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return err
 		}
 		if err := deviceFree(tx, cert.DeviceID(), cert.AccountID); err != nil {
 			return err
@@ -587,7 +590,7 @@ func (s *Server) challenge(q *request) error {
 	if ok, wait := s.limiter.allow("challenge/device/"+string(in.DeviceID)+"/"+addr, l.ChallengesPerDevice, minute, q.now); !ok {
 		return rateLimited(wait)
 	}
-	ch := s.random(32)
+	ch := kcrypto.Random(32)
 	exp := q.now + ChallengeLife
 	if err := s.cfg.Store.Update(func(tx store.Tx) error {
 		return tx.PutChallenge(store.Challenge{Challenge: ch, Device: in.DeviceID, ExpiresAt: exp})
@@ -622,7 +625,7 @@ func (s *Server) login(q *request) error {
 	} else if err != nil {
 		return err
 	}
-	token := s.random(32)
+	token := kcrypto.Random(32)
 	exp := q.now + SessionLife
 	idle := false
 	err := s.update(q, func(tx store.Tx) error {
@@ -633,6 +636,9 @@ func (s *Server) login(q *request) error {
 			return err
 		}
 		d, err := tx.Device(in.DeviceID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
 		if err != nil || q.now >= ch.ExpiresAt || !bytes.Equal(ch.Device, in.DeviceID) ||
 			!identity.AuthOK(d.DSK, s.ServerKey(), in.Challenge, in.DeviceID, in.DeviceSig) {
 			return errChallengeSpent // the challenge is used up either way

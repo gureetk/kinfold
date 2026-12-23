@@ -108,7 +108,11 @@ func TestAdmin(t *testing.T) {
 		return ok
 	}
 	st.Update(func(tx store.Tx) error { return tx.PutSession(session("before")) })
-	set = obj(call("POST", "/repair", `{"hours": 1000}`, http.StatusOK))
+	call("POST", "/repair", `{"hours": 73}`, http.StatusBadRequest)
+	if !has("before") {
+		t.Error("a refused repair ended a login")
+	}
+	set = obj(call("POST", "/repair", `{}`, http.StatusOK))
 	if set["repair_until"] != float64(clk.Now()+admin.MaxRepairHours*3_600_000) {
 		t.Errorf("repair: %v", set)
 	}

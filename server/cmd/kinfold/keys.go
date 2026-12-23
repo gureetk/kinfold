@@ -18,16 +18,14 @@ import (
 	"github.com/gureetk/kinfold/server/internal/api"
 	"github.com/gureetk/kinfold/server/internal/apns"
 	"github.com/gureetk/kinfold/server/internal/datadir"
+	"github.com/gureetk/kinfold/server/internal/kcrypto"
 )
 
 // loadKey reads the server key's seed, making one on first start. It never leaves this file.
 func loadKey(path string) (ed25519.PrivateKey, error) {
 	seed, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		seed = make([]byte, ed25519.SeedSize)
-		if _, err := rand.Read(seed); err != nil {
-			return nil, err
-		}
+		seed = kcrypto.Random(ed25519.SeedSize)
 		if err := datadir.WriteFile(path, seed); err != nil {
 			return nil, err
 		}
