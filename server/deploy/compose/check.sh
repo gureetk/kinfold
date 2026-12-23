@@ -65,6 +65,8 @@ docker compose exec -T kinfold kinfold setup | grep -q 'KFS0' || fail "kinfold s
 docker compose exec -T kinfold kinfold backup /var/backups/kinfold/check.tar > /dev/null || fail "kinfold backup"
 docker compose cp kinfold:/var/backups/kinfold/check.tar "$work/check.tar" > /dev/null 2>&1 || fail "the backup isn't in its volume"
 [ -s "$work/check.tar" ] || fail "the backup is empty"
+# The nightly line of the install guide.
+docker compose exec -T kinfold kinfold backup /var/backups/kinfold --keep 14 | grep -q '/var/backups/kinfold/kinfold-20' || fail "kinfold backup into a folder"
 echo "operator: status, a setup code, a backup in its volume"
 
 # The family web map, on its own name, with web devices switched on.
@@ -115,6 +117,8 @@ docker compose exec -T kinfold kinfold region list | grep -q '^check  "Check"' |
 c "$url/.well-known/kinfold" | grep -q '"tiles"' || fail "discovery lacks tiles"
 echo "guide: member tokens, a region from maps/"
 docker compose stop kinfold > /dev/null 2>&1
+code=$(docker inspect -f '{{.State.ExitCode}}' "$(docker compose ps -aq kinfold)")
+[ "$code" = 0 ] || fail "the server didn't stop by itself: exit $code"
 docker compose run --rm --no-deps -T kinfold restore /var/backups/kinfold/check.tar | grep -q 'starts in repair mode' || fail "kinfold restore"
 docker compose start kinfold > /dev/null 2>&1
 for _ in $(seq 1 60); do

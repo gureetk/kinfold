@@ -22,7 +22,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -253,20 +253,20 @@ func TestWords(t *testing.T) {
 		sub  []string
 		data string
 	}{
-		{[]string{"operator", "add", "AbCd", "--data", "/d"}, []string{"operator", "add", "AbCd"}, "/d"},
+		{[]string{"AbCd", "--data", "/d"}, []string{"AbCd"}, "/d"},
 		// An account ID whose base64url starts with a dash is still an ID.
-		{[]string{"operator", "add", "-A6WhP7ZXC8oComJwsV7og", "--data", "/d"}, []string{"operator", "add", "-A6WhP7ZXC8oComJwsV7og"}, "/d"},
-		{[]string{"account", "remove", "-x", "-data=/d"}, []string{"account", "remove", "-x"}, "/d"},
+		{[]string{"-A6WhP7ZXC8oComJwsV7og", "--data", "/d"}, []string{"-A6WhP7ZXC8oComJwsV7og"}, "/d"},
+		{[]string{"-x", "-data=/d"}, []string{"-x"}, "/d"},
 		// Values may follow the flags; one that starts with a dash, after "--".
-		{[]string{"operator", "add", "--data", "/d", "AbCd"}, []string{"operator", "add", "AbCd"}, "/d"},
-		{[]string{"operator", "add", "--data", "/d", "--", "-A6WhP7ZXC8oComJwsV7og"}, []string{"operator", "add", "-A6WhP7ZXC8oComJwsV7og"}, "/d"},
-		{[]string{"device", "remove", "--", "--data"}, []string{"device", "remove", "--data"}, "/default"},
-		{[]string{"accounts"}, []string{"accounts"}, "/default"},
+		{[]string{"--data", "/d", "AbCd"}, []string{"AbCd"}, "/d"},
+		{[]string{"--data", "/d", "--", "-A6WhP7ZXC8oComJwsV7og"}, []string{"-A6WhP7ZXC8oComJwsV7og"}, "/d"},
+		{[]string{"--", "--data"}, []string{"--data"}, "/default"},
+		{[]string{"--data=/d"}, nil, "/d"},
 	} {
 		fs := flag.NewFlagSet("test", flag.ContinueOnError)
 		data := fs.String("data", "/default", "")
-		got := words(fs, c.args)
-		if !reflect.DeepEqual(got, c.sub) || *data != c.data {
+		got, err := words(fs, c.args)
+		if err != nil || !slices.Equal(got, c.sub) || *data != c.data {
 			t.Errorf("words(%q) = %q with data %q, want %q with %q", c.args, got, *data, c.sub, c.data)
 		}
 	}

@@ -95,22 +95,32 @@ With Docker Compose, the same way: `kinfold coarse set /maps/coarse.pmtiles`.
 ## Backups
 
 ```sh
-kinfold backup /var/backups/kinfold/kinfold.tar
+kinfold backup /var/backups/kinfold --keep 14
 ```
 
-The archive holds the database and the server's keys, so keep it as safe as the server. It leaves out the maps, which you can make again. With Docker Compose, it lands in the backups volume; copy it off the machine with `docker compose cp kinfold:/var/backups/kinfold/kinfold.tar .`. Back up every night: the systemd install has a cron file for it (`server/deploy/kinfold-backup.cron`), and with Docker Compose put the same command in the host's crontab. The app warns operators when there has been no backup for 36 hours.
+This writes an archive named after the time, such as `kinfold-2026-11-02-0317.tar`, into that folder, and keeps the newest 14 of them. The archive holds the database and the server's keys, so keep it as safe as the server. It leaves out the maps, which you can make again. Give a file name instead of the folder for a backup of your own, which stays until you delete it.
+
+Back up every night. The systemd install has a cron file for it (`server/deploy/kinfold-backup.cron`). With Docker Compose, put this line in the host's crontab, with the path to your copy of the repository:
+
+```
+17 3 * * * cd /path/to/kinfold/server/deploy/compose && docker compose exec -T kinfold kinfold backup /var/backups/kinfold --keep 14
+```
+
+The backups then land in the backups volume. Copy them off the machine now and then: `docker compose cp kinfold:/var/backups/kinfold .` fetches the folder.
+
+Nothing sends you a message when backups stop. On an operator's phone, Settings › **Your server** shows it in red when there has been none for 36 hours, so look there now and then, or have cron mail you what fails (`MAILTO=` at the top of the crontab).
 
 To restore, stop the server, put the backup in place, and start it again:
 
 ```sh
-kinfold restore /var/backups/kinfold/kinfold.tar     # with the server stopped
+kinfold restore /var/backups/kinfold/kinfold-2026-11-02-0317.tar     # with the server stopped
 ```
 
 With Docker Compose:
 
 ```sh
 docker compose stop kinfold
-docker compose run --rm --no-deps kinfold restore /var/backups/kinfold/kinfold.tar
+docker compose run --rm --no-deps kinfold restore /var/backups/kinfold/kinfold-2026-11-02-0317.tar
 docker compose start kinfold
 ```
 
@@ -138,6 +148,7 @@ Android phones keep their own connection to the server while they share their lo
 
 ## When something's wrong
 
+- **The app says the server failed.** The log says what did: `docker compose logs kinfold`, or `journalctl -u kinfold` with systemd. It names the call and the error, such as a full disk, and nothing about who asked.
 - **A phone says it can't reach the server.** Check `https://your.server/healthz` from outside: it answers `{"ok":true}`. If it doesn't, check the machine, the DNS name and the certificate (`docker compose logs caddy`).
 - **Every answer is a 503 that says the server's clock isn't synchronized, `/healthz` too.** Turn on time sync on the machine. It is normal for a moment after the machine starts, until network time has set the clock.
 - **Nobody can join.** Turn on member tokens (see "Letting the family in").

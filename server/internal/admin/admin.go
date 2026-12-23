@@ -9,17 +9,16 @@
 package admin
 
 import (
-	"archive/tar"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -28,6 +27,7 @@ import (
 
 	"github.com/gureetk/kinfold/server/internal/api"
 	"github.com/gureetk/kinfold/server/internal/clock"
+	"github.com/gureetk/kinfold/server/internal/httplog"
 	"github.com/gureetk/kinfold/server/internal/identity"
 	"github.com/gureetk/kinfold/server/internal/store"
 	"github.com/gureetk/kinfold/server/internal/tiles"
@@ -60,6 +60,9 @@ type Admin struct {
 	API *api.Server
 	// DataDir is the server's data directory, where backups take the keys from.
 	DataDir string
+
+	failures httplog.Failures
+	backing  sync.Mutex // held while a backup is written
 
 	mu    sync.Mutex
 	links map[[32]byte]uint64 // the web console's one-time links: the hash of each code, and when it runs out
@@ -108,14 +111,18 @@ type httpError struct {
 
 func (e *httpError) Error() string { return e.msg }
 
+// wrap answers with what fn returns. An error the server didn't expect, such as a full disk, is
+// for the operator to read, so its text is the answer, and it goes in the log as well.
 func (a *Admin) wrap(fn func(*http.Request) (int, any, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		status, out, err := fn(r)
 		if err != nil {
 			var he *httpError
-			status, out = http.StatusInternalServerError, map[string]string{"error": "the server failed"}
 			if errors.As(err, &he) {
 				status, out = he.status, map[string]string{"error": he.msg}
+			} else {
+				a.failures.Log(r.Pattern, err)
+				status, out = http.StatusInternalServerError, map[string]string{"error": "the server failed: " + httplog.Reason(err)}
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -126,9 +133,19 @@ func (a *Admin) wrap(fn func(*http.Request) (int, any, error)) http.HandlerFunc 
 	}
 }
 
+// decode reads a JSON body into v; none leaves v as it is. A name v doesn't have is refused: an
+// operator who misspells a setting would otherwise believe that they changed it.
 func decode(r *http.Request, v any) error {
-	b, err := io.ReadAll(io.LimitReader(r.Body, 16<<10))
-	if err != nil || (len(b) > 0 && json.Unmarshal(b, v) != nil) {
+	d := json.NewDecoder(io.LimitReader(r.Body, 16<<10))
+	d.DisallowUnknownFields()
+	err := d.Decode(v)
+	if errors.Is(err, io.EOF) { // no body
+		return nil
+	}
+	if name, ok := strings.CutPrefix(fmt.Sprint(err), "json: unknown field "); ok {
+		return &httpError{http.StatusBadRequest, "there is no " + name}
+	}
+	if err != nil || d.More() {
 		return &httpError{http.StatusBadRequest, "unreadable JSON"}
 	}
 	return nil
@@ -597,90 +614,7 @@ func (a *Admin) listCircles(*http.Request) (int, any, error) {
 	return http.StatusOK, out, err
 }
 
-// ---- backups and health ----
-
-// BackupFiles are what a backup holds, as the archive names them: a snapshot of the database
-// and the server's keys. The map files are left out; they come from the operator's own copies.
-var BackupFiles = []string{"kinfold.db", "server.key", "vapid.key"}
-
-// backup writes the server's data to a tar archive at file, which must not exist yet. The
-// database is a snapshot taken while the server runs. vapid.key is left out if the server
-// has none.
-func (a *Admin) backup(r *http.Request) (int, any, error) {
-	snap, ok := a.Store.(interface{ Backup(path string) error })
-	if !ok || a.DataDir == "" {
-		return 0, nil, &httpError{http.StatusServiceUnavailable, "this server's store can't be backed up"}
-	}
-	file, _, err := mapFile(r)
-	if err != nil {
-		return 0, nil, err
-	}
-	out, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if errors.Is(err, fs.ErrExist) {
-		return 0, nil, &httpError{http.StatusConflict, "the file exists"}
-	} else if err != nil {
-		return 0, nil, mapError(err)
-	}
-	now := a.Clock.Now()
-	size, err := func() (int64, error) {
-		defer out.Close()
-		db := filepath.Join(a.DataDir, "backup-"+hex.EncodeToString(a.random(8))+".db")
-		if err := snap.Backup(db); err != nil {
-			return 0, err
-		}
-		defer os.Remove(db)
-		tw := tar.NewWriter(out)
-		for _, name := range BackupFiles {
-			src := filepath.Join(a.DataDir, name)
-			if name == "kinfold.db" {
-				src = db
-			}
-			if err := addFile(tw, name, src, now); errors.Is(err, fs.ErrNotExist) && name == "vapid.key" {
-				continue
-			} else if err != nil {
-				return 0, err
-			}
-		}
-		if err := tw.Close(); err != nil {
-			return 0, err
-		}
-		if err := out.Sync(); err != nil {
-			return 0, err
-		}
-		return out.Seek(0, io.SeekCurrent)
-	}()
-	if err != nil {
-		os.Remove(file)
-		return 0, nil, err
-	}
-	err = a.Store.Update(func(tx store.Tx) error {
-		st, err := tx.Settings()
-		if err != nil {
-			return err
-		}
-		st.LastBackupAt = now
-		return tx.PutSettings(st)
-	})
-	return http.StatusOK, map[string]any{"file": file, "size": size, "at": now}, err
-}
-
-func addFile(tw *tar.Writer, name, src string, now uint64) error {
-	f, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	hdr := &tar.Header{Name: name, Mode: 0o600, Size: st.Size(), ModTime: time.UnixMilli(int64(now)), Format: tar.FormatPAX}
-	if err := tw.WriteHeader(hdr); err != nil {
-		return err
-	}
-	_, err = io.CopyN(tw, f, st.Size())
-	return err
-}
+// ---- health ----
 
 func (a *Admin) random(n int) []byte {
 	b := make([]byte, n)

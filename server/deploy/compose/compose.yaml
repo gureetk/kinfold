@@ -40,6 +40,9 @@ services:
     networks:
       kinfold:
         ipv4_address: 172.30.53.10
+    # The server stops within 8 seconds: calls under way finish and pushes go out. Docker would
+    # end it after 10.
+    stop_grace_period: 20s
     read_only: true
     tmpfs:
       - /tmp

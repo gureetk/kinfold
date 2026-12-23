@@ -5,6 +5,8 @@ package api_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -143,6 +145,41 @@ func TestServerStatus(t *testing.T) {
 	}
 	if h := l.admin("GET", "/status", ""); h["last_backup_at"] != float64(l.clk.Now()) {
 		t.Fatalf("health after a backup: %v", h)
+	}
+}
+
+// How long the server has run is counted by the machine, whatever happens to its clock.
+func TestUptimeAfterTheClockIsSetBack(t *testing.T) {
+	e := newEnv(t, generous)
+	e.clk.Set(e.clk.Now() - 60_000)
+	if up, _ := e.admin("GET", "/status", "")["uptime_ms"].(float64); up > 600_000 {
+		t.Fatalf("up for %v ms", up)
+	}
+}
+
+// An error the server didn't expect is answered with nothing but that, and goes in the log with
+// the call it came from: what it was, and nothing about who asked.
+func TestUnexpectedErrorsAreLogged(t *testing.T) {
+	l := newLive(t, generous, api.StreamTimes{})
+	maya := byLabel(l.devs, "maya/phone")
+	tok := l.login(maya)
+	db, ok := l.st.(*sqlstore.Store)
+	if !ok {
+		t.Skip("the memory store can't fail")
+	}
+	var out bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&out, nil)))
+	defer slog.SetDefault(old)
+	db.Close() // as when a disk fails
+	for range 3 {
+		if got := expect(t, l.do(call{method: "GET", path: "/v1/inbox", token: tok}), http.StatusInternalServerError, "internal"); strings.Contains(fmt.Sprint(got), "closed") {
+			t.Errorf("the device is told: %v", got)
+		}
+	}
+	if said := out.String(); strings.Count(said, "\n") != 1 || !strings.Contains(said, "GET /v1/inbox") || !strings.Contains(said, "closed") ||
+		strings.Contains(said, b64(tok)) || strings.Contains(said, b64(maya.id)) || strings.Contains(said, "192.0.2") {
+		t.Errorf("logged:\n%s", said)
 	}
 }
 

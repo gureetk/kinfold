@@ -308,8 +308,15 @@ func TestStreamEnds(t *testing.T) {
 	if ev := event(t, ca); ev["type"] != "notice" || ev["code"] != "repair_mode" {
 		t.Fatalf("repair notice: %v", ev)
 	}
+	// A call that waits is answered at once when the server stops, as at the end of its wait.
+	link := b64(bytes.Repeat([]byte{1}, 16))
+	expect(t, l.do(call{method: "POST", path: "/v1/links", ctype: "application/json",
+		body: []byte(fmt.Sprintf(`{"link_id":%q,"direction":2,"expires_at":%d}`, link, l.clk.Now()+api.LinkLife2))}), http.StatusCreated, "")
+	waiting := make(chan int, 1)
+	go func() { waiting <- l.do(call{method: "GET", path: "/v1/links/" + link + "/offer?wait=30"}).Code }()
+	time.Sleep(100 * time.Millisecond)
 	closed := make(chan struct{})
-	go func() { l.srv.CloseStreams(5 * time.Second); close(closed) }()
+	go func() { l.srv.Stop(5 * time.Second); close(closed) }()
 	if ev := event(t, ca); ev["type"] != "notice" || ev["code"] != "restarting" {
 		t.Fatalf("restart notice: %v", ev)
 	}
@@ -317,7 +324,15 @@ func TestStreamEnds(t *testing.T) {
 	select {
 	case <-closed:
 	case <-time.After(5 * time.Second):
-		t.Fatal("CloseStreams didn't return once the streams had closed")
+		t.Fatal("Stop didn't return once the streams had closed")
+	}
+	select {
+	case code := <-waiting:
+		if code != http.StatusNoContent {
+			t.Fatalf("a waiting call was answered %d", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a waiting call went on waiting")
 	}
 	// Once shutting down, a new stream is closed at once.
 	if c, _, err := l.dial(l.login(alex), ""); err != nil {

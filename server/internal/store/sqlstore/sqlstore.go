@@ -550,7 +550,7 @@ func (t *tx) state(id []byte, seq int64) (*memberlog.State, error) {
 		}
 		next, _, err := memberlog.Apply(st, raw)
 		if err != nil {
-			return nil, fmt.Errorf("sqlstore: circle %x: the stored log fails at entry %d: %w", id, st.Seq+1, err)
+			return nil, fmt.Errorf("sqlstore: a circle's stored log fails at entry %d: %w", st.Seq+1, err)
 		}
 		st = next
 	}
@@ -558,7 +558,7 @@ func (t *tx) state(id []byte, seq int64) (*memberlog.State, error) {
 		return nil, err
 	}
 	if st.Seq != seq {
-		return nil, fmt.Errorf("sqlstore: circle %x: the stored log ends at entry %d, not %d", id, st.Seq, seq)
+		return nil, fmt.Errorf("sqlstore: a circle's stored log ends at entry %d, not %d", st.Seq, seq)
 	}
 	// Remember it unless memory already holds something newer: a reader may be looking at
 	// an older snapshot than the last write.

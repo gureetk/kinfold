@@ -362,10 +362,13 @@ func (s *Server) Notice(code string) {
 	}
 }
 
-// CloseStreams tells every stream the server is restarting, closes it with 4000, and
-// waits up to the timeout for them to finish. New streams are closed with 4000 from then
-// on. http.Server.Shutdown leaves upgraded connections alone: call this before it.
-func (s *Server) CloseStreams(timeout time.Duration) {
+// Stop ends what would keep the server from stopping: the calls that wait for something are
+// answered as at the end of their time, and every stream is told that the server restarts and
+// closed with 4000. It waits up to the timeout for the streams to finish. New ones are closed
+// with 4000 from then on. http.Server.Shutdown waits for the calls, but leaves upgraded
+// connections alone: run this beside it.
+func (s *Server) Stop(timeout time.Duration) {
+	s.stopOnce.Do(func() { close(s.stopping) })
 	s.streams.mu.Lock()
 	s.streams.closing = true
 	s.streams.mu.Unlock()
@@ -483,6 +486,7 @@ func (s *Server) runStream(st *stream, cursor uint64, upgrade *http.Request) {
 		for {
 			envs, more, err := s.waitingRecords(st.dev, cursor)
 			if err != nil {
+				s.noteFailure("a stream's records", err)
 				return sent, err
 			}
 			for _, e := range envs {
@@ -675,6 +679,7 @@ func (s *Server) streamPost(upgrade *http.Request, wake byte, raw []byte) (int, 
 		}
 	}
 	if err != nil {
+		s.noteFailure("a stream's upload", err)
 		e, body := errorBody(err)
 		if e.retryAfter > 0 {
 			body["retry_after"] = e.retryAfter
