@@ -151,7 +151,7 @@ class Owed internal constructor(private val f: Family) {
     /** Whether the next may go: [item] went, or needn't. */
     private suspend fun sendOne(c: Client, id: Bytes, item: Item): Boolean {
         try {
-            if (item.key == SOS && f.sosOvertaken(c, id, item.since)) {
+            if (item.key == SOS && f.sos.overtaken(c, id, item.since)) {
                 f.log("owed", "state" to "overtaken", "key" to item.key)
             } else {
                 // Asked as it is sealed: what was dropped meanwhile, as by a new SOS, no longer goes.

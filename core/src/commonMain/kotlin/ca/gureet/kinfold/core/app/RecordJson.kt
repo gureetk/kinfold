@@ -33,3 +33,17 @@ internal fun orNull(v: String?): Json = v?.let { Json.Str(it) } ?: Json.Null
 internal fun orNull(v: Long?): Json = v?.let { Json.Num(it) } ?: Json.Null
 
 internal fun orNull(v: Boolean?): Json = v?.let { Json.Bool(it) } ?: Json.Null
+
+/** The text in this list, added to [to]. */
+internal fun Json?.stringsInto(to: MutableCollection<String>) {
+    items?.forEach { v -> v.str?.let { to.add(it) } }
+}
+
+/** The numbers of this object, put into [to] by their names. */
+internal fun Json?.numbersInto(to: MutableMap<String, Long>) {
+    fields?.forEach { (k, v) -> v.num?.let { to[k] = it } }
+}
+
+internal fun strings(v: Collection<String>): Json = Json.Arr(v.map { Json.Str(it) })
+
+internal fun numbers(v: Map<String, Long>): Json = Json.Obj(v.mapValues { Json.Num(it.value) })

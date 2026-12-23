@@ -85,7 +85,6 @@ import ca.gureet.kinfold.core.payload.Approx
 import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.payload.PlainText
 import ca.gureet.kinfold.core.payload.PositionE7
-import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
 import ca.gureet.kinfold.core.wire.hexBytes
 import kotlinx.coroutines.CancellationException
@@ -174,9 +173,6 @@ data class PersonDevice(
 
 /** A dot on the map: a position, and the device it came from when its person has several. */
 data class Pin(val seen: Seen, val device: PersonDevice?)
-
-/** Someone's SOS: when it started, and the latest position it carried, always exact; null while their phone doesn't know where it is. */
-data class Sos(val startedAt: Long, val position: Seen?, val note: String?, val crash: Boolean = false)
 
 /**
  * Someone asking to join, with the safety code both screens show (PROTOCOL.md §11), and what to
@@ -297,6 +293,9 @@ class Family(internal val host: FamilyHost) {
 
     /** Home Assistant installs: where each sits, who lets them see them, and what goes to them. */
     val homeAssistant = HomeAssistant(this)
+
+    /** SOS: this phone's own, and the family's. */
+    internal val sos = SosCalls(this)
 
     /** What the family still has to hear from this phone, kept until the server has it. */
     val owed = Owed(this)
@@ -481,7 +480,7 @@ class Family(internal val host: FamilyHost) {
      * family. The apps get here whenever the phone reaches its server, and on their rounds.
      */
     suspend fun catchUp() {
-        sosAgain()
+        sos.again()
         owed.send()
         places.sendWaiting()
         drives.sendWaiting()
@@ -1216,191 +1215,19 @@ class Family(internal val host: FamilyHost) {
     }
 
     /**
-     * Starts an SOS (§8.2 `sos`) from [at], the newest position the phone has, however old, or from
-     * the last one this app took if that is newer, or from none if there is none: the whole circle is woken with a notification, and nobody waits for a better
-     * position first. It lasts until [endSos]; meanwhile each new fix goes up as an exact update,
-     * whatever the phone's precision ([sosFix]), the first one at once. True once the server has the
-     * start; if it hasn't, the phone goes on trying ([catchUp]), and the app offers the person
-     * another way to reach their family.
+     * Starts an SOS (§8.2 `sos`) from [at], the newest position the phone has, however old, or null.
+     * True once the server has it ([SosCalls.start]).
      */
-    suspend fun startSos(at: Seen?, cause: String? = null): Boolean {
-        val from = listOfNotNull(at, ui.value.myPosition).maxByOrNull { it.ts }
-        val mine = MySos(host.now().toLong(), from, cause)
-        // The end of the last one has nothing left to say, and mustn't end this one. But while the
-        // family doesn't know of it, to them an SOS is on, and this one's end is theirs as well.
-        mine.heard = owed.owes(Owed.SOS)
-        // What the phone does in the background leaves this start alone: the person waits to hear how it went.
-        mine.starting = true
-        lock.withLock {
-            rec.mySos = mine
-            save()
-        }
-        return try {
-            starting(mine, from)
-        } finally {
-            mine.starting = false
-        }
-    }
+    suspend fun startSos(at: Seen?, cause: String? = null): Boolean = sos.start(at, cause)
 
-    private suspend fun starting(mine: MySos, from: Seen?): Boolean {
-        owed.drop { it == Owed.SOS }
-        log("sos", "state" to "started_here", "crash" to (mine.cause == CrashDetection.CAUSE), "position_age_ms" to from?.let { mine.startedAt - it.ts })
-        onSos?.invoke(true)
-        refresh()
-        return tellSos(mine, from, starts = true)
-    }
-
-    /**
-     * Ends this phone's SOS, telling the circle. True once the server has that; until then it is
-     * owed ([Owed]), for as long as the family's phones show the SOS as going on. From here on no
-     * start or update of it is sealed ([isOn]), so the end is the last the family hears of it, in
-     * the order they go by (§8.2 *SOS*). It is dated no earlier than what went before, whatever the
-     * clock did since, for phones that still go by that. Nothing goes for an SOS that surely never
-     * reached the server: it would wake every phone for nothing.
-     */
-    suspend fun endSos(): Boolean {
-        val mine = lock.withLock { rec.mySos } ?: return !owed.owes(Owed.SOS)
-        val now = host.now().toLong()
-        val last = mine.last
-        if (mine.heard) {
-            val ts = maxOf(now, mine.startedAt, (last?.ts ?: 0) + 1)
-            // Owed before the SOS goes off this phone, which may be stopped in between.
-            owed.add(
-                Owed.Item(
-                    Owed.SOS, Payloads.sos(ts.toULong(), "cancel", last?.latE7, last?.lonE7, last?.accM), wake = true, since = now,
-                    lapsesAt = maxOf(mine.startedAt, mine.heardAt) + SOS_LASTS_MS,
-                ),
-            )
-        }
-        val over = lock.withLock {
-            if (isOn(mine)) rec.mySos = null
-            save()
-            rec.mySos == null
-        }
-        if (over) onSos?.invoke(false)
-        log("sos", "state" to "ended_here", "lasted_ms" to now - mine.startedAt, "heard" to mine.heard)
-        refresh()
-        attempt("ending the SOS") { owed.send(now = true) }
-        return !owed.owes(Owed.SOS)
-    }
-
-    /**
-     * Whether another device of this person's has said something of an SOS since this phone's ended
-     * at [endedAt]: that is the later word, and an end that this phone still owes would undo it
-     * (§8.2). It asks the server first, unless the end is only just due.
-     */
-    internal suspend fun sosOvertaken(c: Client, id: Bytes, endedAt: Long): Boolean {
-        val me = c.keys.accountId
-        if (c.state(id)?.receivingDevices()?.any { it.accountId == me && it.id != c.keys.deviceId } != true) return false
-        if (host.now().toLong() - endedAt >= SOS_EVERY_MS) c.fetchInbox()
-        return lock.withLock { rec.sos[b64(me)] }?.let { it.device != b64(c.keys.deviceId) && it.at > endedAt } == true
-    }
+    /** Ends this phone's SOS. True once the server has that ([SosCalls.end]). */
+    suspend fun endSos(): Boolean = sos.end()
 
     /** Whether this phone's SOS is on. */
-    fun sosOn(): Boolean = rec.mySos != null
+    fun sosOn(): Boolean = sos.isOn()
 
-    /** Whether [mine] is still this phone's SOS: asked as each start and update is sealed, once the person may have ended it. */
-    private fun isOn(mine: MySos): Boolean = rec.mySos?.startedAt == mine.startedAt
-
-    /**
-     * A new fix during this phone's SOS: the start again if it hasn't reached the server, otherwise
-     * an update at most every [SOS_EVERY_MS], without waking anyone. The first since the SOS started
-     * goes at once, where the start had an old position or none. True if it went up.
-     */
-    suspend fun sosFix(at: Seen): Boolean {
-        val mine = lock.withLock {
-            rec.mySos?.also {
-                it.last = at
-                saveSoon()
-            }
-        } ?: return false
-        return tellSos(mine, at)
-    }
-
-    /**
-     * Without waiting for a new position, which a phone lying still indoors may never get: sends
-     * again what the family has to have of this phone's SOS. That is its start until the server has
-     * it, and the wake-up once the server gives one again.
-     */
-    private suspend fun sosAgain() {
-        val mine = lock.withLock { rec.mySos } ?: return
-        if (!mine.delivered || (!mine.woken && client()?.wakesFrom() == null)) tellSos(mine, mine.last)
-    }
-
-    /**
-     * Tells the family of this phone's SOS with the position [at], or without one: its start until
-     * the server has it, then updates, at most one every [SOS_EVERY_MS]. Only the start wakes their
-     * phones, unless the server had no wake-up left for it: then an update asks again, once the
-     * server says it has some (API.md §3), and so not with each. True if it went up. [starts] is
-     * for [startSos] alone, which goes first.
-     */
-    private suspend fun tellSos(mine: MySos, at: Seen?, starts: Boolean = false): Boolean {
-        val c = client() ?: return false
-        val id = c.family() ?: return false
-        // The start is tried however full the hour is: nothing else matters more.
-        val every = if (mine.delivered) c.positionsEvery(sos = true) ?: return false else 0
-        var known = false
-        // Where the person is now, as far as the family has been told only where they were, if that.
-        val places = at != null && mine.isFresh(at)
-        var first = false
-        var now = 0L
-        val start = lock.withLock {
-            now = host.now().toLong()
-            first = places && !mine.placed
-            // The first new position doesn't wait its turn, unless the start is still on its way: that would start the SOS twice.
-            val apart = if (first && mine.delivered) 0 else SOS_EVERY_MS
-            // A last try dated ahead of now, from before the clock was set back, holds back none.
-            if (!isOn(mine) || (mine.starting && !starts) || now - mine.sentAt in 0 until maxOf(apart, every)) return@withLock null
-            mine.starting = false
-            mine.sentAt = now
-            mine.placed = mine.placed || places
-            // From here on the family may have heard of it, whatever becomes of this phone.
-            known = mine.heard
-            mine.heard = true
-            save()
-            !mine.delivered
-        } ?: return false
-        val payload = Payloads.sos((at?.ts ?: now).toULong(), if (start) "start" else "update", at?.latE7, at?.lonE7, at?.accM, mine.cause)
-        val tried = trySend(if (start) "starting an SOS" else "updating the SOS") {
-            c.send(id, payload, wake = if (mine.woken) null else Wake.NOTIFY, still = { isOn(mine) })
-        }
-        val mayGoOn = tried.sent || c.positionsEvery(sos = true) != null
-        lock.withLock {
-            // Not a second SOS that the person started meanwhile, whose own start hasn't gone.
-            rec.mySos?.takeIf { isOn(mine) }?.let {
-                if (tried.maybe) it.heardAt = host.now().toLong() else if (!known && it.heardAt == 0L) it.heard = false
-                if (tried.sent) {
-                    it.delivered = true
-                    it.woken = it.woken || tried.woke
-                } else {
-                    if (first) it.placed = false
-                    // The next position tries at once, unless the server just said to wait.
-                    if (mayGoOn) it.sentAt = 0
-                }
-                save()
-            }
-        }
-        if (tried.sent && start) log("sos", "state" to "start_sent", "woke" to tried.woke)
-        if (tried.sent && !tried.woke) askToWakeLater(c)
-        if (tried.sent) refresh()
-        // A new position that came while the start was on its way.
-        if (tried.sent && start) mine.last?.takeIf { !mine.placed && mine.isFresh(it) }?.let { tellSos(mine, it) }
-        return tried.sent
-    }
-
-    @Volatile
-    private var askingToWake: Job? = null
-
-    /** Asks for the wake-up of this phone's SOS again once the server has said it gives one, and not before: each try it refuses counts against the phone. */
-    private fun askToWakeLater(c: Client) {
-        if (askingToWake?.isActive == true) return
-        askingToWake = background.launch {
-            val ms = (c.wakesFrom()?.toLong() ?: 0) - host.now().toLong()
-            delay(ms.coerceIn(SOS_EVERY_MS, 3_600_000L) + 500)
-            askingToWake = null
-            attempt("asking to wake the family again") { sosAgain() }
-        }
-    }
+    /** A new fix during this phone's SOS. True if it went up ([SosCalls.fix]). */
+    suspend fun sosFix(at: Seen): Boolean = sos.fix(at)
 
     /** When the last position went up. In memory only: a new process has sent none too soon. */
     @Volatile
@@ -1806,7 +1633,7 @@ class Family(internal val host: FamilyHost) {
         val wall = wallNow()
         val m = Mend(host.now().toLong(), wall)
         mended = true
-        val sos = lock.withLock {
+        val mine = lock.withLock {
             val before = rec.encode()
             val again = if (rec.mend(m)) rec.mySos else null
             if (dirtySince > m.now || !before.contentEquals(rec.encode())) save()
@@ -1824,7 +1651,7 @@ class Family(internal val host: FamilyHost) {
         homeAssistant.mend(m)
         crashes.mend(m)
         owed.mend(m)
-        if (sos != null) background.launch { tellSos(sos, sos.last) }
+        if (mine != null) background.launch { sos.tell(mine, mine.last) }
     }
 
     // ---- what comes in ----
@@ -1843,7 +1670,7 @@ class Family(internal val host: FamilyHost) {
             "loc" -> position(d)
             "hb" -> heard(d)
             "checkin" -> checkedIn(d)
-            "sos" -> sos(d)
+            "sos" -> sos.received(d)
             "profile" -> {
                 val name = PlainText.line(p.string("name")) ?: return null
                 val c = client()
@@ -2174,88 +2001,14 @@ class Family(internal val host: FamilyHost) {
      * goes by `sent_at`, which the sender signed, against this phone's trusted time and its own
      * clock, whichever says longer: the server can hold the first back by signing old times (§8.4).
      */
-    private suspend fun lateWords(d: Delivery): String? {
+    internal suspend fun lateWords(d: Delivery): String? {
         val sentAt = d.asSent.sentAt.toLong()
         val ago = maxOf(d.openedAt.toLong(), wallNow()) - sentAt
         return if (ago > FRESH_MS) "${agoWords(ago)} ago, at ${host.timeOfDay(sentAt)}" else null
     }
 
-    /**
-     * An SOS (§8.2 *SOS*): a start, an update with a new position, or its end. A person's messages
-     * count in the order they were sealed, by their envelopes ([SosRec.isBefore]) and not by the time
-     * of the position each carries: a start may carry one from before the last SOS ended. A start
-     * always starts one. An update does if this phone never heard of the SOS, but once one ended,
-     * only with a position from after that. One without a position, from a phone that doesn't know
-     * where it is, is an SOS like any other, and says nothing of where its person is.
-     */
-    private suspend fun sos(d: Delivery) {
-        val p = d.payload
-        val ts = p.long("ts") ?: return
-        val pos = positionOf(p)
-        val state = p.string("state") ?: return
-        if (state != "start" && state != "update" && state != "cancel") return
-        val from = d.sender.accountId
-        val key = b64(from)
-        val note = cleanText(p.string("note"))
-        // A cause this phone doesn't know makes an ordinary SOS (§8.1).
-        val crash = state != "cancel" && p.string("cause") == CrashDetection.CAUSE
-        val at = d.sentAt.toLong()
-        val device = b64(d.sender.id)
-        val change = lock.withLock {
-            val old = rec.sos[key]
-            // Handed over once more, since the app was stopped or failed after it kept this (§7.6): the person may not have been told yet.
-            if (old != null && old.device == device && old.seq == d.seq) return@withLock if (!old.active) "ended" else if (old.startedAt == at) "started" else "updated"
-            if (old != null && !old.isBefore(device, d.seq, at)) return@withLock null
-            if (state == "update" && old?.active == false && ts <= old.at) return@withLock null
-            val active = old?.takeIf { it.goesOn(at) }
-            val starts = state == "start" || active == null
-            rec.sos[key] = if (state == "cancel") {
-                SosRec(false, active?.startedAt ?: at, pos, null, false, device, d.seq, at)
-            } else {
-                SosRec(
-                    true, if (starts) at else active.startedAt, pos ?: active?.position, note ?: active?.note,
-                    crash || (state != "start" && active?.crash == true), device, d.seq, at,
-                )
-            }
-            save()
-            when {
-                state == "cancel" -> if (active != null) "ended" else "none"
-                starts -> "started"
-                else -> "updated"
-            }
-        } ?: return
-        if (pos != null) place(d, pos) else lock.withLock { rec.heard[key] = maxOf(rec.heard[key] ?: 0, ts) }
-        // A guardian counts an SOS with a position as one (§8.4): a phone in an SOS sends no other.
-        teens.heardFrom(d, null, ts, position = pos != null)
-        val late = lateWords(d)
-        log("sos", "state" to state, "from" to b64(d.sender.id), "age_ms" to d.openedAt.toLong() - ts, "position" to (pos != null), "change" to change, "late" to (late != null))
-        val name = nameOrSomeone(from)
-        val noteLine = note?.let { "\n$it" } ?: ""
-        val time = late ?: "at ${host.timeOfDay(at)}"
-        // One that came late is still shown as going on if nobody ended it and it isn't run out, as on the phones that heard it in time.
-        val look = (if (late != null) " $CAME_LATE" else "") + when {
-            pos == null -> " ${SosWords.NO_PLACE.replaceFirstChar { it.uppercase() }}. Check on them"
-            d.openedAt.toLong() - at < SOS_LASTS_MS -> " Open Kinfold to see where they are"
-            else -> " Check on them"
-        }
-        when (change) {
-            "started" -> if (crash) {
-                addAlert(
-                    AlertKind.SOS,
-                    from,
-                    "$name may have been in a crash",
-                    "$name's phone felt what may have been a crash $time, and they didn't say they were OK.$look, and call them.$noteLine",
-                )
-            } else {
-                addAlert(AlertKind.SOS, from, "SOS from $name", "$name started an SOS $time.$look.$noteLine")
-            }
-            "ended" -> addAlert(AlertKind.SOS_ENDED, from, "$name ended the SOS", if (late != null) "That was $late." else "At ${host.timeOfDay(at)}.")
-        }
-        refresh()
-    }
-
     /** A position that came with a check-in or an SOS: kept as the person's latest if it is later, and in their history. */
-    private suspend fun place(d: Delivery, pos: Seen) {
+    internal suspend fun place(d: Delivery, pos: Seen) {
         history.add(d.sender.accountId.hex, listOf(Point(pos.ts, pos.latE7, pos.lonE7, pos.accM, false)))
         lock.withLock {
             val key = b64(d.sender.accountId)
@@ -2274,7 +2027,7 @@ class Family(internal val host: FamilyHost) {
     }
 
     /** The position fields of a payload, each in its range, or null. */
-    private fun positionOf(p: Json.Obj): Seen? {
+    internal fun positionOf(p: Json.Obj): Seen? {
         val ts = p.long("ts") ?: return null
         val lat = p.long("lat")?.takeIf { it in -900_000_000L..900_000_000L } ?: return null
         val lon = p.long("lon")?.takeIf { it in -1_800_000_000L..1_800_000_000L } ?: return null
@@ -3096,7 +2849,7 @@ class Family(internal val host: FamilyHost) {
         /** A teen's own asks stay in their list this long after they end. */
         const val ASK_KEPT_MS = 86_400_000L
 
-        private const val CAME_LATE = "It reached this phone late."
+        internal const val CAME_LATE = "It reached this phone late."
 
         /** How an honest message comes to be one that [downgraded] or [unheard] tells of (§7.6): what wakes a phone lives for two weeks. */
         private const val WAITED = "waited more than a day for this phone"
@@ -3122,517 +2875,5 @@ class Family(internal val host: FamilyHost) {
                 else -> unit(h, "hour") + " " + unit(m, "minute")
             }
         }
-    }
-}
-
-/** What `app-family` holds: names, positions and times this phone learned, and its own choices. */
-internal class Records {
-    /**
-     * What stays when the phone leaves a family: the person's name and what they chose for
-     * themselves, such as that notifications leave out names, and the number of the last alert, as
-     * numbers aren't used twice.
-     */
-    fun ofThePerson(): Records = Records().also {
-        it.myName = myName
-        it.precision = precision
-        it.schedule = schedule
-        it.scheduleTz = scheduleTz
-        it.choiceAt = choiceAt
-        it.historyDays = historyDays
-        it.hideNames = hideNames
-        it.units = units
-        it.alertSeq = alertSeq
-        it.alertsSeen = alertSeq
-    }
-
-    var myName: String? = null
-    val names = HashMap<String, String>()
-    val seen = HashMap<String, Seen>()
-    val heard = HashMap<String, Long>()
-
-    /**
-     * The same for each phone or tablet, by device ID: its latest position, when it was last
-     * heard from, and its battery; which device each person's [seen] came from; and each
-     * device's name from its person's profile.
-     */
-    val seenBy = HashMap<String, Seen>()
-    val heardBy = HashMap<String, Long>()
-    val batteryBy = HashMap<String, Bat>()
-    val seenFrom = HashMap<String, String>()
-    val deviceNames = HashMap<String, String>()
-
-    /**
-     * The highest `seq` taken from each phone or tablet, by device ID, for a position ([seen],
-     * [seenBy]), for its battery and how it shares ([battery], [sharing]), which a `loc` or an `hb`
-     * may carry, and for a profile ([names], [deviceNames]): no lower one replaces what it set
-     * (§7.6). In the file with what they guard, since the app starts again often, and on an iPhone
-     * a push may start a process of its own.
-     */
-    val seqs = HashMap<String, ULong>()
-    val statusSeqs = HashMap<String, ULong>()
-    val profileSeqs = HashMap<String, ULong>()
-    var profileAt = 0L
-    var profileFor: Set<String> = emptySet()
-
-    /** When this phone last granted each account a watch. */
-    val grants = HashMap<String, Long>()
-
-    /** The accounts whose phones let this one know when they go quiet. */
-    val watching = HashSet<String>()
-    val live = ArrayList<LiveAsk>()
-
-    /** Each person's battery, as their phone last said; and when this phone last alerted that it ran low. */
-    val battery = HashMap<String, Bat>()
-    val batteryAlertAt = HashMap<String, Long>()
-
-    /** How each person's phone last said it shares (§8.4). */
-    val sharing = HashMap<String, Shared>()
-
-    /** Each person's latest SOS message, going on or ended. */
-    val sos = HashMap<String, SosRec>()
-
-    /** The alerts list, oldest first; the last alert's number; and the newest the person has seen. */
-    val alerts = ArrayList<Alert>()
-    var alertSeq = 0
-    var alertsSeen = 0
-
-    /**
-     * What the person was told of last, to pass over it when it comes again: arrivals, departures
-     * and driving alerts as [Family.alertOf] names them, phones that went quiet, and people who
-     * asked to join.
-     */
-    val alertsTaken = ArrayList<String>()
-
-    /**
-     * The last alert the phone notified its person of, and those that came where they couldn't be
-     * shown at once ([Family.sayNext]), oldest first. One of a chat message isn't in [alerts].
-     */
-    var said: Alert? = null
-    val unsaid = ArrayList<Unsaid>()
-
-    /** How precisely this phone shares, and the approximate rules' state (§8.3). */
-    var precision = Precision.EXACT
-    val approx = ApproxGate()
-
-    /** This phone's own SOS, while it lasts. */
-    var mySos: MySos? = null
-
-    /** Whether notifications leave out names, places and notes. */
-    var hideNames = false
-
-    /** How distances and speeds read. */
-    var units = Units.METRIC
-
-    /** An adult's own schedule, the zone it is read in, and when the person last chose how to share ([Schedules.effective]). */
-    var schedule: List<Window> = emptyList()
-    var scheduleTz = ""
-    var choiceAt = 0L
-
-    /** The open share links whose first view has been alerted, by link ID. */
-    val linksOpened = HashSet<String>()
-
-    /** How many days the history keeps, as the person chose; a teen's rules decide theirs. */
-    var historyDays = History.DEFAULT_DAYS
-
-    /** The `after_min` of each watch grant in [grants], where it isn't [Family.WATCH_AFTER_MIN]: a teen's rules set theirs. */
-    val grantMin = HashMap<String, Int>()
-
-    /** The `issued_at` of the newest grant this phone gave each watcher, which ending its watch names (API.md §8). */
-    val grantTop = HashMap<String, Long>()
-
-    /**
-     * [grantTop] of [watcher], to name when ending its watch at [now]; null if there is none, or it
-     * is dated further ahead than a server takes: naming none then refuses every grant up to
-     * 10 minutes from now, and the server took no later one.
-     */
-    fun newestGrant(watcher: String, now: Long): Long? = grantTop[watcher]?.takeIf { it - now <= Family.GRANT_AHEAD_MS }
-
-    /** Teens and guardians ([Teens]). */
-    var teens = TeenRec()
-
-    /** What phones say about their own settings ([PhoneSettings]). */
-    var phone = PhoneRec()
-
-    /** The circle whose changes were last told of, and its last entry told of ([CircleAlerts]). */
-    var changesCircle: String? = null
-    var changesSeq = -1L
-
-    /** Identity keys that rotations in the circle retired, to warn if one comes back (§6.8). */
-    val retiredKeys = HashSet<String>()
-
-    /** When each device whose state hash differed from this one's was last alerted (§6.9), by device ID. */
-    val differsAt = HashMap<String, Long>()
-
-    /** The devices a fork was told for (§7.7), until the fork ends, so that each is told once. */
-    val forkTold = HashSet<String>()
-
-    /** When each device that sent without post-quantum encryption was last told of (§7.6), by circle and device ID. */
-    val downgradedAt = HashMap<String, Long>()
-
-    /** When this phone last told of each device that hadn't heard of a change (§7.6), by its own clock, and which devices it told were left out by which (§7.2). */
-    val unheardAt = HashMap<String, Long>()
-    val leftOutTold = HashSet<String>()
-
-    /** By circle and device ID, the `seq` of each message that failed by its sender's own doing (§7.6) and when it came, by this phone's own clock, and when the person was last told. */
-    val unreadable = HashMap<String, HashMap<String, Long>>()
-    val unreadableAt = HashMap<String, Long>()
-
-    /**
-     * Since when this admin's phone has failed to make the family require post-quantum encryption,
-     * by its own clock, and whether the person has been told; null while it isn't failing (§16.7).
-     */
-    var requireFailingSince: Long? = null
-    var requireFailingTold = false
-
-    /**
-     * Puts right every time here that lies ahead of now ([Mend]). The position to send at once if
-     * this phone's SOS is on and what it sent was dated ahead.
-     */
-    fun mend(m: Mend): Boolean {
-        m.reports(seen, { it.ts }) { s, t -> s.copy(ts = t) }
-        seenFrom.keys.retainAll(seen.keys)
-        m.reports(seenBy, { it.ts }) { s, t -> s.copy(ts = t) }
-        for (map in listOf(heard, heardBy)) m.reports(map, { it }) { _, t -> t }
-        for (map in listOf(battery, batteryBy)) m.reports(map, { it.ts }) { b, t -> Bat(b.pct, b.charging, t, b.device) }
-        m.reports(sharing, { it.ts }) { s, t -> Shared(s.how, t, s.device) }
-        m.reports(sos, { maxOf(it.at, it.position?.ts ?: 0) }) { s, t ->
-            SosRec(s.active, minOf(s.startedAt, t), s.position?.let { it.copy(ts = minOf(it.ts, t)) }, s.note, s.crash, s.device, s.seq, minOf(s.at, t))
-        }
-        m.limits(batteryAlertAt)
-        for ((k, at) in grants.entries.toList()) if (at > m.now) grants[k] = 0
-        profileAt = profileAt.takeIf { it <= m.now } ?: 0
-        for (i in live.indices) if (live[i].at > m.now) live[i] = live[i].copy(at = m.now)
-        for (i in alerts.indices) if (alerts[i].at > m.now) alerts[i] = alerts[i].copy(at = m.now)
-        approx.sentAt = m.atMost(approx.sentAt)
-        approx.cellSince = m.atMost(approx.cellSince)
-        choiceAt = m.atMost(choiceAt)
-        teens.mend(m)
-        phone.mend(m)
-        val mine = mySos ?: return false
-        val last = maxOf(mine.startedAt, mine.sentAt, mine.last?.ts ?: 0)
-        if (last <= m.now) return false
-        if (mine.startedAt - m.now > Mend.DAY_MS) {
-            mine.delivered = false
-            mine.woken = false
-        }
-        mine.startedAt = m.atMost(mine.startedAt)
-        mine.last = mine.last?.let { it.copy(ts = m.atMost(it.ts)) }
-        mine.sentAt = 0
-        mine.heardAt = m.atMost(mine.heardAt)
-        return true
-    }
-
-    fun encode(): ByteArray {
-        val o = LinkedHashMap<String, Json>()
-        myName?.let { o["name"] = Json.Str(it) }
-        o["names"] = Json.Obj(names.mapValues { Json.Str(it.value) })
-        o["seen"] = Json.Obj(seen.mapValues { seenJson(it.value) })
-        o["heard"] = Json.Obj(heard.mapValues { Json.Num(it.value) })
-        o["seen_by"] = Json.Obj(seenBy.mapValues { seenJson(it.value) })
-        o["heard_by"] = Json.Obj(heardBy.mapValues { Json.Num(it.value) })
-        o["battery_by"] = Json.Obj(batteryBy.mapValues { batJson(it.value) })
-        o["seen_from"] = Json.Obj(seenFrom.mapValues { Json.Str(it.value) })
-        o["device_names"] = Json.Obj(deviceNames.mapValues { Json.Str(it.value) })
-        o["seqs"] = seqsJson(seqs)
-        o["status_seqs"] = seqsJson(statusSeqs)
-        o["profile_seqs"] = seqsJson(profileSeqs)
-        o["profile_at"] = Json.Num(profileAt)
-        o["profile_for"] = Json.Arr(profileFor.sorted().map { Json.Str(it) })
-        o["grants"] = Json.Obj(grants.mapValues { Json.Num(it.value) })
-        o["watching"] = Json.Arr(watching.sorted().map { Json.Str(it) })
-        o["live"] = Json.Arr(live.map { Json.Arr(listOf(Json.Str(b64(it.from)), Json.Num(it.at), Json.Bool(it.honored))) })
-        o["battery"] = Json.Obj(battery.mapValues { batJson(it.value) })
-        o["battery_alert_at"] = Json.Obj(batteryAlertAt.mapValues { Json.Num(it.value) })
-        o["sharing"] = Json.Obj(sharing.mapValues { (_, h) -> Json.Arr(listOfNotNull(Json.Str(h.how), Json.Num(h.ts), h.device?.let { Json.Str(it) })) })
-        o["sos"] = Json.Obj(sos.mapValues { (_, r) -> r.encode() })
-        o["alerts"] = Json.Arr(alerts.map { it.encode() })
-        o["alert_seq"] = Json.Num(alertSeq.toLong())
-        o["alerts_seen"] = Json.Num(alertsSeen.toLong())
-        o["alerts_taken"] = Json.Arr(alertsTaken.map { Json.Str(it) })
-        said?.let { o["said"] = it.encode() }
-        o["unsaid"] = Json.Arr(unsaid.map { Json.Arr(listOf(it.alert.encode(), Json.Bool(it.ring))) })
-        o["precision"] = Json.Str(precision.wire)
-        o["approx"] = Json.Arr(
-            listOf(
-                approx.reported?.let { Json.Arr(listOf(Json.Num(it.lat), Json.Num(it.lon))) } ?: Json.Null,
-                Json.Num(approx.sentAt),
-                approx.cell?.let { Json.Arr(listOf(Json.Num(it.lat), Json.Num(it.lon))) } ?: Json.Null,
-                Json.Num(approx.cellSince),
-            ),
-        )
-        o["links_opened"] = Json.Arr(linksOpened.sorted().map { Json.Str(it) })
-        o["history_days"] = Json.Num(historyDays.toLong())
-        o["hide_names"] = Json.Bool(hideNames)
-        o["units"] = Json.Str(units.wire)
-        o["schedule"] = Json.Arr(schedule.map { w -> Json.Arr(listOf(w.kind, w.days, w.startMin, w.endMin).map { Json.Num(it.toLong()) }) })
-        o["schedule_tz"] = Json.Str(scheduleTz)
-        o["choice_at"] = Json.Num(choiceAt)
-        o["grant_min"] = Json.Obj(grantMin.mapValues { Json.Num(it.value.toLong()) })
-        o["grant_top"] = Json.Obj(grantTop.mapValues { Json.Num(it.value) })
-        o["teens"] = teens.encode()
-        o["phone"] = phone.encode()
-        changesCircle?.let { o["changes"] = Json.Arr(listOf(Json.Str(it), Json.Num(changesSeq))) }
-        o["retired_keys"] = Json.Arr(retiredKeys.sorted().map { Json.Str(it) })
-        o["differs_at"] = Json.Obj(differsAt.mapValues { Json.Num(it.value) })
-        if (forkTold.isNotEmpty()) o["fork_told"] = Json.Arr(forkTold.sorted().map { Json.Str(it) })
-        if (downgradedAt.isNotEmpty()) o["downgraded_at"] = Json.Obj(downgradedAt.mapValues { Json.Num(it.value) })
-        if (unheardAt.isNotEmpty()) o["unheard_at"] = Json.Obj(unheardAt.mapValues { Json.Num(it.value) })
-        if (unreadable.isNotEmpty()) o["unreadable"] = Json.Obj(unreadable.mapValues { (_, seen) -> Json.Obj(seen.mapValues { Json.Num(it.value) }) })
-        if (unreadableAt.isNotEmpty()) o["unreadable_at"] = Json.Obj(unreadableAt.mapValues { Json.Num(it.value) })
-        if (leftOutTold.isNotEmpty()) o["left_out_told"] = Json.Arr(leftOutTold.sorted().map { Json.Str(it) })
-        requireFailingSince?.let { o["require_failing"] = Json.Arr(listOf(Json.Num(it), Json.Bool(requireFailingTold))) }
-        mySos?.let { m ->
-            o["my_sos"] = Json.Arr(
-                listOf(
-                    Json.Num(m.startedAt), Json.Bool(m.delivered), Json.Num(m.sentAt), orNull(m.last?.latE7), orNull(m.last?.lonE7), orNull(m.last?.accM), orNull(m.last?.ts),
-                    orNull(m.cause), Json.Bool(m.woken), Json.Bool(m.heard), Json.Num(m.heardAt), Json.Bool(m.placed),
-                ),
-            )
-        }
-        return Json.Obj(o).encode()
-    }
-
-    companion object {
-        fun decode(data: ByteArray): Records? {
-            val o = Json.parseObject(data, Json.Limits.MESSAGE) ?: return null
-            val r = Records()
-            r.myName = o.string("name")
-            o["names"].fields?.forEach { (k, v) -> PlainText.line(v.str)?.let { r.names[k] = it } }
-            o["seen"].fields?.forEach { (k, v) -> seenOf(v)?.let { r.seen[k] = it } }
-            o["heard"].fields?.forEach { (k, v) -> v.num?.let { r.heard[k] = it } }
-            o["seen_by"].fields?.forEach { (k, v) -> seenOf(v)?.let { r.seenBy[k] = it } }
-            o["heard_by"].fields?.forEach { (k, v) -> v.num?.let { r.heardBy[k] = it } }
-            o["battery_by"].fields?.forEach { (k, v) -> batOf(v)?.let { r.batteryBy[k] = it } }
-            o["seen_from"].fields?.forEach { (k, v) -> v.str?.let { r.seenFrom[k] = it } }
-            o["device_names"].fields?.forEach { (k, v) -> PlainText.line(v.str)?.let { r.deviceNames[k] = it } }
-            seqsOf(o["seqs"], r.seqs)
-            seqsOf(o["status_seqs"], r.statusSeqs)
-            seqsOf(o["profile_seqs"], r.profileSeqs)
-            r.profileAt = o.long("profile_at") ?: 0
-            r.profileFor = (o["profile_for"].items ?: emptyList()).mapNotNull { it.str }.toSet()
-            o["grants"].fields?.forEach { (k, v) -> v.num?.let { r.grants[k] = it } }
-            (o["watching"].items ?: emptyList()).forEach { it.str?.let { s -> r.watching.add(s) } }
-            (o["live"].items ?: emptyList()).forEach { item ->
-                val a = item.items ?: return@forEach
-                val from = a.getOrNull(0).str?.let { Base64Url.decode(it) } ?: return@forEach
-                val at = a.getOrNull(1).num ?: return@forEach
-                r.live.add(LiveAsk(Bytes.of(from), at, a.getOrNull(2).bool == true))
-            }
-            fun pos(j: Json?): PositionE7? = j.items?.let { a -> a.getOrNull(0).num?.let { lat -> a.getOrNull(1).num?.let { PositionE7(lat, it) } } }
-            o["battery"].fields?.forEach { (k, v) -> batOf(v)?.let { r.battery[k] = it } }
-            o["battery_alert_at"].fields?.forEach { (k, v) -> v.num?.let { r.batteryAlertAt[k] = it } }
-            o["sharing"].fields?.forEach { (k, v) ->
-                val a = v.items ?: return@forEach
-                r.sharing[k] = Shared(a.getOrNull(0).str ?: return@forEach, a.getOrNull(1).num ?: return@forEach, a.getOrNull(2).str)
-            }
-            o["sos"].fields?.forEach { (k, v) -> SosRec.decode(v)?.let { r.sos[k] = it } }
-            o["alerts"].items?.forEach { j -> Alert.decode(j)?.let { r.alerts.add(it) } }
-            r.alertSeq = maxOf(o.long("alert_seq")?.toInt() ?: 0, r.alerts.maxOfOrNull { it.id } ?: 0)
-            r.alertsSeen = o.long("alerts_seen")?.toInt() ?: 0
-            o["alerts_taken"].items?.forEach { it.str?.let { s -> r.alertsTaken.add(s) } }
-            r.said = o["said"]?.let { Alert.decode(it) }
-            o["unsaid"].items?.forEach { j ->
-                val a = j.items ?: return@forEach
-                r.unsaid.add(Unsaid(Alert.decode(a.getOrNull(0) ?: return@forEach) ?: return@forEach, a.getOrNull(1).bool ?: true))
-            }
-            r.precision = Precision.of(o.string("precision"))
-            o["approx"].items?.let { a ->
-                r.approx.reported = pos(a.getOrNull(0))
-                r.approx.sentAt = a.getOrNull(1).num ?: 0
-                r.approx.cell = pos(a.getOrNull(2))
-                r.approx.cellSince = a.getOrNull(3).num ?: 0
-            }
-            o["links_opened"].items?.forEach { it.str?.let { s -> r.linksOpened.add(s) } }
-            r.hideNames = o["hide_names"].bool == true
-            r.units = Units.of(o.string("units"))
-            r.schedule = o["schedule"].items?.mapNotNull { j ->
-                val n = j.items?.map { it.num?.toInt() } ?: return@mapNotNull null
-                if (n.size != 4 || n.any { it == null }) return@mapNotNull null
-                Window(n[0]!!, n[1]!!, n[2]!!, n[3]!!).takeIf { it.isValid }
-            }?.take(Schedules.MAX_WINDOWS) ?: emptyList()
-            r.scheduleTz = o.string("schedule_tz") ?: ""
-            r.choiceAt = o.long("choice_at") ?: 0
-            r.historyDays = o.long("history_days")?.takeIf { it in 1..History.MAX_DAYS.toLong() }?.toInt() ?: History.DEFAULT_DAYS
-            o["grant_min"].fields?.forEach { (k, v) -> v.num?.let { r.grantMin[k] = it.toInt() } }
-            o["grant_top"].fields?.forEach { (k, v) -> v.num?.let { r.grantTop[k] = it } }
-            r.teens = TeenRec.decode(o["teens"])
-            r.phone = PhoneRec.decode(o["phone"])
-            o["changes"].items?.let { a ->
-                val circle = a.getOrNull(0).str
-                val seq = a.getOrNull(1).num
-                if (circle != null && seq != null) {
-                    r.changesCircle = circle
-                    r.changesSeq = seq
-                }
-            }
-            o["retired_keys"].items?.forEach { it.str?.let { s -> r.retiredKeys.add(s) } }
-            o["differs_at"].fields?.forEach { (k, v) -> v.num?.let { r.differsAt[k] = it } }
-            o["fork_told"].items?.forEach { it.str?.let(r.forkTold::add) }
-            o["downgraded_at"].fields?.forEach { (k, v) -> v.num?.let { r.downgradedAt[k] = it } }
-            o["unheard_at"].fields?.forEach { (k, v) -> v.num?.let { r.unheardAt[k] = it } }
-            o["unreadable"].fields?.forEach { (k, v) ->
-                val seen = r.unreadable.getOrPut(k) { HashMap() }
-                v.fields?.forEach { (seq, at) -> at.num?.let { seen[seq] = it } }
-            }
-            o["unreadable_at"].fields?.forEach { (k, v) -> v.num?.let { r.unreadableAt[k] = it } }
-            o["left_out_told"].items?.forEach { it.str?.let(r.leftOutTold::add) }
-            o["require_failing"].items?.let { a ->
-                r.requireFailingSince = a.getOrNull(0).num
-                r.requireFailingTold = r.requireFailingSince != null && a.getOrNull(1).bool == true
-            }
-            o["my_sos"].items?.let { a ->
-                val n = a.map { it.num }
-                val delivered = a.getOrNull(1).bool ?: false
-                if (n.size >= 7 && n[0] != null && n[2] != null) {
-                    r.mySos = MySos(
-                        n[0]!!, position(n[6], n[3], n[4], n[5]), a.getOrNull(7).str, delivered,
-                        // Kept by a version before these: told of, and rung for, once its start had gone.
-                        woken = a.getOrNull(8).bool ?: delivered,
-                        heard = a.getOrNull(9).bool ?: delivered,
-                        heardAt = a.getOrNull(10).num ?: n[2]!!,
-                        sentAt = n[2]!!,
-                        placed = a.getOrNull(11).bool ?: delivered,
-                    )
-                }
-            }
-            return r
-        }
-
-        /** A position kept as its four numbers, or null where one is missing: there was none. */
-        fun position(ts: Long?, latE7: Long?, lonE7: Long?, accM: Long?): Seen? =
-            if (ts == null || latE7 == null || lonE7 == null || accM == null) null else Seen(ts, latE7, lonE7, accM, null, null, null)
-
-        private fun seenJson(s: Seen): Json = Json.Obj(
-            buildMap {
-                put("ts", Json.Num(s.ts))
-                put("lat", Json.Num(s.latE7))
-                put("lon", Json.Num(s.lonE7))
-                put("acc", Json.Num(s.accM))
-                s.bat?.let { put("bat", Json.Num(it)) }
-                s.charging?.let { put("chg", Json.Bool(it)) }
-                s.act?.let { put("act", Json.Str(it)) }
-                if (s.mock) put("mock", Json.Bool(true))
-            },
-        )
-
-        private fun seenOf(v: Json): Seen? {
-            val s = v as? Json.Obj ?: return null
-            return Seen(
-                s.long("ts") ?: return null,
-                s.long("lat") ?: return null,
-                s.long("lon") ?: return null,
-                s.long("acc") ?: return null,
-                s.long("bat"),
-                s["chg"].bool,
-                s.string("act"),
-                s["mock"].bool == true,
-            )
-        }
-
-        /** As strings: a number in JSON holds no more than 63 bits here. */
-        private fun seqsJson(seqs: Map<String, ULong>): Json = Json.Obj(seqs.mapValues { Json.Str(it.value.toString()) })
-
-        private fun seqsOf(j: Json?, to: MutableMap<String, ULong>) {
-            j.fields?.forEach { (k, v) -> v.str?.toULongOrNull()?.let { to[k] = it } }
-        }
-
-        private fun batJson(b: Bat): Json =
-            Json.Arr(listOfNotNull(Json.Num(b.pct.toLong()), orNull(b.charging), Json.Num(b.ts), b.device?.let { Json.Str(it) }))
-
-        private fun batOf(v: Json): Bat? {
-            val a = v.items ?: return null
-            return Bat(
-                a.getOrNull(0).num?.toInt() ?: return null,
-                a.getOrNull(1).bool,
-                a.getOrNull(2).num ?: return null,
-                a.getOrNull(3).str,
-            )
-        }
-    }
-}
-
-/** A battery as a phone last reported it, and that phone's device ID (null in records from before it was kept). */
-internal class Bat(val pct: Int, val charging: Boolean?, val ts: Long, val device: String?)
-
-/** How a phone last said it shares (`sharing`, `approx` or `paused`), when, and its device ID (null in records from before it was kept). */
-internal class Shared(val how: String, val ts: Long, val device: String?)
-
-/**
- * Someone's latest SOS message: going on or ended, when it started, and its position, which was
- * taken at [ts]. And the envelope it came in, which says what comes after it: the [device] it came
- * from (null in records from before it was kept), its `seq`, and when it counts as sent, [at].
- */
-internal class SosRec(
-    val active: Boolean,
-    val startedAt: Long,
-    /** The latest it carried; null while the phone says it doesn't know where it is. */
-    val position: Seen?,
-    val note: String?,
-    val crash: Boolean,
-    val device: String?,
-    val seq: ULong,
-    val at: Long,
-) {
-    /**
-     * Whether an SOS message in an envelope [seq] from [device], sent at [at], comes after this one
-     * (§8.2 *SOS*): by the envelopes' numbers from the same device, by when they were sent from another.
-     */
-    fun isBefore(device: String, seq: ULong, at: Long): Boolean = if (device == this.device) this.seq < seq else this.at < at
-
-    /** Whether the SOS is still going on at [nowMs]: nobody ended it, and its last message isn't [Family.SOS_LASTS_MS] old. */
-    fun goesOn(nowMs: Long): Boolean = active && nowMs - at < Family.SOS_LASTS_MS
-
-    fun encode(): Json = Json.Arr(
-        listOf(
-            Json.Bool(active), Json.Num(startedAt),
-            orNull(position?.ts), orNull(position?.latE7), orNull(position?.lonE7), orNull(position?.accM), orNull(note), Json.Bool(crash),
-            // As text: a sequence number may be past what a JSON number holds exactly.
-            orNull(device), Json.Str(seq.toString()), Json.Num(at),
-        ),
-    )
-
-    companion object {
-        fun decode(j: Json): SosRec? {
-            val a = j.items ?: return null
-            if (a.size < 7) return null
-            val n = a.subList(1, 6).map { it.num }
-            val startedAt = n[0] ?: return null
-            return SosRec(
-                a[0].bool ?: return null, startedAt, Records.position(n[1], n[2], n[3], n[4]), a[6].str, a.getOrNull(7).bool == true,
-                a.getOrNull(8).str, a.getOrNull(9).str?.toULongOrNull() ?: 0UL, a.getOrNull(10).num ?: n[1] ?: startedAt,
-            )
-        }
-    }
-}
-
-/**
- * This phone's own SOS: when it started, the latest position, if the phone has one, and what the
- * family knows of it. [placed] once a message has gone with where the person is now ([isFresh]).
- * [delivered] once the server has the start, and [woken] once it has woken their phones for it.
- * [heard] as soon as they may have heard of it at all, from before each message goes until it
- * surely didn't arrive; [heardAt] is when the last did or may have. [sentAt] is the last try that
- * the next one keeps its distance from.
- */
-internal class MySos(
-    var startedAt: Long,
-    var last: Seen?,
-    val cause: String? = null,
-    var delivered: Boolean = false,
-    var woken: Boolean = false,
-    var heard: Boolean = false,
-    var heardAt: Long = 0,
-    var sentAt: Long = 0,
-    var placed: Boolean = false,
-) {
-    /** While the SOS starts, until its first try goes out: nothing else sends for it. In memory only. */
-    @Volatile
-    var starting = false
-
-    /** Whether [at] says where the person is in this SOS, and not only where they were before it. */
-    fun isFresh(at: Seen): Boolean = at.ts >= startedAt - FRESH_MS
-
-    private companion object {
-        /** A position taken this long before the SOS started is as good as a new one. */
-        const val FRESH_MS = 60_000L
     }
 }
