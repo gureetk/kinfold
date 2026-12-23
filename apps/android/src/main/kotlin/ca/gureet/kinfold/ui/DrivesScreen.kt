@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 package ca.gureet.kinfold.ui
 
-import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -19,18 +18,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.app.DriveCard
 import ca.gureet.kinfold.core.app.DriveWords
 import ca.gureet.kinfold.core.app.FamilyState
 import ca.gureet.kinfold.core.app.Units
-import kotlinx.coroutines.launch
 
 /**
  * Drives (plan Phase 3): this person's own, found by the phone, and those the family shared with
@@ -40,8 +36,7 @@ import kotlinx.coroutines.launch
  */
 @Composable
 fun DrivesScreen(family: FamilyState, onBack: () -> Unit) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val act = rememberAct()
     val now by ticking()
     var open by remember { mutableStateOf<DriveCard?>(null) }
     val sharing = family.driveSharing
@@ -62,7 +57,10 @@ fun DrivesScreen(family: FamilyState, onBack: () -> Unit) {
                     )
                 }
                 Switch(checked = sharing.share, onCheckedChange = { on ->
-                    scope.launch { tryHard("changing drive sharing") { Kinfold.family.drives.setSharing(on, sharing.sharePhone) } }
+                    act.run("changing drive sharing") {
+                        Kinfold.family.drives.setSharing(on, sharing.sharePhone)
+                        true
+                    }
                 })
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -73,9 +71,15 @@ fun DrivesScreen(family: FamilyState, onBack: () -> Unit) {
                 Switch(
                     checked = sharing.sharePhone,
                     enabled = sharing.share,
-                    onCheckedChange = { on -> scope.launch { tryHard("changing drive sharing") { Kinfold.family.drives.setSharing(sharing.share, on) } } },
+                    onCheckedChange = { on ->
+                        act.run("changing drive sharing") {
+                            Kinfold.family.drives.setSharing(sharing.share, on)
+                            true
+                        }
+                    },
                 )
             }
+            Failed(act)
         } else {
             sharing.teenNote?.let { Text(it) }
         }
@@ -99,6 +103,7 @@ fun DrivesScreen(family: FamilyState, onBack: () -> Unit) {
         }
     }
     open?.let { d ->
+        val change = rememberAct(d.startMs)
         AlertDialog(
             onDismissRequest = { open = null },
             title = { Text(d.title) },
@@ -115,23 +120,21 @@ fun DrivesScreen(family: FamilyState, onBack: () -> Unit) {
                         },
                         style = MaterialTheme.typography.bodySmall,
                     )
+                    Failed(change)
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    open = null
-                    scope.launch {
-                        var ok = false
-                        tryHard("marking a drive") { ok = Kinfold.family.drives.setPassenger(d.startMs, !d.passenger) }
-                        if (!ok) Toast.makeText(context, "Couldn't change the drive.", Toast.LENGTH_LONG).show()
-                    }
+                TextButton(enabled = !change.busy, onClick = {
+                    change.run("marking a drive", done = { open = null }) { Kinfold.family.drives.setPassenger(d.startMs, !d.passenger) }
                 }) { Text(if (d.passenger) "I was driving" else "I was a passenger") }
             },
             dismissButton = {
                 Row {
-                    TextButton(onClick = {
-                        open = null
-                        scope.launch { tryHard("deleting a drive") { Kinfold.family.drives.delete(d.startMs) } }
+                    TextButton(enabled = !change.busy, onClick = {
+                        change.run("deleting a drive", done = { open = null }) {
+                            Kinfold.family.drives.delete(d.startMs)
+                            true
+                        }
                     }) { Text("Delete") }
                     TextButton(onClick = { open = null }) { Text("Close") }
                 }

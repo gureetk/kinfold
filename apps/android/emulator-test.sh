@@ -85,6 +85,16 @@ await() {
     echo "Seen after $waited s: $2"
 }
 
+# Opens the app after its process ended. Until Android has noticed the end, it hands the start to the
+# activity that is gone, and nothing opens: so again, until the app runs.
+open_again() {
+    waited=0
+    until adb shell am start -n "$activity" && sleep 2 && adb shell pidof "$pkg" > /dev/null 2>&1; do
+        waited=$((waited + 2))
+        if [ "$waited" -gt 60 ]; then fail "the app didn't open again"; fi
+    done
+}
+
 run_harness() {
     "$harness" run --data "$data" --cacert "$KINFOLD_CACERT" --locate-every 90s --alert-every 0 --ping 20s --quiet > "$work/harness.out" 2>&1 &
     harness_pid=$!
@@ -277,7 +287,7 @@ if [ "$role" = joiner ]; then
         sleep 2
     done
     fresh=$(applog | grep -c '"e":"process","state":"start".*"set_up":false' || true)
-    adb shell am start -n "$activity"
+    open_again
     await applog '"e":"process","state":"start".*"set_up":false' 60 $((fresh + 1))
 
     # An erase that the phone going down cut short, with files left that no key opens: the next
@@ -290,7 +300,7 @@ if [ "$role" = joiner ]; then
         [ "$waited" -gt 60 ] && fail "the app didn't end in the middle of erasing"
         sleep 2
     done
-    adb shell am start -n "$activity"
+    open_again
     await applog '"e":"account","state":"erased"' 60
     await applog '"e":"process","state":"start".*"set_up":false' 60 $((fresh + 1))
 fi

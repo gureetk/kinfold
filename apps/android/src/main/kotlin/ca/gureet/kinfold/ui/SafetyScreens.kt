@@ -25,6 +25,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -70,7 +71,6 @@ import ca.gureet.kinfold.core.client.PostQuantum
 import ca.gureet.kinfold.family.Safety
 import ca.gureet.kinfold.share.Probes
 import ca.gureet.kinfold.share.SharingService
-import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -90,8 +90,9 @@ private const val HOLD_SECONDS = 3
 fun SosScreen(family: FamilyState, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var starting by remember { mutableStateOf(false) }
+    val start = rememberAct()
     var confirmEnd by remember { mutableStateOf(false) }
+    val end = rememberAct()
     val started = family.mySos
     Page(if (started != null) "SOS is on" else "SOS", onBack) {
         if (started == null) {
@@ -101,22 +102,21 @@ fun SosScreen(family: FamilyState, onBack: () -> Unit) {
                     "and sees you move until you end the SOS. Kinfold doesn't call emergency services for you.",
             )
             Box(Modifier.fillMaxWidth().padding(vertical = 16.dp), contentAlignment = Alignment.Center) {
-                if (starting) {
+                if (start.busy) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         CircularProgressIndicator()
                         Text("Telling your family…")
                     }
                 } else {
                     HoldButton(onHeld = {
-                        starting = true
-                        scope.launch {
-                            // In the app's scope, so that leaving the screen doesn't stop it.
-                            Kinfold.scope.async { Safety.startSos(context.applicationContext) }.await()
-                            starting = false
+                        // Once it is on, the screen says whether the family has been told.
+                        start.run("starting the SOS", "The SOS didn't start. Try again, or call someone.") {
+                            Safety.startSos(context.applicationContext) || Kinfold.family.ui.value.mySos != null
                         }
                     })
                 }
             }
+            Failed(start)
         } else {
             Card(
                 Modifier.fillMaxWidth(),
@@ -169,7 +169,8 @@ fun SosScreen(family: FamilyState, onBack: () -> Unit) {
         )
         if (started != null) {
             HorizontalDivider()
-            OutlinedButton(onClick = { confirmEnd = true }, modifier = Modifier.fillMaxWidth()) { Text("End the SOS") }
+            Failed(end)
+            OutlinedButton(enabled = !end.busy, onClick = { confirmEnd = true }, modifier = Modifier.fillMaxWidth()) { Text(if (end.busy) "Ending the SOS…" else "End the SOS") }
         } else {
             HorizontalDivider()
             EmergencyContactsSection(family)
@@ -183,7 +184,11 @@ fun SosScreen(family: FamilyState, onBack: () -> Unit) {
             confirmButton = {
                 Button(onClick = {
                     confirmEnd = false
-                    scope.launch { tryHard("ending the SOS") { Kinfold.family.endSos() } }
+                    // Ended here, it is over; that the family may not have heard yet shows by itself (EndOwed).
+                    end.run("ending the SOS") {
+                        Kinfold.family.endSos()
+                        true
+                    }
                 }) { Text("End it") }
             },
             dismissButton = { TextButton(onClick = { confirmEnd = false }) { Text("Keep it on") } },
@@ -261,11 +266,10 @@ fun CheckInDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var note by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-    var problem by remember { mutableStateOf<String?>(null) }
+    val act = rememberAct()
     val family by Kinfold.family.ui.collectAsState()
     AlertDialog(
-        onDismissRequest = { if (!busy) onDismiss() },
+        onDismissRequest = { if (!act.busy) onDismiss() },
         title = { Text("Check in") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -281,45 +285,40 @@ fun CheckInDialog(onDismiss: () -> Unit) {
                     value = note,
                     onValueChange = { note = it.take(Family.MAX_NOTE) },
                     label = { Text("Note (optional)") },
-                    enabled = !busy,
+                    enabled = !act.busy,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                if (busy) Text("Finding where you are…")
-                problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (act.busy) Text("Finding where you are…")
+                Failed(act)
             }
         },
         confirmButton = {
-            Button(enabled = !busy, onClick = {
-                busy = true
-                problem = null
+            Button(enabled = !act.busy, onClick = {
                 scope.launch {
-                    // In the app's scope, so that closing the dialog doesn't stop it.
-                    val outcome = Kinfold.scope.async {
-                        try {
-                            Safety.checkIn(context.applicationContext, note)
-                        } catch (e: Exception) {
-                            Kinfold.log.write("failed", "what" to "checking in", "error" to Kinfold.describe(e))
-                            Safety.Outcome.NOT_SENT
-                        }
-                    }.await()
-                    busy = false
+                    var outcome = Safety.Outcome.NOT_SENT
+                    act.attempt("checking in") {
+                        outcome = Safety.checkIn(context.applicationContext, note)
+                        outcome == Safety.Outcome.SENT
+                    }
                     when (outcome) {
                         Safety.Outcome.SENT -> {
                             Toast.makeText(context, "Checked in", Toast.LENGTH_SHORT).show()
                             onDismiss()
                         }
-                        Safety.Outcome.NO_POSITION -> problem = "Kinfold couldn't tell where you are. Check that location is on, and try again outside if you can."
-                        Safety.Outcome.NOT_SENT -> problem = when {
-                            Kinfold.family.ui.value.stopped -> "Not sent: this phone has stopped sending to your family. Call them."
-                            Kinfold.family.ui.value.waiting != null -> WaitWords.NOT_YET
-                            Kinfold.family.ui.value.postQuantum == PostQuantum.LOST -> PostQuantumWords.NOT_SENT
-                            else -> "Couldn't reach your server. Try again in a moment."
-                        }
+                        Safety.Outcome.NO_POSITION -> act.say("Kinfold couldn't tell where you are. Check that location is on, and try again outside if you can.")
+                        Safety.Outcome.NOT_SENT -> act.say(
+                            when {
+                                Kinfold.family.ui.value.stopped -> "Not sent: this phone has stopped sending to your family. Call them."
+                                Kinfold.family.ui.value.waiting != null -> WaitWords.NOT_YET
+                                Kinfold.family.ui.value.postQuantum == PostQuantum.LOST -> PostQuantumWords.NOT_SENT
+                                else -> "Couldn't reach your server. Try again in a moment."
+                            },
+                        )
                     }
                 }
-            }) { Text(if (problem != null) "Try again" else "Check in") }
+            }) { Text(if (act.failed != null) "Try again" else "Check in") }
         },
-        dismissButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(enabled = !act.busy, onClick = onDismiss) { Text("Cancel") } },
     )
 }
 
@@ -396,7 +395,7 @@ fun ForkBanner(family: FamilyState) {
         }
         return
     }
-    val scope = rememberCoroutineScope()
+    val act = rememberAct()
     var asking by remember { mutableStateOf(false) }
     Card(
         Modifier.fillMaxWidth(),
@@ -409,7 +408,8 @@ fun ForkBanner(family: FamilyState) {
                     "Until the server shows it, this phone sends nothing: no location, messages, check-ins or SOS, and it doesn't show what $who sends. " +
                     "Check with them in person that you both see the same people and devices in the family, and tell whoever runs your server.",
             )
-            OutlinedButton(onClick = { asking = true }) { Text("Send again") }
+            OutlinedButton(enabled = !act.busy, onClick = { asking = true }) { Text("Send again") }
+            Failed(act, LocalContentColor.current)
         }
     }
     if (asking) {
@@ -420,7 +420,10 @@ fun ForkBanner(family: FamilyState) {
             confirmButton = {
                 TextButton(onClick = {
                     asking = false
-                    scope.launch { tryHard("sending again") { Kinfold.family.sendAgain() } }
+                    act.run("sending again") {
+                        Kinfold.family.sendAgain()
+                        true
+                    }
                 }) { Text("Send again") }
             },
             dismissButton = { TextButton(onClick = { asking = false }) { Text("Cancel") } },
@@ -435,7 +438,7 @@ fun ForkBanner(family: FamilyState) {
  */
 @Composable
 private fun WaitingBanner(family: FamilyState) {
-    val scope = rememberCoroutineScope()
+    val act = rememberAct()
     var asking by remember { mutableStateOf(false) }
     Card(
         Modifier.fillMaxWidth(),
@@ -444,7 +447,8 @@ private fun WaitingBanner(family: FamilyState) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(WaitWords.TITLE, style = MaterialTheme.typography.titleMedium)
             Text(WaitWords.text(family))
-            OutlinedButton(onClick = { asking = true }) { Text(WaitWords.SEND) }
+            OutlinedButton(enabled = !act.busy, onClick = { asking = true }) { Text(WaitWords.SEND) }
+            Failed(act, LocalContentColor.current)
         }
     }
     if (asking) {
@@ -455,7 +459,10 @@ private fun WaitingBanner(family: FamilyState) {
             confirmButton = {
                 TextButton(onClick = {
                     asking = false
-                    scope.launch { tryHard("sending without waiting") { Kinfold.family.sendAnyway() } }
+                    act.run("sending without waiting") {
+                        Kinfold.family.sendAnyway()
+                        true
+                    }
                 }) { Text(WaitWords.SEND) }
             },
             dismissButton = { TextButton(onClick = { asking = false }) { Text("Cancel") } },
@@ -589,7 +596,7 @@ internal fun whenText(ms: Long): String {
 @Composable
 fun PrecisionChoice(family: FamilyState) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val act = rememberAct()
     Text("How precisely you share", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
     val teen = family.teen
     if (!family.canChoosePrecision && teen == null) {
@@ -614,9 +621,9 @@ fun PrecisionChoice(family: FamilyState) {
                     role = Role.RadioButton,
                     onClick = {
                         val b = Probes.battery(context)
-                        scope.launch {
-                            tryHard("changing the precision") { Kinfold.family.setPrecision(p, Battery(b.pct, b.charging)) }
-                            SharingService.show()
+                        act.run("changing the precision", done = SharingService::show) {
+                            // No to an adult means that they share so already; to a teen, that their rules don't allow it.
+                            Kinfold.family.setPrecision(p, Battery(b.pct, b.charging)) || teen == null
                         }
                     },
                 ).padding(vertical = 6.dp),
@@ -630,6 +637,7 @@ fun PrecisionChoice(family: FamilyState) {
             }
         }
     }
+    Failed(act)
     family.scheduledUntil?.let { Text("Your schedule decides this until ${dayAndTime(it)}.", style = MaterialTheme.typography.bodySmall) }
     Text("An SOS always shares your exact location, whatever you choose here.", style = MaterialTheme.typography.bodySmall)
 }

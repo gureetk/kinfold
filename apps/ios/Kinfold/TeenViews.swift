@@ -382,15 +382,16 @@ struct TeenRulesView: View {
     }
 }
 
-/** A guardian changes a teen's rules (§5.5); what isn't here yet (speed and phone-use alerts) stays as it is. */
+/** A guardian changes a teen's rules (§5.5). */
 struct RulesEditor: View {
     let account: Bytes
-    let base: Rules
     @EnvironmentObject private var model: Model
     @State private var pauseMode: Int32
     @State private var approxMode: Int32
     @State private var historyDays: Int32
     @State private var silenceMin: Int32
+    @State private var speedKmh: Int32
+    @State private var phoneUse: Bool
     @State private var tz: String
     @State private var windows: [KinfoldCore.Window]
     @State private var adding = false
@@ -400,11 +401,12 @@ struct RulesEditor: View {
 
     init(account: Bytes, rules: Rules) {
         self.account = account
-        base = rules
         _pauseMode = State(initialValue: rules.pauseMode)
         _approxMode = State(initialValue: rules.approxMode)
         _historyDays = State(initialValue: rules.historyDays)
         _silenceMin = State(initialValue: rules.silenceAlertMin)
+        _speedKmh = State(initialValue: rules.speedAlertKmh)
+        _phoneUse = State(initialValue: rules.phoneUseAlerts == 1)
         _tz = State(initialValue: rules.tzText)
         _windows = State(initialValue: rules.schedule)
     }
@@ -424,6 +426,7 @@ struct RulesEditor: View {
                 }
             }
         }
+        DriveAlertsSection(speedKmh: $speedKmh, phoneUse: $phoneUse)
         Section {
             ForEach(Array(windows.enumerated()), id: \.offset) { i, w in
                 HStack {
@@ -460,7 +463,7 @@ struct RulesEditor: View {
             Text("Times when the teen may pause or share approximately without asking, if that's set to \"\(TeenWords.shared.mode(mode: 2))\". They're read in the zone shown, whatever the phone's own clock says.")
         }
         Section {
-            let next = model.app.rules(base: base, pauseMode: pauseMode, approxMode: approxMode, historyDays: historyDays, silenceMin: silenceMin, tz: tz, schedule: windows)
+            let next = model.app.rules(pauseMode: pauseMode, approxMode: approxMode, historyDays: historyDays, silenceMin: silenceMin, speedKmh: speedKmh, phoneUse: phoneUse, tz: tz, schedule: windows)
             Button("Save the rules") {
                 saving = "Saving…"
                 model.app.setTeenRules(teen: account, rules: next) { ok in
@@ -477,6 +480,28 @@ struct RulesEditor: View {
             ForEach([Int32(0), 1, 2], id: \.self) { m in
                 Text(TeenWords.shared.mode(mode: m)).tag(m)
             }
+        }
+    }
+}
+
+/** A guardian's choice to hear how the teen drives: above a speed, and of using the phone (§8.3). */
+private struct DriveAlertsSection: View {
+    @Binding var speedKmh: Int32
+    @Binding var phoneUse: Bool
+    @EnvironmentObject private var model: Model
+
+    var body: some View {
+        Section {
+            Picker(TeenWords.shared.SPEED, selection: $speedKmh) {
+                ForEach(model.app.teenSpeeds(now: speedKmh).map { $0.int32Value }, id: \.self) { kmh in
+                    Text(model.app.teenSpeed(kmh: kmh)).tag(kmh)
+                }
+            }
+            Toggle(TeenWords.shared.PHONE_USE, isOn: $phoneUse)
+        } header: {
+            Text("Driving")
+        } footer: {
+            Text(TeenWords.shared.DRIVE_ALERTS_NOTE)
         }
     }
 }
@@ -595,6 +620,8 @@ struct TeenInviteForm: View {
     @EnvironmentObject private var model: Model
     @State private var chosen: [Bytes] = []
     @State private var until = Calendar.current.date(byAdding: .year, value: 5, to: Date()) ?? Date()
+    @State private var speedKmh: Int32 = 0
+    @State private var phoneUse = false
 
     var body: some View {
         Form {
@@ -619,11 +646,12 @@ struct TeenInviteForm: View {
             } footer: {
                 Text("Usually the day they turn 18. From then on they can end the settings themselves.")
             }
-            RulesSection(title: "Their rules, to start with", rules: model.app.defaultRules, footer: "You can change their rules once they've joined.")
+            DriveAlertsSection(speedKmh: $speedKmh, phoneUse: $phoneUse)
+            RulesSection(title: "Their rules, to start with", rules: rules, footer: "You can change their rules once they've joined.")
             Section {
                 Button("Make the invite") {
                     let start = Calendar.current.startOfDay(for: until)
-                    onMake(TeenTerms(until: Int64(start.timeIntervalSince1970 * 1000), guardians: chosen, rules: model.app.defaultRules))
+                    onMake(TeenTerms(until: Int64(start.timeIntervalSince1970 * 1000), guardians: chosen, rules: rules))
                 }
                 .disabled(!(1...8).contains(chosen.count))
             }
@@ -632,6 +660,8 @@ struct TeenInviteForm: View {
             if chosen.isEmpty, let me = state.people.first(where: { $0.isMe }) { chosen = [me.accountId] }
         }
     }
+
+    private var rules: Rules { model.app.startingRules(speedKmh: speedKmh, phoneUse: phoneUse) }
 
     private static var first: Date { Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: Date())) ?? Date() }
     private static var last: Date { Calendar.current.date(byAdding: .year, value: 19, to: Date()) ?? Date() }

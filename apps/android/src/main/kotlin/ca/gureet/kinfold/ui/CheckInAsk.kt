@@ -34,8 +34,13 @@ fun AskToCheckIn(person: Person) {
     val ask = person.checkIn
     val name = person.name ?: "them"
     val scope = rememberCoroutineScope()
+    val muting = rememberAct()
     var busy by remember { mutableStateOf(false) }
     var said by remember { mutableStateOf<String?>(null) }
+    fun mute(on: Boolean) = muting.run("muting asks to check in") {
+        Kinfold.family.checkInAsks.mute(person.accountId, on)
+        true
+    }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (ask.canAsk) {
             val next = ask.nextAt
@@ -77,12 +82,13 @@ fun AskToCheckIn(person: Person) {
         when {
             muted != null -> {
                 Text("You muted $name's asks to check in until ${Kinfold.timeOfDay(muted)}.", style = MaterialTheme.typography.bodySmall)
-                TextButton(onClick = { Kinfold.scope.launch { Kinfold.family.checkInAsks.mute(person.accountId, false) } }) { Text("Hear their asks again") }
+                TextButton(enabled = !muting.busy, onClick = { mute(false) }) { Text("Hear their asks again") }
             }
             askedMe != null -> {
                 Text("$name asked you to check in at ${Kinfold.timeOfDay(askedMe)}.", style = MaterialTheme.typography.bodySmall)
-                TextButton(onClick = { Kinfold.scope.launch { Kinfold.family.checkInAsks.mute(person.accountId, true) } }) { Text("Mute their asks for a day") }
+                TextButton(enabled = !muting.busy, onClick = { mute(true) }) { Text("Mute their asks for a day") }
             }
         }
+        Failed(muting)
     }
 }

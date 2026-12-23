@@ -41,12 +41,9 @@ import ca.gureet.kinfold.core.app.MyInstall
 import ca.gureet.kinfold.core.app.Person
 import ca.gureet.kinfold.core.app.PostQuantumWords
 import ca.gureet.kinfold.core.app.SafetyCodeWords
-import ca.gureet.kinfold.core.client.ClientException
-import ca.gureet.kinfold.core.client.IdentityLockedException
 import ca.gureet.kinfold.core.client.KitLeft
 import ca.gureet.kinfold.core.client.PostQuantum
 import ca.gureet.kinfold.core.identity.DeviceKind
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -84,8 +81,8 @@ fun FamilyScreen(
     val me = family.people.firstOrNull { it.isMe }
     val admin = me?.admin == true
     var confirm by remember { mutableStateOf<Confirm?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf<String?>(null) }
+    val act = rememberAct()
+    val busy = act.busy
     var offerNewKey by remember { mutableStateOf(false) }
     var placing by remember { mutableStateOf<MyInstall?>(null) }
     var comparing by remember { mutableStateOf<Person?>(null) }
@@ -93,38 +90,12 @@ fun FamilyScreen(
     // Left, or removed from elsewhere: nothing more to show here.
     LaunchedEffect(family.circleId) { if (family.circleId == null) onBack() }
 
-    // Runs in the app's scope, so that it finishes even if the screen goes, then shows how it went.
-    suspend fun attempt(what: String, block: suspend () -> Unit): Boolean {
-        busy = true
-        failed = null
-        var error: String? = null
-        var cancelled = false
-        Kinfold.scope.launch {
-            try {
-                block()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: IdentityLockedException) {
-                // Cancelled: nothing to say, and nothing happened.
-                error = Guard.explain(e)
-                cancelled = error == null
-            } catch (e: ClientException) {
-                error = "Couldn't finish $what: ${e.message}"
-            } catch (e: Exception) {
-                error = "Couldn't finish $what. Check that the phone is online and try again."
-                Kinfold.log.write("failed", "what" to what, "error" to Kinfold.describe(e))
-            }
-        }.join()
-        failed = error
-        busy = false
-        return error == null && !cancelled
-    }
-
     // A step with the account's key: the key's vault asks for the fingerprint, face or screen lock itself.
-    fun hasLock(): Boolean = Guard.hasLock(context).also { if (!it) failed = Guard.NO_LOCK_TEXT }
+    fun hasLock(): Boolean = Guard.hasLock(context).also { if (!it) act.say(Guard.NO_LOCK_TEXT) }
 
-    fun act(what: String, block: suspend () -> Unit) {
-        scope.launch { attempt(what, block) }
+    fun run(what: String, block: suspend () -> Unit) = act.run(what) {
+        block()
+        true
     }
 
     // The phone's passcode or biometrics, for a step that touches the account's keys (§10.4).
@@ -132,31 +103,29 @@ fun FamilyScreen(
         Guard.Result.PASSED -> true
         Guard.Result.CANCELLED -> false
         Guard.Result.NO_LOCK -> {
-            failed = Guard.NO_LOCK_TEXT
+            act.say(Guard.NO_LOCK_TEXT)
             false
         }
     }
 
     // §4.1: after a phone or tablet is removed as lost, the person is offered a new identity key.
     fun replaceKey() {
-        scope.launch {
-            if (!hasLock()) return@launch
-            attempt("replacing your account's key") { Kinfold.family.rotateIdentity() }
-        }
+        if (hasLock()) run("replacing your account's key") { Kinfold.family.rotateIdentity() }
     }
 
     fun makeKit() {
-        scope.launch {
-            if (!hasLock()) return@launch
-            var kit: String? = null
-            if (attempt("making the recovery kit") { kit = Kinfold.family.makeRecoveryKit() }) kit?.let(onKit)
+        if (!hasLock()) return
+        var kit: String? = null
+        act.run("making the recovery kit", done = { kit?.let(onKit) }) {
+            kit = Kinfold.family.makeRecoveryKit()
+            true
         }
     }
 
     comparing?.let { SafetyCodeDialog(it) { comparing = null } }
 
     Page("Your family", onBack) {
-        failed?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        Failed(act)
         // §6.4: a family whose only admin has one phone and no recovery kit can be locked out for good.
         val spare = family.myDevices.any { !it.thisPhone && !it.leaving && (it.kind.isPhoneOrTablet || it.kind == DeviceKind.RECOVERY) }
         if (admin && family.people.size > 1 && family.people.count { it.admin } == 1 && !spare) {
@@ -180,7 +149,7 @@ fun FamilyScreen(
         Text("People", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
         for (p in family.people) {
             PersonRow(p, canManage = admin && !p.isMe, busy = busy, onSafetyCode = { comparing = p }, onAdmin = { on ->
-                act(if (on) "making them an admin" else "changing their role") { Kinfold.family.setAdmin(p.accountId, on) }
+                run(if (on) "making them an admin" else "changing their role") { Kinfold.family.setAdmin(p.accountId, on) }
             }, onRemove = {
                 val name = p.name ?: "Someone"
                 confirm = Confirm(
@@ -244,7 +213,7 @@ fun FamilyScreen(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("Let people add a web browser as one of their devices", Modifier.weight(1f))
                 Switch(checked = family.webDevices, enabled = !busy, onCheckedChange = { on ->
-                    act(if (on) "allowing web browsers" else "stopping web browsers") { Kinfold.family.allowWebDevices(on) }
+                    run(if (on) "allowing web browsers" else "stopping web browsers") { Kinfold.family.allowWebDevices(on) }
                 })
             }
             Text(
@@ -266,7 +235,7 @@ fun FamilyScreen(
 
         HorizontalDivider()
         HomeAssistantSection(family, admin, busy) { on ->
-            act(if (on) "allowing Home Assistant" else "stopping Home Assistant") { Kinfold.family.allowHomeAssistant(on) }
+            run(if (on) "allowing Home Assistant" else "stopping Home Assistant") { Kinfold.family.allowHomeAssistant(on) }
         }
 
         // §4.4 and §16.7: where this phone and the family stand. Nothing to choose: it is on wherever it can be.
@@ -297,7 +266,7 @@ fun FamilyScreen(
         if (family.canRequireNow) {
             OutlinedButton(
                 enabled = !busy,
-                onClick = { act("requiring post-quantum encryption") { Kinfold.family.requirePostQuantumNow() } },
+                onClick = { run("requiring post-quantum encryption") { Kinfold.family.requirePostQuantumNow() } },
                 modifier = Modifier.fillMaxWidth(),
             ) { Text(PostQuantumWords.REQUIRE_NOW) }
         }
@@ -320,7 +289,7 @@ fun FamilyScreen(
         // §10.4, §16.7: a kit can add only a phone that can use post-quantum encryption where the family requires it, or every device in it uses it.
         PostQuantumWords.kitRule(family)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         if (kitLeft == KitLeft.UNSEEN) {
-            OutlinedButton(enabled = !busy, onClick = { Kinfold.scope.launch { Kinfold.family.kitDone() } }, modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(enabled = !busy, onClick = { run("noting that the recovery kit is there") { Kinfold.family.kitDone() } }, modifier = Modifier.fillMaxWidth()) {
                 Text(KitWords.HAVE_IT)
             }
         }
@@ -355,7 +324,7 @@ fun FamilyScreen(
     placing?.let { install ->
         InstallPlaceDialog(install, family.places, onDismiss = { placing = null }) { place ->
             placing = null
-            act("putting Home Assistant at ${place.name}") { Kinfold.family.homeAssistant.setPlace(install.installId, place.id) }
+            run("putting Home Assistant at ${place.name}") { Kinfold.family.homeAssistant.setPlace(install.installId, place.id) }
         }
     }
 
@@ -377,7 +346,11 @@ fun FamilyScreen(
                         confirm = null
                         scope.launch {
                             if (c.check == null || passed(c.check)) {
-                                if (attempt(c.what, c.run)) c.afterwards?.invoke()
+                                val worked = act.attempt(c.what) {
+                                    c.run()
+                                    true
+                                }
+                                if (worked) c.afterwards?.invoke()
                             }
                         }
                     },

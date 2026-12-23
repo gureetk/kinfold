@@ -2,15 +2,14 @@
 package ca.gureet.kinfold.ui
 
 import ca.gureet.kinfold.Kinfold
+import ca.gureet.kinfold.core.app.FailureWords
 import ca.gureet.kinfold.core.app.KitWords
 import ca.gureet.kinfold.core.app.PostQuantumWords
-import ca.gureet.kinfold.core.app.WaitWords
 import ca.gureet.kinfold.core.client.IdentityLockedException
 import ca.gureet.kinfold.core.client.Joined
 import ca.gureet.kinfold.core.client.KitLook
 import ca.gureet.kinfold.core.client.KitMovedException
 import ca.gureet.kinfold.core.client.PostQuantumRequiredException
-import ca.gureet.kinfold.core.client.WaitingException
 import ca.gureet.kinfold.core.client.join
 import ca.gureet.kinfold.core.identity.SafetyCode
 import ca.gureet.kinfold.core.rendezvous.Invite
@@ -254,25 +253,11 @@ object Flows {
         kitRead.value = null
     }
 
-    private fun explain(e: Exception): String {
-        val m = e.message ?: ""
-        if (e is IdentityLockedException) return Guard.explain(e) ?: "The check was cancelled, so nothing was done."
+    private fun explain(e: Exception): String = when (e) {
+        is IdentityLockedException -> Guard.explain(e) ?: "The check was cancelled, so nothing was done."
         // Only a recovery meets it here: a kit can't add a phone without post-quantum encryption where the family requires it, or every device in it uses it (§16.7).
-        if (e is PostQuantumRequiredException) return PostQuantumWords.recovery(e.required)
-        if (e is WaitingException) return WaitWords.NOT_YET
-        return when {
-            m.contains("declined") -> "The inviter didn't let this phone in."
-            m.contains("no answer") -> "Nobody let this phone in in time. Ask for a new invite."
-            m.contains("another server") -> "That invite is for another server than the one this phone uses."
-            m.contains("ran out") -> "That code has run out. Show a new one on your other phone and scan it again."
-            m.contains("didn't answer") -> "Your other phone didn't answer in time. Keep Kinfold open there, show a new code and try again."
-            m.contains("isn't a recovery kit") -> "That isn't a Kinfold recovery kit."
-            m.contains("doesn't know this kit") -> "That kit no longer works: a newer kit replaced it, or it was removed."
-            m.contains("isn't a code for adding") || m.contains("not a phone") -> "That isn't a code for adding a phone. On your other phone, open Your family and choose Add a phone or tablet."
-            m.contains("set up already") -> "This phone is set up already."
-            e is java.io.IOException || e::class.simpleName == "TransportException" -> "Couldn't reach the family's server. Check the connection and try again."
-            else -> "That didn't work: " + Kinfold.describe(e)
-        }
+        is PostQuantumRequiredException -> PostQuantumWords.recovery(e.required)
+        else -> FailureWords.of(e)
     }
 
     /** How long a join waits for the inviter's phone. */

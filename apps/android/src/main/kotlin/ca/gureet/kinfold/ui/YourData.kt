@@ -19,8 +19,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import ca.gureet.kinfold.Kinfold
+import ca.gureet.kinfold.core.app.FailureWords
 import ca.gureet.kinfold.core.app.FamilyState
-import ca.gureet.kinfold.core.client.TransportException
 import ca.gureet.kinfold.share.SharingService
 import ca.gureet.kinfold.store.Erase
 import kotlinx.coroutines.CancellationException
@@ -113,11 +113,7 @@ suspend fun deleteAccount(context: Context): String? {
     } catch (e: Exception) {
         Kinfold.log.write("failed", "what" to "deleting the account", "error" to Kinfold.describe(e))
         if (wasSharing && Kinfold.family.ui.value.circleId != null) withContext(Dispatchers.Main) { SharingService.turnOn(context) }
-        return if (e is TransportException) {
-            "Couldn't reach your family's server. Check that the phone is online and try again."
-        } else {
-            "Couldn't delete your account: ${Kinfold.describe(e)}"
-        }
+        return FailureWords.of(e)
     }
     Kinfold.log.write("account", "state" to "erasing")
     Erase.everything(context.applicationContext)

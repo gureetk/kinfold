@@ -148,6 +148,7 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
     }
 
     func phaseChanged(_ phase: ScenePhase) {
+        app.inFront(on: phase == .active)
         switch phase {
         case .active:
             // On the screen, so unlocked, whether or not iOS has said so.

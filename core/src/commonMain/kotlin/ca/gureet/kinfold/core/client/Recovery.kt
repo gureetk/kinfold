@@ -272,9 +272,9 @@ private class KitSession private constructor(
             val kit = try {
                 RecoveryKit.fromCode(code)
             } catch (_: ProtocolException) {
-                throw ClientException("that isn't a recovery kit")
+                throw KitException(KitException.Why.NOT_A_KIT)
             } catch (_: RendezvousException) {
-                throw ClientException("that isn't a recovery kit")
+                throw KitException(KitException.Why.NOT_A_KIT)
             }
             if (!kit.serverUrl.startsWith("https://") || kit.serverUrl.endsWith("/")) throw ClientException("a server's address is https, without a trailing slash")
             val clock = TrustedClock()
@@ -297,7 +297,7 @@ private class KitSession private constructor(
             api.token = try {
                 api.session(recoveryId, ch.challenge, Login.deviceSig(p, recovery, kit.serverKey, ch.challenge, recoveryId)).token
             } catch (e: ApiException) {
-                if (e.status == 401 || e.status == 403 || e.status == 404) throw ClientException("the server doesn't know this kit: a newer one replaced it, or it was removed")
+                if (e.status == 401 || e.status == 403 || e.status == 404) throw KitException(KitException.Why.NOT_KNOWN)
                 throw e
             }
             return KitSession(p, code, kit, api, clock, recovery, recoveryId)

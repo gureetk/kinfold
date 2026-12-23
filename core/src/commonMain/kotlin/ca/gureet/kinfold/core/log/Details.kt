@@ -63,6 +63,10 @@ class Rules(
 
     val tzText: String get() = tz.decodeToString()
 
+    /** These rules with other alerts about driving: above [speedKmh], 0 for none, and for using the phone in a moving car. */
+    fun withDriveAlerts(speedKmh: Int, phoneUse: Boolean): Rules =
+        Rules(pauseMode, approxMode, speedKmh, if (phoneUse) 1 else 0, historyDays, silenceAlertMin, tz, schedule)
+
     companion object {
         private const val TZ_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/_-+"
 

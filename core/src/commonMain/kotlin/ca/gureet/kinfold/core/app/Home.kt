@@ -36,6 +36,9 @@ interface Platform {
 
     /** The phone's own clock in milliseconds, for the time before there is a client. */
     fun wallMs(): Long
+
+    /** Whether the app is on the screen now, and the phone unlocked: only then has the person seen what a screen shows. */
+    fun inFront(): Boolean = true
 }
 
 /**
@@ -73,6 +76,8 @@ class Home(val p: Primitives, val transport: Transport, val storage: Storage, pr
         override fun now(): ULong = this@Home.now()
 
         override fun timeOfDay(ms: Long): String = platform.timeOfDay(ms)
+
+        override fun inFront(): Boolean = platform.inFront()
     }
 
     /** The family as this phone knows it: people, names, positions, watches. */
@@ -139,7 +144,7 @@ class Home(val p: Primitives, val transport: Transport, val storage: Storage, pr
 
     /** Sets the phone up as a new account from the server's setup code (`kinfold setup`, PROTOCOL.md §13.1). */
     suspend fun setUp(code: String): Client = lock.withLock {
-        check(client == null && !platform.hasDevice()) { "this phone is set up already" }
+        if (client != null || platform.hasDevice()) throw SetUpAlreadyException()
         Client.setUp(p, transport, storage, code.trim()).also {
             it.listener = listener
             client = it
@@ -151,7 +156,7 @@ class Home(val p: Primitives, val transport: Transport, val storage: Storage, pr
      * (PROTOCOL.md §10): the six digits to compare come with it. Then [finishLink].
      */
     suspend fun startLink(code: String, kind: DeviceKind): DeviceLink {
-        check(client == null && !platform.hasDevice()) { "this phone is set up already" }
+        if (client != null || platform.hasDevice()) throw SetUpAlreadyException()
         return DeviceLink.start(p, transport, storage, code, platform.deviceName(), kind)
     }
 
@@ -166,7 +171,7 @@ class Home(val p: Primitives, val transport: Transport, val storage: Storage, pr
 
     /** What a recovery kit opens (PROTOCOL.md §10.4), for the person to see before [recover]; see [Client.Companion.lookIntoKit]. */
     suspend fun lookIntoKit(code: String): KitLook {
-        lock.withLock { check(client == null && !platform.hasDevice()) { "this phone is set up already" } }
+        lock.withLock { if (client != null || platform.hasDevice()) throw SetUpAlreadyException() }
         return Client.lookIntoKit(p, transport, storage, code)
     }
 
@@ -175,7 +180,7 @@ class Home(val p: Primitives, val transport: Transport, val storage: Storage, pr
      * families [only]; see [Client.Companion.recover].
      */
     suspend fun recover(look: KitLook, othersLost: Boolean, kind: DeviceKind, only: Collection<Bytes> = look.families.map { it.circleId }): Recovered {
-        lock.withLock { check(client == null && !platform.hasDevice()) { "this phone is set up already" } }
+        lock.withLock { if (client != null || platform.hasDevice()) throw SetUpAlreadyException() }
         return Client.recover(p, transport, storage, look, othersLost, only, kind, listener) { adopt(it) }
     }
 
@@ -185,7 +190,7 @@ class Home(val p: Primitives, val transport: Transport, val storage: Storage, pr
         val c = lock.withLock {
             var c = client ?: load()?.also { loaded = true }
             if (c == null) {
-                check(!platform.hasDevice()) { "this phone is set up already" }
+                if (platform.hasDevice()) throw SetUpAlreadyException()
                 c = Client.forInvite(p, transport, storage, invite)
             }
             c.listener = listener
@@ -197,7 +202,7 @@ class Home(val p: Primitives, val transport: Transport, val storage: Storage, pr
     }
 
     private suspend fun adopt(c: Client) = lock.withLock {
-        check(client == null) { "this phone is set up already" }
+        if (client != null) throw SetUpAlreadyException()
         client = c
     }
 }

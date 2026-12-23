@@ -9,15 +9,12 @@ import ca.gureet.kinfold.core.client.KitLook
 import ca.gureet.kinfold.core.client.KitMovedException
 import ca.gureet.kinfold.core.client.LinkAsk
 import ca.gureet.kinfold.core.client.PendingInvite
-import ca.gureet.kinfold.core.client.PostQuantumLostException
 import ca.gureet.kinfold.core.client.PostQuantumRequiredException
 import ca.gureet.kinfold.core.client.Region
 import ca.gureet.kinfold.core.client.Regions
 import ca.gureet.kinfold.core.client.StorageLockedException
 import ca.gureet.kinfold.core.client.StreamChange
-import ca.gureet.kinfold.core.client.TransportException
 import ca.gureet.kinfold.core.client.UrlSessionTransport
-import ca.gureet.kinfold.core.client.WaitingException
 import ca.gureet.kinfold.core.client.apnsRegistration
 import ca.gureet.kinfold.core.client.join
 import ca.gureet.kinfold.core.client.monotonicMillis
@@ -137,7 +134,7 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
     }
     private val storage = FileStorage(dir, sealer, vault)
 
-    private val platform: Platform = IosPlatformAdapter(storage, ios) { home.now() }
+    private val platform = IosPlatformAdapter(storage, ios) { home.now() }
 
     private val familyHooks: FamilyHooks = object : FamilyHooks {
         override fun sharing(): Boolean = hooks.sharing()
@@ -662,33 +659,14 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
 
     /** What to show for [e]; empty when the person cancelled the check for the account's key, which needs no word. */
     private fun explain(e: Exception): String {
-        val m = e.message ?: ""
-        if (e is IdentityLockedException) {
-            return when (e.why) {
-                IdentityLockedException.Why.CANCELLED -> ""
-                IdentityLockedException.Why.NO_LOCK -> "Set a passcode on this phone first, in Settings › Face ID & Passcode. Then try again."
-                IdentityLockedException.Why.LOST ->
-                    "This phone no longer has your account's key: iOS deletes it when the passcode is turned off. The phone still sees the family. " +
-                        "To add a device or make a kit, use another of your phones; replacing the key there gives this one the new key."
-                IdentityLockedException.Why.NOT_NOW -> "The check shows only while Kinfold is in front. Open it and try again."
-            }
-        }
-        if (e is PostQuantumRequiredException) return PostQuantumWords.refused(e.canAllow, e.required)
-        return when {
-            // This phone lost X-Wing and the new device has it: the words say what to do instead.
-            e is PostQuantumLostException -> m
-            e is WaitingException -> WaitWords.NOT_YET
-            m.contains("declined") -> "The inviter didn't let this phone in."
-            m.contains("no answer") -> "Nobody let this phone in in time. Ask for a new invite."
-            m.contains("another server") -> "That invite is for another server than the one this phone uses."
-            m.contains("ran out") -> "That code has run out. Show a new one on your other phone and scan it again."
-            m.contains("didn't answer") -> "Your other phone didn't answer in time. Keep Kinfold open there, show a new code and try again."
-            m.contains("isn't a recovery kit") -> "That isn't a Kinfold recovery kit."
-            m.contains("doesn't know this kit") -> "That kit no longer works: a newer kit replaced it, or it was removed."
-            m.contains("isn't a code for adding") || m.contains("not a phone") -> "That isn't a code for adding a phone. On your other phone, open Your family and choose Add a phone or tablet."
-            m.contains("set up already") -> "This phone is set up already."
-            e is TransportException -> "Couldn't reach the family's server. Check the connection and try again."
-            else -> "That didn't work: " + describe(e)
+        if (e !is IdentityLockedException) return FailureWords.of(e)
+        return when (e.why) {
+            IdentityLockedException.Why.CANCELLED -> ""
+            IdentityLockedException.Why.NO_LOCK -> "Set a passcode on this phone first, in Settings › Face ID & Passcode. Then try again."
+            IdentityLockedException.Why.LOST ->
+                "This phone no longer has your account's key: iOS deletes it when the passcode is turned off. The phone still sees the family. " +
+                    "To add a device or make a kit, use another of your phones; replacing the key there gives this one the new key."
+            IdentityLockedException.Why.NOT_NOW -> "The check shows only while Kinfold is in front. Open it and try again."
         }
     }
 
@@ -715,7 +693,7 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
     fun closeInvite() = family.closeInvite()
 
     fun endInvite(pending: PendingInvite) {
-        scope.launch { family.endInvite(pending) }
+        act("ending an invite", {}) { family.endInvite(pending) }
     }
 
     /** Looks for people waiting on this phone's invites; the family's state lists them. */
@@ -1130,6 +1108,11 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
         scope.launch { family.chat.discard(id) }
     }
 
+    /** The app came to the front, or left it ([Platform.inFront]). */
+    fun inFront(on: Boolean) {
+        platform.front = on
+    }
+
     /** The chat is on the screen, or no longer ([Chat.setViewing]). */
     fun chatViewing(on: Boolean) {
         scope.launch { family.chat.setViewing(on) }
@@ -1324,12 +1307,17 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
         scope.launch { done(attempt(what, block)) }
     }
 
-    /** [base] with what the rules screen changes: speed and phone-use alerts stay as they are. */
-    fun rules(base: Rules, pauseMode: Int, approxMode: Int, historyDays: Int, silenceMin: Int, tz: String, schedule: List<Window>): Rules =
-        Rules(pauseMode, approxMode, base.speedAlertKmh, base.phoneUseAlerts, historyDays, silenceMin, tz.encodeToByteArray(), schedule)
+    /** A teen's rules as the rules screen has them. */
+    fun rules(pauseMode: Int, approxMode: Int, historyDays: Int, silenceMin: Int, speedKmh: Int, phoneUse: Boolean, tz: String, schedule: List<Window>): Rules =
+        Rules(pauseMode, approxMode, speedKmh, if (phoneUse) 1 else 0, historyDays, silenceMin, tz.encodeToByteArray(), schedule)
 
-    /** A new teen's rules (§5.5). */
-    val defaultRules: Rules get() = Rules.DEFAULT
+    /** A new teen's rules (§5.5), with the guardian's choice of alerts about driving. */
+    fun startingRules(speedKmh: Int, phoneUse: Boolean): Rules = Rules.DEFAULT.withDriveAlerts(speedKmh, phoneUse)
+
+    /** The speeds a guardian chooses a limit from, the present one among them ([TeenWords.speeds]). */
+    fun teenSpeeds(now: Int): List<Int> = TeenWords.speeds(family.ui.value.units, now)
+
+    fun teenSpeed(kmh: Int): String = TeenWords.speed(kmh, family.ui.value.units)
 
     fun ruleLines(rules: Rules): List<RuleLine> = TeenWords.lines(rules, family.ui.value.units).map { RuleLine(it.first, it.second) }
 

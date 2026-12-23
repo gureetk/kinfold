@@ -39,7 +39,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.app.AdmitWords
 import ca.gureet.kinfold.core.app.Ask
+import ca.gureet.kinfold.core.app.FailureWords
 import ca.gureet.kinfold.core.app.FamilyState
 import ca.gureet.kinfold.core.app.HearingWords
 import ca.gureet.kinfold.core.app.KitWords
@@ -62,15 +62,12 @@ import ca.gureet.kinfold.core.app.Precision
 import ca.gureet.kinfold.core.app.ReachWarning
 import ca.gureet.kinfold.core.app.TeenTerms
 import ca.gureet.kinfold.core.app.Units
-import ca.gureet.kinfold.core.app.WaitWords
-import ca.gureet.kinfold.core.client.WaitingException
 import ca.gureet.kinfold.core.wire.Bytes
 import ca.gureet.kinfold.map.FamilyMap
 import ca.gureet.kinfold.map.Maps
 import ca.gureet.kinfold.qr.Qr
 import ca.gureet.kinfold.share.Health
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -81,7 +78,7 @@ fun HomeScreen(
     onHealth: () -> Unit,
     onSettings: () -> Unit,
     onMaps: () -> Unit,
-    onLive: (Bytes) -> Unit,
+    onLive: suspend (Bytes) -> Boolean,
     onWatchAnswer: (Boolean) -> Unit,
     onJoin: () -> Unit,
     onAlerts: () -> Unit,
@@ -243,10 +240,7 @@ fun HomeScreen(
     if (family.asks.isEmpty()) PresenceAskDialog(family.presence.ask)
     if (checkIn) CheckInDialog(onDismiss = { checkIn = false })
     newPlace?.let { (lat, lon) ->
-        PlaceDialog(null, lat, lon, onDismiss = { newPlace = null }, onDone = { ok ->
-            newPlace = null
-            if (!ok) android.widget.Toast.makeText(context, "Couldn't save the place. Check your connection and try again.", android.widget.Toast.LENGTH_LONG).show()
-        })
+        PlaceDialog(null, lat, lon, onDone = { newPlace = null })
     }
 }
 
@@ -303,7 +297,8 @@ fun ticking(): androidx.compose.runtime.State<Long> {
 }
 
 @Composable
-private fun PersonCard(p: Person, precision: Precision, units: Units, nowMs: Long, onLive: (Bytes) -> Unit, onHistory: (Bytes) -> Unit, onTeenRules: (Bytes) -> Unit) {
+private fun PersonCard(p: Person, precision: Precision, units: Units, nowMs: Long, onLive: suspend (Bytes) -> Boolean, onHistory: (Bytes) -> Unit, onTeenRules: (Bytes) -> Unit) {
+    val live = rememberAct(p.accountId)
     Card(Modifier.fillMaxWidth().clickable(onClickLabel = "Show the history") { onHistory(p.accountId) }) {
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(44.dp).background(MaterialTheme.colorScheme.primary, CircleShape), contentAlignment = Alignment.Center) {
@@ -337,10 +332,13 @@ private fun PersonCard(p: Person, precision: Precision, units: Units, nowMs: Lon
                 p.teen?.let { t ->
                     Text(if (t.guardedByMe) "Teen · you're a guardian" else "Teen", style = MaterialTheme.typography.bodySmall)
                 }
+                Failed(live)
             }
             if (p.teen?.guardedByMe == true) TextButton(onClick = { onTeenRules(p.accountId) }) { Text("Rules") }
             // A live view needs the person to share exactly (§8.2); otherwise their phone won't answer.
-            if (!p.isMe && p.sharing != "paused" && p.sharing != "approx") TextButton(onClick = { onLive(p.accountId) }) { Text("Refresh") }
+            if (!p.isMe && p.sharing != "paused" && p.sharing != "approx") {
+                TextButton(enabled = !live.busy, onClick = { live.run("asking where someone is") { onLive(p.accountId) } }) { Text("Refresh") }
+            }
         }
     }
 }
@@ -368,24 +366,8 @@ private fun deviceLine(d: PersonDevice, nowMs: Long): String {
 @Composable
 private fun AsksDialog(asks: List<Ask>) {
     val ask = asks.firstOrNull() ?: return
-    val scope = rememberCoroutineScope()
     // The same person, though each look at the server makes a new Ask.
-    val who = ask.ask.deviceId
-    var busy by remember(who) { mutableStateOf(false) }
-    var failed by remember(who) { mutableStateOf<String?>(null) }
-    fun answer(what: String, notDone: String, block: suspend () -> Unit) {
-        busy = true
-        failed = null
-        scope.launch {
-            var done = false
-            tryHard(what) {
-                block()
-                done = true
-            }
-            if (!done) failed = notDone
-            busy = false
-        }
-    }
+    val act = rememberAct(ask.ask.deviceId)
     AlertDialog(
         onDismissRequest = {},
         title = { Text("${ask.ask.name.ifBlank { "Someone" }} is asking to join") },
@@ -402,33 +384,28 @@ private fun AsksDialog(asks: List<Ask>) {
                     Text(PostQuantumWords.OLDER_TITLE, style = MaterialTheme.typography.titleSmall)
                     Text(older.text, style = MaterialTheme.typography.bodySmall)
                 }
-                failed?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                Failed(act)
             }
         },
         confirmButton = {
             if (ask.older?.canAllow != false) {
-                Button(enabled = !busy, onClick = {
-                    answer("letting them in", AdmitWords.ALLOW_FAILED) { Kinfold.family.allow(ask, allowOlder = ask.older != null) }
+                Button(enabled = !act.busy, onClick = {
+                    act.run("letting them in", AdmitWords.ALLOW_FAILED) {
+                        Kinfold.family.allow(ask, allowOlder = ask.older != null)
+                        true
+                    }
                 }) { Text(if (ask.older == null) "Let them in" else PostQuantumWords.OLDER_ALLOW) }
             }
         },
         dismissButton = {
-            TextButton(enabled = !busy, onClick = {
-                answer("declining", AdmitWords.DECLINE_FAILED) { Kinfold.family.decline(ask) }
+            TextButton(enabled = !act.busy, onClick = {
+                act.run("declining", AdmitWords.DECLINE_FAILED) {
+                    Kinfold.family.decline(ask)
+                    true
+                }
             }) { Text("Decline") }
         },
     )
-}
-
-/** Runs [block] in the app's scope, so it finishes even if the screen goes, and logs a failure. */
-suspend fun tryHard(what: String, block: suspend () -> Unit) {
-    Kinfold.scope.launch {
-        try {
-            block()
-        } catch (e: Exception) {
-            Kinfold.log.write("failed", "what" to what, "error" to Kinfold.describe(e))
-        }
-    }.join()
 }
 
 @Composable
@@ -436,6 +413,7 @@ fun InviteScreen(family: FamilyState, onBack: () -> Unit) {
     // The code carries the invite's secret and, where the server mints one, a registration token.
     NoScreenshots()
     var failed by remember { mutableStateOf<String?>(null) }
+    val cancel = rememberAct()
     // Who the invite is for: null until chosen, unless one is showing already.
     var teen by remember { mutableStateOf<Boolean?>(if (family.invite != null) false else null) }
     var terms by remember { mutableStateOf<TeenTerms?>(null) }
@@ -445,7 +423,7 @@ fun InviteScreen(family: FamilyState, onBack: () -> Unit) {
             if (Kinfold.family.invite(terms) == null) failed = "Couldn't make the invite: check the guardians and the date."
         } catch (e: Exception) {
             Kinfold.log.write("invite", "state" to "failed", "error" to Kinfold.describe(e))
-            failed = if (e is WaitingException) WaitWords.NOT_YET else "Couldn't make an invite: " + Kinfold.describe(e)
+            failed = FailureWords.of(e)
         }
     }
     LaunchedEffect(Unit) {
@@ -484,10 +462,10 @@ fun InviteScreen(family: FamilyState, onBack: () -> Unit) {
                         color = MaterialTheme.colorScheme.error,
                     )
                 }
-                OutlinedButton(onClick = {
-                    Kinfold.scope.launch { Kinfold.family.endInvite(invite) }
-                    onBack()
+                OutlinedButton(enabled = !cancel.busy, onClick = {
+                    cancel.run("ending an invite", done = onBack) { Kinfold.family.endInvite(invite) }
                 }) { Text("Cancel the invite") }
+                Failed(cancel)
             }
             failed != null -> Text(failed ?: "")
             teen == null -> {

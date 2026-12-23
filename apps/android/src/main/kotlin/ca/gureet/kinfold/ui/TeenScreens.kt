@@ -22,6 +22,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -30,17 +31,19 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import ca.gureet.kinfold.Kinfold
+import ca.gureet.kinfold.core.app.FailureWords
 import ca.gureet.kinfold.core.app.Family
 import ca.gureet.kinfold.core.app.FamilyState
 import ca.gureet.kinfold.core.app.PauseAsk
+import ca.gureet.kinfold.core.app.Person
 import ca.gureet.kinfold.core.app.Precision
 import ca.gureet.kinfold.core.app.Schedules
 import ca.gureet.kinfold.core.app.TeenRules
@@ -53,7 +56,6 @@ import ca.gureet.kinfold.core.log.Window
 import ca.gureet.kinfold.core.rendezvous.Invite
 import ca.gureet.kinfold.core.wire.Bytes
 import ca.gureet.kinfold.share.SharingService
-import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -109,15 +111,8 @@ private fun RulesCard(title: String, rules: Rules, units: Units = Kinfold.family
 @Composable
 fun TeenCard(family: FamilyState, onAsk: () -> Unit, onRules: () -> Unit) {
     val teen = family.teen ?: return
-    val scope = rememberCoroutineScope()
-    var busy by remember { mutableStateOf(false) }
-    fun choose(p: Precision) {
-        busy = true
-        scope.launch {
-            tryHard("changing the precision") { Kinfold.family.setPrecision(p) }
-            busy = false
-        }
-    }
+    val act = rememberAct()
+    fun choose(p: Precision) = act.run("changing the precision") { Kinfold.family.setPrecision(p) }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
@@ -136,10 +131,11 @@ fun TeenCard(family: FamilyState, onAsk: () -> Unit, onRules: () -> Unit) {
                 Text("This phone is catching up with your family. Until it has, you can't ask to pause.", color = MaterialTheme.colorScheme.error)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (family.precision != Precision.EXACT) Button(enabled = !busy, onClick = { choose(Precision.EXACT) }) { Text("Share exactly") }
-                if (teen.canPause && family.precision != Precision.PAUSED) OutlinedButton(enabled = !busy, onClick = { choose(Precision.PAUSED) }) { Text("Pause") }
-                if (teen.canApprox && family.precision != Precision.APPROX) OutlinedButton(enabled = !busy, onClick = { choose(Precision.APPROX) }) { Text("Approximate") }
+                if (family.precision != Precision.EXACT) Button(enabled = !act.busy, onClick = { choose(Precision.EXACT) }) { Text("Share exactly") }
+                if (teen.canPause && family.precision != Precision.PAUSED) OutlinedButton(enabled = !act.busy, onClick = { choose(Precision.PAUSED) }) { Text("Pause") }
+                if (teen.canApprox && family.precision != Precision.APPROX) OutlinedButton(enabled = !act.busy, onClick = { choose(Precision.APPROX) }) { Text("Approximate") }
             }
+            Failed(act)
             for (a in teen.asks.take(3)) {
                 Text("${TeenWords.ask(a.kind)}, ${spanText(a.start, a.end)}: ${TeenWords.answer(a.answer)}", style = MaterialTheme.typography.bodySmall)
             }
@@ -154,9 +150,8 @@ fun TeenCard(family: FamilyState, onAsk: () -> Unit, onRules: () -> Unit) {
 /** On a guardian's home screen: each teen's ask waiting for an answer, to allow or decline with a note. */
 @Composable
 fun PauseAsksCards(family: FamilyState) {
-    val scope = rememberCoroutineScope()
+    val act = rememberAct()
     var declining by remember { mutableStateOf<PauseAsk?>(null) }
-    var busy by remember { mutableStateOf(false) }
     if (family.pauseAsks.isNotEmpty()) NoOverlays()
     for (ask in family.pauseAsks) {
         val name = family.people.firstOrNull { it.accountId == ask.teen }?.name ?: "A teen"
@@ -166,18 +161,13 @@ fun PauseAsksCards(family: FamilyState) {
                 Text(spanText(ask.start, ask.end).replaceFirstChar { it.uppercase() } + ".")
                 ask.note?.let { Text("“$it”") }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(enabled = !busy, onClick = {
-                        busy = true
-                        scope.launch {
-                            tryHard("allowing a pause") { Kinfold.family.teens.allow(ask) }
-                            busy = false
-                        }
-                    }) { Text("Allow") }
-                    OutlinedButton(enabled = !busy, onClick = { declining = ask }) { Text("Decline") }
+                    Button(enabled = !act.busy, onClick = { act.run("allowing a pause") { Kinfold.family.teens.allow(ask) } }) { Text("Allow") }
+                    OutlinedButton(enabled = !act.busy, onClick = { declining = ask }) { Text("Decline") }
                 }
             }
         }
     }
+    if (family.pauseAsks.isNotEmpty()) Failed(act)
     declining?.let { ask ->
         var note by rememberSaveable(ask.id.hex) { mutableStateOf("") }
         AlertDialog(
@@ -189,7 +179,7 @@ fun PauseAsksCards(family: FamilyState) {
             confirmButton = {
                 Button(onClick = {
                     declining = null
-                    scope.launch { tryHard("declining a pause") { Kinfold.family.teens.decline(ask, note) } }
+                    act.run("declining a pause") { Kinfold.family.teens.decline(ask, note) }
                 }) { Text("Decline") }
             },
             dismissButton = { TextButton(onClick = { declining = null }) { Text("Back") } },
@@ -201,13 +191,11 @@ fun PauseAsksCards(family: FamilyState) {
 @Composable
 fun AskPauseScreen(family: FamilyState, onBack: () -> Unit) {
     val teen = family.teen
-    val scope = rememberCoroutineScope()
+    val act = rememberAct()
     var kind by rememberSaveable { mutableIntStateOf(if (teen?.mayAskPause != false) TeenRules.PAUSE else TeenRules.APPROX) }
     var startIn by rememberSaveable { mutableIntStateOf(0) }
     var forMin by rememberSaveable { mutableIntStateOf(60) }
     var note by rememberSaveable { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
     Page("Ask your guardians", onBack) {
         if (teen == null || !(teen.mayAskPause || teen.mayAskApprox)) {
             Text("Your rules don't let you ask now.")
@@ -240,19 +228,11 @@ fun AskPauseScreen(family: FamilyState, onBack: () -> Unit) {
                 (if (kind == TeenRules.PAUSE) "pauses" else "shares approximately") + " by itself from the start.",
             style = MaterialTheme.typography.bodySmall,
         )
-        if (failed) Text("The ask didn't go. Check that you're connected, and try again.", color = MaterialTheme.colorScheme.error)
-        Button(enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = {
-            busy = true
-            failed = false
-            scope.launch {
-                var ok = false
-                tryHard("asking to pause") {
-                    val now = Kinfold.home.now().toLong()
-                    val start = now + startIn * 60_000L
-                    ok = Kinfold.family.teens.askToPause(kind, start, start + forMin * 60_000L, note)
-                }
-                busy = false
-                if (ok) onBack() else failed = true
+        Failed(act)
+        Button(enabled = !act.busy, modifier = Modifier.fillMaxWidth(), onClick = {
+            act.run("asking to pause", "The ask didn't go. Check that you're connected, and try again.", onBack) {
+                val start = Kinfold.home.now().toLong() + startIn * 60_000L
+                Kinfold.family.teens.askToPause(kind, start, start + forMin * 60_000L, note)
             }
         }) { Text("Ask") }
     }
@@ -267,7 +247,7 @@ fun AskPauseScreen(family: FamilyState, onBack: () -> Unit) {
 fun TeenRulesScreen(family: FamilyState, account: Bytes, onBack: () -> Unit) {
     val person = family.people.firstOrNull { it.accountId == account }
     val info = person?.teen
-    val scope = rememberCoroutineScope()
+    val act = rememberAct()
     var ending by remember { mutableStateOf(false) }
     val title = when {
         person?.isMe == true -> "Your rules"
@@ -293,13 +273,13 @@ fun TeenRulesScreen(family: FamilyState, account: Bytes, onBack: () -> Unit) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("${TeenWords.ask(p.kind)}, ${spanText(p.start, p.end)}", Modifier.weight(1f))
                     if (info.guardedByMe) {
-                        TextButton(onClick = { scope.launch { tryHard("ending a pause") { Kinfold.family.teens.revoke(account, p.id) } } }) { Text("End it") }
+                        TextButton(enabled = !act.busy, onClick = { act.run("ending a pause") { Kinfold.family.teens.revoke(account, p.id) } }) { Text("End it") }
                     }
                 }
             }
         }
         if (info.guardedByMe) {
-            RulesEditor(account, info.rules)
+            RulesEditor(account, info.rules, family.units)
             GuardiansEditor(family, account, info.guardians)
         } else {
             RulesCard("Rules", info.rules)
@@ -307,10 +287,11 @@ fun TeenRulesScreen(family: FamilyState, account: Bytes, onBack: () -> Unit) {
         }
         val canEnd = info.guardedByMe || (person.isMe && family.teen?.canEnd == true)
         if (canEnd) {
-            OutlinedButton(onClick = { ending = true }, modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(enabled = !act.busy, onClick = { ending = true }, modifier = Modifier.fillMaxWidth()) {
                 Text(if (person.isMe) "End my teen settings" else "End their teen settings")
             }
         }
+        Failed(act)
     }
     if (ending) {
         AlertDialog(
@@ -320,7 +301,7 @@ fun TeenRulesScreen(family: FamilyState, account: Bytes, onBack: () -> Unit) {
             confirmButton = {
                 Button(onClick = {
                     ending = false
-                    scope.launch { tryHard("ending teen settings") { Kinfold.family.teens.end(account) } }
+                    act.run("ending teen settings") { Kinfold.family.teens.end(account) }
                 }) { Text("End them") }
             },
             dismissButton = { TextButton(onClick = { ending = false }) { Text("Back") } },
@@ -328,19 +309,22 @@ fun TeenRulesScreen(family: FamilyState, account: Bytes, onBack: () -> Unit) {
     }
 }
 
-/** A guardian changes a teen's rules (§5.5); what isn't here yet (speed and phone-use alerts) stays as it is. */
+/** A guardian changes a teen's rules (§5.5). */
 @Composable
-private fun RulesEditor(account: Bytes, rules: Rules) {
-    val scope = rememberCoroutineScope()
+private fun RulesEditor(account: Bytes, rules: Rules, units: Units) {
+    val act = rememberAct()
     val key = rules.encode().contentHashCode()
     var pauseMode by remember(key) { mutableIntStateOf(rules.pauseMode) }
     var approxMode by remember(key) { mutableIntStateOf(rules.approxMode) }
     var historyDays by remember(key) { mutableIntStateOf(rules.historyDays) }
     var silenceMin by remember(key) { mutableIntStateOf(rules.silenceAlertMin) }
+    var speedKmh by remember(key) { mutableIntStateOf(rules.speedAlertKmh) }
+    var phoneUse by remember(key) { mutableStateOf(rules.phoneUseAlerts == 1) }
     var tz by remember(key) { mutableStateOf(rules.tzText) }
     val windows = remember(key) { mutableStateListOf<Window>().apply { addAll(rules.schedule) } }
     var adding by remember { mutableStateOf(false) }
-    var state by remember(key) { mutableStateOf<String?>(null) }
+    // Outlives [key]: what was saved comes back as the teen's rules, and starts the editor anew.
+    var saved by remember { mutableStateOf(false) }
     Text("Rules", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
     ModeChoice("Pausing", pauseMode) { pauseMode = it }
     ModeChoice("Approximate location", approxMode) { approxMode = it }
@@ -348,6 +332,7 @@ private fun RulesEditor(account: Bytes, rules: Rules) {
     Choice("If the phone goes quiet", listOf(0, 15, 30, 60, 120, 240, 480, 720, 1440), silenceMin, {
         if (it == 0) "No alert" else "Tell guardians after " + Family.minutes(it)
     }) { silenceMin = it }
+    DriveAlertsChoice(units, speedKmh, { speedKmh = it }, phoneUse, { phoneUse = it })
     Text("Schedule", style = MaterialTheme.typography.titleSmall)
     Text(
         "Times when the teen may pause or share approximately without asking, if that's set to \"${TeenWords.mode(2)}\". " +
@@ -378,16 +363,28 @@ private fun RulesEditor(account: Bytes, rules: Rules) {
             if (tz != here) TextButton(onClick = { tz = here }) { Text("Use $here") }
         }
     }
-    val next = Rules(pauseMode, approxMode, rules.speedAlertKmh, rules.phoneUseAlerts, historyDays, silenceMin, tz.encodeToByteArray(), windows.toList())
-    state?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-    Button(modifier = Modifier.fillMaxWidth(), enabled = next.isValid, onClick = {
-        state = "Saving…"
-        scope.launch {
-            var ok = false
-            tryHard("changing a teen's rules") { ok = Kinfold.family.teens.setRules(account, next) }
-            state = if (ok) "Saved. Their phone follows the new rules once it hears of them." else "Not saved. Check that you're connected, and try again."
-        }
-    }) { Text("Save the rules") }
+    val next = Rules(pauseMode, approxMode, speedKmh, if (phoneUse) 1 else 0, historyDays, silenceMin, tz.encodeToByteArray(), windows.toList())
+    if (saved && next.encode().contentEquals(rules.encode())) Text("Saved. Their phone follows the new rules once it hears of them.", style = MaterialTheme.typography.bodySmall)
+    Failed(act)
+    Button(modifier = Modifier.fillMaxWidth(), enabled = next.isValid && !act.busy, onClick = {
+        saved = false
+        act.run("changing a teen's rules", FailureWords.NOT_SAVED, { saved = true }) { Kinfold.family.teens.setRules(account, next) }
+    }) { Text(if (act.busy) "Saving…" else "Save the rules") }
+}
+
+/** A guardian's choice to hear how the teen drives: above a speed, and of using the phone (§8.3). */
+@Composable
+private fun DriveAlertsChoice(units: Units, speedKmh: Int, onSpeed: (Int) -> Unit, phoneUse: Boolean, onPhoneUse: (Boolean) -> Unit) {
+    Text("Driving", style = MaterialTheme.typography.titleSmall)
+    Choice(TeenWords.SPEED, TeenWords.speeds(units, speedKmh), speedKmh, { TeenWords.speed(it, units) }, onSpeed)
+    Row(
+        Modifier.fillMaxWidth().toggleable(value = phoneUse, role = Role.Switch, onValueChange = onPhoneUse),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(TeenWords.PHONE_USE, Modifier.weight(1f))
+        Switch(checked = phoneUse, onCheckedChange = null)
+    }
+    Text(TeenWords.DRIVE_ALERTS_NOTE, style = MaterialTheme.typography.bodySmall)
 }
 
 /**
@@ -429,11 +426,26 @@ private fun WindowEditor(overnight: Boolean = false, onDone: (List<Window>?) -> 
 /** A guardian chooses the teen's guardians: one to eight adults in the family (§6.5 `SET_GUARDIANS`). */
 @Composable
 private fun GuardiansEditor(family: FamilyState, account: Bytes, current: List<Bytes>) {
-    val scope = rememberCoroutineScope()
+    val act = rememberAct()
     val adults = family.people.filter { it.teen == null && it.accountId != account }
     val chosen = remember(current) { mutableStateListOf<Bytes>().apply { addAll(current) } }
-    var state by remember(current) { mutableStateOf<String?>(null) }
+    var saved by remember { mutableStateOf(false) }
     Text("Guardians", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+    GuardianBoxes(adults, chosen)
+    Failed(act)
+    if (chosen.toSet() != current.toSet()) {
+        Button(enabled = chosen.size in 1..8 && !act.busy, onClick = {
+            saved = false
+            act.run("changing a teen's guardians", FailureWords.NOT_SAVED, { saved = true }) { Kinfold.family.teens.setGuardians(account, chosen.toList()) }
+        }) { Text(if (act.busy) "Saving…" else "Save the guardians") }
+    } else if (saved) {
+        Text("Saved.", style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+/** The family's [adults], each with a box that puts them among the [chosen] guardians. */
+@Composable
+private fun GuardianBoxes(adults: List<Person>, chosen: SnapshotStateList<Bytes>) {
     for (p in adults) {
         Row(
             Modifier.fillMaxWidth().toggleable(value = p.accountId in chosen, role = Role.Checkbox, onValueChange = { on ->
@@ -445,20 +457,12 @@ private fun GuardiansEditor(family: FamilyState, account: Bytes, current: List<B
             Text((p.name ?: "Someone") + if (p.isMe) " (you)" else "", Modifier.padding(start = 12.dp))
         }
     }
-    state?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-    if (chosen.toSet() != current.toSet()) {
-        Button(enabled = chosen.size in 1..8, onClick = {
-            state = "Saving…"
-            scope.launch {
-                var ok = false
-                tryHard("changing a teen's guardians") { ok = Kinfold.family.teens.setGuardians(account, chosen.toList()) }
-                state = if (ok) "Saved." else "Not saved. Check that you're connected, and try again."
-            }
-        }) { Text("Save the guardians") }
-    }
 }
 
-/** What a teen invite offers: the guardians, when the teen settings end, and the default rules (§9.1). */
+/**
+ * What a teen invite offers: the guardians, when the teen settings end, and the rules to start
+ * with (§9.1), which are the default ones and the guardian's choice of alerts about driving.
+ */
 @Composable
 fun TeenInviteForm(family: FamilyState, onMake: (TeenTerms) -> Unit) {
     val adults = family.people.filter { it.teen == null }
@@ -468,19 +472,11 @@ fun TeenInviteForm(family: FamilyState, onMake: (TeenTerms) -> Unit) {
     var year by rememberSaveable { mutableIntStateOf(today.year + 5) }
     var month by rememberSaveable { mutableIntStateOf(today.monthValue) }
     var day by rememberSaveable { mutableIntStateOf(1) }
+    var speedKmh by rememberSaveable { mutableIntStateOf(0) }
+    var phoneUse by rememberSaveable { mutableStateOf(false) }
     Text("Their guardians", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
     Text("Guardians allow or decline their asks to pause, and set their rules.", style = MaterialTheme.typography.bodySmall)
-    for (p in adults) {
-        Row(
-            Modifier.fillMaxWidth().toggleable(value = p.accountId in chosen, role = Role.Checkbox, onValueChange = { on ->
-                if (on) chosen.add(p.accountId) else chosen.remove(p.accountId)
-            }).padding(vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Checkbox(checked = p.accountId in chosen, onCheckedChange = null)
-            Text((p.name ?: "Someone") + if (p.isMe) " (you)" else "", Modifier.padding(start = 12.dp))
-        }
-    }
+    GuardianBoxes(adults, chosen)
     Text("When the teen settings end", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
     Text("Usually the day they turn 18. From then on they can end the settings themselves.", style = MaterialTheme.typography.bodySmall)
     Choice("Year", (today.year..today.year + 18).toList(), year, { "$it" }) { year = it }
@@ -489,12 +485,14 @@ fun TeenInviteForm(family: FamilyState, onMake: (TeenTerms) -> Unit) {
     val d = minOf(day, last)
     Choice("Day", (1..last).toList(), d, { "$it" }) { day = it }
     val until = LocalDate.of(year, month, d).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-    RulesCard("Their rules, to start with", Rules.DEFAULT)
+    val rules = Rules.DEFAULT.withDriveAlerts(speedKmh, phoneUse)
+    DriveAlertsChoice(family.units, speedKmh, { speedKmh = it }, phoneUse, { phoneUse = it })
+    RulesCard("Their rules, to start with", rules)
     Text("You can change their rules once they've joined.", style = MaterialTheme.typography.bodySmall)
     Button(
         enabled = chosen.size in 1..8 && until > System.currentTimeMillis(),
         modifier = Modifier.fillMaxWidth(),
-        onClick = { onMake(TeenTerms(until, chosen.toList(), Rules.DEFAULT)) },
+        onClick = { onMake(TeenTerms(until, chosen.toList(), rules)) },
     ) { Text("Make the invite") }
 }
 
@@ -561,19 +559,12 @@ fun dateText(ms: Long): String =
 @Composable
 fun ScheduleChoice(family: FamilyState) {
     if (!family.canChoosePrecision) return
-    val scope = rememberCoroutineScope()
+    val act = rememberAct()
     var adding by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
     val here = ZoneId.systemDefault().id
     val tz = family.scheduleTz.ifEmpty { here }
-    fun save(windows: List<Window>, zone: String) {
-        scope.launch {
-            var ok = false
-            tryHard("changing the schedule") { ok = Kinfold.family.setSchedule(windows, zone) }
-            failed = !ok
-            SharingService.show()
-        }
-    }
+    fun save(windows: List<Window>, zone: String) =
+        act.run("changing the schedule", FailureWords.NOT_SAVED, SharingService::show) { Kinfold.family.setSchedule(windows, zone) }
     Text("Your schedule", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
     Text(
         "Times when this phone pauses, or shares approximately, by itself: every night, say. Your family sees only how you share. " +
@@ -600,5 +591,5 @@ fun ScheduleChoice(family: FamilyState) {
             TextButton(onClick = { save(family.schedule, here) }) { Text("Use $here") }
         }
     }
-    if (failed) Text("That didn't save. Try again.", color = MaterialTheme.colorScheme.error)
+    Failed(act)
 }

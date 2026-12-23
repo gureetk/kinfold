@@ -18,7 +18,7 @@ Whoever runs the server makes a setup code for the first phone. It is a QR code,
 
 An admin invites each person:
 
-1. The admin taps **Invite** and chooses **An adult** or **A teen**. For a teen, they first choose the teen's guardians and the day the teen settings end. The phone shows a QR code. It works once, for 24 hours.
+1. The admin taps **Invite** and chooses **An adult** or **A teen**. For a teen, they first choose the teen's guardians, the day the teen settings end, and whether to hear of speeding and phone use in the car. The phone shows a QR code. It works once, for 24 hours.
 2. On the new phone, open Kinfold, choose **Join a family**, and scan the code. Before anything is sent, the phone shows what you are agreeing to: the family's name, who invited you, and whether you join as an adult or as a teen with guardians and rules.
 3. Both phones then show the same long safety code. The admin checks that the two match, and taps **Let them in**. If they don't match, they tap **Decline**: someone other than the person they invited is trying to get in.
 
@@ -163,7 +163,7 @@ A teen joins with rules their guardians set, shown on the invite before they joi
 
 **Ask your guardians** asks for a pause or approximate sharing, from now or later, for 15 minutes to a day, with a note. A guardian's phone shows the ask with **Allow** and **Decline**.
 
-On a teen's row, a guardian has **Rules**: when the teen may pause or share approximately, how many days of history phones keep, how soon a quiet phone alerts the guardians, a weekly schedule, the pauses granted, and the drive alerts. A guardian's phone alerts them if a teen's phone pauses with nothing allowing it, or goes quiet for longer than the rules allow.
+On a teen's row, a guardian has **Rules**: when the teen may pause or share approximately, how many days of history phones keep, how soon a quiet phone alerts the guardians, a weekly schedule, the pauses granted, and two alerts about driving, both off to begin with: when the teen's phone moves faster than a speed the guardian chooses, and when it is used in a moving car. The teen sees all of it in **Your rules**. A guardian's phone alerts them if a teen's phone pauses with nothing allowing it, or goes quiet for longer than the rules allow.
 
 The teen settings end on the date the invite named. Once it has passed, the teen can end them in **Your rules**, and then shares as an adult does.
 

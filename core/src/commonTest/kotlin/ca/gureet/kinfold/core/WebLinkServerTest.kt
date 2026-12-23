@@ -4,6 +4,7 @@ package ca.gureet.kinfold.core
 import ca.gureet.kinfold.core.client.Client
 import ca.gureet.kinfold.core.client.ClientException
 import ca.gureet.kinfold.core.client.DeviceKeys
+import ca.gureet.kinfold.core.client.LinkException
 import ca.gureet.kinfold.core.client.MemoryStorage
 import ca.gureet.kinfold.core.client.ServerApi
 import ca.gureet.kinfold.core.client.TrustedClock
@@ -75,8 +76,7 @@ class WebLinkServerTest {
         browser.show()
 
         // No family allows browsers yet, and only an admin may change that.
-        val none = assertFailsWith<ClientException> { a.scanWebLink(browser.code) }
-        assertTrue("allows" in none.message.orEmpty(), none.message)
+        assertEquals(LinkException.Why.FAMILY_ALLOWS_NO_BROWSERS, assertFailsWith<LinkException> { a.scanWebLink(browser.code) }.why)
         b.sync(home)
         assertFails { b.setOptions(home, set = Options.WEB) }
         a.setOptions(home, set = Options.WEB)
@@ -85,8 +85,8 @@ class WebLinkServerTest {
         assertEquals(Options.WEB, b.state(home)!!.options, "everyone in the family sees the change")
 
         // A phone's code is for the other direction.
-        assertFailsWith<ClientException> { a.scanWebLink(a.offerLink().qr) }
-        assertFailsWith<ClientException> { a.scanWebLink("KFL0nonsense") }
+        assertEquals(LinkException.Why.ADDS_A_PHONE, assertFailsWith<LinkException> { a.scanWebLink(a.offerLink().qr) }.why)
+        assertEquals(LinkException.Why.NOT_A_CODE, assertFailsWith<LinkException> { a.scanWebLink("KFL0nonsense") }.why)
 
         // The exchange (§10.2).
         val offer = a.scanWebLink(browser.code)
@@ -120,7 +120,7 @@ class WebLinkServerTest {
         assertNotNull(a.state(home)!!.device(webId))
         val later = Browser(p, TrustedClock(), server, a)
         later.show()
-        assertFailsWith<ClientException> { a.scanWebLink(later.code) }
+        assertEquals(LinkException.Why.FAMILY_ALLOWS_NO_BROWSERS, assertFailsWith<LinkException> { a.scanWebLink(later.code) }.why)
     }
 
     private suspend fun assertFails(block: suspend () -> Unit) {

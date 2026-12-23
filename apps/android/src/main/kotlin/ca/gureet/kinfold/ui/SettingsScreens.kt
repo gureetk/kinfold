@@ -28,7 +28,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -38,6 +37,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import ca.gureet.kinfold.Kinfold
+import ca.gureet.kinfold.core.app.FailureWords
 import ca.gureet.kinfold.core.app.Family
 import ca.gureet.kinfold.core.app.FamilyState
 import ca.gureet.kinfold.core.app.ServerHealth
@@ -46,7 +46,6 @@ import ca.gureet.kinfold.share.Health
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Sharing health (plan §17): each thing sharing depends on, green or red, and a tap to fix a red one. */
@@ -120,15 +119,23 @@ fun HealthScreen(resumed: Int, onBack: () -> Unit, onFix: (Health.Fix) -> Unit, 
 @Composable
 fun SettingsScreen(family: FamilyState, onBack: () -> Unit, onLiveAsks: () -> Unit, onServer: () -> Unit, onExport: () -> Unit, onSaveData: () -> Unit) {
     var name by rememberSaveable(family.myName) { mutableStateOf(family.myName ?: "") }
-    val scope = rememberCoroutineScope()
+    val naming = rememberAct()
+    val watching = rememberAct()
+    val hiding = rememberAct()
     var watch by remember { mutableStateOf(Kinfold.watchConsent == true) }
     Page("Settings", onBack) {
         Text("You", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
         NameField(name, { name = it }, "Your name")
         OutlinedButton(
-            enabled = name.isNotBlank() && name.trim() != family.myName,
-            onClick = { scope.launch { tryHard("changing the name") { Kinfold.family.setMyName(name.trim()) } } },
+            enabled = name.isNotBlank() && name.trim() != family.myName && !naming.busy,
+            onClick = {
+                naming.run("changing the name", FailureWords.NOT_SAVED) {
+                    Kinfold.family.setMyName(name.trim())
+                    true
+                }
+            },
         ) { Text("Save the name") }
+        Failed(naming)
         HorizontalDivider()
         PrecisionChoice(family)
         ScheduleChoice(family)
@@ -147,11 +154,15 @@ fun SettingsScreen(family: FamilyState, onBack: () -> Unit, onLiveAsks: () -> Un
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
-            Switch(checked = watch, onCheckedChange = { on ->
+            Switch(checked = watch, enabled = !watching.busy, onCheckedChange = { on ->
                 watch = on
-                scope.launch { tryHard("changing the silence alerts") { Kinfold.family.setWatchConsent(on) } }
+                watching.run("changing the silence alerts") {
+                    Kinfold.family.setWatchConsent(on)
+                    true
+                }
             })
         }
+        Failed(watching)
         HorizontalDivider()
         Text("Privacy", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -164,9 +175,13 @@ fun SettingsScreen(family: FamilyState, onBack: () -> Unit, onLiveAsks: () -> Un
                 )
             }
             Switch(checked = family.hideNames, onCheckedChange = { on ->
-                scope.launch { tryHard("changing what notifications show") { Kinfold.family.setHideNames(on) } }
+                hiding.run("changing what notifications show") {
+                    Kinfold.family.setHideNames(on)
+                    true
+                }
             })
         }
+        Failed(hiding)
         OutlinedButton(onClick = onLiveAsks, modifier = Modifier.fillMaxWidth()) { Text("Who asked for live updates") }
         if (family.presence.shares.isNotEmpty()) {
             HorizontalDivider()

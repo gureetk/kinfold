@@ -2,6 +2,7 @@
 package ca.gureet.kinfold.ui
 
 import android.app.Activity
+import android.content.Context
 import android.webkit.WebView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -27,8 +28,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,21 +51,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import ca.gureet.kinfold.Kinfold
+import ca.gureet.kinfold.core.app.FailureWords
 import ca.gureet.kinfold.core.app.FamilyState
 import ca.gureet.kinfold.core.app.KeyWords
 import ca.gureet.kinfold.core.app.KitWords
 import ca.gureet.kinfold.core.app.OlderDevice
 import ca.gureet.kinfold.core.app.PostQuantumWords
-import ca.gureet.kinfold.core.client.ClientException
-import ca.gureet.kinfold.core.client.IdentityLockedException
 import ca.gureet.kinfold.core.client.KitFamily
 import ca.gureet.kinfold.core.client.LinkAsk
 import ca.gureet.kinfold.core.client.LinkOffer
-import ca.gureet.kinfold.core.client.PostQuantumLostException
-import ca.gureet.kinfold.core.client.PostQuantumRequiredException
 import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.qr.Qr
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -161,41 +162,15 @@ fun RecoverScreen(kit: String, flow: Flows.Progress, family: FamilyState, onBack
 @Composable
 private fun NewKeyOffer(family: FamilyState, onDone: () -> Unit) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var busy by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf<String?>(null) }
+    val act = rememberAct()
     var replaced by remember { mutableStateOf(false) }
 
     fun replace() {
-        scope.launch {
-            // The key's vault asks for the fingerprint, face or screen lock.
-            if (!Guard.hasLock(context)) {
-                failed = Guard.NO_LOCK_TEXT
-                return@launch
-            }
-            busy = true
-            failed = null
-            var error: String? = null
-            var cancelled = false
-            // In the app's scope, so that it finishes even if the screen goes.
-            Kinfold.scope.launch {
-                try {
-                    Kinfold.family.rotateIdentity()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: IdentityLockedException) {
-                    error = Guard.explain(e)
-                    cancelled = error == null
-                } catch (e: ClientException) {
-                    error = "Couldn't replace the key: ${e.message}"
-                } catch (e: Exception) {
-                    error = "Couldn't replace the key. Check that the phone is online and try again."
-                    Kinfold.log.write("failed", "what" to "replacing your account's key", "error" to Kinfold.describe(e))
-                }
-            }.join()
-            failed = error
-            replaced = error == null && !cancelled
-            busy = false
+        // The key's vault asks for the fingerprint, face or screen lock.
+        if (!Guard.hasLock(context)) return act.say(Guard.NO_LOCK_TEXT)
+        act.run("replacing your account's key", done = { replaced = true }) {
+            Kinfold.family.rotateIdentity()
+            true
         }
     }
 
@@ -206,8 +181,8 @@ private fun NewKeyOffer(family: FamilyState, onDone: () -> Unit) {
         Text("Replace your account's key", style = MaterialTheme.typography.titleMedium)
         val waits = KeyWords.waits(family)
         Text(waits ?: KeyWords.why(family, hasKit = true))
-        failed?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        if (busy) {
+        Failed(act)
+        if (act.busy) {
             CircularProgressIndicator()
         } else if (waits != null) {
             Button(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text("Continue") }
@@ -331,116 +306,32 @@ private sealed interface Adding {
 @Composable
 fun AddDeviceScreen(onBack: () -> Unit) {
     NoScreenshots()
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var attempt by remember { mutableStateOf(0) }
-    var step by remember { mutableStateOf<Adding>(Adding.Starting) }
-    var now by remember { mutableLongStateOf(Kinfold.now().toLong()) }
-
+    var attempt by remember { mutableIntStateOf(0) }
+    val adding = rememberAdding()
     // The code and the wait for the new device last as long as this screen: leaving ends them.
     LaunchedEffect(attempt) {
-        step = Adding.Starting
-        step = try {
-            val offer = Kinfold.family.offerLink()
-            step = Adding.Showing(offer)
-            val ask = Kinfold.family.awaitLinkAsk(offer)
-            if (ask == null) Adding.Stopped("The code ran out before a phone scanned it.") else Adding.Asked(ask, Kinfold.family.olderDevice(ask))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: ClientException) {
-            Adding.Stopped("That didn't work: ${e.message}.")
-        } catch (e: Exception) {
-            Kinfold.log.write("add_device", "state" to "failed", "error" to Kinfold.describe(e))
-            Adding.Stopped("Couldn't reach your server. Check that the phone is online and try again.")
+        adding.begin("The code ran out before a phone scanned it.") {
+            Kinfold.family.offerLink().also { adding.step = Adding.Showing(it) }
         }
     }
-    // A clock for the time left, while the code or the request is waiting.
-    val ticking = step is Adding.Showing || step is Adding.Asked
-    LaunchedEffect(ticking) {
-        while (ticking) {
-            now = Kinfold.now().toLong()
-            delay(1_000)
-        }
-    }
-
-    fun confirm(asked: Adding.Asked) {
-        val ask = asked.ask
-        scope.launch {
-            // The key's vault asks for the fingerprint, face or screen lock before the key goes to it.
-            if (!Guard.hasLock(context)) {
-                step = Adding.Stopped(Guard.NO_LOCK_TEXT)
-                return@launch
-            }
-            step = Adding.Confirming
-            var error: String? = null
-            var cancelled = false
-            // In the app's scope, so that leaving the screen doesn't stop it half way.
-            Kinfold.scope.launch {
-                try {
-                    Kinfold.family.confirmLink(ask, allowOlder = asked.older != null)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: IdentityLockedException) {
-                    error = Guard.explain(e)
-                    cancelled = error == null
-                } catch (e: PostQuantumLostException) {
-                    // This phone lost X-Wing and the new device has it: the words say what to do instead.
-                    error = e.message
-                } catch (e: PostQuantumRequiredException) {
-                    // The family changed since the warning was shown, or wasn't shown: the words say to start again, or why it can't be added.
-                    error = PostQuantumWords.refused(e.canAllow, e.required)
-                } catch (e: ClientException) {
-                    error = "Couldn't add it: ${e.message}."
-                } catch (e: Exception) {
-                    Kinfold.log.write("add_device", "state" to "failed", "error" to Kinfold.describe(e))
-                    error = "Couldn't add it. Check that the phone is online, then start again."
-                }
-            }.join()
-            step = when {
-                cancelled -> asked
-                else -> error?.let { Adding.Stopped(it) } ?: Adding.Added
-            }
-        }
-    }
-
     Page("Add a phone or tablet", onBack) {
-        when (val s = step) {
+        when (val s = adding.step) {
             Adding.Starting -> Waiting("Getting a code from your server")
             is Adding.Showing -> {
                 Text("On the new phone or tablet, install Kinfold, choose Add this phone to my account, and scan this code.")
                 QrImage(s.offer.qr, "The code for adding a device, as a QR code")
-                Text("It works for ${left(s.offer.expiresAt, now)} more. Show it only to your own new device.", style = MaterialTheme.typography.bodySmall)
+                Text("It works for ${left(s.offer.expiresAt)} more. Show it only to your own new device.", style = MaterialTheme.typography.bodySmall)
             }
-            is Adding.Asked -> {
-                NoOverlays()
-                val name = s.ask.name.ifEmpty { "No name" }
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("A ${s.ask.kind.word} is asking to be added to your account", style = MaterialTheme.typography.titleMedium)
-                        Text("It calls itself “$name”.")
-                        Text("Once added, it sees where everyone in your family is, and can do anything this phone can.")
-                    }
-                }
-                Text("Check that it shows the same six digits:")
-                Digits(s.ask.code)
-                OlderDeviceNote(s.older)
-                if (s.older?.canAllow != false) {
-                    Button(onClick = { confirm(s) }, modifier = Modifier.fillMaxWidth()) {
-                        Text(if (s.older == null) "They match: add it" else "They match: ${PostQuantumWords.OLDER_ALLOW.lowercase()}")
-                    }
-                }
-                OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("They don't match") }
-                Text(
-                    "If they differ, someone else may have scanned the code. Nothing is added unless you confirm, within ${left(s.ask.expiresAt, now)}.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
+            is Adding.Asked -> AskedCards(
+                s,
+                what = "Once added, it sees where everyone in your family is, and can do anything this phone can.",
+                compare = "Check that it shows the same six digits:",
+                differ = "someone else may have scanned the code",
+                onConfirm = { adding.confirm(s) },
+                onBack,
+            )
             Adding.Confirming -> Waiting("Adding it to your family")
-            Adding.Added -> {
-                Text("Added.", style = MaterialTheme.typography.titleMedium)
-                Text("It's one of your devices now, and your family is told. You can take it out at any time in Your family.")
-                Button(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("Done") }
-            }
+            Adding.Added -> AddedNote("It's one of your devices now, and your family is told. You can take it out at any time in Your family.", onBack)
             is Adding.Stopped -> {
                 Text(s.message, color = MaterialTheme.colorScheme.error)
                 Button(onClick = { attempt++ }, modifier = Modifier.fillMaxWidth()) { Text("Show a new code") }
@@ -459,76 +350,15 @@ fun AddDeviceScreen(onBack: () -> Unit) {
 @Composable
 fun AddWebScreen(code: String, kind: DeviceKind, onBack: () -> Unit) {
     val web = kind == DeviceKind.WEB
-    val what = if (web) "The browser" else "Home Assistant"
     NoScreenshots()
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     var go by remember { mutableStateOf(false) }
-    var step by remember { mutableStateOf<Adding>(Adding.Starting) }
-    var now by remember { mutableLongStateOf(Kinfold.now().toLong()) }
-
+    val adding = rememberAdding()
     LaunchedEffect(go) {
         if (!go) return@LaunchedEffect
-        step = Adding.Starting
-        step = try {
-            val offer = Kinfold.family.scanWebLink(code, kind)
-            val ask = Kinfold.family.awaitLinkAsk(offer)
-            if (ask == null) Adding.Stopped("$what didn't answer in time. Show a new code there and scan it again.") else Adding.Asked(ask, Kinfold.family.olderDevice(ask))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: ClientException) {
-            Adding.Stopped("That didn't work: ${e.message}.")
-        } catch (e: Exception) {
-            Kinfold.log.write("add_device", "state" to "failed", "error" to Kinfold.describe(e))
-            Adding.Stopped("Couldn't reach your server. Check that the phone is online and try again.")
+        adding.begin((if (web) "The browser" else "Home Assistant") + " didn't answer in time. Show a new code there and scan it again.") {
+            Kinfold.family.scanWebLink(code, kind)
         }
     }
-    val ticking = step is Adding.Asked
-    LaunchedEffect(ticking) {
-        while (ticking) {
-            now = Kinfold.now().toLong()
-            delay(1_000)
-        }
-    }
-
-    fun confirm(asked: Adding.Asked) {
-        val ask = asked.ask
-        scope.launch {
-            if (!Guard.hasLock(context)) {
-                step = Adding.Stopped(Guard.NO_LOCK_TEXT)
-                return@launch
-            }
-            step = Adding.Confirming
-            var error: String? = null
-            var cancelled = false
-            Kinfold.scope.launch {
-                try {
-                    Kinfold.family.confirmLink(ask, allowOlder = asked.older != null)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: IdentityLockedException) {
-                    error = Guard.explain(e)
-                    cancelled = error == null
-                } catch (e: PostQuantumLostException) {
-                    // This phone lost X-Wing and the new device has it: the words say what to do instead.
-                    error = e.message
-                } catch (e: PostQuantumRequiredException) {
-                    // The family changed since the warning was shown, or wasn't shown: the words say to start again, or why it can't be added.
-                    error = PostQuantumWords.refused(e.canAllow, e.required)
-                } catch (e: ClientException) {
-                    error = "Couldn't add it: ${e.message}."
-                } catch (e: Exception) {
-                    Kinfold.log.write("add_device", "state" to "failed", "error" to Kinfold.describe(e))
-                    error = "Couldn't add it. Check that the phone is online, then start again."
-                }
-            }.join()
-            step = when {
-                cancelled -> asked
-                else -> error?.let { Adding.Stopped(it) } ?: Adding.Added
-            }
-        }
-    }
-
     Page(if (web) "Add a web browser" else "Add Home Assistant", onBack) {
         if (!go) {
             Card(Modifier.fillMaxWidth()) {
@@ -550,44 +380,25 @@ fun AddWebScreen(code: String, kind: DeviceKind, onBack: () -> Unit) {
             OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
             return@Page
         }
-        when (val s = step) {
-            Adding.Starting -> Waiting(if (web) "Waiting for the browser" else "Waiting for Home Assistant")
-            is Adding.Showing -> Waiting(if (web) "Waiting for the browser" else "Waiting for Home Assistant")
-            is Adding.Asked -> {
-                NoOverlays()
-                val name = s.ask.name.ifEmpty { "No name" }
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("A ${s.ask.kind.word} is asking to be added to your account", style = MaterialTheme.typography.titleMedium)
-                        Text("It calls itself “$name”.")
-                    }
-                }
-                Text(if (web) "Check that the browser shows the same six digits:" else "Check that Home Assistant shows the same six digits:")
-                Digits(s.ask.code)
-                OlderDeviceNote(s.older)
-                if (s.older?.canAllow != false) {
-                    Button(onClick = { confirm(s) }, modifier = Modifier.fillMaxWidth()) {
-                        Text(if (s.older == null) "They match: add it" else "They match: ${PostQuantumWords.OLDER_ALLOW.lowercase()}")
-                    }
-                }
-                OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("They don't match") }
-                Text(
-                    "If they differ, someone else may be answering the code. Nothing is added unless you confirm, within ${left(s.ask.expiresAt, now)}.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
+        when (val s = adding.step) {
+            Adding.Starting, is Adding.Showing -> Waiting(if (web) "Waiting for the browser" else "Waiting for Home Assistant")
+            is Adding.Asked -> AskedCards(
+                s,
+                what = null,
+                compare = if (web) "Check that the browser shows the same six digits:" else "Check that Home Assistant shows the same six digits:",
+                differ = "someone else may be answering the code",
+                onConfirm = { adding.confirm(s) },
+                onBack,
+            )
             Adding.Confirming -> Waiting("Adding it to your family")
-            Adding.Added -> {
-                Text("Added.", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    if (web) {
-                        "The browser shows the family's map now, and your family is told. You can remove it at any time in Your family."
-                    } else {
-                        "Your family is told. Now choose where it is, in Your family, so that everyone can be asked whether it may hear when they're there."
-                    },
-                )
-                Button(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("Done") }
-            }
+            Adding.Added -> AddedNote(
+                if (web) {
+                    "The browser shows the family's map now, and your family is told. You can remove it at any time in Your family."
+                } else {
+                    "Your family is told. Now choose where it is, in Your family, so that everyone can be asked whether it may hear when they're there."
+                },
+                onBack,
+            )
             is Adding.Stopped -> {
                 Text(s.message, color = MaterialTheme.colorScheme.error)
                 Button(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("Back") }
@@ -596,8 +407,97 @@ fun AddWebScreen(code: String, kind: DeviceKind, onBack: () -> Unit) {
     }
 }
 
-/** The time from [nowMs] to [untilMs], as minutes and seconds. */
-private fun left(untilMs: ULong, nowMs: Long): String {
+/** Adding a device to the person's account, whichever of the two shows the code: how far it is, and the steps both share. */
+@Stable
+private class AddingDevice(private val context: Context, private val scope: CoroutineScope, private val act: Act) {
+    var step by mutableStateOf<Adding>(Adding.Starting)
+
+    /** Makes the code's offer with [offer] and waits for the device's request; [late] is what to say when none came in time. */
+    suspend fun begin(late: String, offer: suspend () -> LinkOffer) {
+        step = Adding.Starting
+        step = try {
+            val ask = Kinfold.family.awaitLinkAsk(offer())
+            if (ask == null) Adding.Stopped(late) else Adding.Asked(ask, Kinfold.family.olderDevice(ask))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Kinfold.log.write("add_device", "state" to "failed", "error" to Kinfold.describe(e))
+            Adding.Stopped(FailureWords.of(e))
+        }
+    }
+
+    /** The person says that the digits match: the key's vault asks for the fingerprint, face or screen lock before the key goes to the device. */
+    fun confirm(asked: Adding.Asked) {
+        if (!Guard.hasLock(context)) {
+            step = Adding.Stopped(Guard.NO_LOCK_TEXT)
+            return
+        }
+        step = Adding.Confirming
+        scope.launch {
+            val added = act.attempt("adding a device", "Couldn't add it. Check that the phone is online, then start again.") {
+                Kinfold.family.confirmLink(asked.ask, allowOlder = asked.older != null)
+                true
+            }
+            // A cancelled check leaves the request standing, to confirm again.
+            step = if (added) Adding.Added else act.failed?.let { Adding.Stopped(it) } ?: asked
+        }
+    }
+}
+
+@Composable
+private fun rememberAdding(): AddingDevice {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val act = rememberAct()
+    return remember(context, scope, act) { AddingDevice(context, scope, act) }
+}
+
+/**
+ * The device that asks to be added: what it is and calls itself, [what] adding it means unless that
+ * was said before, the six digits to compare, and why they may [differ].
+ */
+@Composable
+private fun AskedCards(s: Adding.Asked, what: String?, compare: String, differ: String, onConfirm: () -> Unit, onBack: () -> Unit) {
+    NoOverlays()
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("A ${s.ask.kind.word} is asking to be added to your account", style = MaterialTheme.typography.titleMedium)
+            Text("It calls itself “${s.ask.name.ifEmpty { "No name" }}”.")
+            if (what != null) Text(what)
+        }
+    }
+    Text(compare)
+    Digits(s.ask.code)
+    OlderDeviceNote(s.older)
+    if (s.older?.canAllow != false) {
+        Button(onClick = onConfirm, modifier = Modifier.fillMaxWidth()) {
+            Text(if (s.older == null) "They match: add it" else "They match: ${PostQuantumWords.OLDER_ALLOW.lowercase()}")
+        }
+    }
+    OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("They don't match") }
+    Text(
+        "If they differ, $differ. Nothing is added unless you confirm, within ${left(s.ask.expiresAt)}.",
+        style = MaterialTheme.typography.bodySmall,
+    )
+}
+
+@Composable
+private fun AddedNote(text: String, onDone: () -> Unit) {
+    Text("Added.", style = MaterialTheme.typography.titleMedium)
+    Text(text)
+    Button(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text("Done") }
+}
+
+/** The time left until [untilMs], as minutes and seconds, counting down by itself. */
+@Composable
+private fun left(untilMs: ULong): String {
+    var nowMs by remember { mutableLongStateOf(Kinfold.now().toLong()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1_000)
+            nowMs = Kinfold.now().toLong()
+        }
+    }
     val s = ((untilMs.toLong() - nowMs) / 1000).coerceAtLeast(0)
     return "${s / 60}:${(s % 60).toString().padStart(2, '0')}"
 }

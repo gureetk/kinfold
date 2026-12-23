@@ -19,6 +19,7 @@ import ca.gureet.kinfold.core.client.IdentityUse
 import ca.gureet.kinfold.core.client.IdentityVault
 import ca.gureet.kinfold.core.client.JoinAsk
 import ca.gureet.kinfold.core.client.LinkAsk
+import ca.gureet.kinfold.core.client.LinkException
 import ca.gureet.kinfold.core.client.MemoryStorage
 import ca.gureet.kinfold.core.client.Names
 import ca.gureet.kinfold.core.client.OLDER_DEVICES_AHEAD_MS
@@ -830,8 +831,7 @@ class PostQuantumFamilyServerTest {
         // encryption: bit 3 isn't cleared for a code that can add nothing.
         val head = a.state(circle)!!.head
         vault.whenOpened = { a.clock.observe(ask.expiresAt + 1UL) }
-        val refused = assertFailsWith<ClientException> { a.confirmLink(ask, allowOlder = true) }
-        assertTrue("ran out" in refused.message.orEmpty(), refused.message)
+        assertEquals(LinkException.Why.RAN_OUT, assertFailsWith<LinkException> { a.confirmLink(ask, allowOlder = true) }.why)
         assertEquals(1, vault.opened, "the passcode was asked")
         a.sync(circle)
         assertEquals(head, a.state(circle)!!.head, "nothing was written")
