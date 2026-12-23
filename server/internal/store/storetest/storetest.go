@@ -136,7 +136,7 @@ func records(t *testing.T, s store.Store) {
 		Nickname: "kitchen display"}
 	phone := store.Device{ID: id(4), Account: id(1), Kind: 1, DSK: id(6), Cert: []byte("cert"), Bundle: []byte("bundle"), Removed: true}
 	update(t, s, func(tx store.Tx) error {
-		must(t, tx.PutSettings(store.Settings{MemberTokens: true, RepairUntil: 1 << 50, RepairFrom: 1 << 49, LastBackupAt: 77, WebTileRanges: true,
+		must(t, tx.PutSettings(store.Settings{MemberTokens: true, RepairUntil: 1 << 50, RepairFrom: 1 << 49, LastBackupAt: 77, SilencesAt: 78, WebTileRanges: true,
 			Limits: `{"search_per_minute":5}`}))
 		must(t, tx.PutToken(store.Token{Hash: id(8), CreatedAt: 2, ExpiresAt: 9}))
 		must(t, tx.PutToken(store.Token{Hash: id(7), CreatedAt: 1, ExpiresAt: 9, Spent: true, Invite: id(9)}))
@@ -152,7 +152,7 @@ func records(t *testing.T, s store.Store) {
 		return nil
 	})
 	update(t, s, func(tx store.Tx) error {
-		if st, _ := tx.Settings(); st != (store.Settings{MemberTokens: true, RepairUntil: 1 << 50, RepairFrom: 1 << 49, LastBackupAt: 77, WebTileRanges: true,
+		if st, _ := tx.Settings(); st != (store.Settings{MemberTokens: true, RepairUntil: 1 << 50, RepairFrom: 1 << 49, LastBackupAt: 77, SilencesAt: 78, WebTileRanges: true,
 			Limits: `{"search_per_minute":5}`}) {
 			t.Errorf("settings: %+v", st)
 		}
@@ -500,7 +500,7 @@ func watches(t *testing.T, s store.Store) {
 			must(t, tx.PutWatch(v))
 		}
 		v := w(1, 3, 7)
-		v.WokeAt, v.Alerted, v.Revoked, v.RevokedAt = 6, true, true, 7
+		v.WokeAt, v.Alerted, v.Revoked, v.RevokedAt, v.Told = 6, true, true, 7, [][]byte{id(21), id(22)}
 		return tx.PutWatch(v)
 	})
 	view(t, s, func(tx store.Tx) error {
@@ -517,7 +517,7 @@ func watches(t *testing.T, s store.Store) {
 		}
 		got, err := tx.Watch(id(1), id(3), id(7))
 		want := w(1, 3, 7)
-		want.WokeAt, want.Alerted, want.Revoked, want.RevokedAt = 6, true, true, 7
+		want.WokeAt, want.Alerted, want.Revoked, want.RevokedAt, want.Told = 6, true, true, 7, [][]byte{id(21), id(22)}
 		if err != nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("watch: %+v %v", got, err)
 		}
@@ -532,13 +532,13 @@ func watches(t *testing.T, s store.Store) {
 	// Hearing from a device starts the silence of every watch on it over, in that circle.
 	update(t, s, func(tx store.Tx) error {
 		v := w(1, 2, 9)
-		v.WokeAt, v.Alerted = 7, true
+		v.WokeAt, v.Alerted, v.Told = 7, true, [][]byte{id(21)}
 		must(t, tx.PutWatch(v))
 		return tx.Heard(id(1), id(2), 50)
 	})
 	view(t, s, func(tx store.Tx) error {
 		for _, k := range [][3]byte{{1, 2, 9}, {1, 2, 8}} {
-			if v, _ := tx.Watch(id(k[0]), id(k[1]), id(k[2])); v.Since != 50 || v.WokeAt != 0 || v.Alerted {
+			if v, _ := tx.Watch(id(k[0]), id(k[1]), id(k[2])); v.Since != 50 || v.WokeAt != 0 || v.Alerted || v.Told != nil {
 				t.Errorf("watch %v after the device was heard: %+v", k, v)
 			}
 		}

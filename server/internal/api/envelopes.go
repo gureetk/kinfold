@@ -48,33 +48,35 @@ func (s *seen) Digest(sender []byte, seq uint64) ([32]byte, bool) {
 	return r.Digest, ok
 }
 
-// wakeRecipients prepares the pushes Kinfold-Wake asks for (API.md §7, §12): a records push
-// when the delivery record fits in one, otherwise a wake push, for each recipient that has no
-// stream open. Each record carries that recipient's copy of the upload, env, which passed
-// envelope.Check against st, the circle's state. Wake-ups have their own limits, which refuse
+// wakeRecipients prepares what Kinfold-Wake asks for (API.md §7, §12), for the active devices
+// of the circle among the recipients: wakes, the wake-up of each, by device; and jobs, a push for
+// each that has no stream open: a records push when the delivery record fits in one, otherwise a
+// wake push. Each record carries that recipient's copy of the upload, env, which passed
+// envelope.Check against st, the state of circle. Wake-ups have their own limits, which refuse
 // the upload past them.
-func (s *Server) wakeRecipients(q *request, tx store.Tx, st *memberlog.State, wake string, env *envelope.Envelope) ([]*pushJob, error) {
+func (s *Server) wakeRecipients(q *request, tx store.Tx, circle []byte, st *memberlog.State, wake string, env *envelope.Envelope) (
+	wakes map[string]*wakeUp, jobs []*pushJob, err error) {
 	recipients := env.RecipientIDs()
 	if wake == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
 	l := s.limits()
 	if wake == "notify" {
-		if ok, wait := s.limiter.allow("wake/notify/"+string(q.dev.ID), l.WakeNotify, hour, q.now); !ok {
-			return nil, rateLimited(wait)
+		if ok, wait := s.limiter.allow(notifyKey(q.dev.ID), l.WakeNotify, hour, q.now); !ok {
+			return nil, nil, rateLimited(wait)
 		}
 	} else {
 		for _, r := range recipients {
 			if ok, wait := s.limiter.allow("wake/locate/"+string(q.dev.ID)+"/"+string(r), l.WakeLocate, hour, q.now); !ok {
-				return nil, rateLimited(wait)
+				return nil, nil, rateLimited(wait)
 			}
 		}
 	}
-	delivery := uint8(push.Alert)
+	delivery, about := uint8(push.Alert), forInbox
 	if wake == "locate" {
-		delivery = push.Location
+		delivery, about = push.Location, forNow
 	}
-	var jobs []*pushJob
+	wakes = map[string]*wakeUp{}
 	for i, r := range recipients {
 		// A records push when the record, u32 length ‖ u64 received_at ‖ copy, fits in one: worked
 		// out from the sizes, so that a copy is cut only when it goes.
@@ -87,9 +89,11 @@ func (s *Server) wakeRecipients(q *request, tx store.Tx, st *memberlog.State, wa
 		if d == nil {
 			continue
 		}
+		u := &wakeUp{device: r, account: d.Account, circle: circle, about: about, delivery: delivery, fallback: push.Alert}
+		wakes[string(r)] = u
 		j, err := s.preparePush(tx, r, d.Account, ptype, body, delivery, push.Alert, q.now)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		// An iPhone takes only so many location pushes a day, so each device has a budget of
 		// its own, whoever asks. A recipient on its stream, or without a location route,
@@ -98,17 +102,21 @@ func (s *Server) wakeRecipients(q *request, tx store.Tx, st *memberlog.State, wa
 		if j != nil && j.delivery == push.Location {
 			if bytes.Equal(j.account, q.dev.Account) {
 				if ok, wait := s.limiter.allow(locateOwnKey(r), l.WakeLocateDevice/2, hour, q.now); !ok {
-					return nil, rateLimited(wait)
+					return nil, nil, rateLimited(wait)
 				}
 			}
 			if ok, wait := s.limiter.allow(locateKey(r), l.WakeLocateDevice, hour, q.now); !ok {
-				return nil, rateLimited(wait)
+				return nil, nil, rateLimited(wait)
 			}
 		}
 		jobs = append(jobs, j)
 	}
-	return jobs, nil
+	return wakes, jobs, nil
 }
+
+// notifyKey counts the wake-ups a device asks for that aren't for a position, for wake_notify
+// (API.md §3).
+func notifyKey(device []byte) string { return "wake/notify/" + string(device) }
 
 // locateKey counts the location pushes sent to a device, for wake_locate_device (API.md §3).
 func locateKey(device []byte) string { return "wake/locate-device/" + string(device) }
@@ -184,8 +192,13 @@ func (s *Server) storeEnvelope(q *request, id []byte, wake string, raw []byte) (
 			if ok, wait := s.limiter.allow("envelope/minute/"+string(q.dev.ID), l.EnvelopesPerMinute, minute, q.now); !ok {
 				return rateLimited(wait)
 			}
+			// Past the hour's uploads an alert is still taken while the device has wake-ups left, so
+			// that a phone that sent too many positions can still send an SOS. The limit of each
+			// minute holds for it too.
 			if ok, wait := s.limiter.allow("envelope/hour/"+string(q.dev.ID), l.EnvelopesPerHour, hour, q.now); !ok {
-				return rateLimited(wait)
+				if full, _ := s.limiter.full(notifyKey(q.dev.ID), l.WakeNotify, hour, q.now); wake != "notify" || full {
+					return rateLimited(wait)
+				}
 			}
 		}
 		h, sn := &heads{tx: tx, circle: id}, &seen{tx: tx, circle: id}
@@ -205,7 +218,7 @@ func (s *Server) storeEnvelope(q *request, id []byte, wake string, raw []byte) (
 		}
 		receivedAt = q.now
 		recipients := env.RecipientIDs()
-		jobs, err := s.wakeRecipients(q, tx, c.State, wake, env)
+		wakes, jobs, err := s.wakeRecipients(q, tx, id, c.State, wake, env)
 		if err != nil {
 			return err
 		}
@@ -213,7 +226,14 @@ func (s *Server) storeEnvelope(q *request, id []byte, wake string, raw []byte) (
 			ReceivedAt: q.now, ExpiresAt: q.now + uint64(env.TTL)*second, Raw: raw}); err != nil {
 			return err
 		}
-		q.afterCommit(func() { s.tellRecords(recipients); s.send(jobs) })
+		q.afterCommit(func() {
+			s.tellRecords(recipients, wakes)
+			for _, j := range jobs {
+				if j != nil {
+					s.sendWake(j, wakes[string(j.reg.Device)])
+				}
+			}
+		})
 		if env.Kind == envelope.Circle { // a circle envelope, and nothing else, resets its sender's watches
 			if err := tx.Heard(id, env.Sender, q.now); err != nil {
 				return err
@@ -277,6 +297,7 @@ func (s *Server) inbox(q *request) error {
 	if err != nil {
 		return err
 	}
+	s.wakes.came(q.dev.ID, forInbox)
 	var out []byte
 	cursor := since
 	for _, e := range envs {

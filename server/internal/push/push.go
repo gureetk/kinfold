@@ -113,9 +113,9 @@ type AppleNote struct {
 // Fallback names the app's string for an alert its notification extension can't open.
 const Fallback = "push_fallback"
 
-// ForApple wraps a sealed push for Apple. An alert or a background push is kept for an hour,
-// as Web Push is; a location push for 10 minutes, past which the phone would drop it
-// (PROTOCOL.md §14.2).
+// ForApple wraps a sealed push for Apple. An alert is kept for a day, as Web Push is, so that
+// a phone that was off or out of reach still hears that something waits; a background push for
+// an hour; and a location push for 10 minutes, past which a position is no longer wanted.
 func ForApple(delivery uint8, sealed []byte, sentAt uint64) (AppleNote, error) {
 	k := wire.EncodeB64u(sealed)
 	at := int64(sentAt / 1000)
@@ -123,7 +123,7 @@ func ForApple(delivery uint8, sealed []byte, sentAt uint64) (AppleNote, error) {
 	var aps map[string]any
 	switch delivery {
 	case Alert:
-		n = AppleNote{PushType: "alert", Priority: 10, Expiration: at + 3600}
+		n = AppleNote{PushType: "alert", Priority: 10, Expiration: at + 24*3600}
 		aps = map[string]any{"alert": map[string]string{"loc-key": Fallback}, "mutable-content": 1, "sound": "default"}
 	case Background:
 		n = AppleNote{PushType: "background", Priority: 5, Expiration: at + 3600}

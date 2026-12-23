@@ -288,3 +288,6 @@ data class Alert(
         }
     }
 }
+
+/** An alert no notification has said yet ([Family.sayNext]), and whether it is worth a sound. */
+internal data class Unsaid(val alert: Alert, val ring: Boolean)

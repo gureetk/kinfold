@@ -300,6 +300,45 @@ func TestUpgradeKeepsPushes(t *testing.T) {
 	}))
 }
 
+// Version 15 takes a silence alert sent before it to have reached every phone of the watcher, so
+// that none of them rings again for it, and any other silence to have reached none.
+func TestUpgradeDoesntRepeatSilenceAlerts(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "kinfold.db")
+	db, err := sql.Open("sqlite3", "file:"+path)
+	mustDo(t, err)
+	for v := 1; v <= 14; v++ {
+		script, err := os.ReadFile(fmt.Sprintf("schema/%d.sql", v))
+		mustDo(t, err)
+		_, err = db.Exec(string(script))
+		mustDo(t, err)
+	}
+	const watch = `INSERT INTO watches (circle, device, watcher, grant_raw, after_min, issued_at, not_after, since, alerted, woke_at, revoked) VALUES `
+	for _, q := range []string{`PRAGMA user_version = 14`,
+		`INSERT INTO devices (id, account, kind, dsk, cert, created_at, last_seen_at) VALUES (x'0505', x'02', 1, x'06', x'07', 9, 10)`,
+		`INSERT INTO devices (id, account, kind, dsk, cert, created_at, last_seen_at) VALUES (x'0606', x'02', 1, x'06', x'07', 9, 10)`,
+		`INSERT INTO devices (id, account, kind, dsk, cert, created_at, last_seen_at) VALUES (x'0707', x'03', 1, x'06', x'07', 9, 10)`,
+		watch + `(x'0a', x'0b', x'02', x'0d', 15, 1, 99, 1, 1, 0, 0)`,
+		watch + `(x'0a', x'0c', x'02', x'0d', 15, 1, 99, 1, 0, 0, 0)`,
+		watch + `(x'0a', x'0c', x'04', x'0d', 15, 1, 99, 1, 1, 0, 0)`} {
+		_, err = db.Exec(q)
+		mustDo(t, err)
+	}
+	db.Close()
+	s := open(t, path)
+	mustDo(t, s.View(func(tx store.Tx) error {
+		alerted, err := tx.Watch([]byte{0x0a}, []byte{0x0b}, []byte{2})
+		if err != nil || len(alerted.Told) != 2 || !bytes.Equal(alerted.Told[0], []byte{5, 5}) || !bytes.Equal(alerted.Told[1], []byte{6, 6}) {
+			t.Errorf("a silence that was reported: %+v %v", alerted, err)
+		}
+		for watcher, what := range map[byte]string{2: "a silence that wasn't reported", 4: "one reported to an account without a phone"} {
+			if w, err := tx.Watch([]byte{0x0a}, []byte{0x0c}, []byte{watcher}); err != nil || w.Told != nil {
+				t.Errorf("%s: %+v %v", what, w, err)
+			}
+		}
+		return nil
+	}))
+}
+
 // Version 12 records the sending account on each envelope already stored: the device's
 // account if the server holds it, otherwise the sender's own ID. The share is then counted
 // by it, including after the device has gone.

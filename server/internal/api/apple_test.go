@@ -216,8 +216,7 @@ func TestPushAppleBackground(t *testing.T) {
 	if r := l.putWatch(jordan, maya, grant(maya, l.cid, jordan.account, 15, start, start+1440*minute)); r.code != http.StatusNoContent {
 		t.Fatalf("watch: %d", r.code)
 	}
-	l.clk.Set(start + 15*minute)
-	l.srv.CheckSilences()
+	l.checksUntil(start + 15*minute)
 	if pushType, ptype, body := appleOpened(t, l.srv.ServerKey(), maya, key, l.clk.Now(), apple.next(t, "maya-notify")); pushType != "background" ||
 		ptype != push.Wake || len(body) != 0 {
 		t.Fatalf("the wake-up: a %s push of type %d", pushType, ptype)

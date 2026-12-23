@@ -10,8 +10,9 @@ import UserNotifications
 
 /**
  * Opens the push with the core, on the app's files, and shows its alert: a silence alert names the
- * person, from the family's records. Anything the extension can't word, or a push that doesn't
- * open, shows the app's fixed text, which is what the notification already holds. iOS gives an
+ * person, from the family's records. A push that brings nothing new says again what the phone said
+ * last, in its place. Anything the extension can't word, or a push that doesn't open, shows the
+ * app's fixed text, which is what the notification already holds. iOS gives an
  * extension about 30 seconds; [serviceExtensionTimeWillExpire] shows what there is by then.
  */
 final class NotificationService: UNNotificationServiceExtension {
@@ -40,13 +41,31 @@ final class NotificationService: UNNotificationServiceExtension {
                 if outcome.urgent { self.content.interruptionLevel = .timeSensitive }
                 if outcome.quiet { self.content.sound = nil }
                 if let group = outcome.group { self.content.threadIdentifier = group }
-                // A safe walk that ended takes back the app's notification for when it was due.
-                if let deadlines = outcome.deadlines {
-                    Shared.syncDeadlines(deadlines) { self.finish(outcome.kind) }
-                } else {
-                    self.finish(outcome.kind)
+                self.takeBackEarlier(outcome, than: request.identifier) {
+                    // A safe walk that ended takes back the app's notification for when it was due.
+                    if let deadlines = outcome.deadlines {
+                        Shared.syncDeadlines(deadlines) { self.finish(outcome.kind) }
+                    } else {
+                        self.finish(outcome.kind)
+                    }
                 }
             }
+        }
+    }
+
+    /**
+     * Takes back the notification that says what this one says again, as when a push comes twice or
+     * the app was told over its connection first: one is enough. [done] runs once that is asked for.
+     */
+    private func takeBackEarlier(_ outcome: PushOutcome, than id: String, done: @escaping () -> Void) {
+        guard outcome.again, let title = outcome.title, let text = outcome.text, let group = outcome.group else { return done() }
+        let center = UNUserNotificationCenter.current()
+        center.getDeliveredNotifications { delivered in
+            let same = delivered.map(\.request).filter {
+                $0.identifier != id && $0.content.threadIdentifier == group && $0.content.title == title && $0.content.body == text
+            }
+            if !same.isEmpty { center.removeDeliveredNotifications(withIdentifiers: same.map(\.identifier)) }
+            DispatchQueue.main.async(execute: done)
         }
     }
 

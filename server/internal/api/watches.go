@@ -10,15 +10,10 @@ import (
 	"strconv"
 
 	"github.com/gureetk/kinfold/server/internal/memberlog"
-	"github.com/gureetk/kinfold/server/internal/push"
 	"github.com/gureetk/kinfold/server/internal/store"
 	"github.com/gureetk/kinfold/server/internal/watch"
 	"github.com/gureetk/kinfold/server/internal/wire"
 )
-
-// WakeWait is how long the server waits, after waking a silent device, before it alerts
-// the watcher (API.md §8).
-const WakeWait = 2 * minute
 
 var (
 	errBadGrant   = &apiError{status: http.StatusUnprocessableEntity, code: "bad_grant", msg: "the watch grant isn't valid (PROTOCOL.md §14.1)"}
@@ -74,11 +69,12 @@ func (s *Server) putWatch(q *request) error {
 			return errStaleGrant // newer means a later issued_at
 		case err == nil && !old.Revoked:
 			// A renewal: the silence goes on.
-			w.Since, w.WokeAt, w.Alerted, w.RevokedAt = old.Since, old.WokeAt, old.Alerted, old.RevokedAt
+			w.Since, w.WokeAt, w.Alerted, w.Told, w.RevokedAt = old.Since, old.WokeAt, old.Alerted, old.Told, old.RevokedAt
 		default:
 			// A new watch, or one the device has granted again since the watched account
 			// ended the last, which is remembered past it. A device that has been quiet for a
-			// while has been silent since it was last heard.
+			// while has been silent since it was last heard, but the time the server was away
+			// isn't its silence.
 			if err == nil {
 				w.RevokedAt = old.RevokedAt
 			}
@@ -89,6 +85,9 @@ func (s *Server) putWatch(q *request) error {
 			w.Since = q.now
 			if heard {
 				w.Since = at
+				if back := s.silences.back.Load(); back != 0 {
+					w.Since = max(at, countFrom(back, w.AfterMin))
+				}
 			}
 		}
 		return tx.PutWatch(w)
@@ -310,128 +309,4 @@ func (s *Server) endWatches(q *request, tx store.Tx, circle []byte, ns *memberlo
 		}
 	}
 	return nil
-}
-
-// CheckSilences is the silence check of API.md §8, which the server runs every minute. It
-// ends watches whose grant has run out, and wakes, then reports, devices that have gone
-// quiet: once per silence. A run reports at most one silence to each watching account, so
-// that its phones have one alert each in flight at most; a second silence that falls due
-// in the same run is reported by the next. It runs only while the clock is synchronized: by one
-// that runs ahead, every watched device would have gone quiet.
-func (s *Server) CheckSilences() error {
-	if !s.cfg.Clock.Synced() {
-		return nil
-	}
-	now := s.cfg.Clock.Now()
-	q := &request{now: now}
-	return s.update(q, func(tx store.Tx) error {
-		ws, err := tx.Watches()
-		if err != nil {
-			return err
-		}
-		// A circle's state, read when a watch in it has something to send.
-		states := map[string]*memberlog.State{}
-		stateOf := func(circle []byte) (*memberlog.State, error) {
-			if st := states[string(circle)]; st != nil {
-				return st, nil
-			}
-			st := memberlog.New() // a circle that has gone has nobody to tell
-			c, err := tx.Circle(circle)
-			if err == nil {
-				st = c.State
-			} else if !errors.Is(err, store.ErrNotFound) {
-				return nil, err
-			}
-			states[string(circle)] = st
-			return st, nil
-		}
-		told := map[string]bool{}
-		for _, w := range ws {
-			switch {
-			case w.Revoked:
-				continue
-			case now >= w.NotAfter:
-				if err := dropWatch(tx, w, now); err != nil {
-					return err
-				}
-				st, err := stateOf(w.Circle)
-				if err != nil {
-					return err
-				}
-				if err := s.tellWatchEnded(q, tx, st, w, "expired"); err != nil {
-					return err
-				}
-				continue
-			case w.Alerted || now < w.Since || now-w.Since < uint64(w.AfterMin)*minute:
-				continue
-			case w.WokeAt == 0:
-				// A device on its stream needs no wake-up; others get a location push where
-				// they can take one, otherwise a background one.
-				w.WokeAt = now
-				st, err := stateOf(w.Circle)
-				if err != nil {
-					return err
-				}
-				var j *pushJob
-				if d := st.Device(w.Device); d != nil {
-					if j, err = s.preparePush(tx, w.Device, d.Account, push.Wake, nil, push.Location, push.Background, now); err != nil {
-						return err
-					}
-				}
-				// It comes out of the device's budget of location pushes, but is never
-				// refused: it is what keeps a silence alert from going off by mistake.
-				if j != nil && j.delivery == push.Location {
-					s.limiter.note(locateKey(w.Device), hour, now)
-				}
-				q.afterCommit(func() { s.send([]*pushJob{j}) })
-			case now < w.WokeAt || now-w.WokeAt < WakeWait, told[string(w.Watcher)]:
-				continue
-			default:
-				told[string(w.Watcher)] = true
-				w.Alerted = true
-				// Only to the watcher's phones that are in the watch's circle: a phone the
-				// family took out mustn't learn who went quiet, and when.
-				st, err := stateOf(w.Circle)
-				if err != nil {
-					return err
-				}
-				devs, err := watcherPhones(tx, st, w)
-				if err != nil {
-					return err
-				}
-				last, _, err := tx.LastHeard(w.Circle, w.Device)
-				if err != nil {
-					return err
-				}
-				body := push.SilenceBody(w.Circle, w.Device, last)
-				var jobs []*pushJob
-				for _, d := range devs {
-					j, err := s.preparePush(tx, d.ID, d.Account, push.Silence, body, push.Alert, push.Alert, now)
-					if err != nil {
-						return err
-					}
-					jobs = append(jobs, j)
-				}
-				q.afterCommit(func() { s.alert(devs, body, now); s.send(jobs) })
-			}
-			if err := tx.PutWatch(w); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-}
-
-// alert sends a silence push to each of the watcher's devices on a stream; the others get
-// it by push (§12).
-func (s *Server) alert(devs []store.Device, body []byte, now uint64) {
-	for _, d := range devs {
-		st := s.streams.of(d.ID)
-		if st == nil {
-			continue
-		}
-		if p, err := push.Build(s.cfg.Key, d.ID, push.Silence, now, body); err == nil {
-			st.push(p)
-		}
-	}
 }

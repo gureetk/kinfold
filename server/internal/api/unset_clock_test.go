@@ -142,7 +142,6 @@ func TestAnUnsynchronizedServerNeitherSweepsNorAlerts(t *testing.T) {
 		t.Errorf("%d watches", len(ws))
 	}
 	// The first silence Jordan hears of is the real one: the phone was last heard at start.
-	check(start + 15*minute)
-	check(start + 17*minute)
+	l.checksUntil(start + 17*minute)
 	silence(t, cj, l.srv.ServerKey(), jordan.id, l.cid, maya.id, start, start+17*minute)
 }

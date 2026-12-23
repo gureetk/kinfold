@@ -241,14 +241,12 @@ func TestPushSilence(t *testing.T) {
 	if r := l.putWatch(jordan, maya, grant(maya, l.cid, jordan.account, 15, start, start+1440*minute)); r.code != http.StatusNoContent {
 		t.Fatalf("watch: %d", r.code)
 	}
-	l.clk.Set(start + 15*minute)
-	l.srv.CheckSilences()
+	l.checksUntil(start + 15*minute)
 	c := relay.next(t, "maya-locate")
 	if ptype, body := opened(t, l.srv.ServerKey(), maya, c); c.Delivery != "location" || ptype != push.Wake || len(body) != 0 {
 		t.Fatalf("the wake-up: %s, type %d", c.Delivery, ptype)
 	}
-	l.clk.Set(start + 17*minute)
-	l.srv.CheckSilences()
+	l.checksUntil(start + 17*minute)
 	c = relay.next(t, "jordan-notify")
 	ptype, body := opened(t, l.srv.ServerKey(), jordan, c)
 	if c.Delivery != "alert" || ptype != push.Silence || !bytes.Equal(body, push.SilenceBody(l.cid, maya.id, 0)) {
@@ -328,6 +326,31 @@ func TestPushWakeLimit(t *testing.T) {
 	expect(t, l.postWake(chat, ""), http.StatusCreated, "")
 }
 
+// A phone that has used up its uploads of the hour can still send an alert, while it has wake-ups
+// left.
+func TestAnAlertIsTakenPastTheHoursUploads(t *testing.T) {
+	limits := generous
+	limits.EnvelopesPerHour, limits.WakeNotify = 1, 2
+	l := newLive(t, limits, api.StreamTimes{})
+	maya := byLabel(l.devs, "maya/phone")
+	st := l.state()
+	send := func(seq uint64, wake string, want int) {
+		t.Helper()
+		raw := signedEnvelope(maya, 2, l.cid, seq, l.clk.Now(), 3600, st.Head, [][]byte{byLabel(l.devs, "alex/phone").id}, 200)
+		if rec := l.postWake(raw, wake); rec.Code != want {
+			t.Errorf("upload %d, wake %q: %d %s", seq, wake, rec.Code, rec.Body)
+		}
+	}
+	send(9001, "", http.StatusCreated)
+	send(9002, "", http.StatusTooManyRequests)
+	send(9003, "locate", http.StatusTooManyRequests)
+	send(9004, "notify", http.StatusCreated)
+	send(9005, "notify", http.StatusCreated)
+	send(9006, "notify", http.StatusTooManyRequests)
+	l.clk.Advance(60 * minute)
+	send(9007, "", http.StatusCreated)
+}
+
 // Location pushes come out of a budget per recipient device (wake_locate_device), whoever asks:
 // past it, a locate upload that would send one is refused whole. A recipient on its stream, or
 // without a location route, costs nothing; the server's own wake-up before a silence alert is
@@ -345,8 +368,7 @@ func TestPushLocateBudget(t *testing.T) {
 	if r := l.putWatch(jordan, maya, grant(maya, l.cid, jordan.account, 15, start, start+1440*minute)); r.code != http.StatusNoContent {
 		t.Fatalf("watch: %d", r.code)
 	}
-	l.clk.Set(start + 15*minute)
-	l.srv.CheckSilences()
+	l.checksUntil(start + 15*minute)
 	relay.next(t, "maya-locate")
 
 	// A locate upload that would send Maya's phone a location push is refused, and nothing is stored.

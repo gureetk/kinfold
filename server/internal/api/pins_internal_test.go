@@ -70,13 +70,13 @@ func TestFlushWaitsForSilenceAlerts(t *testing.T) {
 	}))
 	defer relay.Close()
 	s := pinServer("pin flush", relay.URL)
-	s.send([]*pushJob{{reg: store.PushReg{Device: []byte{1}, Kind: "relay", Notify: []byte("guardian")},
+	s.sendAll([]*pushJob{{reg: store.PushReg{Device: []byte{1}, Kind: "relay", Notify: []byte("guardian")},
 		account: []byte{1}, ptype: push.Silence, sealed: []byte("sealed"), sentAt: 1, delivery: push.Alert}})
 	if !s.FlushPushes(5*time.Second) || answered.Load() != 1 {
 		t.Errorf("FlushPushes returned with the silence alert still in flight (%d answered)", answered.Load())
 	}
 	// And it gives up at its timeout.
-	s.send([]*pushJob{{reg: store.PushReg{Device: []byte{1}, Kind: "relay", Notify: []byte("guardian")},
+	s.sendAll([]*pushJob{{reg: store.PushReg{Device: []byte{1}, Kind: "relay", Notify: []byte("guardian")},
 		account: []byte{1}, ptype: push.Silence, sealed: []byte("sealed"), sentAt: 1, delivery: push.Alert}})
 	if s.FlushPushes(50 * time.Millisecond) {
 		t.Errorf("FlushPushes said every push was out 50 ms into a 400 ms silence alert")
@@ -124,11 +124,11 @@ func TestSevenAccountsLeaveRoom(t *testing.T) {
 			jobs = append(jobs, job(a, d, "slow"))
 		}
 	}
-	s.send(jobs)
+	s.sendAll(jobs)
 	for deadline := time.Now().Add(5 * time.Second); slow.Load() < 56 && time.Now().Before(deadline); {
 		time.Sleep(10 * time.Millisecond)
 	}
-	s.send([]*pushJob{job(100, 0, "other")})
+	s.sendAll([]*pushJob{job(100, 0, "other")})
 	for deadline := time.Now().Add(2 * time.Second); ok.Load() == 0 && time.Now().Before(deadline); {
 		time.Sleep(10 * time.Millisecond)
 	}

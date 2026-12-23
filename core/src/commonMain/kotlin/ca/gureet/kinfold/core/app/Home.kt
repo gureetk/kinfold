@@ -113,6 +113,14 @@ class Home(val p: Primitives, val transport: Transport, val storage: Storage, pr
     }
 
     /**
+     * Tells the person of someone new who asks to join, for an iPhone's extension, which leaves it
+     * to the app to let in the rest of the way someone who was left half in.
+     */
+    internal suspend fun lookForAsks() {
+        family.attempt("looking for someone who asks to join") { listener.joinAsks(onlyNew = true, finish = false) }
+    }
+
+    /**
      * Lets go of the loaded client, so that the next [loadClient] reads the files again: after
      * another process that shares them, such as an iPhone's app extension, changed them. The app
      * stops using the old client first.

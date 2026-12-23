@@ -76,13 +76,9 @@ func TestSlowPushAddressesDontStopASilenceAlert(t *testing.T) {
 			t.Fatalf("watch: %d %s", r.code, r.body)
 		}
 		before := okCalls.Load()
-		l.clk.Set(start + 16*minute)
-		l.srv.CheckSilences() // the wake-up
-		l.clk.Set(start + 19*minute)
-		l.srv.CheckSilences() // the alert
+		l.checksUntil(start + 17*minute) // the wake-up, then the alert
 		time.Sleep(500 * time.Millisecond)
-		l.clk.Set(start + 25*minute)
-		l.srv.CheckSilences() // nothing is sent again
+		l.checksUntil(start + 25*minute) // nothing is sent again
 		time.Sleep(500 * time.Millisecond)
 		return okCalls.Load() - before, slowCalls.Load()
 	}

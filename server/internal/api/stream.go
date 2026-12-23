@@ -60,6 +60,8 @@ type StreamTimes struct {
 	Idle  time.Duration // closed after nothing has come from the device for this long: 35 minutes
 	Check time.Duration // how often idleness and the session are checked: a minute
 	Write time.Duration // the longest one message may take to write: 30 seconds
+	// Answer is how long a device has to answer the ping that follows an alert: 10 seconds.
+	Answer time.Duration
 }
 
 func (t StreamTimes) withDefaults() StreamTimes {
@@ -72,6 +74,7 @@ func (t StreamTimes) withDefaults() StreamTimes {
 	def(&t.Idle, 35*time.Minute)
 	def(&t.Check, time.Minute)
 	def(&t.Write, 30*time.Second)
+	def(&t.Answer, 10*time.Second)
 	return t
 }
 
@@ -82,6 +85,12 @@ const maxEvents = 64
 // stream is a device's open WebSocket. Records aren't queued: a stream is woken and reads
 // them from the store after its cursor, so it can't skip one, repeat one or fall behind
 // in memory. Log frames keep only the latest per circle.
+//
+// An open stream doesn't mean that the device is still there: a phone that is suspended or has
+// lost its signal leaves its connection standing for many minutes. So whoever puts something on
+// the stream that has to arrive passes what to do about it: arrived is called once, with true
+// when the device has answered a ping sent after it, or with false when it hasn't answered or
+// the stream has ended (confirm).
 type stream struct {
 	dev     store.Device
 	session []byte // the session's hash
@@ -89,19 +98,24 @@ type stream struct {
 	conn    *websocket.Conn
 	heard   atomic.Int64 // when something last came from the device (Unix ms, real time)
 
-	wake chan struct{} // records may be waiting
-	note chan struct{} // log frames or events are waiting
+	ready chan struct{} // something is waiting to be sent
 
-	mu     sync.Mutex
-	logs   map[string][]byte // by circle: its latest log frame not yet sent
-	events [][]byte
-	end    websocket.StatusCode // why the server ends the stream, once it does
-	ended  chan struct{}
+	mu      sync.Mutex
+	records bool              // records may be waiting in the store
+	logs    map[string][]byte // by circle: its latest log frame not yet sent
+	events  [][]byte
+	arrived []func(bool)         // for what is waiting to be sent
+	sent    []func(bool)         // for what has been sent and not asked about yet
+	asking  bool                 // a ping is out for something sent
+	asks    sync.WaitGroup       // the goroutine that pings, while there is one
+	over    bool                 // the stream has finished: nothing more is sent
+	end     websocket.StatusCode // why the server ends the stream, once it does
+	ended   chan struct{}
 }
 
 func newStream(dev store.Device, sess store.Session) *stream {
-	st := &stream{dev: dev, session: sess.Hash, expires: sess.ExpiresAt, wake: make(chan struct{}, 1),
-		note: make(chan struct{}, 1), logs: map[string][]byte{}, ended: make(chan struct{})}
+	st := &stream{dev: dev, session: sess.Hash, expires: sess.ExpiresAt, ready: make(chan struct{}, 1),
+		logs: map[string][]byte{}, ended: make(chan struct{})}
 	st.heard.Store(time.Now().UnixMilli())
 	return st
 }
@@ -127,27 +141,77 @@ func (st *stream) log(circle []byte, seq int64, head []byte) {
 	st.mu.Lock()
 	st.logs[string(circle)] = wire.Concat([]byte{msgLog}, circle, wire.U64(uint64(seq)), head)
 	st.mu.Unlock()
-	ring(st.note)
+	ring(st.ready)
 }
 
-func (st *stream) event(ev map[string]any) {
+// event queues an event. arrived is nil for one that may be missed, as most may.
+func (st *stream) event(ev map[string]any, arrived func(bool)) {
 	b, err := json.Marshal(ev)
 	if err != nil {
 		return
 	}
-	st.queue(append([]byte{msgEvent}, b...))
+	st.queue(append([]byte{msgEvent}, b...), arrived)
 }
 
-// push queues a Push (PROTOCOL.md §14.2), signed but not sealed: a silence alert.
-func (st *stream) push(p []byte) { st.queue(append([]byte{msgPush}, p...)) }
+// pushMessage is a Push (PROTOCOL.md §14.2), signed but not sealed, as the stream carries it: a
+// silence alert.
+func pushMessage(p []byte) []byte { return append([]byte{msgPush}, p...) }
 
-func (st *stream) queue(msg []byte) {
+func (st *stream) queue(msg []byte, arrived func(bool)) {
 	st.mu.Lock()
-	if len(st.events) < maxEvents {
+	full := len(st.events) >= maxEvents
+	if !full {
 		st.events = append(st.events, msg)
 	}
 	st.mu.Unlock()
-	ring(st.note)
+	if full {
+		if arrived != nil {
+			arrived(false)
+		}
+		return
+	}
+	st.look(false, arrived)
+}
+
+// look has the stream send what waits: the events queued, and the records in the store if there
+// may be some. With nothing waiting, it only asks the device to answer.
+func (st *stream) look(records bool, arrived func(bool)) {
+	st.mu.Lock()
+	over := st.over
+	if !over {
+		st.records = st.records || records
+		if arrived != nil {
+			st.arrived = append(st.arrived, arrived)
+		}
+	}
+	st.mu.Unlock()
+	if over && arrived != nil {
+		arrived(false)
+		return
+	}
+	ring(st.ready)
+}
+
+// take says whether records may be waiting, and takes what is to be called once everything that
+// waits now has been sent and answered.
+func (st *stream) take() (records bool, arrived []func(bool)) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	records, arrived = st.records, st.arrived
+	st.records, st.arrived = false, nil
+	return records, arrived
+}
+
+// finish marks the stream finished, and calls what still waited for the device's answer.
+func (st *stream) finish() {
+	st.mu.Lock()
+	st.over = true
+	left := append(st.sent, st.arrived...)
+	st.sent, st.arrived = nil, nil
+	st.mu.Unlock()
+	for _, arrived := range left {
+		arrived(false)
+	}
 }
 
 // notes takes the events, pushes and log frames waiting: events and pushes in order, then
@@ -194,13 +258,19 @@ func (h *streams) add(st *stream) bool {
 	return true
 }
 
-// remove forgets st, once it has finished.
-func (h *streams) remove(st *stream) {
+// forget takes st out of the open streams, unless a newer one of the device has its place.
+func (h *streams) forget(st *stream) {
 	h.mu.Lock()
+	defer h.mu.Unlock()
 	if h.open[string(st.dev.ID)] == st {
 		delete(h.open, string(st.dev.ID))
 	}
-	h.mu.Unlock()
+}
+
+// remove forgets st, once it has finished.
+func (h *streams) remove(st *stream) {
+	h.forget(st)
+	st.finish()
 	h.running.Done()
 }
 
@@ -222,11 +292,16 @@ func (h *streams) all() []*stream {
 
 // ---- what other calls tell the streams ----
 
-// tellRecords wakes the streams of the devices an envelope was stored for.
-func (s *Server) tellRecords(devices [][]byte) {
+// tellRecords has the streams of the devices an envelope was stored for send it. wakes are the
+// wake-ups that were asked for with it, by device: a device that doesn't answer gets a push.
+func (s *Server) tellRecords(devices [][]byte, wakes map[string]*wakeUp) {
 	for _, d := range devices {
 		if st := s.streams.of(d); st != nil {
-			ring(st.wake)
+			var arrived func(bool)
+			if u := wakes[string(d)]; u != nil {
+				arrived = s.unlessAnswered(u)
+			}
+			st.look(true, arrived)
 		}
 	}
 }
@@ -257,7 +332,7 @@ func (s *Server) tellLog(circle []byte, old, ns *memberlog.State) {
 				continue
 			}
 			if st := streamOf(m, id); st != nil {
-				st.event(map[string]any{"type": "removed", "circle_id": b64(circle), "seq": ns.Seq})
+				st.event(map[string]any{"type": "removed", "circle_id": b64(circle), "seq": ns.Seq}, nil)
 			}
 		}
 	}
@@ -267,7 +342,7 @@ func (s *Server) tellLog(circle []byte, old, ns *memberlog.State) {
 func (s *Server) tellDevices(devices []store.Device, ev map[string]any) {
 	for _, d := range devices {
 		if st := s.streams.of(d.ID); st != nil {
-			st.event(ev)
+			st.event(ev, nil)
 		}
 	}
 }
@@ -283,7 +358,7 @@ func (s *Server) endStream(device, session []byte) {
 // Notice sends every open stream a notice event: repair_mode, moving or restarting.
 func (s *Server) Notice(code string) {
 	for _, st := range s.streams.all() {
-		st.event(map[string]any{"type": "notice", "code": code})
+		st.event(map[string]any{"type": "notice", "code": code}, nil)
 	}
 }
 
@@ -341,6 +416,7 @@ func (s *Server) openStream(q *request) error {
 		return nil
 	}
 	defer s.streams.remove(st)
+	s.wakes.came(st.dev.ID, forInbox, forJoin)
 	s.tellDropped(st.dev.ID) // a push registration that died while the device was away
 	s.runStream(st, since, q.r)
 	return nil
@@ -373,11 +449,13 @@ func cursorParam(q *request) (uint64, error) {
 
 func cursorText(seq uint64) string { return wire.EncodeB64u(wire.U64(seq)) }
 
-// runStream sends the time, what waits after the cursor and a cursor, then whatever comes,
-// until the stream ends. Meanwhile it reads the device's posts; upgrade is the request that
-// opened the stream, whose session each post is checked against.
+// runStream sends the time, what waits after the cursor, the silence alerts the device hasn't
+// had and a cursor, then whatever comes, until the stream ends. Meanwhile it reads the device's
+// posts; upgrade is the request that opened the stream, whose session each post is checked
+// against.
 func (s *Server) runStream(st *stream, cursor uint64, upgrade *http.Request) {
 	t := s.cfg.Stream
+	defer st.asks.Wait()
 	ctx, broken := context.WithCancel(context.Background())
 	defer broken()
 	write := func(msg []byte) error {
@@ -400,31 +478,27 @@ func (s *Server) runStream(st *stream, cursor uint64, upgrade *http.Request) {
 		}
 		return write(wire.Concat([]byte{msgTime}, wire.U64(s.cfg.Clock.Now())))
 	}
-	// records sends every record after the cursor, then a cursor if it sent any, or always.
-	records := func(always bool) error {
-		sent := false
+	// records sends every record after the cursor, and says whether there was any.
+	records := func() (sent bool, err error) {
 		for {
 			envs, more, err := s.waitingRecords(st.dev, cursor)
 			if err != nil {
-				return err
+				return sent, err
 			}
 			for _, e := range envs {
 				if c := deliveryCopy(e, st.dev.ID); c != nil {
 					if err := write(wire.Concat([]byte{msgRecord}, wire.U64(e.ReceivedAt), c)); err != nil {
-						return err
+						return sent, err
 					}
 				}
 				cursor, sent = e.Seq, true
 			}
 			if !more {
-				break
+				return sent, nil
 			}
 		}
-		if !sent && !always {
-			return nil
-		}
-		return write(append([]byte{msgCursor}, cursorText(cursor)...))
 	}
+	sendCursor := func() error { return write(append([]byte{msgCursor}, cursorText(cursor)...)) }
 	notes := func() error {
 		for _, m := range st.notes() {
 			if err := write(m); err != nil {
@@ -433,8 +507,41 @@ func (s *Server) runStream(st *stream, cursor uint64, upgrade *http.Request) {
 		}
 		return nil
 	}
+	// waiting sends everything that waits, and asks the device to answer after what has to
+	// arrive.
+	waiting := func() error {
+		more, arrived := st.take()
+		err := func() error {
+			if more {
+				if sent, err := records(); err != nil {
+					return err
+				} else if sent {
+					if err := sendCursor(); err != nil {
+						return err
+					}
+				}
+			}
+			return notes()
+		}()
+		s.confirm(ctx, st, arrived)
+		return err
+	}
+	// A phone that opens the stream for a short visit has everything once the first cursor comes,
+	// so the silence alerts go before it.
+	opening := func() error {
+		if err := sendTime(); err != nil {
+			return err
+		}
+		if _, err := records(); err != nil {
+			return err
+		}
+		if err := s.sendSilences(ctx, st, write); err != nil {
+			return err
+		}
+		return sendCursor()
+	}
 
-	if err := errors.Join(sendTime(), records(true)); err != nil {
+	if err := opening(); err != nil {
 		st.conn.CloseNow()
 		return
 	}
@@ -452,10 +559,8 @@ func (s *Server) runStream(st *stream, cursor uint64, upgrade *http.Request) {
 			notes() // a notice before a restart, if it can still go
 			st.conn.Close(st.end, closeReasons[st.end])
 			return
-		case <-st.wake:
-			err = records(false)
-		case <-st.note:
-			err = notes()
+		case <-st.ready:
+			err = waiting()
 		case <-clock.C:
 			err = sendTime()
 		case <-check.C:
@@ -468,6 +573,60 @@ func (s *Server) runStream(st *stream, cursor uint64, upgrade *http.Request) {
 		if err != nil {
 			st.conn.CloseNow()
 			return
+		}
+	}
+}
+
+// confirm asks the device to answer after something was written that has to arrive, and calls
+// arrived with whether it did. One ping is out at a time: what is written meanwhile waits for the
+// next.
+func (s *Server) confirm(ctx context.Context, st *stream, arrived []func(bool)) {
+	if len(arrived) == 0 {
+		return
+	}
+	st.mu.Lock()
+	st.sent = append(st.sent, arrived...)
+	ask := !st.asking
+	st.asking = true
+	st.mu.Unlock()
+	if ask {
+		st.asks.Add(1)
+		go func() {
+			defer st.asks.Done()
+			s.ask(ctx, st)
+		}()
+	}
+}
+
+// ask pings the device for what was sent, until nothing sent waits for an answer. A device that
+// can be reached by push and doesn't answer in time has its stream closed: it isn't there, and
+// while the stream counts as open it gets no push. A device without a push address keeps it, since
+// closing it would gain nothing, and its answer may come once it wakes.
+func (s *Server) ask(ctx context.Context, st *stream) {
+	for {
+		st.mu.Lock()
+		sent := st.sent
+		st.sent = nil
+		st.asking = len(sent) > 0
+		st.mu.Unlock()
+		if len(sent) == 0 {
+			return
+		}
+		pctx, cancel := context.WithTimeout(ctx, s.cfg.Stream.Answer)
+		err := st.conn.Ping(pctx)
+		cancel()
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			if s.takesPushes(st.dev.ID) {
+				st.conn.CloseNow()
+			} else {
+				err = st.conn.Ping(ctx)
+			}
+		}
+		if err != nil {
+			s.streams.forget(st) // before what follows, which asks whether there is a stream
+		}
+		for _, arrived := range sent {
+			arrived(err == nil)
 		}
 	}
 }

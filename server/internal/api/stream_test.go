@@ -40,7 +40,24 @@ func newLive(t *testing.T, limits api.Limits, times api.StreamTimes, opts ...fun
 	e.clk.Set(tv.Num(tv.Obj(tv.Load(t)["envelopes"])["receiver_now"]))
 	hs := httptest.NewServer(e.srv)
 	t.Cleanup(hs.Close)
-	return &live{env: e, base: hs.URL, devs: devs, cid: cid}
+	l := &live{env: e, base: hs.URL, devs: devs, cid: cid}
+	l.checksUntil(e.clk.Now()) // the server runs one as it starts
+	return l
+}
+
+// checksUntil moves the clock on to a time, running the silence check every minute on the way,
+// as the server does: a longer step would be time that the server was away.
+func (l *live) checksUntil(at uint64) {
+	l.t.Helper()
+	for {
+		l.clk.Set(min(at, l.clk.Now()+minute))
+		if err := l.srv.CheckSilences(); err != nil {
+			l.t.Fatal(err)
+		}
+		if l.clk.Now() >= at {
+			return
+		}
+	}
 }
 
 func (l *live) dial(tok []byte, since string) (*websocket.Conn, *http.Response, error) {
