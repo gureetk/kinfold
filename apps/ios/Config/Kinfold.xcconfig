@@ -30,7 +30,9 @@ KINFOLD_COMMIT = unknown
 #include? "Version.xcconfig"
 
 // Apple's push environment for the tokens this build gets (API.md §12): sandbox for a build run
-// from Xcode, production for TestFlight and the App Store. The app tells the server which.
+// from Xcode, production for TestFlight and the App Store. The app tells the server which. Xcode runs
+// the Debug configuration and archives the Release one, which goes to TestFlight.
 KINFOLD_PUSH_ENVIRONMENT = sandbox
+KINFOLD_PUSH_ENVIRONMENT[config=Release] = production
 
 #include? "Local.xcconfig"

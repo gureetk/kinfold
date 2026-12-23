@@ -53,6 +53,17 @@ jobs:
           cat build/reports/lint-results-release.txt
           ls -l build/outputs/apk/release/kinfold-android-release.apk
 
+      # The way android-build.yml signs the build for the phones, with a key made here and thrown away
+      - name: The APK signed with a key of its own
+        working-directory: apps/android
+        run: |
+          export KINFOLD_KEYSTORE="$RUNNER_TEMP/throwaway.p12" KINFOLD_KEYSTORE_PASSWORD=throwaway
+          keytool -genkeypair -keystore "$KINFOLD_KEYSTORE" -storetype PKCS12 -storepass "$KINFOLD_KEYSTORE_PASSWORD" \
+            -alias kinfold -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Throwaway"
+          retry-downloads "$RUNNER_TEMP/signed.log" gradle --no-daemon --console=plain assembleRelease
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs build/outputs/apk/release/kinfold-android-release.apk | tee "$RUNNER_TEMP/certificates"
+          grep -q "CN=Throwaway" "$RUNNER_TEMP/certificates"
+
   # The app in an emulator, against a server and the harness: on the oldest Android the core
   # supports it joins the harness's family, and on a recent one it founds the family itself.
   android-emulator:
@@ -201,21 +212,28 @@ jobs:
       # The packages come at the revisions Package.resolved pins, and Swift Package Manager checks
       # MapLibre's download against the checksum its package declares. The simulator's build is
       # signed to run locally, as Xcode signs it: the Keychain, which keeps the key that seals the
-      # app's secrets, serves only a signed app. The build for iPhones is unsigned.
+      # app's secrets, serves only a signed app. The build for iPhones is unsigned, and the one that
+      # an archive for TestFlight makes: Release, with the icon and the privacy files that App Store
+      # Connect turns an upload away without, and production pushes.
       - name: The app, for the simulator and for iPhones
         run: |
           build() {
-            destination=$1
-            shift
-            echo "::group::Kinfold for $destination"
-            xcodebuild -project apps/ios/Kinfold.xcodeproj -scheme Kinfold -configuration Debug \
+            configuration=$1
+            destination=$2
+            shift 2
+            echo "::group::Kinfold for $destination, $configuration"
+            xcodebuild -project apps/ios/Kinfold.xcodeproj -scheme Kinfold -configuration "$configuration" \
               -destination "$destination" -derivedDataPath "$RUNNER_TEMP/dd" -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm" \
               -disableAutomaticPackageResolution "$@" build
             echo "::endgroup::"
           }
-          build "platform=iOS Simulator,id=$SIMULATOR" CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual
-          build "generic/platform=iOS" CODE_SIGNING_ALLOWED=NO
+          build Debug "platform=iOS Simulator,id=$SIMULATOR" CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual
+          build Release "generic/platform=iOS" CODE_SIGNING_ALLOWED=NO
           ls -l "$RUNNER_TEMP"/dd/Build/Products/*/
+          app="$RUNNER_TEMP/dd/Build/Products/Release-iphoneos/Kinfold.app"
+          ls "$app/Assets.car" "$app/PrivacyInfo.xcprivacy" "$app"/PlugIns/Kinfold{Notifications,Location}.appex/PrivacyInfo.xcprivacy
+          [ "$(plutil -extract CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName raw "$app/Info.plist")" = AppIcon ]
+          [ "$(plutil -extract KinfoldPushEnvironment raw "$app/Info.plist")" = production ]
 
       # The same on both runners, so one of them runs them.
       - name: The app's own tests

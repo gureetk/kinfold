@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: CC0-1.0
+name: Android build
+
+# The Android app for the phones, signed with the project's own key, so that each build installs
+# over the one before it. The maintainer starts it by hand (Actions, Android build, Run workflow).
+# The APK lands in a draft release, which only people who can write to the repository see.
+#
+# The key is in the repository's secrets, which pull requests from forks never get:
+#   ANDROID_KEYSTORE           the PKCS #12 file, in base64
+#   ANDROID_KEYSTORE_PASSWORD  its password
+# apps/android/README.md says how to make both.
+on:
+  workflow_dispatch:
+
+# To make the draft release
+permissions:
+  contents: write
+
+jobs:
+  build:
+    # The build's number and commit are main's (apps/version.sh), and so is what gets the key.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      # With the whole history, which the build's number counts
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # JDK 21, Gradle, and its downloads kept from run to run
+      - uses: ./.github/actions/gradle
+
+      # sdkmanager checks each package against the checksum in Google's repository index.
+      - name: Android platforms 37.0 and 37.1, and build tools 36.0.0
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.0" "platforms;android-37.1" "build-tools;36.0.0" > /dev/null
+
+      # Every artifact is checked against apps/android/gradle/verification-metadata.xml.
+      - name: The APK, signed
+        working-directory: apps/android
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          KINFOLD_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE" ] || [ -z "$KINFOLD_KEYSTORE_PASSWORD" ]; then
+            echo "::error::The secrets ANDROID_KEYSTORE and ANDROID_KEYSTORE_PASSWORD aren't set (apps/android/README.md)"
+            exit 1
+          fi
+          export KINFOLD_KEYSTORE="$RUNNER_TEMP/kinfold.p12"
+          trap 'rm -f "$KINFOLD_KEYSTORE"' EXIT
+          (umask 077 && printf %s "$KEYSTORE" | base64 -d > "$KINFOLD_KEYSTORE")
+          unset KEYSTORE
+          retry-downloads "$RUNNER_TEMP/app.log" gradle --no-daemon --console=plain assembleRelease
+
+      - name: The draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          read -r number commit <<< "$(apps/version.sh)"
+          apk="$RUNNER_TEMP/kinfold-$number-$commit.apk"
+          cp apps/android/build/outputs/apk/release/kinfold-android-release.apk "$apk"
+          {
+            echo "Kinfold for Android, build $number, commit $commit. For testing."
+            echo
+            echo '```'
+            (cd "$RUNNER_TEMP" && sha256sum "$(basename "$apk")")
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" | grep 'SHA-256'
+            echo '```'
+          } | tee "$RUNNER_TEMP/notes.md" "$GITHUB_STEP_SUMMARY"
+          gh release create "android-$number" "$apk" --draft --target "$GITHUB_SHA" --title "Android build $number" --notes-file "$RUNNER_TEMP/notes.md"

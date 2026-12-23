@@ -95,6 +95,16 @@ Choose the iPhone and run the **Kinfold** scheme. The team ID stays out of the r
 
 With automatic signing, Xcode registers what the entitlements files ask for under your team: the four bundle IDs (`ca.gureet.kinfold`, `.notifications`, `.location` and `.widget`), the app group `group.ca.gureet.kinfold` for all four, the Keychain group for all but the widget, Push Notifications, Location Push and Time Sensitive Notifications for the app. If Signing & Capabilities shows the app group unticked for a target, tick it. A build run from Xcode gets Apple's sandbox tokens (`KINFOLD_PUSH_ENVIRONMENT` in `Config/Kinfold.xcconfig`), so the server needs a sandbox key: `kinfold serve … --apple-team TEAM_ID --apple-app ca.gureet.kinfold --apple-sandbox AuthKey_KEYID.p8`. The key stays on the server.
 
+### TestFlight
+
+TestFlight takes the build that **Product › Archive** makes. That is the Release configuration, whose pushes are Apple's production ones, so the server needs a production key as well: `--apple-production AuthKey_KEYID.p8`. Before the first upload, App Store Connect needs a record of the app (Apps › **+** › New App), with the bundle ID `ca.gureet.kinfold` and a name that no other app in the App Store has. Then, for each build:
+
+1. In a clone with its whole history, on `main`: `git pull`, then `apps/ios/build-core.sh`, which writes the build's number. App Store Connect takes each number once, and the number grows with `main`.
+2. In Xcode, choose **Any iOS Device** as the destination, then **Product › Archive**.
+3. In the window that opens, **Distribute App › TestFlight Internal Only › Distribute**. Such a build can go to people with a role in the App Store Connect account, up to 100 of them, without Apple's review. It can't go to anyone else; **App Store Connect** in place of **TestFlight Internal Only** makes one that can, after a review.
+
+A build works for 90 days. The app's icon is in `Kinfold/Assets.xcassets`, drawn from the Android app's (`../android/src/main/res/drawable/ic_launcher_foreground.xml`), and `Shared/PrivacyInfo.xcprivacy` gives the reasons Apple asks for, for the calls the app and its two push extensions make. An upload without either is turned away, so CI checks that they are in the build.
+
 ## Testing
 
 `Tests/` holds the tests of what the app works out in Swift by itself: which reminders iOS is asked to show, which places it watches, a fix in the core's units, a map download and its ends. They run in the simulator, with **Product › Test** in Xcode or `xcodebuild … test` as CI does. The core's rules have their tests in `../../core`.
