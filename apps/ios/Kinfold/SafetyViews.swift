@@ -19,7 +19,6 @@ private let holdSeconds = 3
 struct SosView: View {
     @EnvironmentObject private var model: Model
     @State private var starting = false
-    @State private var noPosition = false
     @State private var confirmEnd = false
     @State private var composing: Draft?
     @State private var addingContact = false
@@ -46,7 +45,7 @@ struct SosView: View {
                     } else if state?.mySosUnwoken == true {
                         Text(SosWords.shared.UNWOKEN).bold()
                     } else if state?.mySosSent == true {
-                        Text("Your family has been told, and sees where you are as you move.")
+                        if state?.mySosNoPlace == true { Text(SosWords.shared.TOLD_NO_PLACE).bold() } else { Text(SosWords.shared.TOLD) }
                     } else {
                         Text("Your family hasn't been told yet: Kinfold can't reach your server. It keeps trying with each new position.").bold()
                     }
@@ -68,25 +67,17 @@ struct SosView: View {
                         if starting {
                             VStack(spacing: 12) {
                                 ProgressView()
-                                Text("Finding where you are and telling your family…")
+                                Text("Telling your family…")
                             }
                             .padding(.vertical, 40)
                         } else {
                             HoldButton {
                                 starting = true
-                                noPosition = false
-                                model.startSos { outcome in
-                                    starting = false
-                                    noPosition = outcome == .noPosition
-                                }
+                                model.startSos { _ in starting = false }
                             }
                             .padding(.vertical, 16)
                         }
                         Spacer()
-                    }
-                    if noPosition {
-                        Text("Kinfold couldn't tell where you are, so your family hasn't been told. Check that Location Services are on and try again, or reach someone another way.")
-                            .foregroundStyle(.red)
                     }
                 }
             }
@@ -544,9 +535,10 @@ struct SosBanners: View {
         }
         ForEach(state.people.filter { !$0.isMe && $0.sos != nil }, id: \.self) { p in
             if let sos = p.sos {
+                let place = sos.position.map { "last position \(Safety.ago($0.ts)), \(state.units.accuracy(m: $0.accM))" } ?? SosWords.shared.NO_PLACE
                 VStack(alignment: .leading, spacing: 4) {
                     Text("\(p.name ?? "Someone") " + (sos.crash ? "may have been in a crash" : "needs help")).font(.headline)
-                    Text((sos.crash ? "Their phone started an SOS at \(Shared.timeOfDay(sos.startedAt))" : "SOS since \(Shared.timeOfDay(sos.startedAt))") + " · last position \(Safety.ago(sos.ts)), \(state.units.accuracy(m: sos.accM))")
+                    Text((sos.crash ? "Their phone started an SOS at \(Shared.timeOfDay(sos.startedAt))" : "SOS since \(Shared.timeOfDay(sos.startedAt))") + " · " + place)
                         .font(.subheadline)
                     if let note = sos.note { Text(note).font(.subheadline) }
                 }

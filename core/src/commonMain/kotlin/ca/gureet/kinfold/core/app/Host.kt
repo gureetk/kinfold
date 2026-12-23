@@ -67,10 +67,12 @@ interface FamilyHooks {
     fun joinRequest(name: String)
 
     /**
-     * Crash detection started an SOS ([CrashDetection]): the app goes into its SOS mode, as for one
-     * the person started, keeping the location engine live until the SOS ends.
+     * This phone's SOS started, by its person or by crash detection ([CrashDetection]), or with
+     * [on] false is over: ended by them, or gone with the family they left. While it is on the app
+     * keeps the location engine live, sharing or not, and hands on the first new position at once
+     * ([Family.sosFix]), since the SOS doesn't wait for one.
      */
-    fun crashSos() {}
+    fun sos(on: Boolean) {}
 
     /**
      * Whether the app shows each alert it is given. A process that opens one push shows one alert

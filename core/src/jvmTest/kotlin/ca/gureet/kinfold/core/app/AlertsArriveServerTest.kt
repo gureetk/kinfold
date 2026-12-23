@@ -72,7 +72,7 @@ class AlertsArriveServerTest {
         assertFalse(t.a.family.endSos())
         delay(20)
         assertTrue(tablet.family.startSos(t.here(492_830_000)))
-        until("Maya sees the tablet's") { t.alexOnMaya().sos?.latE7 == 492_830_000L }
+        until("Maya sees the tablet's") { t.alexOnMaya().sos?.position?.latE7 == 492_830_000L }
         t.net.down = false
         t.ac.fetchInbox()
         t.a.family.checkDeadlines()

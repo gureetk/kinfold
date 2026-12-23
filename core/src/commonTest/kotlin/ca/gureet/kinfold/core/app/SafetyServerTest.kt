@@ -181,7 +181,7 @@ class SafetyServerTest {
         assertTrue(a.family.ui.value.mySos != null)
         assertTrue(a.family.ui.value.mySosSent)
         until { alexOn(m).sos != null }
-        assertEquals(492_828_000L, alexOn(m).sos?.latE7)
+        assertEquals(492_828_000L, alexOn(m).sos?.position?.latE7)
         val sos = maya.notified.last()
         assertEquals(AlertKind.SOS, sos.kind)
         assertTrue(sos.kind.urgent)

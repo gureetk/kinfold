@@ -747,11 +747,11 @@ function renderEvents(now) {
     : [el('li', {}, el('div', { class: 'sub' }, 'Nothing yet. Arrivals, departures, check-ins and alerts show here as they reach this browser.'))]));
 }
 
-/** Who has an SOS on, when it last said so, and how old its position is if that is older: a phone without a new one sends the last it has. */
+/** Who has an SOS on, when it last said so, and how old its position is if that is older: a phone without a new one sends the last it has, or none. */
 function sosLine(p, now) {
   const s = p.sos, at = s.at ?? s.ts;
   return `${s.cause === 'crash' ? 'Possible crash: ' : 'SOS: '}${nameOf(p.account)}, ${ago(at, now)}`
-    + `${at - s.ts > 120_000 ? `, position from ${ago(s.ts, now)}` : ''}${s.note ? ` — “${s.note}”` : ''}`;
+    + `${s.lat === null ? ", their phone doesn't know where they are" : at - s.ts > 120_000 ? `, position from ${ago(s.ts, now)}` : ''}${s.note ? ` — “${s.note}”` : ''}`;
 }
 
 /** The banner: each SOS, then each teen this browser's person guards whose phone has gone quiet (§8.4). */
@@ -763,7 +763,7 @@ function renderSos(everyone, now) {
   if (b.hidden) return;
   b.replaceChildren(
     ...on.map(p => el('span', {}, sosLine(p, now),
-      el('button', { type: 'button', onclick: () => { select(p.account); map?.show(p.sos.lat, p.sos.lon); } }, 'Show'))),
+      el('button', { type: 'button', onclick: () => { select(p.account); if (p.sos.lat !== null) map?.show(p.sos.lat, p.sos.lon); } }, 'Show'))),
     ...quiet.map(p => el('span', {},
       `No updates from ${nameOf(p.account)} for over ${minutes(p.quiet)}. Their phone may be off, out of battery or without a connection.`,
       el('button', { type: 'button', onclick: () => select(p.account) }, 'Show'))),

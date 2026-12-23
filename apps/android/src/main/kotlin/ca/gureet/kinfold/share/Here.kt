@@ -26,7 +26,7 @@ import kotlin.math.roundToLong
  */
 object Here {
     /** A fix this recent and accurate is used as it is. */
-    private const val GOOD_AGE_MS = 60_000L
+    const val GOOD_AGE_MS = 60_000L
     private const val GOOD_ACC_M = 50f
 
     /**
@@ -50,6 +50,19 @@ object Here {
             Kinfold.log.write("here", "state" to "none", "location_on" to lm.isLocationEnabled)
             return null
         }
+        return seen(context, location)
+    }
+
+    /** The newest position the phone has already, however old, without waiting for one; null if it has none, or the app may not have it. */
+    fun known(context: Context): Seen? {
+        if (!allowed(context)) {
+            Kinfold.log.write("here", "state" to "no_permission")
+            return null
+        }
+        return newestKnown(context.getSystemService(LocationManager::class.java))?.let { seen(context, it) }
+    }
+
+    private fun seen(context: Context, location: Location): Seen {
         val age = ageMs(location)
         Kinfold.log.write("here", "state" to "found", "age_ms" to age, "acc_m" to (if (location.hasAccuracy()) location.accuracy.roundToLong() else null), "provider" to location.provider)
         val b = Probes.battery(context)

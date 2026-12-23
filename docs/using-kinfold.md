@@ -133,7 +133,7 @@ When someone has asked you, their history offers **Mute their asks for a day**. 
 
 ### SOS
 
-**SOS** opens a screen with a button. Hold it for three seconds. Letting go earlier starts nothing. An SOS reaches the whole family at once. On Android phones it sounds as an alarm, even on vibrate. On iPhones it is a time-sensitive notification, which most Focus modes let through. Your phone then shares exactly, every 15 seconds, until you end it, whatever you chose before.
+**SOS** opens a screen with a button. Hold it for three seconds. Letting go earlier starts nothing. An SOS reaches the whole family at once, with the last place your phone knows. Where you are now follows as soon as your phone has found it. If it can't tell where it is, your family is told that too. On Android phones it sounds as an alarm, even on vibrate. On iPhones it is a time-sensitive notification, which most Focus modes let through. Your phone then shares exactly, every 15 seconds, until you end it, whatever you chose before.
 
 The SOS screen also offers what works without your server: the phone's dialer with the emergency number filled in, and a text message with where you are. Kinfold never calls or texts anyone by itself.
 

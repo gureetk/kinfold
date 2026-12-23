@@ -33,12 +33,21 @@ object Payloads {
     /** `sig` with `checkin_req`: asks the receiver's person to check in, which only they can answer. */
     fun checkInRequest(): Json.Obj = obj("t" to str("sig"), "k" to str("checkin_req"))
 
-    /** `sos` (`state` is `start`, `update` or `cancel`), always with an exact position. */
-    fun sos(ts: ULong, state: String, latE7: Long, lonE7: Long, accM: Long, cause: String? = null): Json.Obj =
-        obj(
-            "t" to str("sos"), "ts" to num(ts), "state" to str(state), "lat" to Json.Num(latE7), "lon" to Json.Num(lonE7), "acc" to Json.Num(accM),
-            extra = cause?.let { mapOf("cause" to str(it)) } ?: emptyMap(),
-        )
+    /**
+     * `sos` (`state` is `start`, `update` or `cancel`) with an exact position, taken at [ts]; or
+     * without one, from a phone that doesn't know where it is, made at [ts].
+     */
+    fun sos(ts: ULong, state: String, latE7: Long?, lonE7: Long?, accM: Long?, cause: String? = null): Json.Obj {
+        require((latE7 == null) == (lonE7 == null) && (latE7 == null) == (accM == null)) { "a whole position, or none" }
+        val extra = LinkedHashMap<String, Json>()
+        if (latE7 != null && lonE7 != null && accM != null) {
+            extra["lat"] = Json.Num(latE7)
+            extra["lon"] = Json.Num(lonE7)
+            extra["acc"] = Json.Num(accM)
+        }
+        cause?.let { extra["cause"] = str(it) }
+        return obj("t" to str("sos"), "ts" to num(ts), "state" to str(state), extra = extra)
+    }
 
     /** `checkin`: a position the person chose to send, with an optional [note]. */
     fun checkIn(ts: ULong, latE7: Long, lonE7: Long, accM: Long, note: String? = null): Json.Obj =

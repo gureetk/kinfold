@@ -306,6 +306,12 @@ const ctx = (me, st = state(), now = NOW + 60_000) => ({ state: st, me: toHex(me
   check('updated', f.sos[toHex(OTHER)].lat === 2 && f.sos[toHex(OTHER)].cause === 'crash');
   F.deliver(f, d(OTHER, 41, { t: 'sos', ts: NOW + 2, state: 'cancel' }), ctx(GUARDIAN));
   check('and ended', !F.sosOn(f, toHex(OTHER), NOW + 2) && f.events[0].k === 'sos_end');
+  F.deliver(f, d(OTHER, 41, { t: 'sos', ts: NOW + 3, state: 'start' }), ctx(GUARDIAN));
+  check('an SOS from a phone that doesn\'t know where it is', F.sosOn(f, toHex(OTHER), NOW + 3)?.lat === null && f.events[0].k === 'sos');
+  F.deliver(f, d(OTHER, 41, { t: 'sos', ts: NOW + 4, state: 'update', lat: 3, lon: 3, acc: 5 }), ctx(GUARDIAN));
+  F.deliver(f, d(OTHER, 41, { t: 'sos', ts: NOW + 5, state: 'update', lat: 3 }), ctx(GUARDIAN));
+  check('and the last place it knew stays, with its time', f.sos[toHex(OTHER)].lat === 3 && f.sos[toHex(OTHER)].ts === NOW + 4 && f.sos[toHex(OTHER)].at === NOW + 5);
+  F.deliver(f, d(OTHER, 41, { t: 'sos', ts: NOW + 6, state: 'cancel' }), ctx(GUARDIAN));
   F.deliver(f, d(OTHER, 41, { t: 'profile', name: '  Sam  ', color: '#AABBCC', devices: { [b64uEncode(id(41))]: 'Sam\'s phone', [b64uEncode(id(11))]: 'Not Sam\'s' } }), ctx(GUARDIAN));
   check('a profile names the person', f.names[toHex(OTHER)] === 'Sam' && f.colors[toHex(OTHER)] === '#aabbcc');
   check('and only their own phones', f.deviceNames[toHex(id(41))] === 'Sam\'s phone' && !f.deviceNames[toHex(id(11))]);

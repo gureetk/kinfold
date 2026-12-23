@@ -141,6 +141,11 @@ class SharingService : Service() {
             stopSelf()
             return
         }
+        val sos = Kinfold.family.sosOn()
+        if (Kinfold.sosActive != sos) {
+            log.write("service", "state" to "sos_mark", "on" to sos)
+            Kinfold.sosActive = sos
+        }
         Connection.acquire(OWNER)
         Kinfold.family.refresh()
         // As often as a teen's silence time needs from the first visit, not only from the second.

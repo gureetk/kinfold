@@ -348,7 +348,7 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
 
     // ---- check-in and SOS ----
 
-    /** What a check-in or an SOS came to, for the screen. */
+    /** What a check-in came to, for the screen. */
     enum Outcome { case sent, noPosition, notSent }
 
     /**
@@ -372,26 +372,34 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
     }
 
     /**
-     * Starts an SOS from where the phone is now, or the newest fix it has however old: the family
-     * is better told late than not at all. Location keeps going until the SOS ends, sharing or not.
+     * Starts an SOS at once, from the last fix the phone has, however old, or from none: the
+     * family is better told without a place than later. Then looks for where the phone is now,
+     * which follows as soon as it is found. Location keeps going until the SOS ends, sharing or not.
      */
-    func startSos(done: @escaping (Outcome) -> Void) {
+    func startSos(done: @escaping (Bool) -> Void) {
         locator.requestPermission()
-        locator.here(timeout: 15, maxAge: .infinity) { [weak self] location in
-            guard let self else { return }
-            guard let location else {
-                self.app.log(event: "sos", keys: ["state"], values: ["no_position"])
-                return done(.noPosition)
-            }
+        let known = locator.known
+        if let known { logHere(known) }
+        let (pct, charging) = Self.battery()
+        app.startSos(
+            hasFix: known != nil,
+            atMs: known.map { Self.ms($0) } ?? 0,
+            latE7: known.map { Self.e7($0.coordinate.latitude) } ?? 0,
+            lonE7: known.map { Self.e7($0.coordinate.longitude) } ?? 0,
+            accM: known.map { max(1, Int64($0.horizontalAccuracy.rounded())) } ?? 1,
+            batPct: pct, charging: charging
+        ) { sent in done(sent.boolValue) }
+        locator.start()
+        locator.here(timeout: 60, maxAge: 60) { [weak self] location in
+            guard let self, let location else { return }
             self.logHere(location)
-            self.locator.start()
             let (pct, charging) = Self.battery()
-            self.app.startSos(
+            self.app.sosFix(
                 atMs: Self.ms(location), latE7: Self.e7(location.coordinate.latitude), lonE7: Self.e7(location.coordinate.longitude),
                 accM: max(1, Int64(location.horizontalAccuracy.rounded())), batPct: pct, charging: charging
-            ) { sent in done(sent.boolValue ? .sent : .notSent) }
-            self.askForNotifications()
+            )
         }
+        askForNotifications()
     }
 
     /**
@@ -676,6 +684,11 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
 
     func familyChanged(state: FamilyState) {
         if family?.mySosEndOwed == true && !state.mySosEndOwed { stopIfDone() }
+        // Over without its person ending it: the family it was for is gone from this phone.
+        if family?.mySos != nil && state.mySos == nil && state.circleId == nil {
+            locator.endLive()
+            stopIfDone()
+        }
         family = state
         let widget = Self.widget(state)
         if widget != widgetShown, WidgetFile.write(widget) { widgetShown = widget }

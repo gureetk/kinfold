@@ -42,7 +42,7 @@ class WidgetTest {
 
     @Test
     fun anSosComesFirst() {
-        val sos = Sos(2_000, 2_000, 492_500_000, -1_230_900_000, 5, null)
+        val sos = Sos(2_000, Seen(2_000, 492_500_000, -1_230_900_000, 5, null, null, null), null)
         val v = Widget.of(family(person(1, "Asha", null, isMe = true), person(2, "Bo", null), person(3, "Cy", seen(492_500_000, -1_230_900_000), sos = sos)))
         assertEquals(listOf("Cy", "Bo", "You"), v.lines.map { it.name })
         assertEquals("SOS", v.lines.first().where)
@@ -69,7 +69,7 @@ class WidgetTest {
         assertEquals(emptyList(), v.lines)
         assertEquals("Open Kinfold to see your family.", v.note)
         assertEquals(true, v.inFamily)
-        val sos = Sos(2_000, 2_000, 1, 2, 5, null)
+        val sos = Sos(2_000, null, null)
         assertEquals("SOS in your family. Open Kinfold.", Widget.of(family(person(2, "Bo", null, sos = sos), hideNames = true)).note)
     }
 

@@ -91,7 +91,6 @@ fun SosScreen(family: FamilyState, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var starting by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf<Safety.Outcome?>(null) }
     var confirmEnd by remember { mutableStateOf(false) }
     val started = family.mySos
     Page(if (started != null) "SOS is on" else "SOS", onBack) {
@@ -105,27 +104,18 @@ fun SosScreen(family: FamilyState, onBack: () -> Unit) {
                 if (starting) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         CircularProgressIndicator()
-                        Text("Finding where you are and telling your family…")
+                        Text("Telling your family…")
                     }
                 } else {
                     HoldButton(onHeld = {
                         starting = true
-                        failed = null
                         scope.launch {
                             // In the app's scope, so that leaving the screen doesn't stop it.
-                            val outcome = Kinfold.scope.async { Safety.startSos(context.applicationContext) }.await()
-                            if (outcome != Safety.Outcome.SENT) failed = outcome
+                            Kinfold.scope.async { Safety.startSos(context.applicationContext) }.await()
                             starting = false
                         }
                     })
                 }
-            }
-            if (failed == Safety.Outcome.NO_POSITION) {
-                Text(
-                    "Kinfold couldn't tell where you are, so your family hasn't been told. Check that location is on, and try again, " +
-                        "or reach someone another way:",
-                    color = MaterialTheme.colorScheme.error,
-                )
             }
         } else {
             Card(
@@ -145,7 +135,8 @@ fun SosScreen(family: FamilyState, onBack: () -> Unit) {
                         )
                         family.postQuantum == PostQuantum.LOST -> Text(PostQuantumWords.sos(family.mySosSent), fontWeight = FontWeight.Bold)
                         family.mySosUnwoken -> Text(SosWords.UNWOKEN, fontWeight = FontWeight.Bold)
-                        family.mySosSent -> Text("Your family has been told, and sees where you are as you move.")
+                        family.mySosSent && family.mySosNoPlace -> Text(SosWords.TOLD_NO_PLACE, fontWeight = FontWeight.Bold)
+                        family.mySosSent -> Text(SosWords.TOLD)
                         else -> Text(
                             "Your family hasn't been told yet: Kinfold can't reach your server. It keeps trying with each new position.",
                             fontWeight = FontWeight.Bold,
@@ -192,7 +183,7 @@ fun SosScreen(family: FamilyState, onBack: () -> Unit) {
             confirmButton = {
                 Button(onClick = {
                     confirmEnd = false
-                    scope.launch { tryHard("ending the SOS") { Safety.endSos(context.applicationContext) } }
+                    scope.launch { tryHard("ending the SOS") { Kinfold.family.endSos() } }
                 }) { Text("End it") }
             },
             dismissButton = { TextButton(onClick = { confirmEnd = false }) { Text("Keep it on") } },
@@ -379,7 +370,7 @@ fun SosBanners(family: FamilyState, nowMs: Long, onMine: () -> Unit) {
                 Text("${p.name ?: "Someone"} " + if (sos.crash) "may have been in a crash" else "needs help", style = MaterialTheme.typography.titleMedium)
                 Text(
                     (if (sos.crash) "Their phone started an SOS at ${Kinfold.timeOfDay(sos.startedAt)}" else "SOS since ${Kinfold.timeOfDay(sos.startedAt)}") +
-                        " · last position ${ago(nowMs, sos.ts)}, ${family.units.accuracy(sos.accM)}",
+                        " · " + (sos.position?.let { "last position ${ago(nowMs, it.ts)}, ${family.units.accuracy(it.accM)}" } ?: SosWords.NO_PLACE),
                 )
                 sos.note?.let { Text(it) }
             }

@@ -34,7 +34,7 @@ const deg = e7 => e7 / 1e7;
 
 /** Where to draw someone: an SOS's exact position while it is newer than their last one. */
 export function whereOf(p) {
-  if (p.sos && (!p.seen || p.sos.ts >= p.seen.ts)) return { lat: p.sos.lat, lon: p.sos.lon, acc: p.sos.acc, approx: false };
+  if (p.sos && p.sos.lat !== null && (!p.seen || p.sos.ts >= p.seen.ts)) return { lat: p.sos.lat, lon: p.sos.lon, acc: p.sos.acc, approx: false };
   return p.seen;
 }
 

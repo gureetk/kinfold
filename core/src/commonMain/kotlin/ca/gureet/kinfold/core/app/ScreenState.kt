@@ -62,6 +62,9 @@ data class FamilyState(
     /** Whether the server has the start of this phone's SOS and woke nobody's phone for it: those that are asleep may not have rung ([Client.send]). */
     val mySosUnwoken: Boolean = false,
 
+    /** Whether this phone doesn't know where it is during its SOS, so that neither does the family. */
+    val mySosNoPlace: Boolean = false,
+
     /** Whether this phone's SOS ended and the family hasn't been told yet: to them it still goes on ([Owed]). */
     val mySosEndOwed: Boolean = false,
     /** This phone's open share links, oldest first, and what their screen says about them all ([LinkWords.notes]). */
@@ -318,6 +321,7 @@ internal class ScreenState(private val f: Family) {
                 mySos = own.mySos,
                 mySosSent = own.mySosSent,
                 mySosUnwoken = own.mySosUnwoken,
+                mySosNoPlace = own.mySosNoPlace,
                 mySosEndOwed = endOwed,
                 historyDays = own.historyDays,
                 hideNames = own.hideNames,
@@ -340,6 +344,7 @@ internal class ScreenState(private val f: Family) {
             mySos = rec.mySos?.startedAt,
             mySosSent = rec.mySos?.delivered == true,
             mySosUnwoken = rec.mySos?.let { it.delivered && !it.woken } == true,
+            mySosNoPlace = rec.mySos?.let { it.last == null } == true,
             historyDays = rec.historyDays,
             hideNames = rec.hideNames,
             units = rec.units,
@@ -443,7 +448,7 @@ internal class ScreenState(private val f: Family) {
             bat?.pct ?: rec.seen[key]?.bat?.toInt(),
             bat?.charging ?: rec.seen[key]?.charging,
             if (isMe) precision.flag else rec.sharing[key]?.how,
-            rec.sos[key]?.takeIf { it.goesOn(now) }?.let { Sos(it.startedAt, it.ts, it.latE7, it.lonE7, it.accM, it.note, it.crash) },
+            rec.sos[key]?.takeIf { it.goesOn(now) }?.let { Sos(it.startedAt, it.position, it.note, it.crash) },
             f.teens.info(m, me, now),
             byDevice,
             from,

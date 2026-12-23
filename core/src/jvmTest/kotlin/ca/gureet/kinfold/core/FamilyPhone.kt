@@ -66,6 +66,13 @@ internal class FamilyPhone(private val p: Primitives, val t: Two, val storage: S
     class Hooks : FamilyHooks {
         val shown = ArrayList<Alert>()
 
+        /** Each start and end of this phone's SOS, as the app hears of them. */
+        val sos = ArrayList<Boolean>()
+
+        override fun sos(on: Boolean) {
+            sos.add(on)
+        }
+
         override fun sharing(): Boolean = false
 
         override fun live(forMs: Long, everyMs: Long) {}

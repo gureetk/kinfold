@@ -164,11 +164,15 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
             scope.launch { hooks.joinRequest(name) }
         }
 
-        override fun crashSos() {
-            // As for an SOS the person started: live until it ends.
+        override fun sos(on: Boolean) {
+            // Live until it ends.
             scope.launch {
-                sosLive()
-                connect()
+                if (on) {
+                    sosLive()
+                    connect()
+                } else if (motion.endLive(wallMillis())) {
+                    log("engine", "mode" to motion.mode.name.lowercase(), "why" to "sos_end")
+                }
             }
         }
 
@@ -984,25 +988,26 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
     }
 
     /**
-     * Starts an SOS from a fix Core Location gave, taken at [atMs]: the engine stays live until
-     * [endSos], whatever the precision. [done] gets true once the server has the start; if it
-     * hasn't, each new fix tries again.
+     * Starts an SOS from the last fix Core Location has, taken at [atMs], however old; without
+     * [hasFix] from what this phone last took, if anything. The engine stays live until [endSos],
+     * whatever the precision. [done] gets true once the server has the start; if it hasn't, each
+     * new fix tries again.
      */
-    fun startSos(atMs: Long, latE7: Long, lonE7: Long, accM: Long, batPct: Int, charging: Boolean, done: (Boolean) -> Unit) {
+    fun startSos(hasFix: Boolean, atMs: Long, latE7: Long, lonE7: Long, accM: Long, batPct: Int, charging: Boolean, done: (Boolean) -> Unit) {
         scope.launch {
-            val sent = attempt("starting an SOS") { family.startSos(seen(atMs, latE7, lonE7, accM, batPct, charging)) }
-            sosLive()
-            connect()
-            done(sent)
+            done(attempt("starting an SOS") { family.startSos(if (hasFix) seen(atMs, latE7, lonE7, accM, batPct, charging) else null) })
         }
+    }
+
+    /** The first new fix since an SOS started, which goes to the family at once. */
+    fun sosFix(atMs: Long, latE7: Long, lonE7: Long, accM: Long, batPct: Int, charging: Boolean) {
+        scope.launch { attempt("saying where the SOS is") { family.sosFix(seen(atMs, latE7, lonE7, accM, batPct, charging)) } }
     }
 
     /** Ends this phone's SOS and its live updates; [done] gets true once the family has been told. */
     fun endSos(done: (Boolean) -> Unit) {
         scope.launch {
-            val told = attempt("ending the SOS") { family.endSos() }
-            if (motion.endLive(wallMillis())) log("engine", "mode" to motion.mode.name.lowercase(), "why" to "sos_end")
-            done(told)
+            done(attempt("ending the SOS") { family.endSos() })
         }
     }
 
