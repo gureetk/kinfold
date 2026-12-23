@@ -11,8 +11,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -33,10 +32,10 @@ import kotlinx.coroutines.launch
 fun AskToCheckIn(person: Person) {
     val ask = person.checkIn
     val name = person.name ?: "them"
-    val scope = rememberCoroutineScope()
+    val scope = scopeHere()
     val muting = rememberAct()
-    var busy by remember { mutableStateOf(false) }
-    var said by remember { mutableStateOf<String?>(null) }
+    var busy by rememberSaveable { mutableStateOf(false) }
+    var said by rememberSaveable { mutableStateOf<String?>(null) }
     fun mute(on: Boolean) = muting.run("muting asks to check in") {
         Kinfold.family.checkInAsks.mute(person.accountId, on)
         true

@@ -31,6 +31,7 @@ import ca.gureet.kinfold.store.KeystoreIdentityVault
 import ca.gureet.kinfold.store.KeystoreSealer
 import ca.gureet.kinfold.ui.MainActivity
 import ca.gureet.kinfold.widget.FamilyWidget
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -74,7 +75,22 @@ object Kinfold {
     private lateinit var identityVault: KeystoreIdentityVault
 
     /** For work that outlives a screen: setting up, joining, sending, exporting. */
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val scope = CoroutineScope(
+        // What nobody caught is a mistake to find in the log, and no reason to end the app that listens for an SOS.
+        SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e -> log.write("failed", "what" to "work in the background", "error" to describe(e)) },
+    )
+
+    /**
+     * This phone was set up and can't read its keys any more ([AppStorage.keysOpen]). Until the
+     * person has chosen what to do ([ca.gureet.kinfold.ui.KeysGoneScreen]), nothing loads the
+     * family or writes a file: it would end the app, or seal new files under another key.
+     */
+    @Volatile
+    var keysGone = false
+        private set
+
+    /** Whether this phone is set up, and can read what it keeps. */
+    val isSetUp: Boolean get() = storage.hasDevice() && !keysGone
 
     /** The core as the app holds it: the device's client and the family as this phone knows it. */
     private val homeOnce = lazy { Home(p, transport, storage, AndroidPlatform, Events) }
@@ -117,11 +133,27 @@ object Kinfold {
         log = EventLog(File(app.filesDir, "logs"), if (isTestBuild) { line -> Log.i("kinfold", line) } else null) { now() }
         Notifications.channels(app)
         if (erased) log.write("account", "state" to "erased")
-        log.write("process", "state" to "start", "sdk" to Build.VERSION.SDK_INT, "set_up" to storage.hasDevice())
+        log.write("process", "state" to "start", "version" to BuildConfig.VERSION_NAME, "build" to BuildConfig.VERSION_CODE, "sdk" to Build.VERSION.SDK_INT, "set_up" to storage.hasDevice())
         Probes.logExits(app)
-        Deadlines.watch(app)
-        FamilyWidget.watch(app)
-        if (storage.hasDevice()) Watchdog.ensure(app)
+        start()
+    }
+
+    /** Begins what runs in every process, unless the phone's keys are gone. Again once they are back, if they are: true if so. */
+    fun start(): Boolean {
+        keysGone = storage.hasDevice() && !opens()
+        if (keysGone) return false
+        Deadlines.watch(context)
+        FamilyWidget.watch(context)
+        if (storage.hasDevice()) Watchdog.ensure(context)
+        return true
+    }
+
+    /** What isn't about the keys themselves, such as a Keystore that is busy, may be over by the time they are needed. */
+    private fun opens(): Boolean = try {
+        storage.keysOpen().also { if (!it) log.write("keys", "state" to "gone") }
+    } catch (e: Exception) {
+        log.write("keys", "state" to "not_read", "error" to describe(e))
+        true
     }
 
     /** Trusted time once there is a client (PROTOCOL.md §8.4), the phone's clock before. */
@@ -163,7 +195,7 @@ object Kinfold {
         get() = prefs.getString("region_id", null)
         set(v) = prefs.edit().putString("region_id", v).apply()
 
-    /** The region's name and SHA-256 (base64url), for the screen and to resume its download. */
+    /** The region's name and SHA-256 (base64url), for the screen. */
     var regionName: String?
         get() = prefs.getString("region_name", null)
         set(v) = prefs.edit().putString("region_name", v).apply()
@@ -171,6 +203,11 @@ object Kinfold {
     var regionSha: String?
         get() = prefs.getString("region_sha", null)
         set(v) = prefs.edit().putString("region_sha", v).apply()
+
+    /** The SHA-256 (base64url) of the region whose download has begun and not finished, to resume it. */
+    var regionPartSha: String?
+        get() = prefs.getString("region_part_sha", null)
+        set(v) = prefs.edit().putString("region_part_sha", v).apply()
 
     /** Whether the person has turned sharing on; the watchdog and a reboot keep it going until they stop it. */
     var sharing: Boolean

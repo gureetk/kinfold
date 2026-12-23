@@ -1230,15 +1230,25 @@ class Family(internal val host: FamilyHost) {
         // The end of the last one has nothing left to say, and mustn't end this one. But while the
         // family doesn't know of it, to them an SOS is on, and this one's end is theirs as well.
         mine.heard = owed.owes(Owed.SOS)
+        // What the phone does in the background leaves this start alone: the person waits to hear how it went.
+        mine.starting = true
         lock.withLock {
             rec.mySos = mine
             save()
         }
+        return try {
+            starting(mine, from)
+        } finally {
+            mine.starting = false
+        }
+    }
+
+    private suspend fun starting(mine: MySos, from: Seen?): Boolean {
         owed.drop { it == Owed.SOS }
-        log("sos", "state" to "started_here", "crash" to (cause == CrashDetection.CAUSE), "position_age_ms" to from?.let { mine.startedAt - it.ts })
+        log("sos", "state" to "started_here", "crash" to (mine.cause == CrashDetection.CAUSE), "position_age_ms" to from?.let { mine.startedAt - it.ts })
         onSos?.invoke(true)
         refresh()
-        return tellSos(mine, from)
+        return tellSos(mine, from, starts = true)
     }
 
     /**
@@ -1322,9 +1332,10 @@ class Family(internal val host: FamilyHost) {
      * Tells the family of this phone's SOS with the position [at], or without one: its start until
      * the server has it, then updates, at most one every [SOS_EVERY_MS]. Only the start wakes their
      * phones, unless the server had no wake-up left for it: then an update asks again, once the
-     * server says it has some (API.md §3), and so not with each. True if it went up.
+     * server says it has some (API.md §3), and so not with each. True if it went up. [starts] is
+     * for [startSos] alone, which goes first.
      */
-    private suspend fun tellSos(mine: MySos, at: Seen?): Boolean {
+    private suspend fun tellSos(mine: MySos, at: Seen?, starts: Boolean = false): Boolean {
         val c = client() ?: return false
         val id = c.circles().firstOrNull() ?: return false
         // The start is tried however full the hour is: nothing else matters more.
@@ -1340,7 +1351,8 @@ class Family(internal val host: FamilyHost) {
             // The first new position doesn't wait its turn, unless the start is still on its way: that would start the SOS twice.
             val apart = if (first && mine.delivered) 0 else SOS_EVERY_MS
             // A last try dated ahead of now, from before the clock was set back, holds back none.
-            if (!isOn(mine) || now - mine.sentAt in 0 until maxOf(apart, every)) return@withLock null
+            if (!isOn(mine) || (mine.starting && !starts) || now - mine.sentAt in 0 until maxOf(apart, every)) return@withLock null
+            mine.starting = false
             mine.sentAt = now
             mine.placed = mine.placed || places
             // From here on the family may have heard of it, whatever becomes of this phone.
@@ -3619,6 +3631,10 @@ internal class MySos(
     var sentAt: Long = 0,
     var placed: Boolean = false,
 ) {
+    /** While the SOS starts, until its first try goes out: nothing else sends for it. In memory only. */
+    @Volatile
+    var starting = false
+
     /** Whether [at] says where the person is in this SOS, and not only where they were before it. */
     fun isFresh(at: Seen): Boolean = at.ts >= startedAt - FRESH_MS
 

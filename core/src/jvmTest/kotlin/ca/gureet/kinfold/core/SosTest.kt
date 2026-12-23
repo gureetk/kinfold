@@ -11,6 +11,7 @@ import ca.gureet.kinfold.core.crypto.Primitives
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -325,5 +326,21 @@ class SosTest {
         assertTrue(a.family.startSos(a.at(school)))
         assertEquals(before + 1, woke)
         assertFalse(a.family.ui.value.mySosUnwoken)
+    }
+
+    /** What the phone does by itself just as an SOS starts doesn't take the start's turn: the person would hear that it failed. */
+    @Test
+    fun theStartIsNotTakenOverByTheBackground() = runBlocking<Unit> {
+        val a = phone()
+        a.host.meanwhile { withTimeoutOrNull(2_000) { a.family.catchUp() } }
+        assertTrue(a.family.startSos(a.at(school)))
+        assertEquals(listOf("start"), a.states())
+        // One that fails is tried again from the background, as ever.
+        assertTrue(a.family.endSos())
+        a.offline()
+        assertFalse(a.family.startSos(a.at(school)))
+        a.online()
+        a.family.catchUp()
+        assertEquals(listOf("start", "cancel", "start"), a.states())
     }
 }

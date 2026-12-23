@@ -25,8 +25,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,16 +63,17 @@ private val DURATIONS = listOf(
 @Composable
 fun LinksScreen(family: FamilyState, onBack: () -> Unit) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var lasts by remember { mutableLongStateOf(DURATIONS.first().first) }
+    val scope = scopeHere()
+    var lasts by rememberSaveable { mutableLongStateOf(DURATIONS.first().first) }
     val act = rememberAct()
     // How ending a link went, where there is something to add ([LinkWords.ended]).
-    var ended by remember { mutableStateOf<String?>(null) }
-    var ending by remember { mutableStateOf<SharedLink?>(null) }
-    val now by ticking()
+    var ended by rememberSaveable { mutableStateOf<String?>(null) }
+    var ending by rememberSaveable { mutableStateOf<SharedLink?>(null) }
+    // Often enough that a link that ran out goes from the list.
+    val now by ticking(10_000)
     // Without the server's answer the list shows when each link was last known to be opened.
     LaunchedEffect(Unit) { Kinfold.scope.launch { Kinfold.family.refreshLinks() } }
-    val links = family.links.filter { it.expiresAt > Kinfold.now().toLong() }
+    val links = family.links.filter { it.expiresAt > now }
     Page("Share by link", onBack) {
         Text(
             "Send a link to someone without Kinfold, such as a friend who is picking you up. They see where you are on a web page " +
@@ -138,7 +138,7 @@ fun LinksScreen(family: FamilyState, onBack: () -> Unit) {
         if (links.isNotEmpty()) {
             Text("Open links", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
             for (link in links.asReversed()) {
-                LinkCard(link, now, onShare = { share(context, link) }, onEnd = { ending = link })
+                LinkCard(link, onShare = { share(context, link) }, onEnd = { ending = link })
             }
         }
         ended?.let {
@@ -177,15 +177,15 @@ fun LinksBanner(family: FamilyState, onLinks: () -> Unit) {
 }
 
 @Composable
-private fun LinkCard(link: SharedLink, nowMs: Long, onShare: () -> Unit, onEnd: () -> Unit) {
+private fun LinkCard(link: SharedLink, onShare: () -> Unit, onEnd: () -> Unit) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("Until ${until(link.expiresAt)}", style = MaterialTheme.typography.titleSmall)
             Text(
                 when {
                     link.views == 0L -> "Not opened yet"
-                    link.views == 1L -> "Opened once" + (if (link.lastViewAt > 0) ", ${ago(nowMs, link.lastViewAt)}" else "")
-                    else -> "Opened ${link.views} times" + (if (link.lastViewAt > 0) ", last ${ago(nowMs, link.lastViewAt)}" else "")
+                    link.views == 1L -> "Opened once" + (if (link.lastViewAt > 0) ", ${age(link.lastViewAt)}" else "")
+                    else -> "Opened ${link.views} times" + (if (link.lastViewAt > 0) ", last ${age(link.lastViewAt)}" else "")
                 },
                 style = MaterialTheme.typography.bodySmall,
             )

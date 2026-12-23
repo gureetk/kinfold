@@ -87,7 +87,7 @@ cp apps/ios/Config/Local.xcconfig.example apps/ios/Config/Local.xcconfig   # the
 open apps/ios/Kinfold.xcodeproj
 ```
 
-Choose the iPhone and run the **Kinfold** scheme. The team ID stays out of the repository: git ignores `Local.xcconfig`. Run `build-core.sh` again after the core changes.
+Choose the iPhone and run the **Kinfold** scheme. The team ID stays out of the repository: git ignores `Local.xcconfig`. Run `build-core.sh` again after each pull and each change to the core: it also writes which build this is (`Config/Version.xcconfig`, from `../version.sh`), a number that grows with `main` and the commit, which Settings shows and the log starts with.
 
 With automatic signing, Xcode registers what the entitlements files ask for under your team: the four bundle IDs (`ca.gureet.kinfold`, `.notifications`, `.location` and `.widget`), the app group `group.ca.gureet.kinfold` for all four, the Keychain group for all but the widget, Push Notifications, Location Push and Time Sensitive Notifications for the app. If Signing & Capabilities shows the app group unticked for a target, tick it. A build run from Xcode gets Apple's sandbox tokens (`KINFOLD_PUSH_ENVIRONMENT` in `Config/Kinfold.xcconfig`), so the server needs a sandbox key: `kinfold serve … --apple-team TEAM_ID --apple-app ca.gureet.kinfold --apple-sandbox AuthKey_KEYID.p8`. The key stays on the server.
 

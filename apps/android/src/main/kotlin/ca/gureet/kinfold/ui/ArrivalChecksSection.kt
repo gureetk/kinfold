@@ -16,7 +16,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,7 +36,7 @@ import java.time.ZoneId
 @Composable
 fun ArrivalChecksSection(family: FamilyState) {
     val act = rememberAct()
-    var adding by remember { mutableStateOf(false) }
+    var adding by rememberSaveable { mutableStateOf(false) }
     val others = family.people.filter { !it.isMe }
     Text("Not there by", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
     Text(
@@ -71,10 +71,10 @@ fun ArrivalChecksSection(family: FamilyState) {
 private fun CheckEditor(family: FamilyState, onDone: () -> Unit) {
     val act = rememberAct()
     val others = family.people.filter { !it.isMe }
-    var who by remember { mutableStateOf(others.first()) }
-    var place by remember { mutableStateOf(family.places.first()) }
-    var days by remember { mutableIntStateOf(31) }
-    var at by remember { mutableIntStateOf(8 * 60 + 45) }
+    var who by rememberSaveable { mutableStateOf(others.first()) }
+    var place by rememberSaveable { mutableStateOf(family.places.first()) }
+    var days by rememberSaveable { mutableIntStateOf(31) }
+    var at by rememberSaveable { mutableIntStateOf(8 * 60 + 45) }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Choice("Who", others, who, { it.name ?: "Someone" }) { who = it }

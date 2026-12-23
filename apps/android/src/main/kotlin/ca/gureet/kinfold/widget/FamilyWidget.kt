@@ -30,6 +30,7 @@ import java.text.DateFormat
  */
 class FamilyWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
+        if (Kinfold.keysGone) return
         draw(context, manager, ids, Widget.of(Kinfold.family.ui.value))
         // The process may have started for this alone: read the family from the phone, then draw again.
         val done = goAsync()

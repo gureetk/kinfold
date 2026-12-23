@@ -25,7 +25,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,16 +76,16 @@ fun FamilyScreen(
     onAddHomeAssistant: () -> Unit,
     onKit: (String) -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
+    val scope = scopeHere()
     val context = LocalContext.current
     val me = family.people.firstOrNull { it.isMe }
     val admin = me?.admin == true
-    var confirm by remember { mutableStateOf<Confirm?>(null) }
+    var confirm by rememberSaveable { mutableStateOf<Confirm?>(null) }
     val act = rememberAct()
     val busy = act.busy
-    var offerNewKey by remember { mutableStateOf(false) }
-    var placing by remember { mutableStateOf<MyInstall?>(null) }
-    var comparing by remember { mutableStateOf<Person?>(null) }
+    var offerNewKey by rememberSaveable { mutableStateOf(false) }
+    var placing by rememberSaveable { mutableStateOf<MyInstall?>(null) }
+    var comparing by rememberSaveable { mutableStateOf<Person?>(null) }
 
     // Left, or removed from elsewhere: nothing more to show here.
     LaunchedEffect(family.circleId) { if (family.circleId == null) onBack() }

@@ -20,7 +20,7 @@ import ca.gureet.kinfold.Kinfold
  */
 class Watchdog : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (!Kinfold.storage.hasDevice()) return
+        if (!Kinfold.isSetUp) return
         val at = intent.getLongExtra(AT, 0L)
         // Awake until the service or the visit has taken over, which takes a moment; the lock lapses by itself.
         Wakelocks.hold(context, "watchdog", HAND_OVER_MS)

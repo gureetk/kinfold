@@ -9,6 +9,9 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose") version "2.4.21"
 }
 
+// The test server's certificate, in a build for the emulator test; empty in any other.
+val testCa = providers.gradleProperty("kinfold.cacert").orNull?.let { Base64.getEncoder().encodeToString(File(it).readBytes()) } ?: ""
+
 android {
     namespace = "ca.gureet.kinfold"
     // Android 17's API in its first minor release (37.1), which Compose 1.13 asks to be compiled
@@ -24,13 +27,14 @@ android {
         // Android 10, the first with TLS 1.3 of its own, and the oldest the core supports
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1"
+        // Which build this is, for Settings and the log (../version.sh)
+        val (number, commit) = providers.exec { commandLine("sh", file("../version.sh")) }.standardOutput.asText.get().trim().split(' ')
+        versionCode = number.toInt()
+        versionName = "0.1-$commit"
         // A build for the emulator test only (emulator-test.sh): it trusts the test server's own
         // certificate, given as -Pkinfold.cacert, and takes its first steps from the intent that
         // starts it. A build without the property trusts the system's certificates, and the
         // person does everything on the screen.
-        val testCa = providers.gradleProperty("kinfold.cacert").orNull?.let { Base64.getEncoder().encodeToString(File(it).readBytes()) } ?: ""
         buildConfigField("String", "TEST_CA", "\"$testCa\"")
         // Another app than the real one, by its ID and its name: any app on the phone can give a
         // test build its steps, and nobody should take one for Kinfold, or install it over it.
@@ -43,10 +47,12 @@ android {
         }
     }
 
-    // The map's style, glyphs and world map, which both apps carry (../maps).
     sourceSets {
         getByName("main") {
+            // The map's style, glyphs and world map, which both apps carry (../maps).
             assets.srcDir("../maps/assets")
+            // What only a test build does, or nothing in its place
+            kotlin.srcDir(if (testCa.isEmpty()) "src/shipped/kotlin" else "src/testbuild/kotlin")
         }
     }
 

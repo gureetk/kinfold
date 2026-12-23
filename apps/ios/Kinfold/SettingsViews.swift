@@ -105,6 +105,7 @@ struct SettingsView: View {
                 LabeledContent("Server connection", value: model.streamUp ? "Open" : "Closed")
                 LabeledContent("Location", value: Model.describe(model.authorization))
                 LabeledContent("Sharing mode", value: model.app.mode)
+                LabeledContent("Kinfold", value: "\(Model.version), build \(Model.build)")
             }
             YourDataSection(state: current)
         }

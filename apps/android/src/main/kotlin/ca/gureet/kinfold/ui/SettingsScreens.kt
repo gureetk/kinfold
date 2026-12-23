@@ -36,6 +36,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import ca.gureet.kinfold.BuildConfig
 import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.app.FailureWords
 import ca.gureet.kinfold.core.app.Family
@@ -192,6 +193,7 @@ fun SettingsScreen(family: FamilyState, onBack: () -> Unit, onLiveAsks: () -> Un
         Text("Kinfold keeps a log of how sharing went: times, distances and connection states, never where you were. You can send it to whoever helps you.")
         OutlinedButton(onClick = onExport, modifier = Modifier.fillMaxWidth()) { Text("Export the log") }
         OutlinedButton(onClick = onServer, modifier = Modifier.fillMaxWidth()) { Text("Your server") }
+        Text("Kinfold ${BuildConfig.VERSION_NAME}, build ${BuildConfig.VERSION_CODE}", style = MaterialTheme.typography.bodySmall)
         if (Kinfold.isTestBuild) Text("TEST BUILD: trusts a test server's certificate only.", color = MaterialTheme.colorScheme.error)
         HorizontalDivider()
         YourDataSection(family, onSaveData)
@@ -215,7 +217,7 @@ private sealed interface HealthAnswer {
 @Composable
 fun ServerScreen(onBack: () -> Unit) {
     val context = LocalContext.current
-    val now by ticking()
+    val now by ticking(5_000)
     val connected by Connection.connected.collectAsState()
     val warning = remember(now) { Kinfold.home.reach.warning() }
     var asked by remember { mutableIntStateOf(0) }

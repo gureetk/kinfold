@@ -61,6 +61,17 @@ class AppStorageTest {
         assertFailsWith<IllegalArgumentException> { s.read("../device") }
     }
 
+    /** As after an update of the phone that lost the Keystore's key: what was sealed under it is known not to open. */
+    @Test
+    fun knowsWhenTheKeyIsGone() {
+        val dir = Files.createTempDirectory("storage").toFile()
+        val before = AppStorage(dir, JdkSealer())
+        assertTrue(before.keysOpen(), "a phone that was never set up has lost nothing")
+        before.write("device", byteArrayOf(1))
+        assertTrue(before.keysOpen())
+        assertFalse(AppStorage(dir, JdkSealer()).keysOpen())
+    }
+
     @Test
     fun sealsTheSecretFilesOnly() {
         val dir = Files.createTempDirectory("storage").toFile()

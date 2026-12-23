@@ -10,6 +10,7 @@ import ca.gureet.kinfold.core.client.StreamChange
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -128,6 +129,9 @@ object Connection {
                 }
             }
             synchronized(this@Connection) {
+                // Closed since the last wait: a stream started now would have nobody to stop it.
+                ensureActive()
+                if (owners.isEmpty()) return@launch
                 started = c
                 startStream(c, "start")
                 watchNetwork()

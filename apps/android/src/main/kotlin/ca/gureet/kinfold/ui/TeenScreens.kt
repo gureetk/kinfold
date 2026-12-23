@@ -90,7 +90,7 @@ fun TeenTermsBlock(invite: Invite, terms: MemberTerms) {
 }
 
 /** Whether a teen invite's terms can be accepted: what this app shows is all there is to them. */
-fun teenTermsOk(terms: MemberTerms): Boolean = TeenRules.termsOk(terms, System.currentTimeMillis())
+fun teenTermsOk(terms: MemberTerms): Boolean = TeenRules.termsOk(terms, Kinfold.now().toLong())
 
 @Composable
 private fun RulesCard(title: String, rules: Rules, units: Units = Kinfold.family.ui.value.units) {
@@ -151,7 +151,7 @@ fun TeenCard(family: FamilyState, onAsk: () -> Unit, onRules: () -> Unit) {
 @Composable
 fun PauseAsksCards(family: FamilyState) {
     val act = rememberAct()
-    var declining by remember { mutableStateOf<PauseAsk?>(null) }
+    var declining by rememberSaveable { mutableStateOf<PauseAsk?>(null) }
     if (family.pauseAsks.isNotEmpty()) NoOverlays()
     for (ask in family.pauseAsks) {
         val name = family.people.firstOrNull { it.accountId == ask.teen }?.name ?: "A teen"
@@ -248,7 +248,7 @@ fun TeenRulesScreen(family: FamilyState, account: Bytes, onBack: () -> Unit) {
     val person = family.people.firstOrNull { it.accountId == account }
     val info = person?.teen
     val act = rememberAct()
-    var ending by remember { mutableStateOf(false) }
+    var ending by rememberSaveable { mutableStateOf(false) }
     val title = when {
         person?.isMe == true -> "Your rules"
         else -> (person?.name ?: "Teen") + "'s rules"
@@ -314,17 +314,17 @@ fun TeenRulesScreen(family: FamilyState, account: Bytes, onBack: () -> Unit) {
 private fun RulesEditor(account: Bytes, rules: Rules, units: Units) {
     val act = rememberAct()
     val key = rules.encode().contentHashCode()
-    var pauseMode by remember(key) { mutableIntStateOf(rules.pauseMode) }
-    var approxMode by remember(key) { mutableIntStateOf(rules.approxMode) }
-    var historyDays by remember(key) { mutableIntStateOf(rules.historyDays) }
-    var silenceMin by remember(key) { mutableIntStateOf(rules.silenceAlertMin) }
-    var speedKmh by remember(key) { mutableIntStateOf(rules.speedAlertKmh) }
-    var phoneUse by remember(key) { mutableStateOf(rules.phoneUseAlerts == 1) }
-    var tz by remember(key) { mutableStateOf(rules.tzText) }
-    val windows = remember(key) { mutableStateListOf<Window>().apply { addAll(rules.schedule) } }
-    var adding by remember { mutableStateOf(false) }
+    var pauseMode by rememberSaveable(key) { mutableIntStateOf(rules.pauseMode) }
+    var approxMode by rememberSaveable(key) { mutableIntStateOf(rules.approxMode) }
+    var historyDays by rememberSaveable(key) { mutableIntStateOf(rules.historyDays) }
+    var silenceMin by rememberSaveable(key) { mutableIntStateOf(rules.silenceAlertMin) }
+    var speedKmh by rememberSaveable(key) { mutableIntStateOf(rules.speedAlertKmh) }
+    var phoneUse by rememberSaveable(key) { mutableStateOf(rules.phoneUseAlerts == 1) }
+    var tz by rememberSaveable(key) { mutableStateOf(rules.tzText) }
+    val windows = rememberSaveable(key) { mutableStateListOf<Window>().apply { addAll(rules.schedule) } }
+    var adding by rememberSaveable { mutableStateOf(false) }
     // Outlives [key]: what was saved comes back as the teen's rules, and starts the editor anew.
-    var saved by remember { mutableStateOf(false) }
+    var saved by rememberSaveable { mutableStateOf(false) }
     Text("Rules", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
     ModeChoice("Pausing", pauseMode) { pauseMode = it }
     ModeChoice("Approximate location", approxMode) { approxMode = it }
@@ -394,10 +394,10 @@ private fun DriveAlertsChoice(units: Units, speedKmh: Int, onSpeed: (Int) -> Uni
  */
 @Composable
 private fun WindowEditor(overnight: Boolean = false, onDone: (List<Window>?) -> Unit) {
-    var kind by remember { mutableIntStateOf(TeenRules.PAUSE) }
-    var days by remember { mutableIntStateOf(31) }
-    var start by remember { mutableIntStateOf(15 * 60) }
-    var end by remember { mutableIntStateOf(18 * 60) }
+    var kind by rememberSaveable { mutableIntStateOf(TeenRules.PAUSE) }
+    var days by rememberSaveable { mutableIntStateOf(31) }
+    var start by rememberSaveable { mutableIntStateOf(15 * 60) }
+    var end by rememberSaveable { mutableIntStateOf(18 * 60) }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -428,8 +428,8 @@ private fun WindowEditor(overnight: Boolean = false, onDone: (List<Window>?) -> 
 private fun GuardiansEditor(family: FamilyState, account: Bytes, current: List<Bytes>) {
     val act = rememberAct()
     val adults = family.people.filter { it.teen == null && it.accountId != account }
-    val chosen = remember(current) { mutableStateListOf<Bytes>().apply { addAll(current) } }
-    var saved by remember { mutableStateOf(false) }
+    val chosen = rememberSaveable(current) { mutableStateListOf<Bytes>().apply { addAll(current) } }
+    var saved by rememberSaveable { mutableStateOf(false) }
     Text("Guardians", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
     GuardianBoxes(adults, chosen)
     Failed(act)
@@ -464,10 +464,10 @@ private fun GuardianBoxes(adults: List<Person>, chosen: SnapshotStateList<Bytes>
  * with (§9.1), which are the default ones and the guardian's choice of alerts about driving.
  */
 @Composable
-fun TeenInviteForm(family: FamilyState, onMake: (TeenTerms) -> Unit) {
+fun TeenInviteForm(family: FamilyState, busy: Boolean, onMake: (TeenTerms) -> Unit) {
     val adults = family.people.filter { it.teen == null }
     val me = family.people.firstOrNull { it.isMe }
-    val chosen = remember { mutableStateListOf<Bytes>().apply { me?.let { add(it.accountId) } } }
+    val chosen = rememberSaveable { mutableStateListOf<Bytes>().apply { me?.let { add(it.accountId) } } }
     val today = LocalDate.now()
     var year by rememberSaveable { mutableIntStateOf(today.year + 5) }
     var month by rememberSaveable { mutableIntStateOf(today.monthValue) }
@@ -490,10 +490,10 @@ fun TeenInviteForm(family: FamilyState, onMake: (TeenTerms) -> Unit) {
     RulesCard("Their rules, to start with", rules)
     Text("You can change their rules once they've joined.", style = MaterialTheme.typography.bodySmall)
     Button(
-        enabled = chosen.size in 1..8 && until > System.currentTimeMillis(),
+        enabled = !busy && chosen.size in 1..8 && until > Kinfold.now().toLong(),
         modifier = Modifier.fillMaxWidth(),
         onClick = { onMake(TeenTerms(until, chosen.toList(), rules)) },
-    ) { Text("Make the invite") }
+    ) { Text(if (busy) "Making the invite…" else "Make the invite") }
 }
 
 /** A mode for pausing or approximate location: never, ask each time, or ask or freely during the schedule. */
@@ -535,7 +535,7 @@ fun <T> Choice(label: String, options: List<T>, selected: T, name: (T) -> String
 
 /** "now, for 1 hour", "from 3:00 PM, for 45 minutes", "from Sat 3:00 PM, for 2 hours". */
 fun spanText(start: Long, end: Long): String {
-    val now = System.currentTimeMillis()
+    val now = Kinfold.now().toLong()
     val from = if (start <= now + 60_000L) "now" else "from " + dayAndTime(start)
     return "$from, for " + Family.minutes(((end - start) / 60_000L).toInt())
 }
@@ -560,7 +560,7 @@ fun dateText(ms: Long): String =
 fun ScheduleChoice(family: FamilyState) {
     if (!family.canChoosePrecision) return
     val act = rememberAct()
-    var adding by remember { mutableStateOf(false) }
+    var adding by rememberSaveable { mutableStateOf(false) }
     val here = ZoneId.systemDefault().id
     val tz = family.scheduleTz.ifEmpty { here }
     fun save(windows: List<Window>, zone: String) =

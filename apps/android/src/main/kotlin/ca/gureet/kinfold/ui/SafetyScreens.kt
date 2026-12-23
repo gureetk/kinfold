@@ -6,7 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,11 +40,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -53,7 +55,10 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.center
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.toOffset
 import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.app.Alert
 import ca.gureet.kinfold.core.app.AlertKind
@@ -72,10 +77,6 @@ import ca.gureet.kinfold.family.Safety
 import ca.gureet.kinfold.share.Probes
 import ca.gureet.kinfold.share.SharingService
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import java.time.Instant
-import java.time.LocalDate
-import java.time.ZoneId
 
 /** How long the SOS button is held before the SOS starts. */
 private const val HOLD_SECONDS = 3
@@ -89,9 +90,8 @@ private const val HOLD_SECONDS = 3
 @Composable
 fun SosScreen(family: FamilyState, onBack: () -> Unit) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val start = rememberAct()
-    var confirmEnd by remember { mutableStateOf(false) }
+    var confirmEnd by rememberSaveable { mutableStateOf(false) }
     val end = rememberAct()
     val started = family.mySos
     Page(if (started != null) "SOS is on" else "SOS", onBack) {
@@ -214,7 +214,16 @@ private fun EndOwed(family: FamilyState) {
     }
 }
 
-/** A round button that does [onHeld] once held for [HOLD_SECONDS], counting down; letting go starts again. */
+/**
+ * Whether a finger at [at] still holds a round button of [size] that it pressed: up to a whole
+ * radius outside the circle, since a hand that shakes, runs or sits in a car slides.
+ */
+internal fun holds(at: Offset, size: IntSize): Boolean = (at - size.center.toOffset()).getDistance() <= size.width
+
+/**
+ * A round button that does [onHeld] once held for [HOLD_SECONDS], counting down; letting go starts
+ * again, and so does sliding off it, but not sliding a little ([holds]).
+ */
 @Composable
 private fun HoldButton(onHeld: () -> Unit) {
     var pressed by remember { mutableStateOf(false) }
@@ -245,11 +254,17 @@ private fun HoldButton(onHeld: () -> Unit) {
                 }
             }
             .pointerInput(Unit) {
-                detectTapGestures(onPress = {
+                awaitEachGesture {
+                    awaitFirstDown().consume()
                     pressed = true
-                    tryAwaitRelease()
+                    // Every move is taken here: the page would scroll with it, and end the press.
+                    do {
+                        val event = awaitPointerEvent()
+                        event.changes.forEach { it.consume() }
+                    } while (event.changes.any { it.pressed && holds(it.position, size) })
                     pressed = false
-                })
+                    // A finger that slid too far has to be lifted before it can press again.
+                }
             },
         contentAlignment = Alignment.Center,
     ) {
@@ -264,8 +279,7 @@ private fun HoldButton(onHeld: () -> Unit) {
 @Composable
 fun CheckInDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var note by remember { mutableStateOf("") }
+    var note by rememberSaveable { mutableStateOf("") }
     val act = rememberAct()
     val family by Kinfold.family.ui.collectAsState()
     AlertDialog(
@@ -294,9 +308,9 @@ fun CheckInDialog(onDismiss: () -> Unit) {
         },
         confirmButton = {
             Button(enabled = !act.busy, onClick = {
-                scope.launch {
+                act.go {
                     var outcome = Safety.Outcome.NOT_SENT
-                    act.attempt("checking in") {
+                    attempt("checking in") {
                         outcome = Safety.checkIn(context.applicationContext, note)
                         outcome == Safety.Outcome.SENT
                     }
@@ -322,9 +336,37 @@ fun CheckInDialog(onDismiss: () -> Unit) {
     )
 }
 
+/**
+ * The person tapped a notification that opens [to], while they are at something they would lose by
+ * leaving, such as a recovery kit that is shown once: says what came, and lets them choose. What
+ * they are at stays under it, to come back to.
+ */
+@Composable
+fun LeaveDialog(to: Screen, family: FamilyState, onStay: () -> Unit, onGo: () -> Unit) {
+    val sos = family.people.filter { it.sos != null && !it.isMe }.map { it.name ?: "Someone" }
+    AlertDialog(
+        onDismissRequest = onStay,
+        title = {
+            Text(
+                when {
+                    to == Screen.Alerts && sos.isNotEmpty() -> "SOS from " + sos.joinToString()
+                    to == Screen.Alerts -> "An alert about your family"
+                    to == Screen.Chat -> "A message from your family"
+                    to == Screen.Drives -> "News of a drive"
+                    to == Screen.Walk -> "News of a safe walk"
+                    else -> "Something changed in your family"
+                },
+            )
+        },
+        text = { Text("You're in the middle of something here. You can look now, and come back to it with Back.") },
+        confirmButton = { Button(onClick = onGo) { Text("Look now") } },
+        dismissButton = { TextButton(onClick = onStay) { Text("Stay here") } },
+    )
+}
+
 /** Everyone whose SOS is on, at the top of the home screen; and this phone's own, which opens the SOS screen. */
 @Composable
-fun SosBanners(family: FamilyState, nowMs: Long, onMine: () -> Unit) {
+fun SosBanners(family: FamilyState, onMine: () -> Unit) {
     val mine = family.mySos
     if (mine != null) {
         Card(
@@ -369,7 +411,7 @@ fun SosBanners(family: FamilyState, nowMs: Long, onMine: () -> Unit) {
                 Text("${p.name ?: "Someone"} " + if (sos.crash) "may have been in a crash" else "needs help", style = MaterialTheme.typography.titleMedium)
                 Text(
                     (if (sos.crash) "Their phone started an SOS at ${Kinfold.timeOfDay(sos.startedAt)}" else "SOS since ${Kinfold.timeOfDay(sos.startedAt)}") +
-                        " · " + (sos.position?.let { "last position ${ago(nowMs, it.ts)}, ${family.units.accuracy(it.accM)}" } ?: SosWords.NO_PLACE),
+                        " · " + (sos.position?.let { "last position ${age(it.ts)}, ${family.units.accuracy(it.accM)}" } ?: SosWords.NO_PLACE),
                 )
                 sos.note?.let { Text(it) }
             }
@@ -396,7 +438,7 @@ fun ForkBanner(family: FamilyState) {
         return
     }
     val act = rememberAct()
-    var asking by remember { mutableStateOf(false) }
+    var asking by rememberSaveable { mutableStateOf(false) }
     Card(
         Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
@@ -439,7 +481,7 @@ fun ForkBanner(family: FamilyState) {
 @Composable
 private fun WaitingBanner(family: FamilyState) {
     val act = rememberAct()
-    var asking by remember { mutableStateOf(false) }
+    var asking by rememberSaveable { mutableStateOf(false) }
     Card(
         Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer, contentColor = MaterialTheme.colorScheme.onTertiaryContainer),
@@ -574,18 +616,6 @@ private fun AlertRow(a: Alert) {
             Text(a.text, style = MaterialTheme.typography.bodyMedium)
             Text(whenText(a.at), style = MaterialTheme.typography.bodySmall)
         }
-    }
-}
-
-/** "3:41 PM" today, "Mon 3:41 PM" or a date before. */
-internal fun whenText(ms: Long): String {
-    val zone = ZoneId.systemDefault()
-    val day = Instant.ofEpochMilli(ms).atZone(zone).toLocalDate()
-    val today = LocalDate.now(zone)
-    return when {
-        day == today -> Kinfold.timeOfDay(ms)
-        day == today.minusDays(1) -> "Yesterday, " + Kinfold.timeOfDay(ms)
-        else -> "$day, " + Kinfold.timeOfDay(ms)
     }
 }
 

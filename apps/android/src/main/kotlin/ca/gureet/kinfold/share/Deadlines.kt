@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
  */
 class Deadlines : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (!Kinfold.isSetUp) return
         val wake = Wakelocks.hold(context, "deadline", 60_000)
         val done = goAsync()
         Kinfold.scope.launch {

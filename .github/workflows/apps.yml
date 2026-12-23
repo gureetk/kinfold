@@ -11,9 +11,9 @@ on:
   # Branches are tested through their pull requests; pushes only on main.
   push:
     branches: [main]
-    paths: ["apps/android/**", "apps/ios/**", "apps/maps/**", "core/**", "server/**", "!server/deploy/**", "!server/**/*.md", "spikes/harness/**", "spikes/*.gradle.kts", "spikes/gradle/**", ".github/workflows/apps.yml", ".github/bin/**"]
+    paths: ["apps/android/**", "apps/ios/**", "apps/maps/**", "apps/version.sh", "core/**", "server/**", "!server/deploy/**", "!server/**/*.md", "spikes/harness/**", "spikes/*.gradle.kts", "spikes/gradle/**", ".github/workflows/apps.yml", ".github/bin/**"]
   pull_request:
-    paths: ["apps/android/**", "apps/ios/**", "apps/maps/**", "core/**", "server/**", "!server/deploy/**", "!server/**/*.md", "spikes/harness/**", "spikes/*.gradle.kts", "spikes/gradle/**", ".github/workflows/apps.yml", ".github/bin/**"]
+    paths: ["apps/android/**", "apps/ios/**", "apps/maps/**", "apps/version.sh", "core/**", "server/**", "!server/deploy/**", "!server/**/*.md", "spikes/harness/**", "spikes/*.gradle.kts", "spikes/gradle/**", ".github/workflows/apps.yml", ".github/bin/**"]
 
 permissions:
   contents: read

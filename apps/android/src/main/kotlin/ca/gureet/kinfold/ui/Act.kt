@@ -7,8 +7,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -53,7 +51,7 @@ class Act internal constructor(private val screen: CoroutineScope) {
         failed = null
         var worked = false
         var words: String? = null
-        Kinfold.scope.launch {
+        val job = Kinfold.scope.launch {
             try {
                 worked = block()
                 if (!worked) words = otherwise ?: FailureWords.TRY_AGAIN
@@ -66,10 +64,19 @@ class Act internal constructor(private val screen: CoroutineScope) {
                 Kinfold.log.write("failed", "what" to what, "error" to Kinfold.describe(e))
                 words = FailureWords.of(e, otherwise)
             }
-        }.join()
-        failed = words
-        busy = false
+        }
+        try {
+            job.join()
+        } finally {
+            failed = words
+            busy = false
+        }
         return worked
+    }
+
+    /** For an action with more than one end, which goes on with [attempt] and [say]. */
+    fun go(block: suspend Act.() -> Unit) {
+        screen.launch { block() }
     }
 
     /** Says [words] in place of what went wrong last; null takes it away. */
@@ -78,12 +85,9 @@ class Act internal constructor(private val screen: CoroutineScope) {
     }
 }
 
-/** An [Act] that lasts as long as its place on the screen, or until [keys] change. */
+/** An [Act] that lasts as long as its place on the screen ([rememberHere]), or until [keys] change: turning the phone neither ends it nor hides how it went. */
 @Composable
-fun rememberAct(vararg keys: Any?): Act {
-    val scope = rememberCoroutineScope()
-    return remember(scope, *keys) { Act(scope) }
-}
+fun rememberAct(vararg keys: Any?): Act = rememberHere(*keys) { Act(it) }
 
 /** What went wrong with [act], under the buttons that started it, in [color] where red wouldn't show; a screen reader says it at once. */
 @Composable

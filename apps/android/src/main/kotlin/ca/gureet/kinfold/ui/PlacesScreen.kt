@@ -28,6 +28,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,9 +59,9 @@ private val RADII = longArrayOf(50, 75, 100, 150, 200, 250, 300, 400, 500, 750, 
 fun PlacesScreen(family: FamilyState, onBack: () -> Unit) {
     val alerts = rememberAct()
     val arrivals = rememberAct()
-    var editing by remember { mutableStateOf<Place?>(null) }
-    var adding by remember { mutableStateOf<NewPlace?>(null) }
-    var searching by remember { mutableStateOf(false) }
+    var editing by rememberSaveable { mutableStateOf<Place?>(null) }
+    var adding by rememberSaveable { mutableStateOf<NewPlace?>(null) }
+    var searching by rememberSaveable { mutableStateOf(false) }
     Page("Places", onBack) {
         Text(
             "Places are circles on the map, such as home or school. The family's phones say when someone arrives or leaves. " +
@@ -165,9 +166,9 @@ fun PlacesScreen(family: FamilyState, onBack: () -> Unit) {
 @Composable
 fun PlaceDialog(place: Place?, latE7: Long, lonE7: Long, startName: String = "", onDone: () -> Unit) {
     val act = rememberAct()
-    var name by remember { mutableStateOf(place?.name ?: startName) }
-    var radius by remember { mutableLongStateOf(place?.radiusM ?: Places.DEFAULT_RADIUS_M) }
-    var deleting by remember { mutableStateOf(false) }
+    var name by rememberSaveable { mutableStateOf(place?.name ?: startName) }
+    var radius by rememberSaveable { mutableLongStateOf(place?.radiusM ?: Places.DEFAULT_RADIUS_M) }
+    var deleting by rememberSaveable { mutableStateOf(false) }
     val canChange = place?.canChange ?: true
     // Someone else's place, which this person may only look at.
     val readOnly = place?.takeIf { !it.canChange }
@@ -256,9 +257,9 @@ private data class NewPlace(val latE7: Long, val lonE7: Long, val name: String =
 @Composable
 fun AddressSearchDialog(onDismiss: () -> Unit, onPick: (FoundAddress) -> Unit) {
     val scope = rememberCoroutineScope()
-    var text by remember { mutableStateOf("") }
+    var text by rememberSaveable { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    var answer by remember { mutableStateOf<SearchAnswer?>(null) }
+    var answer by rememberSaveable { mutableStateOf<SearchAnswer?>(null) }
     fun search() {
         if (busy || text.isBlank()) return
         busy = true

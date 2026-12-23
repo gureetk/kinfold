@@ -54,11 +54,11 @@ import kotlinx.coroutines.withContext
  *
  * Once in, it shows the home screen, so that the map is drawn.
  *
- * A build for the phones has none of this: [Kinfold.isTestBuild] is false there.
+ * A build for the phones has none of this: it is compiled with an empty one instead (src/shipped).
  */
 object TestDriver {
     fun run(activity: MainActivity, intent: Intent?) {
-        if (!Kinfold.isTestBuild || intent == null) return
+        if (intent == null) return
         val setup = intent.getStringExtra("setup")
         val invite = intent.getStringExtra("invite")
         val name = intent.getStringExtra("name") ?: "Test phone"
@@ -151,14 +151,13 @@ object TestDriver {
                     for (l in Kinfold.family.ui.value.links) Log.i(TAG, "link ended ${Kinfold.family.endLink(l.linkId)}")
                 }
                 if (history) {
-                    // The phone's own history of the last hour, as counts, and its screen drawn.
+                    // The phone's own history of the last hour, as counts, and its screen, left open.
                     val me = Kinfold.family.ui.value.people.firstOrNull { it.isMe } ?: error("no person for this phone")
                     val now = Kinfold.now().toLong()
                     val points = Kinfold.family.history(me.accountId, now - 3_600_000, now + 60_000)
                     withContext(Dispatchers.Main) { activity.history(me.accountId) }
                     delay(5_000)
                     Kinfold.log.write("history", "points" to points.size, "segments" to Timeline.of(points).size)
-                    home(activity)
                 }
                 if (widget) {
                     val (rows, checkIn) = withContext(Dispatchers.Main) { FamilyWidget.drawnHere(activity) }

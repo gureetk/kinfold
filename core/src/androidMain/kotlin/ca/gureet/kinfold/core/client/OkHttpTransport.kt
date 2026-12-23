@@ -4,9 +4,7 @@ package ca.gureet.kinfold.core.client
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -154,56 +152,18 @@ class OkHttpTransport(trustManager: X509TrustManager = systemTrust()) : Transpor
     ) {
         withContext(Dispatchers.IO) {
             val have = if (file.isFile) file.length() else 0L
-            val b = Request.Builder().url(url).header("Accept-Encoding", "identity")
-            for ((k, v) in headers) b.header(k, v)
-            if (have > 0) b.header("Range", "bytes=$have-").header("If-Range", etag)
-            val call = downloads.newCall(b.build())
-            val job = coroutineContext[Job]
-            val cancel = job?.invokeOnCompletion { if (it != null) call.cancel() }
-            try {
-                call.execute().use { r ->
-                    val append = when {
-                        r.code == 206 && have > 0 && r.header("Content-Range")?.startsWith("bytes $have-") == true -> true
-                        r.code == 200 -> false
-                        r.code == 401 -> throw ApiException(401, "unauthorized", "the session has ended")
-                        r.code == 416 -> {
-                            // Already whole, or longer than the region now is: start again.
-                            file.delete()
-                            throw TransportException("the download can't resume; it starts again next time")
-                        }
-                        else -> throw TransportException("the region's download was answered with ${r.code}")
-                    }
-                    val length = r.body.contentLength()
-                    val total = if (length < 0) -1 else if (append) have + length else length
-                    var done = if (append) have else 0L
-                    FileOutputStream(file, append).use { out ->
-                        val buffer = ByteArray(64 * 1024)
-                        r.body.byteStream().use { input ->
-                            var reported = 0L
-                            while (true) {
-                                job?.ensureActive()
-                                val n = input.read(buffer)
-                                if (n < 0) break
-                                if (done + n > size) {
-                                    file.delete()
-                                    throw TransportException("the server sent more of the region than its list said")
-                                }
-                                out.write(buffer, 0, n)
-                                done += n
-                                if (done - reported >= PROGRESS_EVERY || done == total) {
-                                    progress(done, total)
-                                    reported = done
-                                }
-                            }
-                        }
-                        out.fd.sync()
-                    }
-                    if (total >= 0 && done != total) throw TransportException("the region's download ended early")
+            // One that was stopped after its last byte is only checked.
+            if (have != size) {
+                val b = Request.Builder().url(url).header("Accept-Encoding", "identity")
+                for ((k, v) in headers) b.header(k, v)
+                if (have > 0) b.header("Range", "bytes=$have-").header("If-Range", etag)
+                val call = downloads.newCall(b.build())
+                // Cancelling ends a read that waits for the server at once. This still returns only
+                // when that read has, so that nothing writes to the file any more.
+                suspendCancellableCoroutine { cont ->
+                    cont.invokeOnCancellation { call.cancel() }
+                    cont.resumeWith(runCatching { fetch(call, file, have, size, progress) })
                 }
-            } catch (e: IOException) {
-                throw TransportException("the region's download failed: ${describe(e)}", e)
-            } finally {
-                cancel?.dispose()
             }
             val md = MessageDigest.getInstance("SHA-256")
             file.inputStream().use { input ->
@@ -218,6 +178,52 @@ class OkHttpTransport(trustManager: X509TrustManager = systemTrust()) : Transpor
                 file.delete()
                 throw TransportException("the region's file isn't the one the server listed: its SHA-256 differs")
             }
+        }
+    }
+
+    /** What [download] does over the network: the rest of [file], after the [have] bytes it holds, or all of it, on this thread. */
+    private fun fetch(call: Call, file: File, have: Long, size: Long, progress: (Long, Long) -> Unit) {
+        try {
+            call.execute().use { r ->
+                val append = when {
+                    r.code == 206 && have > 0 && r.header("Content-Range")?.startsWith("bytes $have-") == true -> true
+                    r.code == 200 -> false
+                    r.code == 401 -> throw ApiException(401, "unauthorized", "the session has ended")
+                    r.code == 416 -> {
+                        // Already whole, or longer than the region now is: start again.
+                        file.delete()
+                        throw TransportException("the download can't resume; it starts again next time")
+                    }
+                    else -> throw TransportException("the region's download was answered with ${r.code}")
+                }
+                val length = r.body.contentLength()
+                val total = if (length < 0) -1 else if (append) have + length else length
+                var done = if (append) have else 0L
+                FileOutputStream(file, append).use { out ->
+                    val buffer = ByteArray(64 * 1024)
+                    r.body.byteStream().use { input ->
+                        var reported = 0L
+                        while (true) {
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            if (done + n > size) {
+                                file.delete()
+                                throw TransportException("the server sent more of the region than its list said")
+                            }
+                            out.write(buffer, 0, n)
+                            done += n
+                            if (done - reported >= PROGRESS_EVERY || done == total) {
+                                progress(done, total)
+                                reported = done
+                            }
+                        }
+                    }
+                    out.fd.sync()
+                }
+                if (total >= 0 && done != total) throw TransportException("the region's download ended early")
+            }
+        } catch (e: IOException) {
+            throw TransportException("the region's download failed: ${describe(e)}", e)
         }
     }
 

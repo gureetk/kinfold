@@ -2,7 +2,6 @@
 package ca.gureet.kinfold.ui
 
 import android.app.Activity
-import android.content.Context
 import android.webkit.WebView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -31,11 +30,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -64,6 +61,7 @@ import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.qr.Qr
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -163,7 +161,7 @@ fun RecoverScreen(kit: String, flow: Flows.Progress, family: FamilyState, onBack
 private fun NewKeyOffer(family: FamilyState, onDone: () -> Unit) {
     val context = LocalContext.current
     val act = rememberAct()
-    var replaced by remember { mutableStateOf(false) }
+    var replaced by rememberSaveable { mutableStateOf(false) }
 
     fun replace() {
         // The key's vault asks for the fingerprint, face or screen lock.
@@ -204,7 +202,7 @@ private fun RecoverForm(
 ) {
     val families = kit.look.families
     // The families the person leaves out, by their place in the list; none to begin with.
-    var out by remember(kit) { mutableStateOf(emptySet<Int>()) }
+    var out by rememberSaveable(kit) { mutableStateOf(emptySet<Int>()) }
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         if (families.isEmpty()) {
             Text(KitWords.NONE)
@@ -306,17 +304,15 @@ private sealed interface Adding {
 @Composable
 fun AddDeviceScreen(onBack: () -> Unit) {
     NoScreenshots()
-    var attempt by remember { mutableIntStateOf(0) }
     val adding = rememberAdding()
-    // The code and the wait for the new device last as long as this screen: leaving ends them.
-    LaunchedEffect(attempt) {
-        adding.begin("The code ran out before a phone scanned it.") {
-            Kinfold.family.offerLink().also { adding.step = Adding.Showing(it) }
-        }
+    // The code and the wait for the new device last until the person leaves this screen, whichever way the phone is turned.
+    fun show() = adding.begin("The code ran out before a phone scanned it.") {
+        Kinfold.family.offerLink().also { adding.step = Adding.Showing(it) }
     }
+    LaunchedEffect(adding) { if (adding.step == null) show() }
     Page("Add a phone or tablet", onBack) {
         when (val s = adding.step) {
-            Adding.Starting -> Waiting("Getting a code from your server")
+            null, Adding.Starting -> Waiting("Getting a code from your server")
             is Adding.Showing -> {
                 Text("On the new phone or tablet, install Kinfold, choose Add this phone to my account, and scan this code.")
                 QrImage(s.offer.qr, "The code for adding a device, as a QR code")
@@ -334,7 +330,7 @@ fun AddDeviceScreen(onBack: () -> Unit) {
             Adding.Added -> AddedNote("It's one of your devices now, and your family is told. You can take it out at any time in Your family.", onBack)
             is Adding.Stopped -> {
                 Text(s.message, color = MaterialTheme.colorScheme.error)
-                Button(onClick = { attempt++ }, modifier = Modifier.fillMaxWidth()) { Text("Show a new code") }
+                Button(onClick = { show() }, modifier = Modifier.fillMaxWidth()) { Text("Show a new code") }
             }
         }
     }
@@ -351,16 +347,15 @@ fun AddDeviceScreen(onBack: () -> Unit) {
 fun AddWebScreen(code: String, kind: DeviceKind, onBack: () -> Unit) {
     val web = kind == DeviceKind.WEB
     NoScreenshots()
-    var go by remember { mutableStateOf(false) }
     val adding = rememberAdding()
-    LaunchedEffect(go) {
-        if (!go) return@LaunchedEffect
+    fun begin() {
         adding.begin((if (web) "The browser" else "Home Assistant") + " didn't answer in time. Show a new code there and scan it again.") {
             Kinfold.family.scanWebLink(code, kind)
         }
     }
     Page(if (web) "Add a web browser" else "Add Home Assistant", onBack) {
-        if (!go) {
+        val s = adding.step
+        if (s == null) {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (web) {
@@ -376,11 +371,11 @@ fun AddWebScreen(code: String, kind: DeviceKind, onBack: () -> Unit) {
                     }
                 }
             }
-            Button(onClick = { go = true }, modifier = Modifier.fillMaxWidth()) { Text("Continue") }
+            Button(onClick = { begin() }, modifier = Modifier.fillMaxWidth()) { Text("Continue") }
             OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
             return@Page
         }
-        when (val s = adding.step) {
+        when (s) {
             Adding.Starting, is Adding.Showing -> Waiting(if (web) "Waiting for the browser" else "Waiting for Home Assistant")
             is Adding.Asked -> AskedCards(
                 s,
@@ -409,26 +404,31 @@ fun AddWebScreen(code: String, kind: DeviceKind, onBack: () -> Unit) {
 
 /** Adding a device to the person's account, whichever of the two shows the code: how far it is, and the steps both share. */
 @Stable
-private class AddingDevice(private val context: Context, private val scope: CoroutineScope, private val act: Act) {
-    var step by mutableStateOf<Adding>(Adding.Starting)
+private class AddingDevice(private val scope: CoroutineScope, private val act: Act) {
+    /** Null before it has begun. */
+    var step by mutableStateOf<Adding?>(null)
+    private var waiting: Job? = null
 
     /** Makes the code's offer with [offer] and waits for the device's request; [late] is what to say when none came in time. */
-    suspend fun begin(late: String, offer: suspend () -> LinkOffer) {
+    fun begin(late: String, offer: suspend () -> LinkOffer) {
+        waiting?.cancel()
         step = Adding.Starting
-        step = try {
-            val ask = Kinfold.family.awaitLinkAsk(offer())
-            if (ask == null) Adding.Stopped(late) else Adding.Asked(ask, Kinfold.family.olderDevice(ask))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Kinfold.log.write("add_device", "state" to "failed", "error" to Kinfold.describe(e))
-            Adding.Stopped(FailureWords.of(e))
+        waiting = scope.launch {
+            step = try {
+                val ask = Kinfold.family.awaitLinkAsk(offer())
+                if (ask == null) Adding.Stopped(late) else Adding.Asked(ask, Kinfold.family.olderDevice(ask))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Kinfold.log.write("add_device", "state" to "failed", "error" to Kinfold.describe(e))
+                Adding.Stopped(FailureWords.of(e))
+            }
         }
     }
 
     /** The person says that the digits match: the key's vault asks for the fingerprint, face or screen lock before the key goes to the device. */
     fun confirm(asked: Adding.Asked) {
-        if (!Guard.hasLock(context)) {
+        if (!Guard.hasLock(Kinfold.context)) {
             step = Adding.Stopped(Guard.NO_LOCK_TEXT)
             return
         }
@@ -446,10 +446,8 @@ private class AddingDevice(private val context: Context, private val scope: Coro
 
 @Composable
 private fun rememberAdding(): AddingDevice {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val act = rememberAct()
-    return remember(context, scope, act) { AddingDevice(context, scope, act) }
+    return rememberHere { AddingDevice(it, act) }
 }
 
 /**
