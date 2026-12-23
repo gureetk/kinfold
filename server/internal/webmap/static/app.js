@@ -6,9 +6,11 @@
 
 import { Api, Linking, WebDevice, DeviceError, ApiError, IdleError, NotSavedError, holdsLostDevice, dropStrayProbe, troublesOf } from './device.mjs';
 import { IdbStore } from './store.mjs';
+import { FamilyRecords } from './keep.mjs';
+import { el, fill } from './rows.mjs';
 import * as F from './family.mjs';
 import { toHex as hex, b64uEncode, KIND } from './kinfold.mjs';
-import { openFamilyMap } from './familymap.mjs';
+import { openFamilyMap, initials } from './familymap.mjs';
 import { xwingStatus } from './pq.mjs';
 import * as QR from './qr.mjs';
 
@@ -19,17 +21,6 @@ const DAY = 24 * HOUR;
 
 function show(page) {
   for (const p of PAGES) $(p).hidden = p !== page;
-}
-
-function el(tag, attrs = {}, ...children) {
-  const e = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs)) {
-    if (k === 'class') e.className = v;
-    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
-    else e.setAttribute(k, v);
-  }
-  for (const c of children.flat()) if (c !== null && c !== undefined && c !== false) e.append(c instanceof Node ? c : String(c));
-  return e;
 }
 
 // ---- words ----
@@ -45,7 +36,11 @@ function ago(ts, now) {
 }
 const clock = ts => new Date(ts).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 const dateTime = ts => new Date(ts).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' });
-const dayKey = ts => new Date(ts).toLocaleDateString('en-CA');
+/** The day of ts here, as 2026-12-22. */
+const dayKey = ts => {
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
 const kmh = cms => Math.round(cms * 0.036);
 const km = m => (m >= 10_000 ? `${Math.round(m / 1000)} km` : `${(m / 1000).toFixed(1)} km`);
 /** "45 s", "22 min", "1 h 5 min": the apps' words for a drive (core's DriveWords). */
@@ -95,11 +90,12 @@ let device = null;
 let api = null;
 let store = null;
 let family = F.emptyFamily();
+/** How family is kept (keep.mjs). */
+let records = null;
 let map = null;
 let selected = null;
 let selectedDay = null;
 let tab = 'people';
-let saveTimer = null;
 let renderTimer = null;
 /** Set once this browser is in no family and has forgotten everything (forget). */
 let gone = false;
@@ -111,13 +107,17 @@ const me = () => hex(device.accountId);
 const states = () => device.activeCircles().map(c => c.state);
 const nameOf = account => family.names[account] ?? (account === me() ? 'You' : 'Someone');
 
-function saveSoon() {
-  if (gone) return;
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    if (!gone) store.put('family', family).catch(() => {});
-  }, 2000);
+/** The family on the page changed, and is saved with what the device keeps (WebDevice.commit): soon, or now. */
+function changed(now = false) {
+  records?.touch();
+  if (now) device?.commit().catch(() => {}); else device?.saveSoon();
 }
+
+// A page that is hidden may never be shown again: what came in is saved while it can be.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') device?.commit().catch(() => {});
+});
+addEventListener('pagehide', () => device?.commit().catch(() => {}));
 
 /**
  * Once this browser is in no family, it keeps nothing of it: the timers stop, nothing waiting
@@ -127,10 +127,9 @@ function saveSoon() {
 async function forget() {
   if (gone) return;
   gone = true;
-  clearTimeout(saveTimer);
-  saveTimer = null;
   for (const t of intervals.splice(0)) clearInterval(t);
   family = F.emptyFamily();
+  records = null;
   const d = device;
   device = null;
   if (d) await d.forget().catch(() => {});
@@ -264,7 +263,7 @@ function renderPqBanner() {
       'Read more', () => $('tab-settings').click()));
   }
   for (const e of notices) lines.push(line(noticeLine(e), 'Read more', () => $('tab-events').click()));
-  b.replaceChildren(...lines);
+  fill(b, lines);
 }
 
 /** What the page says of c's log (device.mjs troublesOf), in the phones' words. */
@@ -281,6 +280,8 @@ function troubleText(t) {
     case 'newer': return 'Your family uses something this page doesn\'t know yet, so who it shows in the family may be out of date. Ask whoever runs your server to update it.';
     case 'behind': return 'For more than a day your server\'s record of who is in your family has been older than this browser\'s. It may have been restored from a backup, or it may be hiding changes. '
       + 'Tell whoever runs your server. In repair mode, your phones put back what it lost.';
+    case 'missing': return 'Your server says it doesn\'t have your family. It may have been restored from an old backup, or something else may be answering at its address. '
+      + 'This browser keeps what it has and goes on asking, and forgets the family only after 30 days of the same answer. Tell whoever runs your server.';
     default: return 'This page couldn\'t catch up with your family, so it may be out of date. It keeps trying.';
   }
 }
@@ -294,34 +295,39 @@ function renderLogBanner() {
       ? el('button', { type: 'button', class: 'secondary', onclick: () => device.letThrough(c).catch(() => {}) }, 'We\'ve checked: hide this') : null;
     return el('div', {}, el('span', {}, text), button);
   }));
+  // One that the browser forgot since the server didn't have it for so long: what it was called went with it.
+  for (const c of device.circles.values()) {
+    if (c.missing) {
+      lines.push(el('div', {}, el('span', {}, 'Your server hasn\'t had one of your families for 30 days, so this browser forgot it. If your family still uses Kinfold, add this browser to it again from your phone.'),
+        el('button', { type: 'button', class: 'secondary', onclick: () => { device.dismiss(c).catch(() => {}); render(); } }, 'OK')));
+    }
+  }
   const b = $('log-banner');
-  // A screen reader reads an alert out when it changes, so only then.
-  const said = lines.map(l => l.textContent).join('\n');
-  if (said === b.dataset.said) return;
-  b.dataset.said = said;
   b.hidden = !lines.length;
-  b.replaceChildren(...lines);
+  // Read out by a screen reader when it changes, and fill changes only what differs.
+  fill(b, lines);
 }
 
 async function start() {
-  family = (await store.get('family')) ?? F.emptyFamily();
+  records = await FamilyRecords.load(store);
+  family = records.family;
+  device.page = records;
   device.listeners.onDelivery = d => {
     const c = device.circles.get(hex(d.circleId));
     F.deliver(family, d, { state: c.state, me: me(), now: api.clock.now() });
-    saveSoon();
+    changed();
     renderSoon();
   };
   device.listeners.onObject = o => {
     F.placeObject(family, o.circleId, o.payload);
-    saveSoon();
+    changed();
     renderSoon();
   };
   // A device sent without post-quantum encryption when it should have used it (§7.6), to this browser or to
   // others: a server may be holding its family's changes back.
   const told = added => {
     if (!added) return;
-    // Kept at once: a reload must not show it again.
-    if (!gone) store.put('family', family).catch(() => {});
+    changed(true); // a reload must not show it again
     renderSoon();
   };
   device.listeners.onDowngraded = r => told(F.downgraded(family, r, api.clock.now()));
@@ -330,7 +336,7 @@ async function start() {
   // Its messages keep failing by its own doing (§7.6). The count is saved too, or a reload would start it again.
   device.listeners.onUnreadable = r => {
     if (F.unreadable(family, r, api.clock.now(), device.wallNow())) told(true);
-    else saveSoon();
+    else changed();
   };
   device.listeners.onLeftOut = r => told(F.leftOut(family, r, api.clock.now()));
   device.listeners.onRefused = r => {
@@ -343,7 +349,7 @@ async function start() {
     const n = device?.families().length ?? 0;
     if (n && n < familyCount) {
       F.prune(family, states(), me(), api.clock.now());
-      saveSoon();
+      changed();
     }
     familyCount = n;
     renderSoon();
@@ -355,9 +361,9 @@ async function start() {
       // Unused for 30 days by the server's clock, which the computer's can't move: it leaves.
       if (!await device.open()) {
         $('loading-text').textContent = 'This browser wasn\'t opened for 30 days, so it is removing itself…';
-        await device.remove();
+        const left = await device.remove();
         await forget();
-        showGone('This browser removed itself', 'It wasn\'t opened for 30 days, so it left your families and deleted its keys and everything it held.');
+        showGone('This browser removed itself', `It wasn't opened for 30 days, so ${leftWords(left, 'it')}`);
         return;
       }
       break;
@@ -376,21 +382,19 @@ async function start() {
     }
   }
   if (!device.families().length) {
-    await forget();
-    showGone();
+    showNoFamily();
     return;
   }
   familyCount = device.families().length;
   show('app');
-  map = await openFamilyMap($('map'), account => select(account));
-  if (!map) $('map').textContent = 'Your server has no map for browsers. The list still shows where everyone is.';
+  openMap();
   device.runStream();
   device.renewKey().catch(() => {});
   intervals.push(setInterval(() => device?.renewKey().catch(() => {}), 6 * HOUR));
   intervals.push(setInterval(() => {
     if (!device) return;
     F.prune(family, states(), me(), api.clock.now());
-    saveSoon();
+    changed();
   }, HOUR));
   intervals.push(setInterval(() => {
     if (!device) return;
@@ -399,6 +403,35 @@ async function start() {
   }, 60_000));
   F.prune(family, states(), me(), api.clock.now());
   render();
+}
+
+/** The map beside the list, which doesn't wait for it. */
+async function openMap() {
+  const box = $('map');
+  box.replaceChildren();
+  try {
+    map = await openFamilyMap(box, account => select(account));
+    if (!map) box.append(el('p', { class: 'map-note' }, 'Your server has no map for browsers. The list still shows where everyone is.'));
+  } catch {
+    box.replaceChildren(el('p', { class: 'map-note' }, 'The map couldn\'t be loaded. The list still shows where everyone is. ',
+      el('button', { type: 'button', class: 'secondary', onclick: openMap }, 'Try again')));
+  }
+  render();
+}
+
+/** What became of a browser that took itself out: left says whether every family's log has it (WebDevice.remove). */
+const leftWords = (left, it = 'It') => (left ? `${it} left your families and deleted its keys and everything it held.`
+  : `${it} deleted its keys and everything it held. It couldn't tell your server, though, so your family still lists it: on a phone, remove it in Your family.`);
+
+/** This browser is in no family any more: the page says why, and it forgets everything. */
+function showNoFamily() {
+  if ([...device.circles.values()].some(c => c.missing)) {
+    showGone('Your server doesn\'t have your family', 'For 30 days it has said so each time this browser asked, so this browser deleted its keys and everything it held of your family. '
+      + 'If your family still uses Kinfold, start again and add this browser from your phone.');
+  } else {
+    showGone();
+  }
+  return forget();
 }
 
 function showGone(title, text) {
@@ -510,9 +543,10 @@ $('remove').addEventListener('click', () => {
 $('remove-no').addEventListener('click', () => { $('remove-confirm').hidden = true; });
 $('remove-yes').addEventListener('click', async () => {
   $('remove-yes').disabled = true;
-  await device.remove().catch(() => {});
+  fill($('remove-yes'), 'Removing…');
+  const left = await device.remove().catch(() => false);
   await forget();
-  showGone('This browser was removed', 'It left your families and deleted its keys and everything it held.');
+  showGone('This browser was removed', leftWords(left));
 });
 
 function select(account) {
@@ -533,14 +567,13 @@ function render() {
   const now = api.clock.now();
   const st = states();
   if (!device.families().length) {
-    showGone();
-    forget();
+    showNoFamily();
     return;
   }
   const names = [...new Set(st.map(F.familyName).filter(Boolean))];
-  $('family-name').textContent = names.join(', ') || 'Your family';
+  fill($('family-name'), names.join(', ') || 'Your family');
   const conn = { open: 'Live', connecting: 'Connecting…', waiting: 'Offline: trying again soon', replaced: 'Open in another tab', too_old: 'This web map is too old for the server', closed: '' }[device.streamState] ?? '';
-  $('conn').textContent = conn;
+  fill($('conn'), conn);
   $('conn').classList.toggle('bad', device.streamState !== 'open');
   for (const t of ['people', 'events', 'settings']) $(`tab-${t}`).setAttribute('aria-pressed', String(tab === t));
   $('people-pane').hidden = tab !== 'people' || !!selected;
@@ -591,10 +624,8 @@ function avatar(p) {
   return a;
 }
 
-const initials = name => name.trim().split(/\s+/).slice(0, 2).map(w => [...w][0].toUpperCase()).join('') || '?';
-
 function renderPeople(everyone, now) {
-  $('people').replaceChildren(...everyone.map(p => el('li', {},
+  fill($('people'), everyone.map(p => el('li', { 'data-key': p.account },
     el('button', { type: 'button', onclick: () => select(p.account) },
       avatar(p),
       el('span', {},
@@ -609,19 +640,19 @@ function renderPerson(p, now) {
     select(null);
     return;
   }
-  $('person-name').textContent = p.me ? `${nameOf(p.account)} (you)` : nameOf(p.account);
-  $('person-line').textContent = statusLine(p, now);
+  fill($('person-name'), p.me ? `${nameOf(p.account)} (you)` : nameOf(p.account));
+  fill($('person-line'), statusLine(p, now));
   const h = family.history[p.account] ?? [];
   const days = [...new Set(h.map(x => dayKey(x[0])))].sort().reverse();
   if (!selectedDay || !days.includes(selectedDay)) selectedDay = days[0] ?? null;
-  $('person-days').replaceChildren(...days.map(d => el('button', {
-    type: 'button', 'aria-pressed': String(d === selectedDay),
+  fill($('person-days'), days.map(d => el('button', {
+    type: 'button', 'data-key': d, 'aria-pressed': String(d === selectedDay),
     onclick: () => { selectedDay = d; render(); },
   }, new Date(d + 'T12:00').toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }))));
   const points = h.filter(x => dayKey(x[0]) === selectedDay);
-  $('person-path-note').textContent = points.length
+  fill($('person-path-note'), points.length
     ? `${points.length} position${points.length === 1 ? '' : 's'}, ${clock(points[0][0])} to ${clock(points[points.length - 1][0])}. Kept for ${F.keepDays(states(), p.account, me())} days in this browser.`
-    : 'No path kept yet. This browser keeps what reaches it from when it was added.';
+    : 'No path kept yet. This browser keeps what reaches it from when it was added.');
   const shown = `${p.account}/${selectedDay}`;
   const was = $('person-pane').dataset.drawn ?? '';
   if (map && was !== `${shown}/${points.length}`) {
@@ -636,7 +667,7 @@ function renderPerson(p, now) {
     $('person-pane').dataset.drawn = `${shown}/${points.length}`;
   }
   const drives = family.drives[p.account] ?? [];
-  $('person-drives').replaceChildren(...(drives.length ? drives.map(d => el('li', {}, el('div', {},
+  fill($('person-drives'), drives.length ? drives.map(d => el('li', { 'data-key': d.start }, el('div', {},
     el('span', { class: 'who' }, dateTime(d.start)),
     d.as === 'passenger' ? el('span', { class: 'badge' }, 'passenger') : null,
     el('br'),
@@ -651,7 +682,7 @@ function renderPerson(p, now) {
       d.brakes !== null ? count(d.brakes, 'hard brake', 'hard brakes') : null,
       d.accels !== null ? count(d.accels, 'rapid start', 'rapid starts') : null,
       d.phone !== null ? (d.phone === 0 ? 'phone not used' : `${duration(d.phone * 1000)} on the phone`) : null,
-    ].filter(Boolean).join(' · '))))) : [el('li', {}, el('div', { class: 'sub' }, 'No drive reports.'))]));
+    ].filter(Boolean).join(' · '))))) : el('li', {}, el('div', { class: 'sub' }, 'No drive reports.')));
 }
 
 const DEVICE_WORDS = {
@@ -740,11 +771,11 @@ function eventText(e) {
 
 function renderEvents(now) {
   const list = family.events;
-  $('events').replaceChildren(...(list.length ? list.map(e => el('li', {}, el('div', {},
+  fill($('events'), list.length ? list.map(e => el('li', { 'data-key': e.id }, el('div', {},
     el('span', {}, eventText(e)), el('br'),
     eventDetail(e) ? [el('span', { class: 'sub' }, eventDetail(e)), el('br')] : null,
     el('span', { class: 'sub' }, `${dateTime(e.ts)} (${ago(e.ts, now)})`))))
-    : [el('li', {}, el('div', { class: 'sub' }, 'Nothing yet. Arrivals, departures, check-ins and alerts show here as they reach this browser.'))]));
+    : el('li', {}, el('div', { class: 'sub' }, 'Nothing yet. Arrivals, departures, check-ins and alerts show here as they reach this browser.')));
 }
 
 /** Who has an SOS on, when it last said so, and how old its position is if that is older: a phone without a new one sends the last it has, or none. */
@@ -761,10 +792,10 @@ function renderSos(everyone, now) {
   const b = $('sos-banner');
   b.hidden = !on.length && !quiet.length;
   if (b.hidden) return;
-  b.replaceChildren(
-    ...on.map(p => el('span', {}, sosLine(p, now),
+  fill(b,
+    on.map(p => el('span', { 'data-key': p.account }, sosLine(p, now),
       el('button', { type: 'button', onclick: () => { select(p.account); if (p.sos.lat !== null) map?.show(p.sos.lat, p.sos.lon); } }, 'Show'))),
-    ...quiet.map(p => el('span', {},
+    quiet.map(p => el('span', { 'data-key': p.account },
       `No updates from ${nameOf(p.account)} for over ${minutes(p.quiet)}. Their phone may be off, out of battery or without a connection.`,
       el('button', { type: 'button', onclick: () => select(p.account) }, 'Show'))),
   );
@@ -781,10 +812,10 @@ function renderSettings(st) {
     ['Post-quantum encryption', PQ_STATUS[device.postQuantum] ?? 'Checking…'],
     ['Your family requires it', familyRow],
   ];
-  $('about').replaceChildren(...rows.flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v)]));
-  $('pq-note').textContent = pqExplain(device.postQuantum);
+  fill($('about'), rows.flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v)]));
+  fill($('pq-note'), pqExplain(device.postQuantum));
   $('pq-note').classList.toggle('error', device.postQuantum === 'lost' || device.postQuantumStalled);
-  $('pq-family').textContent = familyNote;
+  fill($('pq-family'), familyNote);
 }
 
 main();

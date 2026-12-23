@@ -39,7 +39,7 @@ import (
 // it to; the map's files come from the share viewer (package viewer).
 //
 //go:embed static/index.html static/webmap.css static/app.js static/device.mjs static/family.mjs
-//go:embed static/familymap.mjs static/blocks.mjs static/store.mjs static/qr.mjs static/pq.mjs static/kinfold.mjs static/kinfold.mjs.LICENSE.txt
+//go:embed static/familymap.mjs static/blocks.mjs static/store.mjs static/keep.mjs static/rows.mjs static/qr.mjs static/pq.mjs static/kinfold.mjs static/kinfold.mjs.LICENSE.txt
 var static embed.FS
 
 // The most body a forwarded call can need, from the limits the server holds each call to (API.md §3).
@@ -65,6 +65,9 @@ const (
 	// streamPing is how often the stream's other end hears from this device: the server closes
 	// a stream that has heard nothing for 35 minutes (API.md §7), and a page can't send pings.
 	streamPing = 5 * time.Minute
+	// streamPong is how long the server has to answer such a ping. One that doesn't has gone without
+	// a word, as when its machine lost power, and the page would go on saying that it is live.
+	streamPong = 30 * time.Second
 	// streamMax is the largest message the stream sends: a record holding the largest copy of an
 	// envelope.
 	streamMax = 1 << 20
@@ -99,6 +102,8 @@ type Map struct {
 	proxy     *httputil.ReverseProxy
 	transport http.RoundTripper
 	mux       *http.ServeMux
+	// ping and pong are streamPing and streamPong, but in a test that can't wait for them.
+	ping, pong time.Duration
 }
 
 // New checks cfg and makes the web map.
@@ -110,7 +115,7 @@ func New(cfg Config) (*Map, error) {
 	if cfg.Log == nil {
 		cfg.Log = slog.New(slog.DiscardHandler)
 	}
-	m := &Map{cfg: cfg, hosts: map[string]bool{}, transport: cfg.Transport}
+	m := &Map{cfg: cfg, hosts: map[string]bool{}, transport: cfg.Transport, ping: streamPing, pong: streamPong}
 	for _, h := range cfg.Hosts {
 		m.hosts[strings.ToLower(h)] = true
 	}
@@ -450,16 +455,23 @@ func (m *Map) stream(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	go func() {
-		t := time.NewTicker(streamPing)
+		t := time.NewTicker(m.ping)
 		defer t.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				pctx, pcancel := context.WithTimeout(ctx, 30*time.Second)
-				server.Ping(pctx)
+				pctx, pcancel := context.WithTimeout(ctx, m.pong)
+				err := server.Ping(pctx)
 				pcancel()
+				if err != nil {
+					if ctx.Err() == nil {
+						m.cfg.Log.Warn("the server's stream stopped answering", "error", errorKind(err))
+					}
+					end(4000, "the server stopped answering; connect again later")
+					return
+				}
 			}
 		}
 	}()

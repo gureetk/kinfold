@@ -44,6 +44,19 @@ const FIRST_WAIT = { log: 5_000, hand_over: 60_000 };
 const LONGEST_TIMER = DAY;
 /** The time to live of what this device sends: a refresh_req matters for a day. */
 const TTL_S = 86_400;
+/** How long one call may take, answer and all: longer than the server holds a long poll, 25 seconds. Without an end, one that hangs would hold up everything that waits for it. */
+export const CALL_LIMIT = 60_000;
+/** How soon what came in is saved, all that came meanwhile with it. */
+const SAVE_AFTER = 2_000;
+/** The time of last use is saved at most this often: IDLE_LIMIT counts in days. */
+const TOUCH_EVERY = 3_600_000;
+/**
+ * A family that the server has said for this long, by its own clock, that it doesn't have is
+ * forgotten: a device that was removed can read of its removal for 30 days and gets that answer
+ * from then on (API.md §6). So does every device of a family that the server has lost, and there
+ * the phones put it back.
+ */
+export const MISSING_LIMIT = 30 * DAY;
 /** A refresh_req is sent again at most this often. */
 const ASK_EVERY = 10 * 60_000;
 
@@ -156,7 +169,7 @@ export class Api {
       headers['Content-Type'] = 'application/json';
       sent = JSON.stringify(body);
     }
-    const res = await this.fetch(this.base + path, { method, headers, body: sent, cache: 'no-store', credentials: 'omit', redirect: 'error' });
+    const res = await this.fetch(this.base + path, { method, headers, body: sent, cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(CALL_LIMIT) });
     // Not from a 503: it is what a server answers while its clock isn't synchronized, and one that
     // hasn't been updated says its wrong time with it (API.md §2).
     const t = res.status === 503 ? 0 : Number(res.headers.get('Kinfold-Time'));
@@ -453,6 +466,7 @@ function newCircle(id, secrets = new Map()) {
     // it first stood in that log (§7.6).
     changesSeen: new Map(),
     trouble: null,   // why its last fetch of the log failed (WebDevice.sync), or null
+    missingSince: null,  // since when, by the server's clock, it has said each time that it doesn't have the family (MISSING_LIMIT)
     behind: null,    // when, by the same clock, the server first served less of the log than this browser verified (§6.7)
     hidden: [],      // { head, device, account, kind }: heads that a device named and the server doesn't show (§7.7)
     letThrough: [],  // such heads, once the person has compared with whoever named them
@@ -469,7 +483,8 @@ const MAX_HIDDEN = 8;
  * { k: 'hidden', devices } for a change that members' devices know of and the server doesn't show
  * (§7.7); { k: 'branched' } for another history than the one verified (§6.7); 'broken' for a log that
  * doesn't check out, and 'newer' for one that only a newer page can read; 'behind' for one that has been
- * shorter than the one verified for more than a day; and 'failed' while the last fetch got no answer.
+ * shorter than the one verified for more than a day; 'missing' while the server says it doesn't have the
+ * family; and 'failed' while the last fetch got no answer.
  */
 export function troublesOf(c, wall) {
   const out = [];
@@ -521,10 +536,11 @@ function within(pending) {
 
 /**
  * A family this browser is no longer in: what it keeps of it is that, and nothing of the family's
- * own, neither its log nor its secrets nor its places.
+ * own, neither its log nor its secrets nor its places. missing: that no log said so, but the server
+ * has long not had the family (MISSING_LIMIT), which the page says until it is told not to (dismiss).
  */
-function leave(c) {
-  Object.assign(c, newCircle(c.id), { removed: true });
+function leave(c, missing = false) {
+  Object.assign(c, newCircle(c.id), { removed: true, missing });
 }
 
 // ---------------------------------------------------------------------------
@@ -556,9 +572,20 @@ export class WebDevice {
     this.queue = new Queue();
     this.replay = new Map();
     this.cursor = null;
+    /** What changed since it was last saved (commit): circles, and whether the replay record and the cursor did. */
+    this.unsaved = { circles: new Set(), replay: false, cursor: false };
+    /** What the page keeps of what the device gives it (keep.mjs), which is saved with the device's own. */
+    this.page = null;
+    /** The save going on, if any, and the one that waits for it to end. */
+    this.saving = Promise.resolve();
+    this.nextSave = null;
+    this.saveTimer = null;
     /** Set once a record could be neither handled nor kept, as when the disk is full: the cursor stays until the inbox is read again. */
     this.missed = false;
-    /** The envelopes being handled now, so that a log fetched for one doesn't start on it again. */
+    /**
+     * The envelopes being handled now, by their keys in the replay record, so that a log fetched for
+     * one doesn't start on it again, and none is saved as taken before the page has it.
+     */
     this.handling = new Set();
     /** The next try after a catch-up that failed, and how long it waits (catchUpLater). */
     this.catchUpTimer = null;
@@ -805,9 +832,10 @@ export class WebDevice {
 
   /**
    * Whether this browser has stopped sending to c, as the protocol asks: while the server's log is
-   * another than the one it verified (§6.7), or lacks a head that a member's device named (§7.7).
+   * another than the one it verified (§6.7), or lacks a head that a member's device named (§7.7). And
+   * while the server doesn't have the family, since it wouldn't take it.
    */
-  stoppedSending(c) { return c.trouble === 'branched' || !!c.hidden?.length; }
+  stoppedSending(c) { return c.trouble === 'branched' || c.trouble === 'missing' || !!c.hidden?.length; }
 
   /** Keeps head, which sender signed and the server doesn't show (§7.7), unless the person let it through. */
   async noteHidden(c, sender, head) {
@@ -856,13 +884,15 @@ export class WebDevice {
       try {
         r = await this.authed(() => this.api.call('GET', `/v1/circles/${b64(c.id)}/log${after}`));
       } catch (e) {
-        if (e instanceof ApiError && e.status === 404) {
-          // Not this device's family (any more): it was removed more than 30 days ago, or never added.
-          leave(c);
-          await this.saveCircle(c);
-          return true;
-        }
-        throw e;
+        if (!(e instanceof ApiError) || e.status !== 404) throw e;
+        if (!this.missingTooLong(c)) throw new DeviceError('the server doesn\'t have this family', 'missing');
+        leave(c, true);
+        await this.saveCircle(c);
+        return true;
+      }
+      if (c.missingSince != null) {
+        c.missingSince = null;
+        noted = true;
       }
       const frames = unframe(r.bytes);
       for (const raw of frames) {
@@ -919,6 +949,25 @@ export class WebDevice {
       await this.saveCircle(c);
     }
     return changed;
+  }
+
+  /**
+   * The server has just said that it doesn't have c. That is what a browser gets that was removed more
+   * than 30 days ago, and what every device gets from a server restored from an old backup, or from
+   * something else that answers at its address. So c keeps everything, its secrets too, until the
+   * server has said nothing else for MISSING_LIMIT by its own clock; then this is true.
+   */
+  missingTooLong(c) {
+    if (!this.api.clock.heard) return false;
+    const now = this.api.clock.now();
+    c.missingSince = Math.min(c.missingSince ?? now, now);
+    return now - c.missingSince > MISSING_LIMIT;
+  }
+
+  /** The person has read that c was forgotten because the server didn't have it. */
+  dismiss(c) {
+    c.missing = false;
+    return this.saveCircle(c);
   }
 
   /** This browser's own wall clock in ms, which no server sets (§7.6); a test replaces it. */
@@ -1077,19 +1126,19 @@ export class WebDevice {
     const raw = record.slice(8);
     const c = this.circles.get(hex(raw.slice(4, 20)));
     if (!c || c.removed) return;
-    const key = sentAs(record), one = hex(c.id) + key;
+    const key = sentAs(record), one = `${hex(c.id)}:${key.slice(0, 32)}:${key ? BigInt('0x' + key.slice(32)) : ''}`;
     const kept = c.pending.find(p => p.key === key);
     // One the page failed on waits for its turn, however often the server gives it again.
     if (this.handling.has(one) || (kept?.why === 'hand_over' && dueIn(kept, this.wallNow()) > 0)) return;
     this.handling.add(one);
     try {
-      await this.handle(c, record, raw, receivedAt, kept);
+      await this.handle(c, record, raw, receivedAt, kept, one);
     } finally {
       this.handling.delete(one);
     }
   }
 
-  async handle(c, record, raw, receivedAt, kept) {
+  async handle(c, record, raw, receivedAt, kept, one) {
     const open = async () => {
       // The records as they stand by the clock now, for the days of §7.6. An envelope that was kept
       // once it had passed step 11 is judged by when it did.
@@ -1151,16 +1200,19 @@ export class WebDevice {
         await this.takeSecrets(c, r.payload);
       } else {
         step = 'hand_over';
-        await this.listeners.onDelivery({
+        this.listeners.onDelivery({
           circleId: c.id, payload: r.payload, kind: v.kind, seq: v.seq, sentAt: Number(v.sent_at), receivedAt,
           sender: senderOf(sender),
         });
       }
+      // The page has it: from here a save has both what it brought and that it was taken, never one alone.
+      this.handling.delete(one);
+      this.unsaved.replay = true;
     } catch (e) {
       this.replay.delete(r.replayKey);
       return later(step, step === 'log' ? 'log' : 'delivery', e, true);
     }
-    this.saveReplaySoon();
+    this.saveSoon();
     await this.unkeep(c, sentAs(record));
   }
 
@@ -1414,7 +1466,7 @@ export class WebDevice {
       case 0x02: {
         // After the records before it: a cursor kept ahead of them would skip them next time.
         const cursor = dec.decode(body);
-        await this.queue.run(() => this.saveCursor(cursor));
+        await this.queue.run(() => this.moveCursor(cursor));
         break;
       }
       case 0x03: {
@@ -1533,7 +1585,6 @@ export class WebDevice {
       for (const id of this.pqKeys.keys()) if (!this.rec.deks.some(k => k.keyId === id)) this.pqKeys.delete(id);
       await this.saveDevice();
       if (failed) throw failed;
-      await this.saveDevice();
       return renewed;
     });
   }
@@ -1621,10 +1672,12 @@ export class WebDevice {
 
   /**
    * Removes this browser from every family it is in, deregisters it, and forgets everything it
-   * holds. What the server refuses doesn't stop the forgetting.
+   * holds. What the server refuses doesn't stop the forgetting. True if every family's log took the
+   * browser out; otherwise a family lists it until someone removes it on a phone.
    */
-  async remove() {
-    await this.queue.run(async () => {
+  remove() {
+    return this.queue.run(async () => {
+      let left = true;
       this.stopStream();
       for (const c of this.circles.values()) {
         if (c.removed) continue;
@@ -1634,6 +1687,7 @@ export class WebDevice {
           const body = K.serializeEntryBody(K.ENTRY.REMOVE_DEVICE, { device_id: this.deviceId, epoch_commit: new Uint8Array(32), wraps: [] });
           await this.append(c, K.ENTRY.REMOVE_DEVICE, body);
         } catch (e) {
+          left = false;
           this.listeners.onRefused({ what: 'remove', error: e.code ?? e.message });
         }
       }
@@ -1644,6 +1698,7 @@ export class WebDevice {
       }
       this.api.token = null;
       await this.forgetAll();
+      return left;
     });
   }
 
@@ -1656,10 +1711,10 @@ export class WebDevice {
     this.gone = true;
     this.pqKeys.clear();
     this.stopStream();
-    clearTimeout(this.replayTimer);
+    clearTimeout(this.saveTimer);
     clearTimeout(this.retryTimer);
     clearTimeout(this.catchUpTimer);
-    this.replayTimer = this.retryTimer = this.catchUpTimer = null;
+    this.saveTimer = this.retryTimer = this.catchUpTimer = null;
     await this.store.clear();
   }
 
@@ -1669,12 +1724,14 @@ export class WebDevice {
   }
 
   /**
-   * Notes that the browser is in use now (IDLE_LIMIT) and saves it, under the queue, so that it
-   * never saves a record that renewKey is replacing.
+   * Notes that the browser is in use now (IDLE_LIMIT) and saves it, once an hour, under the queue, so
+   * that it never saves a record that renewKey is replacing.
    */
   touch() {
     return this.queue.run(async () => {
-      this.rec.usedAt = this.api.clock.now();
+      const now = this.api.clock.now();
+      if (Math.abs(now - this.rec.usedAt) < TOUCH_EVERY) return;
+      this.rec.usedAt = now;
       await this.saveDevice();
     });
   }
@@ -1699,31 +1756,74 @@ export class WebDevice {
     await this.store.put('device', rec);
   }
 
+  /** Saves c, and with it whatever else has changed (commit). */
   async saveCircle(c) {
-    if (this.gone) return;
-    await this.store.put('circle:' + hex(c.id), c);
+    this.unsaved.circles.add(c);
+    await this.commit();
+  }
+
+  /** What came before cursor has been dealt with, unless something of it was missed. */
+  moveCursor(cursor) {
+    if (this.missed) return;
+    this.cursor = cursor;
+    this.unsaved.cursor = true;
+    this.saveSoon();
   }
 
   async saveCursor(cursor) {
-    if (this.missed) return;
-    this.cursor = cursor;
-    if (this.gone) return;
-    await this.store.put('cursor', cursor);
+    this.moveCursor(cursor);
+    await this.commit();
   }
 
-  saveReplaySoon() {
-    if (this.replayTimer || this.gone) return;
-    this.replayTimer = setTimeout(() => {
-      this.replayTimer = null;
+  /** Has what changed saved within SAVE_AFTER. */
+  saveSoon() {
+    if (this.saveTimer || this.gone) return;
+    this.saveTimer = setTimeout(() => {
+      // What couldn't be saved is tried again with the next change; until then the server has it still.
+      this.commit().catch(() => {});
+    }, SAVE_AFTER);
+    this.saveTimer.unref?.(); // Node would wait for it; a browser has no unref
+  }
+
+  /**
+   * Saves everything that changed, the page's records with the device's, all of it or nothing: what
+   * a message brought, that it was taken, and how far the inbox was read. A page closed at any
+   * moment so finds, when it opens again, what it had at one moment before, and the server gives it
+   * what came after. One save goes on at a time, and all that ask for one meanwhile share the next.
+   */
+  commit() {
+    this.nextSave ??= this.saving.then(() => {
+      this.nextSave = null;
+      const done = this.write();
+      this.saving = done.catch(() => {});
+      return done;
+    });
+    return this.nextSave;
+  }
+
+  async write() {
+    clearTimeout(this.saveTimer);
+    this.saveTimer = null;
+    if (this.gone) return;
+    const { circles, replay, cursor } = this.unsaved;
+    const page = this.page?.changes() ?? null;
+    if (!circles.size && !replay && !cursor && !page) return;
+    this.unsaved = { circles: new Set(), replay: false, cursor: false };
+    const puts = [...circles].map(c => ['circle:' + hex(c.id), c]);
+    if (replay) {
       K.pruneReplayRecord(this.replay, this.api.clock.now());
-      this.store.put('replay', this.replay).catch(() => {});
-    }, 2000);
-  }
-
-  async flush() {
-    clearTimeout(this.replayTimer);
-    this.replayTimer = null;
-    if (this.gone) return;
-    await this.store.put('replay', this.replay);
+      puts.push(['replay', new Map([...this.replay].filter(([key]) => !this.handling.has(key)))]);
+    }
+    if (cursor) puts.push(['cursor', this.cursor]);
+    try {
+      await this.store.write([...puts, ...page?.puts ?? []], page?.drops);
+      page?.done(true);
+    } catch (e) {
+      for (const c of circles) this.unsaved.circles.add(c);
+      this.unsaved.replay ||= replay;
+      this.unsaved.cursor ||= cursor;
+      page?.done(false);
+      throw e;
+    }
   }
 }

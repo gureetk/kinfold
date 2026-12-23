@@ -95,6 +95,12 @@ func (u *upstream) count() int {
 
 // page is the web map in front of up, at its own address.
 func page(t *testing.T, up *upstream) (*httptest.Server, string) {
+	srv, host, _ := pageAndMap(t, up)
+	return srv, host
+}
+
+// pageAndMap is page, with the web map itself.
+func pageAndMap(t *testing.T, up *upstream) (*httptest.Server, string, *Map) {
 	var m *Map
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { m.Handler().ServeHTTP(w, r) }))
 	t.Cleanup(srv.Close)
@@ -105,7 +111,7 @@ func page(t *testing.T, up *upstream) (*httptest.Server, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return srv, host
+	return srv, host, m
 }
 
 func do(t *testing.T, method, u string, body []byte, header map[string]string) *http.Response {
@@ -206,7 +212,7 @@ func TestPage(t *testing.T) {
 		t.Error("the page doesn't load its script as a file, or carries one inline")
 	}
 
-	for _, name := range []string{"app.js", "device.mjs", "family.mjs", "familymap.mjs", "blocks.mjs", "store.mjs", "qr.mjs", "pq.mjs", "kinfold.mjs", "webmap.css",
+	for _, name := range []string{"app.js", "device.mjs", "family.mjs", "familymap.mjs", "blocks.mjs", "store.mjs", "keep.mjs", "rows.mjs", "qr.mjs", "pq.mjs", "kinfold.mjs", "webmap.css",
 		"maplibre-gl.mjs", "maplibre-gl-worker.mjs", "maplibre-gl.css", "pmtiles.js", "map-style.json", "map-style-dark.json",
 		"mapstyle.js", "glyphs/Noto%20Sans%20Regular/0-255.pbf", "kinfold.mjs.LICENSE.txt", "maplibre-gl.LICENSE.txt"} {
 		resp := do(t, "GET", srv.URL+"/assets/"+name, nil, map[string]string{"Accept-Encoding": "gzip"})
@@ -501,6 +507,52 @@ func TestStream(t *testing.T) {
 	c.Write(ctx, websocket.MessageBinary, []byte("{}"))
 	if _, _, err := c.Read(ctx); websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
 		t.Errorf("without a session: %v", err)
+	}
+}
+
+// A server that goes without a word, as when its machine loses power, doesn't leave the page "live": a
+// ping it doesn't answer closes the stream, and the page connects again. One that answers is left alone.
+func TestStreamServerGone(t *testing.T) {
+	up := newUpstream(t)
+	over := make(chan struct{})
+	defer close(over)
+	up.ws = func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		c.Write(r.Context(), websocket.MessageBinary, []byte{0x02, 'c'})
+		if r.Header.Get("Authorization") == "Bearer alive" {
+			c.Read(r.Context()) // which answers pings
+			return
+		}
+		<-over // nobody reads, so nothing is answered
+	}
+	srv, host, m := pageAndMap(t, up)
+	m.ping, m.pong = 50*time.Millisecond, 200*time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	open := func(token string) *websocket.Conn {
+		c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/api/v1/stream",
+			&websocket.DialOptions{HTTPHeader: http.Header{"Origin": {"http://" + host}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Write(ctx, websocket.MessageText, []byte(`{"token":"`+token+`"}`))
+		if _, _, err := c.Read(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	if _, _, err := open("gone").Read(ctx); websocket.CloseStatus(err) != 4000 {
+		t.Errorf("a server that stopped answering: %v", err)
+	}
+	alive := open("alive")
+	defer alive.CloseNow()
+	short, done := context.WithTimeout(ctx, time.Second)
+	defer done()
+	if _, _, err := alive.Read(short); websocket.CloseStatus(err) != -1 || short.Err() == nil {
+		t.Errorf("a server that answers its pings: %v", err)
 	}
 }
 

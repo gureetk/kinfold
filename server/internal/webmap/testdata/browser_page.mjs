@@ -3,13 +3,16 @@
 // The page that browser.mjs opens in a real browser, twice on the same profile: a linked browser,
 // as device.mjs keeps it in IndexedDB, makes its X-Wing key the way the web map does, and the
 // device record must read back, and open what is sealed to that key, after the database is
-// reopened (phase 1) and after the browser restarted (phase 2). run() never throws: it answers
+// reopened (phase 1) and after the browser restarted (phase 2). The first launch also checks two
+// things that only a browser has: that a save is kept whole or not at all, and that the page's
+// lists change without replacing what someone has the focus on. run() never throws: it answers
 // with what failed.
 
 import { Api, TrustedClock, WebDevice, BUNDLE_LIFE, FEATURES } from '../static/device.mjs';
 import { IdbStore } from '../static/store.mjs';
 import * as K from '../static/kinfold.mjs';
 import * as PQ from '../static/pq.mjs';
+import { el, fill } from '../static/rows.mjs';
 
 const DB = 'kinfold-webmap-browser-test';
 
@@ -64,6 +67,52 @@ function holdsXWingKey(v, seen = new Set()) {
   return values.some(x => holdsXWingKey(x, seen));
 }
 
+/** A save of several records, one of which the browser can't keep, leaves all of them as they were. */
+async function savesWhole(store, check) {
+  await store.write([['test:a', 1], ['test:b', 1]]);
+  let refused = false;
+  try { await store.write([['test:a', 2], ['test:b', () => {}]], ['test:b']); } catch { refused = true; }
+  check('a save that can\'t be kept is refused', refused);
+  check('and nothing of it stays', await store.get('test:a') === 1 && await store.get('test:b') === 1);
+  const value = { n: 3 };
+  const saved = store.write([['test:a', value]], ['test:b']);
+  value.n = 4;
+  await saved;
+  check('a save takes what was there when it was asked for', (await store.get('test:a')).n === 3 && await store.get('test:b') === undefined);
+  await store.write([], ['test:a']);
+  check('and puts and drops', (await store.keys('test:')).length === 0);
+}
+
+/** Lists change what differs: a row that stays is the same element, with its focus, whatever comes and goes around it. */
+function rowsStay(check) {
+  const list = document.body.appendChild(el('ul'));
+  let picked = null;
+  const show = (...rows) => fill(list, rows.map(([key, name, note]) => el('li', { 'data-key': key },
+    el('button', { type: 'button', class: note ? 'noted' : null, onclick: () => { picked = `${key} ${name}`; } }, name, note ? el('span', {}, note) : null))));
+  const text = () => [...list.children].map(li => li.textContent).join();
+  show(['a', 'Ann'], ['b', 'Bo'], ['c', 'Cy']);
+  const button = list.children[1].firstChild;
+  button.focus();
+  show(['new', 'Al'], ['a', 'Ann'], ['b', 'Bo', ' 1 min ago']);
+  check('rows come and go around it', text() === 'Al,Ann,Bo 1 min ago');
+  check('the one with the focus stays, and keeps it', list.children[2].firstChild === button && document.activeElement === button && button.className === 'noted');
+  show(['a', 'Ann'], ['b', 'Bob', ' 2 min ago']);
+  button.click();
+  check('what it does is what it says now', picked === 'b Bob' && text() === 'Ann,Bob 2 min ago' && document.activeElement === button);
+  let changes = 0;
+  const watch = new MutationObserver(m => { changes += m.length; });
+  watch.observe(list, { subtree: true, childList: true, characterData: true, attributes: true });
+  show(['a', 'Ann'], ['b', 'Bob', ' 2 min ago']);
+  changes += watch.takeRecords().length;
+  watch.disconnect();
+  check(`the same again changes nothing (${changes})`, changes === 0);
+  show(['b', '<b>Bob</b>'], ['a', 'Ann']);
+  check('a new order, and names as text', text() === '<b>Bob</b>,Ann' && !list.querySelector('b'));
+  fill(list);
+  check('and nothing at all', list.childNodes.length === 0);
+  list.remove();
+}
+
 export async function run(phase) {
   const out = { phase, ua: navigator.userAgent, xwing: K.xwingAvailable(), failures: [] };
   const check = (what, ok) => { if (!ok) out.failures.push(what); };
@@ -75,6 +124,7 @@ export async function run(phase) {
     out.status = await PQ.xwingStatus();
     const xwing = out.status === 'ready';
     if (phase === 1) {
+      rowsStay(check);
       if (out.xwing) {
         // What this browser does with a non-extractable X-Wing CryptoKey, for the log.
         const kp = await crypto.subtle.generateKey({ name: K.XWING }, false, ['encapsulateBits', 'decapsulateBits']);
@@ -82,6 +132,7 @@ export async function run(phase) {
       }
       await deleteDb();
       const store = await IdbStore.open(DB);
+      await savesWhole(store, check);
       await store.put('device', await classicalRecord(now));
       const d = await WebDevice.load(api, store);
       // A browser that has X-Wing replaces its classical bundle at once, with an X-Wing key.

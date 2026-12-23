@@ -8,7 +8,7 @@
 // Each function takes the model and gives it back changed; nothing here touches the network,
 // the page or a key. Accounts, devices, places and families are keyed by their IDs in hex.
 
-import { toHex as hex, b64uDecode, bytesEqual, countTimes, hasPq, OPTION } from './kinfold.mjs';
+import { toHex as hex, b64uDecode, countTimes, hasPq, OPTION } from './kinfold.mjs';
 
 const DAY = 86_400_000;
 /** An SOS nobody ended is over this long after its last message, as on the phones. */
@@ -300,9 +300,17 @@ function position(f, p, account, by, ctx) {
     }
   }
   const h = f.history[account] ?? (f.history[account] = []);
-  const have = new Set(h.map(x => x[0]));
-  for (const pt of points) if (!have.has(pt[0])) h.push(pt);
-  h.sort((a, b) => a[0] - b[0]);
+  for (const pt of points) insert(h, pt);
+}
+
+/** Puts pt where it belongs in h, oldest first, unless h has one from its time: at the end nearly always. */
+function insert(h, pt) {
+  let lo = !h.length || h.at(-1)[0] < pt[0] ? h.length : 0, hi = h.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (h[mid][0] < pt[0]) lo = mid + 1; else hi = mid;
+  }
+  if (h[lo]?.[0] !== pt[0]) h.splice(lo, 0, pt);
 }
 
 function heard(f, account, ts) {
@@ -544,6 +552,12 @@ export function walkLate(w, now) {
   return now > w.until && now <= w.until + WALK_OVER;
 }
 
+/** The walk someone is on, late or not, or null: one that nobody ended is over too. */
+function walkOn(f, account, now) {
+  const w = f.walks[account];
+  return w && (now === null || now <= w.until + WALK_OVER) ? w : null;
+}
+
 /**
  * A stored place (§8.7) that passed every check: kept, replaced, or deleted. `place` objects
  * are the only type there is.
@@ -632,7 +646,8 @@ export function prune(f, states, me, now, mine = HISTORY_DAYS) {
   for (const st of states) {
     for (const m of st.members.values()) for (const k of m.devices.keys()) devices.add(k).add(`${hex(st.circle_id)}/${k}`);
   }
-  for (const map of [f.seqs, f.profileSeqs ?? {}]) for (const k of Object.keys(map)) if (!devices.has(k)) delete map[k];
+  for (const map of [f.seqs, f.profileSeqs ?? {}, f.deviceNames]) for (const k of Object.keys(map)) if (!devices.has(k)) delete map[k];
+  for (const k of Object.keys(f.walks)) if (!walkOn(f, k, now)) delete f.walks[k];
   dropStaleDowngrades(f, now);
   for (const map of [f.unheardAt ?? {}, f.unreadable ?? {}, f.unreadableAt ?? {}]) for (const k of Object.keys(map)) if (!devices.has(k)) delete map[k];
   // A device that left the family has nobody to leave out, and nobody leaves it out.
@@ -707,7 +722,7 @@ export function people(f, states, me, now = null) {
     for (const [k, m] of st.members) {
       const p = out.get(k) ?? {
         account: k, name: f.names[k] ?? null, color: f.colors[k] ?? null, me: k === me, teen: false, families: [],
-        seen: f.seen[k] ?? null, status: f.status[k] ?? null, heard: f.heard[k] ?? null, sos: sosOn(f, k, now), walk: f.walks[k] ?? null,
+        seen: f.seen[k] ?? null, status: f.status[k] ?? null, heard: f.heard[k] ?? null, sos: sosOn(f, k, now), walk: walkOn(f, k, now),
         stopped: stoppedAt(f, k)?.ts ?? null, quiet: null, devices: [],
       };
       p.teen ||= m.role === 'teen';
@@ -724,5 +739,3 @@ export function people(f, states, me, now = null) {
   const rank = p => (p.me ? 0 : p.name ? 1 : 2);
   return [...out.values()].sort((a, b) => rank(a) - rank(b) || (a.name ?? '').localeCompare(b.name ?? ''));
 }
-
-export { bytesEqual };

@@ -54,6 +54,34 @@ const ctx = (me, st = state(), now = NOW + 60_000) => ({ state: st, me: toHex(me
   check('an unknown type is ignored', Object.keys(f.seen).length === 1);
 }
 
+// A history stays in order, one position for each time, whatever order they come in, and a long one costs little.
+{
+  const f = F.emptyFamily();
+  const a = toHex(ADULT);
+  const times = Array.from({ length: 400 }, (_, i) => NOW - 400_000 + ((i * 149) % 400) * 1000);
+  times.forEach((ts, i) => F.deliver(f, d(ADULT, 11, { t: 'loc', ts, lat: i, lon: 1, acc: 5, prec: 'exact', prev: [[ts, 9, 9, 9], [times[0], 9, 9, 9]] }, 10 + i), ctx(GUARDIAN)));
+  const got = f.history[a].map(x => x[0]);
+  check('out of order, twice over: in order, each once', got.length === 400 && got.every((ts, i) => i === 0 || ts > got[i - 1]));
+  check('and the first to come stays', f.history[a].find(x => x[0] === times[0])[1] === 0);
+  const long = F.emptyFamily();
+  const began = performance.now();
+  for (let i = 0; i < 16_000; i++) F.deliver(long, d(ADULT, 11, { t: 'loc', ts: NOW - DAY + i * 5000, lat: i, lon: 1, acc: 5, prec: 'exact' }, 1000 + i, NOW), ctx(GUARDIAN));
+  check('16,000 positions in well under two seconds', long.history[a].length === 16_000 && performance.now() - began < 2_000);
+}
+
+// The names of someone's devices go with the devices, not with their person.
+{
+  const f = F.emptyFamily();
+  f.deviceNames = { [toHex(id(11))]: 'Pixel', [toHex(id(77))]: 'Sold' };
+  F.prune(f, [state()], toHex(GUARDIAN), NOW);
+  check('a device in the family keeps its name', f.deviceNames[toHex(id(11))] === 'Pixel');
+  check('one that is gone does not', !(toHex(id(77)) in f.deviceNames));
+  const st = state();
+  st.members.delete(toHex(ADULT));
+  F.prune(f, [st], toHex(GUARDIAN), NOW);
+  check('nor do those of someone who left', Object.keys(f.deviceNames).length === 0);
+}
+
 // An older envelope changes neither a name nor a status, however late it comes (§7.6).
 {
   const f = F.emptyFamily();
@@ -288,6 +316,16 @@ const ctx = (me, st = state(), now = NOW + 60_000) => ({ state: st, me: toHex(me
   check('nor another walk whose end came first', !f.walks[toHex(ADULT)]);
   F.deliver(f, d(ADULT, 11, { t: 'walk', id: 'w3', ts: NOW - 14 * 3_600_000, state: 'start', until: NOW - 13 * 3_600_000 }), ctx(GUARDIAN));
   check('nor one that was over 13 hours ago', !f.walks[toHex(ADULT)]);
+  // Nobody ended it: the page lets go of it 12 hours after its end, as the phones do.
+  F.deliver(f, d(ADULT, 11, { t: 'walk', id: 'w4', ts: NOW + 4, state: 'start', until: NOW + 1_800_000 }), ctx(GUARDIAN));
+  const until = NOW + 1_800_000, half = 12 * 3_600_000;
+  const shown = now => F.people(f, [state()], toHex(GUARDIAN), now).find(p => p.account === toHex(ADULT)).walk;
+  check('a walk nobody ended shows, late, for 12 hours', shown(until + half)?.id === 'w4' && F.walkLate(shown(until + half), until + half));
+  check('and then no more', shown(until + half + 1) === null);
+  F.prune(f, [state()], toHex(GUARDIAN), until + half);
+  check('it is kept until then', !!f.walks[toHex(ADULT)]);
+  F.prune(f, [state()], toHex(GUARDIAN), until + half + 1);
+  check('and no longer', !f.walks[toHex(ADULT)]);
   const starts = () => f.events.filter(e => e.k === 'walk_start').length;
   const before = starts();
   for (const ts of [NOW + 4, NOW + 5]) F.deliver(f, d(ADULT, 11, { t: 'walk', id: 'w4', ts, state: 'start', until: NOW + 1_800_000 }), ctx(GUARDIAN));

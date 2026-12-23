@@ -9,6 +9,11 @@ import { openMap } from './map.js';
 const $ = id => document.getElementById(id);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+/** Longer than the server holds a call that has nothing new, 25 seconds: one that hangs says nothing, and is made again. */
+const CALL_LIMIT = 40_000;
+/** A position this old stands out: whoever waits for someone shouldn't take it for a new one. */
+const OLD = 10 * 60_000;
+
 function say(text) {
   $('status').textContent = text;
 }
@@ -24,12 +29,64 @@ function ended() {
   say('This link has ended.');
 }
 
+/** How far the server's clock is ahead of this device's, whose own may be wrong by hours. */
+let ahead = 0;
+const now = () => Date.now() + ahead;
+
+/** The time on the server's answer, which a server whose clock isn't synchronized leaves out. */
+function hearTime(res) {
+  const t = Number(res.headers.get('Kinfold-Time'));
+  if (Number.isSafeInteger(t) && t > 0) {
+    ahead = t - Date.now();
+  }
+}
+
 function ago(ts) {
-  const min = Math.round((Date.now() - ts) / 60000);
+  const min = Math.round((now() - ts) / 60000);
   if (min < 1) return 'just now';
   if (min < 60) return `${min} min ago`;
-  return new Date(ts).toLocaleString();
+  return `${Math.round(min / 60)} h ago (${new Date(ts).toLocaleString()})`;
 }
+
+/** When the position shown was taken, in milliseconds; null while there is none. */
+let shownAt = null;
+
+/** Says how old the position is now, which changes while nothing new comes. */
+function age() {
+  if (shownAt === null) return;
+  const text = ago(shownAt);
+  if ($('when').textContent !== text) $('when').textContent = text;
+  $('when').className = now() - shownAt >= OLD ? 'old' : '';
+}
+
+/**
+ * Where a tap on the link leads, by the kind of device: Safari and browsers on computers do nothing
+ * with a geo: link. The position leaves this page only with that tap, and the page says to whom.
+ */
+function mapLink(lat, lon) {
+  const on = `${navigator.userAgentData?.platform ?? ''} ${navigator.userAgent}`;
+  if (/android/i.test(on)) {
+    return { href: `geo:${lat},${lon}?q=${lat},${lon}`, label: 'Open in a map app', leads: 'The map app you choose then learns this position.' };
+  }
+  if (/iphone|ipad|ipod|mac/i.test(on)) {
+    return { href: `https://maps.apple.com/?q=${lat},${lon}`, label: 'Open in Apple Maps', leads: 'Apple then learns this position and your internet address.' };
+  }
+  return {
+    href: `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=16/${lat}/${lon}`, label: 'Open on OpenStreetMap',
+    leads: 'openstreetmap.org then learns this position and your internet address.',
+  };
+}
+
+$('copy').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText($('pos').textContent);
+    $('copy').textContent = 'Copied';
+  } catch {
+    $('copy').textContent = 'It couldn’t be copied';
+  }
+  await sleep(2000);
+  $('copy').textContent = 'Copy the position';
+};
 
 function show(p) {
   if (!Number.isInteger(p.lat) || !Number.isInteger(p.lon) || !Number.isInteger(p.ts)) {
@@ -41,11 +98,15 @@ function show(p) {
   }
   $('pos').textContent = `${lat}, ${lon}`;
   $('acc').textContent = Number.isInteger(p.acc) ? `within ${p.acc} m${p.prec === 'approx' ? ' (approximate)' : ''}` : '';
-  $('when').textContent = ago(p.ts);
-  $('geo').href = `geo:${lat},${lon}`;
+  shownAt = p.ts;
+  age();
+  const link = mapLink(lat, lon);
+  $('maplink').href = link.href;
+  $('maplink').textContent = link.label;
+  $('leads').textContent = link.leads;
+  $('copy').hidden = !navigator.clipboard;
   $('where').hidden = false;
   $('open').hidden = false;
-  say('');
   showOnMap(p);
 }
 
@@ -74,25 +135,32 @@ async function main() {
   const latest = `/v1/shares/${b64uEncode(id)}/latest`;
   let after = 0n;
   let expiresAt = 0;
+  setInterval(age, 30_000);
+  document.addEventListener('visibilitychange', age); // timers may have stood still while the page was hidden
   for (;;) {
-    if (expiresAt && Date.now() >= expiresAt) {
+    if (expiresAt && now() >= expiresAt) {
       return ended();
     }
-    let res;
+    let status = 0, bytes;
     try {
-      res = await fetch(`${latest}?after=${after}&wait=25`,
-        { cache: 'no-store', referrerPolicy: 'no-referrer', headers: { 'Kinfold-Api': '1' } });
-    } catch {
+      const res = await fetch(`${latest}?after=${after}&wait=25`,
+        { cache: 'no-store', referrerPolicy: 'no-referrer', headers: { 'Kinfold-Api': '1' }, signal: AbortSignal.timeout(CALL_LIMIT) });
+      hearTime(res);
+      bytes = new Uint8Array(await res.arrayBuffer());
+      status = res.status;
+    } catch { /* no answer, or not all of it */ }
+    if (status === 404 || status === 410) {
+      return ended();
+    }
+    if (status !== 200 && status !== 204) {
       say('Can’t reach the server; trying again.');
+      age();
       await sleep(10000);
       continue;
     }
-    if (res.status === 404 || res.status === 410) {
-      return ended();
-    }
-    if (res.status === 200) {
+    if (status === 200) {
       try {
-        const u = await openUpdate(key, id, new Uint8Array(await res.arrayBuffer()));
+        const u = await openUpdate(key, id, bytes);
         if (u.seq > after) { // only newer updates count
           after = u.seq;
           expiresAt = u.expiresAt;
@@ -101,9 +169,9 @@ async function main() {
       } catch {
         await sleep(10000); // an update that doesn't open is ignored
       }
-    } else if (res.status !== 204) {
-      await sleep(10000);
     }
+    say(shownAt === null ? 'Waiting for the first position…' : '');
+    age();
   }
 }
 

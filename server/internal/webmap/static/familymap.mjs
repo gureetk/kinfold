@@ -16,18 +16,21 @@ const BLUE = '#2F6FDE';
 const GREY = '#8A8F98';
 const EMPTY = { type: 'FeatureCollection', features: [] };
 
-/** The map in el, or null where the server has no coarse archive or the browser can't draw one. */
+const LIMIT = 30_000;
+
+/** The map in el, or null where the server says it has no coarse archive. Anything else that keeps it from opening is thrown. */
 export async function openFamilyMap(el, onPick) {
-  try {
-    const head = await fetch(ARCHIVE, { headers: { Range: 'bytes=0-0' }, cache: 'no-store' });
-    if (head.status !== 206 && head.status !== 200) return null;
-    const load = async dark => viewerStyle(await (await fetch(styleFile(dark))).json(), location.origin, ARCHIVE);
-    const style = await load(DARK?.matches);
-    addProtocol('pmtiles', new globalThis.pmtiles.Protocol().tile);
-    return new FamilyMap(el, style, load, onPick);
-  } catch {
-    return null;
-  }
+  const head = await fetch(ARCHIVE, { headers: { Range: 'bytes=0-0' }, cache: 'no-store', signal: AbortSignal.timeout(LIMIT) });
+  if (head.status === 404) return null;
+  if (!head.ok) throw new Error(`the map's archive answers ${head.status}`);
+  const load = async dark => {
+    const style = await fetch(styleFile(dark), { signal: AbortSignal.timeout(LIMIT) });
+    if (!style.ok) throw new Error(`the map's style answers ${style.status}`);
+    return viewerStyle(await style.json(), location.origin, ARCHIVE);
+  };
+  const style = await load(DARK?.matches);
+  addProtocol('pmtiles', new globalThis.pmtiles.Protocol().tile);
+  return new FamilyMap(el, style, load, onPick);
 }
 
 const deg = e7 => e7 / 1e7;
