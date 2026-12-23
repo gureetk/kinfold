@@ -274,7 +274,7 @@ fun JoinTermsScreen(invite: Invite, myName: String?, onBack: () -> Unit, onJoin:
 /** Twelve groups of five digits (PROTOCOL.md §11), in three rows so it can be read aloud. */
 @Composable
 fun SafetyCodeText(code: String) {
-    val groups = code.chunked(5)
+    val groups = code.split(' ')
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             for (row in groups.chunked(4)) {

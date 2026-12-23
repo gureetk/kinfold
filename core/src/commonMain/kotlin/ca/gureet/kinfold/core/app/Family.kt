@@ -364,6 +364,12 @@ data class FamilyState(
 ) {
     /** Whether this phone has stopped sending to the family, an SOS included: [forkedBy], [cutBack] or [branched]. */
     val stopped: Boolean get() = forkedBy != null || cutBack || branched
+
+    /** Whose safety code (PROTOCOL.md §11) [alert] asks to compare, while they are in the family: the alert leads there. */
+    fun toCompare(alert: Alert): Person? {
+        if (alert.kind != AlertKind.SAFETY_CODE && alert.kind != AlertKind.OLD_KEY) return null
+        return people.firstOrNull { it.accountId == alert.account && !it.isMe }
+    }
 }
 
 /**
@@ -818,6 +824,19 @@ class Family(internal val host: FamilyHost) {
     }
 
     // ---- who is in the family (PROTOCOL.md §6.4) ----
+
+    /**
+     * The safety code with [account] (§11), which their phone shows too: from the account key this
+     * phone itself holds, and theirs as the family's log has it now. Null when they aren't in the
+     * family, and for this person's own account. It takes thousands of hashes, so a screen asks for
+     * it as it opens, and it isn't in [ui].
+     */
+    suspend fun safetyCode(account: Bytes): String? {
+        val c = client() ?: return null
+        if (account == c.keys.accountId) return null
+        val theirs = c.circles().firstOrNull()?.let { c.state(it) }?.members?.get(account)?.ikPub ?: return null
+        return SafetyCode.code(c.p, c.keys.identityPub, theirs.toByteArray())
+    }
 
     /**
      * Removes [account] from the family. An admin may remove anyone, and their phone hands the

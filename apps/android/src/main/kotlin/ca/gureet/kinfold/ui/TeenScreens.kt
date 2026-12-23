@@ -157,6 +157,7 @@ fun PauseAsksCards(family: FamilyState) {
     val scope = rememberCoroutineScope()
     var declining by remember { mutableStateOf<PauseAsk?>(null) }
     var busy by remember { mutableStateOf(false) }
+    if (family.pauseAsks.isNotEmpty()) NoOverlays()
     for (ask in family.pauseAsks) {
         val name = family.people.firstOrNull { it.accountId == ask.teen }?.name ?: "A teen"
         Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {

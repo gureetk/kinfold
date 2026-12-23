@@ -30,7 +30,9 @@
 set -eu
 
 role=${KINFOLD_TEST_ROLE:-joiner}
-pkg=ca.gureet.kinfold
+# A test build is an app of its own, beside the real one (build.gradle.kts).
+pkg=ca.gureet.kinfold.test
+activity=$pkg/ca.gureet.kinfold.ui.MainActivity
 work=$(mktemp -d)
 data="$work/harness"
 harness_pid=
@@ -104,11 +106,11 @@ joiner)
     code=$("$harness" invite --data "$data" --cacert "$KINFOLD_CACERT" | grep -o 'KFI0[A-Za-z0-9_-]*' | head -n 1)
     [ -n "$code" ] || fail "no invite code from the harness"
     run_harness
-    adb shell am start -n "$pkg/.ui.MainActivity" --es invite "$code" --es name "Test-phone" --ez watch true --ez share true --ez region true
+    adb shell am start -n "$activity" --es invite "$code" --es name "Test-phone" --ez watch true --ez share true --ez region true
     await journal '"e":"joined"' 120
     ;;
 creator)
-    adb shell am start -n "$pkg/.ui.MainActivity" --es setup "$KINFOLD_SETUP" --es circle "Test-family" --es name "Test-phone" \
+    adb shell am start -n "$activity" --es setup "$KINFOLD_SETUP" --es circle "Test-family" --es name "Test-phone" \
         --ez admit true --ez watch true --ez share true --ez region true
     waited=0
     code=
@@ -154,30 +156,30 @@ await applog '"e":"checkin_ask".*"state":"shown"' 120
 
 # Phase 2, as the screens would start it: a check-in; an SOS that sends its start, updates as the
 # phone walks, and its end; approximate sharing, then exact again, each told with a heartbeat.
-adb shell am start -n "$pkg/.ui.MainActivity" --ez checkin true
+adb shell am start -n "$activity" --ez checkin true
 await journal '"e":"payload".*"type":"checkin"' 90
-adb shell am start -n "$pkg/.ui.MainActivity" --ez sos true
+adb shell am start -n "$activity" --ez sos true
 await journal '"e":"payload".*"type":"sos"' 150 3
 await applog '"e":"sos".*"state":"ended_here"' 60
 approx=$(journal | grep -c '"e":"hb".*"flags":\["approx"\]' || true)
-adb shell am start -n "$pkg/.ui.MainActivity" --es precision approx
+adb shell am start -n "$activity" --es precision approx
 await journal '"e":"hb".*"flags":\["approx"\]' 60 $((approx + 1))
 exact=$(journal | grep -c '"e":"hb".*"flags":\["sharing"\]' || true)
-adb shell am start -n "$pkg/.ui.MainActivity" --es precision exact
+adb shell am start -n "$activity" --es precision exact
 await journal '"e":"hb".*"flags":\["sharing"\]' 60 $((exact + 1))
 
 # History: the phone kept its own walk, and its history screen draws it.
-adb shell am start -n "$pkg/.ui.MainActivity" --ez history true
+adb shell am start -n "$activity" --ez history true
 await applog '"e":"history".*"points":[1-9][0-9]*' 60
 
 # The home-screen widget, inflated as a launcher would: both people, and Check in.
-adb shell am start -n "$pkg/.ui.MainActivity" --ez widget true
+adb shell am start -n "$activity" --ez widget true
 await applog '"e":"widget","rows":[2-4],"check_in":true' 60
 
 # A share link (spec §12): the server gets an update for it, a load of its page shows up on the
 # phone as a view, and once the phone ends it the viewer's call answers 410. Only the test build
 # prints the link's address, on its own logcat tag.
-adb shell am start -n "$pkg/.ui.MainActivity" --ez link true
+adb shell am start -n "$activity" --ez link true
 waited=0
 link=
 until [ -n "$link" ]; do
@@ -198,7 +200,7 @@ done
 [ "$got" = 200 ] || fail "the share link got no update: $got"
 curl -fsS -o /dev/null --cacert "$KINFOLD_CACERT" "$KINFOLD_SERVER/s/$id" || fail "the viewer page didn't load"
 await applog '"e":"link".*"state":"opened"' 60
-adb shell am start -n "$pkg/.ui.MainActivity" --ez endlinks true
+adb shell am start -n "$activity" --ez endlinks true
 await applog '"e":"link".*"state":"ended_here"' 60
 got=$(latest 0)
 [ "$got" = 410 ] || fail "the ended link answers $got, not 410"
@@ -237,7 +239,7 @@ if [ "$role" = joiner ]; then
     adb shell dumpsys battery reset
     adb shell input keyevent KEYCODE_WAKEUP
     adb shell wm dismiss-keyguard
-    adb shell am start -n "$pkg/.ui.MainActivity" --ez delete true
+    adb shell am start -n "$activity" --ez delete true
     await applog '"e":"export"' 60
     await applog '"e":"circle","state":"left"' 120
     await applog '"e":"account","state":"deleted"' 60
@@ -249,20 +251,20 @@ if [ "$role" = joiner ]; then
         sleep 2
     done
     fresh=$(applog | grep -c '"e":"process","state":"start".*"set_up":false' || true)
-    adb shell am start -n "$pkg/.ui.MainActivity"
+    adb shell am start -n "$activity"
     await applog '"e":"process","state":"start".*"set_up":false' 60 $((fresh + 1))
 
     # An erase that the phone going down cut short, with files left that no key opens: the next
     # start finishes it, and the app opens as on a phone that was never set up.
     fresh=$(applog | grep -c '"e":"process","state":"start".*"set_up":false' || true)
-    adb shell am start -n "$pkg/.ui.MainActivity" --ez cuterase true
+    adb shell am start -n "$activity" --ez cuterase true
     waited=0
     while adb shell pidof "$pkg" > /dev/null 2>&1; do
         waited=$((waited + 2))
         [ "$waited" -gt 60 ] && fail "the app didn't end in the middle of erasing"
         sleep 2
     done
-    adb shell am start -n "$pkg/.ui.MainActivity"
+    adb shell am start -n "$activity"
     await applog '"e":"account","state":"erased"' 60
     await applog '"e":"process","state":"start".*"set_up":false' 60 $((fresh + 1))
 fi

@@ -18,6 +18,8 @@ import android.webkit.WebViewClient
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.DialogWindowProvider
 import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.client.IdentityLockedException
 import ca.gureet.kinfold.qr.Qr
@@ -142,5 +144,27 @@ fun NoScreenshots() {
     DisposableEffect(window) {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+    }
+}
+
+/**
+ * Keeps other apps' windows out of a tap that lets someone in or gives something away, while this
+ * is shown: a touch that comes through a window on top of this one does nothing, and from Android
+ * 12 on other apps' overlays are hidden. A dialog is a window of its own, so this goes inside its
+ * content.
+ */
+@Composable
+fun NoOverlays() {
+    val view = LocalView.current
+    val window = (view.parent as? DialogWindowProvider)?.window ?: (LocalContext.current as? Activity)?.window
+    DisposableEffect(view, window) {
+        // The window's own root: Compose's view takes every touch without asking whether it was obscured.
+        val root = view.rootView
+        root.filterTouchesWhenObscured = true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) window?.setHideOverlayWindows(true)
+        onDispose {
+            root.filterTouchesWhenObscured = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) window?.setHideOverlayWindows(false)
+        }
     }
 }

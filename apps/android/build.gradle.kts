@@ -32,6 +32,10 @@ android {
         // person does everything on the screen.
         val testCa = providers.gradleProperty("kinfold.cacert").orNull?.let { Base64.getEncoder().encodeToString(File(it).readBytes()) } ?: ""
         buildConfigField("String", "TEST_CA", "\"$testCa\"")
+        // Another app than the real one, by its ID and its name: any app on the phone can give a
+        // test build its steps, and nobody should take one for Kinfold, or install it over it.
+        if (testCa.isNotEmpty()) applicationIdSuffix = ".test"
+        manifestPlaceholders["label"] = if (testCa.isEmpty()) "Kinfold" else "Kinfold TEST"
         // MapLibre's native library, for the phones' processors only (13 MB each); an emulator
         // test adds its own with -Pkinfold.abis=x86_64.
         ndk {

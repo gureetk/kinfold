@@ -662,6 +662,21 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
         scope.launch { family.pollAsks() }
     }
 
+    /** The safety code with [account] (§11), to compare with the one their phone shows; null when they aren't in the family. */
+    fun safetyCode(account: Bytes, done: (String?) -> Unit) {
+        scope.launch {
+            val code = try {
+                family.safetyCode(account)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                log("failed", "what" to "working out a safety code", "error" to describe(e))
+                null
+            }
+            done(code)
+        }
+    }
+
     /** The person compared the safety codes and tapped Allow; [done] gets null, or what went wrong. */
     /** Lets [ask] in; [allowOlder] once an admin has read [Ask.older] and agreed. */
     fun allow(ask: Ask, allowOlder: Boolean, done: (String?) -> Unit) = act("letting someone in", done) { family.allow(ask, allowOlder) }

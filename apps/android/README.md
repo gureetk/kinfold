@@ -14,6 +14,10 @@ License: GPL-3.0-or-later with the app-store permission in `LICENSES/LicenseRef-
 
 Codes come only from the app's scanner or the keyboard, never from a link or another app. Invites are QR codes only until the project has a link origin (§9.1).
 
+Your family shows the safety code with each person at any time, and an alert about a changed code or an old key in use again leads to it.
+
+**Other apps can't press or cover the buttons that give something away.** While the app asks whether to let someone in, add a device, allow a teen's pause or let Home Assistant know a place, touches through another app's window do nothing, and Android 12 and later hides those windows (`NoOverlays` in `ui/Guard.kt`, which needs the permission `HIDE_OVERLAY_WINDOWS`; Android grants it at install). The app's screens keep to a task of their own (an empty `taskAffinity`), so another app can't put a screen in front of them there.
+
 **A second phone or tablet** (PROTOCOL.md §10, direction 1). On a phone already in the family, Your family › **Add a phone or tablet** shows a code as a QR code, on that screen only, for under two minutes. The new device chooses **Add this phone to my account** and scans it; then both show the same six digits. The first phone says what kind of device is asking, its name and that it will see the family, and adds it after **They match: add it** and the phone's fingerprint, face or screen lock, which the identity key's vault asks for since the key goes to it. The new device needs no invite and learns its person's name from their other phone.
 
 **A web browser** (PROTOCOL.md §10, direction 2; §16.7). A family's admins choose in Your family › **Web browsers** whether people may add a web browser as one of their devices; everyone is told when that changes. Once allowed, Your family › **Add a web browser** says first what the browser will see, then opens the camera (never typing or pasting) for the code the browser shows in the family's web map, posts the phone's offer, and shows the browser's request with the six digits to compare. After the fingerprint, face or screen lock, the phone signs the browser's certificate and adds it to the families that allow browsers. The browser never gets the account's key, and can't change the family.
@@ -143,7 +147,7 @@ adb reverse tcp:8443 tcp:8443
 KINFOLD_TEST_DIR=. KINFOLD_TEST_CMD=./emulator-test.sh KINFOLD_TEST_ROLE=creator ../../core/test-with-server.sh
 ```
 
-The script builds a test build, `-Pkinfold.cacert=FILE`, which trusts only the test server's certificate and takes its first steps from adb (`ui/TestDriver.kt`); its settings screen says TEST BUILD. A build without that property trusts the system's certificates, and the person does everything on the screen.
+The script builds a test build, `-Pkinfold.cacert=FILE`, which trusts only the test server's certificate and takes its first steps from adb (`ui/TestDriver.kt`); its settings screen says TEST BUILD. It is an app of its own, `ca.gureet.kinfold.test`, called "Kinfold TEST", so that it can't pass for Kinfold or replace it on a phone. A build without that property trusts the system's certificates, and the person does everything on the screen.
 
 ## Dependencies
 

@@ -8,6 +8,7 @@ import android.database.MatrixCursor
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
+import ca.gureet.kinfold.BuildConfig
 import java.io.File
 import java.io.FileNotFoundException
 
@@ -55,7 +56,7 @@ class LogProvider : ContentProvider() {
     }
 
     companion object {
-        const val AUTHORITY = "ca.gureet.kinfold.logs"
+        const val AUTHORITY = BuildConfig.APPLICATION_ID + ".logs"
         private val NAME = Regex("[A-Za-z0-9._-]{1,120}")
 
         fun exportDir(cache: File): File = File(cache, "export")
