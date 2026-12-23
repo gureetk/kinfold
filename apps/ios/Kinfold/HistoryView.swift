@@ -17,6 +17,8 @@ struct HistoryView: View {
     @State private var segments: [Segment] = []
     @State private var selected: Segment?
     @State private var loaded = false
+    /** The start of the day last asked for: an answer for another comes too late, and is dropped. */
+    @State private var asked: Int64 = 0
 
     var body: some View {
         let days = Int(model.family?.historyDays ?? 7)
@@ -67,6 +69,8 @@ struct HistoryView: View {
         .navigationTitle(person.isMe ? "Your History" : "\(person.name ?? "Someone")'s History")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: "\(back)-\(back == 0 ? latest : 0)") { load() }
+        // Midnight, or another time zone: "Today" is another day now.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in load() }
     }
 
     private func load() {
@@ -76,7 +80,15 @@ struct HistoryView: View {
               let next = calendar.date(byAdding: .day, value: 1, to: day) else { return }
         let from = Int64(day.timeIntervalSince1970 * 1000)
         let to = Int64(next.timeIntervalSince1970 * 1000)
+        if from != asked {
+            // Another day's trail mustn't stand under this day's name while this one is read.
+            asked = from
+            points = []
+            segments = []
+            loaded = false
+        }
         model.app.history(account: person.accountId, fromMs: from, toMs: to) { ps in
+            guard from == asked else { return }
             points = ps
             segments = Timeline.shared.of(points: ps)
             if let s = selected, s.from < from || s.to >= to { selected = nil }
@@ -135,18 +147,21 @@ private struct SegmentRow: View {
 struct HistorySection: View {
     let state: FamilyState
     @EnvironmentObject private var model: Model
+    @StateObject private var act = Act()
 
     var body: some View {
         Section {
             if state.canChooseHistory {
                 Picker("Keep History For", selection: Binding(
                     get: { Int(state.historyDays) },
-                    set: { model.app.setHistoryDays(days: Int32($0)) { _ in } }
+                    set: { days in act.run { model.app.setHistoryDays(days: Int32(days), done: $0) } }
                 )) {
                     ForEach([1, 3, 7, 14, 30], id: \.self) { days in
                         Text(days == 1 ? "1 day" : "\(days) days").tag(days)
                     }
                 }
+                .disabled(act.busy)
+                Failed(act: act)
             } else {
                 Text("Your guardians chose to keep \(state.historyDays) \(state.historyDays == 1 ? "day" : "days") of history.")
             }

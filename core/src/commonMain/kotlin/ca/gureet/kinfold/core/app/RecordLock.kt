@@ -2,6 +2,7 @@
 package ca.gureet.kinfold.core.app
 
 import ca.gureet.kinfold.core.client.Storage
+import ca.gureet.kinfold.core.client.StorageKeyException
 import ca.gureet.kinfold.core.client.StorageLockedException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -24,7 +25,8 @@ internal class RecordLock(private val storage: Storage, val file: String, privat
 
     init {
         // For whatever looks at the record without the lock. On a phone not unlocked yet since it
-        // started there is nothing to see, and the first [withLock] that can reads the file.
+        // started, or that lost its files' key, there is nothing to see: the app must still start,
+        // to say so. The first [withLock] that can reads the file; one that can't fails.
         try {
             // Nobody writes a file without giving it a version first, so 0 needs no wait, and leaves no lock behind.
             if (storage.version(file) == 0UL) {
@@ -34,6 +36,7 @@ internal class RecordLock(private val storage: Storage, val file: String, privat
                 storage.alone(file) { catchUp() }
             }
         } catch (_: StorageLockedException) {
+        } catch (_: StorageKeyException) {
         }
     }
 

@@ -7,6 +7,7 @@
 #if DEBUG
     import Foundation
     import KinfoldCore
+    import UIKit
 
     /**
      * Launch arguments, read through UserDefaults' argument domain:
@@ -33,6 +34,11 @@
      *   as the widget does and log how many people it shows and whether it offers Check in;
      * - `-KinfoldTestOldKey YES`: before the app asks for the key of its files, leave one where the
      *   versions before kept it, then log whether the app moved it and uses it;
+     * - `-KinfoldTestSheets YES`: once the test writes Documents/run-sheets, open the check-in sheet,
+     *   show the question after a possible crash and take it away, then act as a tapped notification
+     *   does, and log whether the question was in front of the sheet and whether the tap closed it;
+     * - `-KinfoldTestLostKey YES`, on a phone set up before: take the key of its files away before the
+     *   app asks for it, then start again as the screen that says so does;
      * - `-KinfoldTestDelete YES`: once the test writes Documents/run-delete, make the export Settings
      *   saves and log its size, then delete the account as Settings does, which erases what the app
      *   keeps; the log after it is a new one.
@@ -49,6 +55,7 @@
         /** Before the app opens its files. */
         static func beforeKeys() {
             if active, d.bool(forKey: "KinfoldTestOldKey") { oldKey = KeychainSealer.leaveOldKey() }
+            if active, d.bool(forKey: "KinfoldTestLostKey") { KeychainSealer.leaveNoKey() }
         }
 
         static func run(_ model: Model) {
@@ -57,7 +64,10 @@
             if let oldKey {
                 model.app.log(event: "test", keys: ["state", "moved"], values: ["old_key", KotlinBoolean(value: KeychainSealer.hasMoved(oldKey))])
             }
-            if d.bool(forKey: "KinfoldTestWatch") { model.app.setWatchConsent(on: true) }
+            if d.bool(forKey: "KinfoldTestLostKey") {
+                return model.keysGone ? model.startAgain() : failed(model, "the key isn't gone")
+            }
+            if d.bool(forKey: "KinfoldTestWatch") { model.app.setWatchConsent(on: true) { _ in } }
             if let code = d.string(forKey: "KinfoldTestSetup") {
                 let circle = d.string(forKey: "KinfoldTestCircle") ?? "Test-family"
                 model.app.setUp(code: code, myName: name, circleName: circle, progress: { _ in }, done: { error in
@@ -95,6 +105,7 @@
             }
             if d.bool(forKey: "KinfoldTestHistory") { waitFor("run-history") { history(model) } }
             if d.bool(forKey: "KinfoldTestWidget") { waitFor("run-widget") { widget(model) } }
+            if d.bool(forKey: "KinfoldTestSheets") { waitFor("run-sheets") { sheets(model) } }
             if d.bool(forKey: "KinfoldTestDelete") { waitFor("run-delete") { delete(model) } }
         }
 
@@ -104,6 +115,25 @@
                 model.app.log(event: "test", keys: ["state", "chars"], values: ["export", KotlinInt(value: Int32(text?.count ?? -1))])
                 model.deleteAccount { error in
                     model.app.log(event: "test", keys: ["state", "error"], values: ["deleted", error ?? ""])
+                }
+            }
+        }
+
+        /** What must come before an open sheet: the question after a crash, and the screen of a tapped notification. */
+        private static func sheets(_ model: Model) {
+            let window = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.windows.first
+            func open() -> KotlinBoolean { KotlinBoolean(value: window?.rootViewController?.presentedViewController != nil) }
+            model.showCheckIn = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                let before = open()
+                model.crashWindow.show(until: model.app.now() + 30_000, model)
+                let over = KotlinBoolean(value: model.crashWindow.inFront)
+                model.crashWindow.show(until: nil, model)
+                let back = KotlinBoolean(value: window?.isKeyWindow == true)
+                model.openTapped(\.showAlerts)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                    model.app.log(event: "test", keys: ["state", "sheet", "question_over", "window_back", "sheet_after"], values: ["sheets", before, over, back, open()])
+                    model.showAlerts = false
                 }
             }
         }
@@ -130,8 +160,8 @@
                     DispatchQueue.main.asyncAfter(deadline: .now() + 40) {
                         model.endSos { told in
                             model.app.log(event: "test", keys: ["state", "told"], values: ["sos_ended", KotlinBoolean(value: told)])
-                            model.setPrecision("approx")
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 10) { model.setPrecision("exact") }
+                            model.setPrecision("approx") { _ in }
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 10) { model.setPrecision("exact") { _ in } }
                         }
                     }
                 }

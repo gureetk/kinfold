@@ -80,7 +80,7 @@ struct DigitsText: View {
             .font(.system(.largeTitle, design: .monospaced).weight(.medium))
             .padding()
             .frame(maxWidth: .infinity)
-            .background(Brand.cream, in: RoundedRectangle(cornerRadius: 12))
+            .background(Brand.card, in: RoundedRectangle(cornerRadius: 12))
     }
 }
 

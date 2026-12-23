@@ -18,6 +18,8 @@ struct FamilyMap: UIViewRepresentable {
     let people: [Person]
     let region: URL?
     let version: Int
+    /** The trusted time, for how long ago each position was. */
+    let now: Int64
     var places: [Place] = []
     /** A long press on the map, with where it was: latitude and longitude in 1e-7 degrees. */
     var onLongPress: ((Int64, Int64) -> Void)? = nil
@@ -54,6 +56,7 @@ struct FamilyMap: UIViewRepresentable {
         let c = context.coordinator
         c.people = people
         c.places = places
+        c.now = now
         c.onLongPress = onLongPress
         // The style again whenever the region on the phone changes, or dark mode does.
         let dark = context.environment.colorScheme == .dark
@@ -111,6 +114,7 @@ struct FamilyMap: UIViewRepresentable {
         let log: (String, [String], [Any]) -> Void
         var people: [Person] = []
         var places: [Place] = []
+        var now: Int64 = 0
         var onLongPress: ((Int64, Int64) -> Void)?
         var region = false
         var version = 0
@@ -212,7 +216,6 @@ struct FamilyMap: UIViewRepresentable {
             }
             (mapView.style?.source(withIdentifier: "places") as? MLNShapeSource)?.shape = MLNShapeCollectionFeature(shapes: areas)
             (mapView.style?.source(withIdentifier: "place_names") as? MLNShapeSource)?.shape = MLNShapeCollectionFeature(shapes: names)
-            let now = Date().timeIntervalSince1970 * 1000
             var coordinates: [CLLocationCoordinate2D] = []
             var features: [MLNShape & MLNFeature] = []
             // A dot for each person, naming the device it came from when they have several; a
@@ -223,7 +226,7 @@ struct FamilyMap: UIViewRepresentable {
                     let c = CLLocationCoordinate2D(latitude: Double(s.latE7) / 1e7, longitude: Double(s.lonE7) / 1e7)
                     let f = MLNPointFeature()
                     f.coordinate = c
-                    let label = [p.name ?? "Someone", pin.device?.label, Self.ago(now - Double(s.ts))].compactMap { $0 }
+                    let label = [p.name ?? "Someone", pin.device?.label, Self.ago(now - s.ts)].compactMap { $0 }
                     f.attributes = ["initials": Self.initials(p.name), "label": label.joined(separator: " · ")]
                     features.append(f)
                     coordinates.append(c)
@@ -328,12 +331,12 @@ struct FamilyMap: UIViewRepresentable {
             return s.isEmpty ? "?" : s
         }
 
-        /** What stands for how long ago a time was when it is more than a minute ahead, as when this phone's clock is behind. */
+        /** What stands for how long ago a time was when it is more than a minute ahead. */
         static let unclear = "at an unclear time"
 
-        static func ago(_ ms: Double) -> String {
+        static func ago(_ ms: Int64) -> String {
             if ms < -60_000 { return unclear }
-            let minutes = Int(ms / 60_000)
+            let minutes = ms / 60_000
             if minutes < 1 { return "now" }
             if minutes < 60 { return "\(minutes) min" }
             let hours = minutes / 60

@@ -19,13 +19,58 @@ enum QR {
     }
 }
 
-/** The camera, reading the first QR code it sees and handing it to [found]. */
-struct Scanner: UIViewControllerRepresentable {
+/** The camera, reading the first QR code it sees and handing it to [found]; or why there is no picture. */
+struct Scanner: View {
     let found: (String) -> Void
+    @Environment(\.scenePhase) private var phase
+    @State private var allowed = AVCaptureDevice.authorizationStatus(for: .video)
+    @State private var broken = AVCaptureDevice.default(for: .video) == nil
+
+    var body: some View {
+        Group {
+            if broken {
+                message("This \(thisDeviceWord)'s camera can't be used right now.")
+            } else {
+                switch allowed {
+                case .authorized:
+                    CameraView(found: found) { broken = true }
+                case .notDetermined:
+                    ProgressView()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .onAppear {
+                            AVCaptureDevice.requestAccess(for: .video) { _ in DispatchQueue.main.async { look() } }
+                        }
+                default:
+                    message("Kinfold may not use the camera, so it can't scan the code. Turn on Camera for Kinfold in Settings.", settings: true)
+                }
+            }
+        }
+        .onChange(of: phase) { _, now in
+            if now == .active { look() }
+        }
+    }
+
+    private func look() { allowed = AVCaptureDevice.authorizationStatus(for: .video) }
+
+    private func message(_ text: String, settings: Bool = false) -> some View {
+        VStack(spacing: 16) {
+            Text(text).multilineTextAlignment(.center)
+            if settings { SettingsButton().buttonStyle(.bordered) }
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct CameraView: UIViewControllerRepresentable {
+    let found: (String) -> Void
+    /** The camera didn't open. */
+    let failed: () -> Void
 
     func makeUIViewController(context: Context) -> ScannerController {
         let c = ScannerController()
         c.found = found
+        c.failed = failed
         return c
     }
 
@@ -34,6 +79,7 @@ struct Scanner: UIViewControllerRepresentable {
 
 final class ScannerController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
     var found: ((String) -> Void)?
+    var failed: (() -> Void)?
     private let session = AVCaptureSession()
     private var preview: AVCaptureVideoPreviewLayer?
     private var done = false
@@ -43,10 +89,10 @@ final class ScannerController: UIViewController, AVCaptureMetadataOutputObjectsD
         view.backgroundColor = .black
         guard let camera = AVCaptureDevice.default(for: .video),
               let input = try? AVCaptureDeviceInput(device: camera),
-              session.canAddInput(input) else { return }
+              session.canAddInput(input) else { return fail() }
         session.addInput(input)
         let output = AVCaptureMetadataOutput()
-        guard session.canAddOutput(output) else { return }
+        guard session.canAddOutput(output) else { return fail() }
         session.addOutput(output)
         output.setMetadataObjectsDelegate(self, queue: .main)
         output.metadataObjectTypes = [.qr]
@@ -55,6 +101,9 @@ final class ScannerController: UIViewController, AVCaptureMetadataOutputObjectsD
         view.layer.addSublayer(layer)
         preview = layer
     }
+
+    /** Not while SwiftUI is still making the view. */
+    private func fail() { DispatchQueue.main.async { [weak self] in self?.failed?() } }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()

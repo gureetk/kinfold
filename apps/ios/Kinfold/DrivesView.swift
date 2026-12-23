@@ -11,7 +11,11 @@ import SwiftUI
 struct DrivesView: View {
     @EnvironmentObject private var model: Model
     @State private var open: DriveCard?
-    @State private var failed = false
+    @StateObject private var change = Act()
+    /** An alert: the list is long, and the drive may be far from its top. */
+    @State private var notChanged = false
+    @StateObject private var sharingAct = Act()
+    @StateObject private var crash = Act()
 
     var body: some View {
         Form {
@@ -24,7 +28,7 @@ struct DrivesView: View {
                     if sharing.canChoose {
                         Toggle(isOn: Binding(
                             get: { sharing.share },
-                            set: { model.app.setDriveSharing(share: $0, phone: sharing.sharePhone) }
+                            set: { on in sharingAct.run { model.app.setDriveSharing(share: on, phone: sharing.sharePhone, done: $0) } }
                         )) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Share your drive reports with the family")
@@ -33,9 +37,10 @@ struct DrivesView: View {
                                     .foregroundStyle(.secondary)
                             }
                         }
+                        .disabled(sharingAct.busy)
                         Toggle(isOn: Binding(
                             get: { sharing.sharePhone },
-                            set: { model.app.setDriveSharing(share: sharing.share, phone: $0) }
+                            set: { on in sharingAct.run { model.app.setDriveSharing(share: sharing.share, phone: on, done: $0) } }
                         )) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Include phone use")
@@ -44,7 +49,8 @@ struct DrivesView: View {
                                     .foregroundStyle(.secondary)
                             }
                         }
-                        .disabled(!sharing.share)
+                        .disabled(!sharing.share || sharingAct.busy)
+                        Failed(act: sharingAct)
                     } else if let note = sharing.teenNote {
                         Text(note)
                     }
@@ -54,8 +60,10 @@ struct DrivesView: View {
                 Section {
                     Toggle("Crash detection", isOn: Binding(
                         get: { state.crashDetection },
-                        set: { model.app.setCrashDetection(on: $0) }
+                        set: { on in crash.run { model.app.setCrashDetection(on: on, done: $0) } }
                     ))
+                    .disabled(crash.busy)
+                    Failed(act: crash)
                 } footer: {
                     Text("During a drive, if your phone feels a hard impact and the car then stops, it asks whether you're OK. Unless you answer within 30 seconds, your family gets an SOS saying you may have been in a crash. It's new and hasn't been tried in a car yet, so it may miss a crash or ask after a bump. It never calls emergency services.")
                 }
@@ -98,21 +106,22 @@ struct DrivesView: View {
             presenting: open
         ) { d in
             Button(d.passenger ? "I was driving" : "I was a passenger") {
-                model.app.setPassenger(startMs: d.startMs, passenger: !d.passenger) { ok in
-                    if !ok.boolValue { failed = true }
-                }
+                change.run { model.app.setPassenger(startMs: d.startMs, passenger: !d.passenger, done: $0) }
             }
             Button("Delete from this phone", role: .destructive) {
-                model.app.deleteDrive(startMs: d.startMs)
+                change.run { model.app.deleteDrive(startMs: d.startMs, done: $0) }
             }
         } message: { d in
             Text(d.sent
                 ? "This drive's report went to the family. Marking it sends it again, saying so; deleting it here leaves theirs."
                 : "This drive stayed on this phone.")
         }
-        .alert("Couldn't change the drive.", isPresented: $failed) {
+        .alert("Couldn't change the drive", isPresented: $notChanged) {
             Button("OK") {}
+        } message: {
+            Text(change.failed ?? "")
         }
+        .onChange(of: change.failed) { _, words in notChanged = words != nil }
     }
 
     /** Each person's drives together: this person's own first, then the others' by name. */

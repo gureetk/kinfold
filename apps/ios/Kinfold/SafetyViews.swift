@@ -19,6 +19,8 @@ private let holdSeconds = 3
 struct SosView: View {
     @EnvironmentObject private var model: Model
     @State private var starting = false
+    @State private var notStarted = false
+    @StateObject private var removing = Act()
     @State private var confirmEnd = false
     @State private var composing: Draft?
     @State private var addingContact = false
@@ -73,11 +75,19 @@ struct SosView: View {
                         } else {
                             HoldButton {
                                 starting = true
-                                model.startSos { _ in starting = false }
+                                notStarted = false
+                                model.startSos { told in
+                                    starting = false
+                                    // Started, but the family not told yet, is what the screen says once it is on.
+                                    notStarted = !told
+                                }
                             }
                             .padding(.vertical, 16)
                         }
                         Spacer()
+                    }
+                    if notStarted {
+                        Text("The SOS didn't start. Try again, or call someone.").foregroundStyle(.red)
                     }
                 }
             }
@@ -125,10 +135,12 @@ struct SosView: View {
                                 Text(k.number).font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Button("Remove", role: .destructive) { model.app.removeEmergencyContact(contact: k) }
+                            Button("Remove", role: .destructive) { removing.run { model.app.removeEmergencyContact(contact: k, done: $0) } }
                                 .buttonStyle(.borderless)
+                                .disabled(removing.busy)
                         }
                     }
+                    Failed(act: removing)
                     if contacts.count < Safety.maxContacts {
                         Button("Add a Contact") { addingContact = true }
                     } else {
@@ -144,10 +156,12 @@ struct SosView: View {
         .sheet(isPresented: Binding(get: { composing != nil }, set: { if !$0 { composing = nil } })) {
             MessageComposer(recipients: composing?.numbers ?? [], body: composing?.body ?? "") { composing = nil }
                 .ignoresSafeArea()
+                .closesForNotification()
         }
-        .sheet(isPresented: $addingContact) { ContactSheet() }
+        .sheet(isPresented: $addingContact) { ContactSheet().closesForNotification() }
         .navigationTitle(started != nil ? "SOS Is On" : "SOS")
         .confirmationDialog("End the SOS?", isPresented: $confirmEnd, titleVisibility: .visible) {
+            // Ended here at once; while the family hasn't been told, the screen says so.
             Button("End It", role: .destructive) { model.endSos { _ in } }
             Button("Keep It On", role: .cancel) {}
         } message: {
@@ -160,8 +174,10 @@ struct SosView: View {
         UIApplication.shared.open(url)
     }
 
-    /** Messages' compose sheet to [numbers], where the phone can send texts; otherwise Messages itself, choosing recipients there. */
-    /** A text to [numbers] with [body], or with where the phone was last. */
+    /**
+     * A text to [numbers] with [body], or with where the phone was last: Messages' compose sheet
+     * where the phone can send texts, otherwise Messages itself, choosing recipients there.
+     */
     private func text(_ numbers: [String], _ body: String? = nil) {
         let body = body ?? Safety.textBody(model.family?.myPosition, units: model.family?.units ?? Units.metric)
         if MFMessageComposeViewController.canSendText() {
@@ -177,13 +193,15 @@ struct SosView: View {
  * starts the SOS at once. It goes when the core says the countdown is over.
  */
 struct CrashCountdownView: View {
+    /** On the trusted clock, like the core's own countdown. */
     let until: Int64
     @EnvironmentObject private var model: Model
     private let tick = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
-    @State private var now = Date()
+    @StateObject private var act = Act()
+    @State private var now: Int64?
 
     var body: some View {
-        let left = max(0, Int64((Double(until) - now.timeIntervalSince1970 * 1000 + 999) / 1000))
+        let left = max(0, (until - (now ?? model.app.now()) + 999) / 1000)
         VStack(spacing: 24) {
             Spacer()
             Text("Did you crash?").font(.largeTitle.bold())
@@ -191,25 +209,25 @@ struct CrashCountdownView: View {
                 .font(.title3)
                 .multilineTextAlignment(.center)
             Button {
-                model.app.crashOk()
+                act.run { model.app.crashOk(done: $0) }
             } label: {
                 Text("I'm OK").font(.title2.bold()).frame(maxWidth: .infinity).padding()
             }
             .prominentButton()
             Button(role: .destructive) {
-                model.app.crashHelpNow()
+                act.run { model.app.crashHelpNow(done: $0) }
             } label: {
                 Text("Get help now").frame(maxWidth: .infinity).padding()
             }
             .buttonStyle(.bordered)
+            Failed(act: act)
             Spacer()
         }
         .padding(24)
-        .onReceive(tick) { now = $0 }
+        .onReceive(tick) { _ in now = model.app.now() }
         .onChange(of: Self.step(left), initial: true) { _, step in
             UIAccessibility.post(notification: .announcement, argument: Self.spoken(step))
         }
-        .interactiveDismissDisabled()
     }
 
     /** Where the countdown is, as VoiceOver hears it: in steps of 10 seconds, then each of the last 5. */
@@ -424,6 +442,7 @@ struct ForkBanner: View {
     @EnvironmentObject private var model: Model
     let state: FamilyState
     @State private var asking = false
+    @StateObject private var act = Act()
 
     var body: some View {
         if let who = state.forkedBy {
@@ -434,13 +453,15 @@ struct ForkBanner: View {
                 Button("Send Again") { asking = true }
                     .buttonStyle(.bordered)
                     .tint(.white)
+                    .disabled(act.busy)
+                if let failed = act.failed { Text(failed).font(.subheadline.weight(.semibold)) }
             }
             .foregroundStyle(.white)
             .padding()
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.red, in: RoundedRectangle(cornerRadius: 12))
             .confirmationDialog("Send to your family again?", isPresented: $asking, titleVisibility: .visible) {
-                Button("Send Again", role: .destructive) { model.app.sendAgain() }
+                Button("Send Again", role: .destructive) { act.run { model.app.sendAgain(done: $0) } }
             } message: {
                 Text("Only if you've checked with them in person that you both see the same people and devices, and whoever runs your server has looked. If the server is hiding a change, such as someone's removal, what this phone sends may reach someone who shouldn't see it. It stops again if a later message shows another change the server hasn't shown. This phone still won't show what they send until your server shows the change.")
             }
@@ -473,13 +494,15 @@ struct ForkBanner: View {
                 Button(WaitWords.shared.SEND) { asking = true }
                     .buttonStyle(.bordered)
                     .tint(.white)
+                    .disabled(act.busy)
+                if let failed = act.failed { Text(failed).font(.subheadline.weight(.semibold)) }
             }
             .foregroundStyle(.white)
             .padding()
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.orange, in: RoundedRectangle(cornerRadius: 12))
             .confirmationDialog(WaitWords.shared.ASK_TITLE, isPresented: $asking, titleVisibility: .visible) {
-                Button(WaitWords.shared.SEND, role: .destructive) { model.app.sendAnyway() }
+                Button(WaitWords.shared.SEND, role: .destructive) { act.run { model.app.sendAnyway(done: $0) } }
             } message: {
                 Text(WaitWords.shared.ASK)
             }
@@ -535,18 +558,22 @@ struct SosBanners: View {
         }
         ForEach(state.people.filter { !$0.isMe && $0.sos != nil }, id: \.self) { p in
             if let sos = p.sos {
-                let place = sos.position.map { "last position \(Safety.ago($0.ts)), \(state.units.accuracy(m: $0.accM))" } ?? SosWords.shared.NO_PLACE
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("\(p.name ?? "Someone") " + (sos.crash ? "may have been in a crash" : "needs help")).font(.headline)
-                    Text((sos.crash ? "Their phone started an SOS at \(Shared.timeOfDay(sos.startedAt))" : "SOS since \(Shared.timeOfDay(sos.startedAt))") + " · " + place)
-                        .font(.subheadline)
-                    if let note = sos.note { Text(note).font(.subheadline) }
-                }
-                .padding()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.red.opacity(0.15), in: RoundedRectangle(cornerRadius: 12))
+                Ticking { now in Self.row(p, sos, state.units, now) }
             }
         }
+    }
+
+    private static func row(_ p: Person, _ sos: Sos, _ units: Units, _ now: Int64) -> some View {
+        let place = sos.position.map { "last position \(Safety.ago($0.ts, now: now)), \(units.accuracy(m: $0.accM))" } ?? SosWords.shared.NO_PLACE
+        return VStack(alignment: .leading, spacing: 4) {
+            Text("\(p.name ?? "Someone") " + (sos.crash ? "may have been in a crash" : "needs help")).font(.headline)
+            Text((sos.crash ? "Their phone started an SOS at \(Shared.timeOfDay(sos.startedAt))" : "SOS since \(Shared.timeOfDay(sos.startedAt))") + " · " + place)
+                .font(.subheadline)
+            if let note = sos.note { Text(note).font(.subheadline) }
+        }
+        .padding()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.red.opacity(0.15), in: RoundedRectangle(cornerRadius: 12))
     }
 }
 
@@ -586,7 +613,7 @@ struct AlertsView: View {
                 }
             }
         }
-        .sheet(item: $comparing) { SafetyCodeSheet(person: $0.person) }
+        .sheet(item: $comparing) { SafetyCodeSheet(person: $0.person).closesForNotification() }
         .navigationTitle("Alerts")
         .onAppear { model.app.alertsSeen() }
         .onChange(of: alerts.first?.id) { _, _ in model.app.alertsSeen() }
@@ -625,7 +652,7 @@ struct SafetyCodeSheet: View {
                                 .font(.system(.title3, design: .monospaced).weight(.medium))
                                 .padding()
                                 .frame(maxWidth: .infinity)
-                                .background(Brand.cream, in: RoundedRectangle(cornerRadius: 12))
+                                .background(Brand.card, in: RoundedRectangle(cornerRadius: 12))
                         } else {
                             ProgressView()
                         }
@@ -654,6 +681,7 @@ struct SafetyCodeSheet: View {
 struct PrecisionSection: View {
     let state: FamilyState
     @EnvironmentObject private var model: Model
+    @StateObject private var act = Act()
 
     var body: some View {
         Section {
@@ -664,7 +692,7 @@ struct PrecisionSection: View {
                 ForEach(Self.choices, id: \.wire) { c in
                     let allowed = c.wire == "exact" || (c.wire == "paused" && teen.canPause) || (c.wire == "approx" && teen.canApprox)
                     Button {
-                        model.setPrecision(c.wire)
+                        act.run { model.setPrecision(c.wire, done: $0) }
                     } label: {
                         HStack {
                             Text(c.label)
@@ -672,13 +700,13 @@ struct PrecisionSection: View {
                             if state.precision.wire == c.wire { Image(systemName: "checkmark") }
                         }
                     }
-                    .disabled(!allowed)
+                    .disabled(!allowed || act.busy)
                     .accessibilityAddTraits(state.precision.wire == c.wire ? .isSelected : [])
                 }
             } else if state.canChoosePrecision {
                 Picker("How Precisely You Share", selection: Binding(
                     get: { state.precision.wire },
-                    set: { model.setPrecision($0) }
+                    set: { wire in act.run { model.setPrecision(wire, done: $0) } }
                 )) {
                     Text("Exact").tag("exact")
                     Text("Approximate").tag("approx")
@@ -686,12 +714,14 @@ struct PrecisionSection: View {
                 }
                 .pickerStyle(.inline)
                 .labelsHidden()
+                .disabled(act.busy)
                 if let until = state.scheduledUntil {
                     Text("Your schedule decides this until \(Teen.dayAndTime(until.int64Value)).").font(.footnote)
                 }
             } else {
                 Text("Your guardians choose how precisely you share.")
             }
+            Failed(act: act)
         } header: {
             Text("How Precisely You Share")
         } footer: {
@@ -709,11 +739,11 @@ struct PrecisionSection: View {
 
 /** What the screens need besides the core: the emergency number, the text message, and how long ago. */
 enum Safety {
-    /** The longest note a check-in carries (the core's Family.MAX_NOTE). */
-    static let maxNote = 200
+    /** The longest note a check-in carries. */
+    static let maxNote = Int(Family.companion.MAX_NOTE)
 
-    /** A battery at or below this, not charging, is low (the core's Family.LOW_BATTERY). */
-    static let lowBattery: Int32 = 15
+    /** A battery at or below this, not charging, is low. */
+    static let lowBattery = Family.companion.LOW_BATTERY
 
     /**
      * 911 in Canada and the United States, 112 elsewhere. Phones treat both as emergency numbers
@@ -726,8 +756,8 @@ enum Safety {
 
     static func dialUrl() -> URL? { URL(string: "tel:" + emergencyNumber()) }
 
-    /** The most emergency contacts a phone keeps (the core's EmergencyContacts.MAX). */
-    static let maxContacts = 5
+    /** The most emergency contacts a phone keeps. */
+    static let maxContacts = Int(EmergencyContacts.companion.MAX)
 
     /** A text saying where the phone was last, as of when, with a map link. */
     static func textBody(_ seen: Seen?, units: Units) -> String {
@@ -751,8 +781,8 @@ enum Safety {
     }
 
     /** "just now", "5 min ago", "3 h ago"; a time ahead is never worded as one gone by. */
-    static func ago(_ ms: Int64, now: Double = Date().timeIntervalSince1970 * 1000) -> String {
-        let a = FamilyMap.Coordinator.ago(now - Double(ms))
+    static func ago(_ ms: Int64, now: Int64) -> String {
+        let a = FamilyMap.Coordinator.ago(now - ms)
         if a == FamilyMap.Coordinator.unclear { return a }
         return a == "now" ? "just now" : a + " ago"
     }
@@ -766,6 +796,7 @@ struct AskToCheckInSection: View {
     let person: Person
     @EnvironmentObject private var model: Model
     @State private var busy = false
+    @StateObject private var muting = Act()
     @State private var said: String?
 
     var body: some View {
@@ -799,10 +830,13 @@ struct AskToCheckInSection: View {
                     .disabled(busy || ask.nextAt != nil)
                 }
                 if ask.mutedUntil != nil {
-                    Button("Hear \(name)'s asks again") { model.app.muteAsks(account: person.accountId, on: false) }
+                    Button("Hear \(name)'s asks again") { muting.run { model.app.muteAsks(account: person.accountId, on: false, done: $0) } }
+                        .disabled(muting.busy)
                 } else if ask.askedMeAt != nil {
-                    Button("Mute \(name)'s asks for a day") { model.app.muteAsks(account: person.accountId, on: true) }
+                    Button("Mute \(name)'s asks for a day") { muting.run { model.app.muteAsks(account: person.accountId, on: true, done: $0) } }
+                        .disabled(muting.busy)
                 }
+                Failed(act: muting)
             } footer: {
                 Text(footer(ask, name))
             }

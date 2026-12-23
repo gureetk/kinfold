@@ -25,6 +25,9 @@ import Security
  *
  * Until the phone is first unlocked after it starts, the Keychain gives no key. Each use asks again
  * until it does, so that an app that iOS started before that works afterwards.
+ *
+ * A key is made only on a phone not set up yet. Where there are files and no key, a new one would
+ * open nothing, and hide that the old one is gone ([gone]).
  */
 final class KeychainSealer: NSObject, IosSealer {
     private static let format: UInt8 = 1
@@ -35,15 +38,23 @@ final class KeychainSealer: NSObject, IosSealer {
     /** Where the key is, for the log: in its `own` group, in the `app_group`, or in the `app`'s, in a build signed without them. */
     private(set) var place = "own"
 
-    override init() {
+    private let mayMake: () -> Bool
+
+    /** For the core's files in [dir]. */
+    init(dir: URL) {
+        let device = dir.appendingPathComponent("device").path
+        mayMake = { !FileManager.default.fileExists(atPath: device) }
         super.init()
         _ = key()
     }
 
+    /** Whether the Keychain has no key for the files that are there, or something in its place that isn't one. */
+    var gone: Bool { !hasKey() && (failure == errSecItemNotFound || failure == errSecDecode) }
+
     private func key() -> SymmetricKey? {
         lock.lock()
         defer { lock.unlock() }
-        if loaded == nil { (loaded, failure, place) = Self.load() }
+        if loaded == nil { (loaded, failure, place) = Self.load(mayMake()) }
         return loaded
     }
 
@@ -64,19 +75,19 @@ final class KeychainSealer: NSObject, IosSealer {
     /** The access group of the key, with the team's prefix, as the build wrote it in Info.plist: the entitlements of the app and of its push extensions name it. */
     static let group = Bundle.main.object(forInfoDictionaryKey: "KinfoldKeychainGroup") as? String
 
-    /** The key, wherever it is, or a new one: moved out of the app group if an earlier version left it there. */
-    private static func load() -> (SymmetricKey?, Int32, String) {
+    /** The key, wherever it is, or if [mayMake] a new one: moved out of the app group if an earlier version left it there. */
+    private static func load(_ mayMake: Bool) -> (SymmetricKey?, Int32, String) {
         // A build signed without the key's own group keeps it in the app group, and one without that, in the app's own.
         for (place, group) in [("own", Self.group), ("app_group", Shared.group)] {
             guard let group else { continue }
-            let (bytes, status) = loadOrCreate(group: group)
+            let (bytes, status) = loadOrCreate(group: group, mayMake)
             if status != errSecMissingEntitlement { return (bytes.map { SymmetricKey(data: $0) }, status, place) }
         }
-        let (bytes, status) = loadOrCreate(group: nil)
+        let (bytes, status) = loadOrCreate(group: nil, mayMake)
         return (bytes.map { SymmetricKey(data: $0) }, status, "app")
     }
 
-    private static func loadOrCreate(group: String?) -> (Data?, OSStatus) {
+    private static func loadOrCreate(group: String?, _ mayMake: Bool) -> (Data?, OSStatus) {
         // One an earlier version left in the app group. One is there too if the app was stopped
         // halfway through moving it, or if an earlier version was installed over this one: it found
         // no key, couldn't open the files, and started again with a key of its own, which counts.
@@ -92,7 +103,7 @@ final class KeychainSealer: NSObject, IosSealer {
         }
         // While the phone hasn't been unlocked, this is where it ends: nothing is made that may be there.
         let (kept, status) = read(group: group)
-        if status != errSecItemNotFound { return (kept, status) }
+        if status != errSecItemNotFound || !mayMake { return (kept, status) }
         let made = add(SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }, group: group)
         // Made now, or by another process at the same moment: what the group holds is the key.
         return made == errSecSuccess || made == errSecDuplicateItem ? read(group: group) : (nil, made)
@@ -138,6 +149,11 @@ final class KeychainSealer: NSObject, IosSealer {
             if let group { SecItemDelete(item(group) as CFDictionary) }
             let old = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
             return put(old, group: Shared.group) == errSecSuccess ? old : Data()
+        }
+
+        /** For the simulator test: the key gone from everywhere. */
+        static func leaveNoKey() {
+            for group in [Self.group, Shared.group, nil] { SecItemDelete(item(group) as CFDictionary) }
         }
 
         /** Whether [old] is the key now, in its own group, with nothing left in the app group. */

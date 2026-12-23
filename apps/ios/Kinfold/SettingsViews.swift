@@ -13,6 +13,11 @@ struct SettingsView: View {
     let state: FamilyState
     @EnvironmentObject private var model: Model
     @State private var name = ""
+    @StateObject private var naming = Act()
+    @StateObject private var units = Act()
+    @StateObject private var watching = Act()
+    @StateObject private var hiding = Act()
+    @StateObject private var stopping = Act()
 
     private var current: FamilyState { model.family ?? state }
 
@@ -20,8 +25,9 @@ struct SettingsView: View {
         Form {
             Section("Your name") {
                 TextField("Your name", text: $name)
-                Button("Save") { model.app.setMyName(name: name.trimmed) }
-                    .disabled(name.trimmed.isEmpty || name.trimmed == current.myName)
+                Button("Save") { naming.run { model.app.setMyName(name: name.trimmed, done: $0) } }
+                    .disabled(naming.busy || name.trimmed.isEmpty || name.trimmed == current.myName)
+                Failed(act: naming)
             }
             PrecisionSection(state: current)
             ScheduleSection(state: current)
@@ -29,13 +35,15 @@ struct SettingsView: View {
             Section("Units") {
                 Picker("Units", selection: Binding(
                     get: { current.units.wire },
-                    set: { model.app.setUnits(wire: $0) {} }
+                    set: { wire in units.run { model.app.setUnits(wire: wire, done: $0) } }
                 )) {
                     Text("Metric: metres and kilometres").tag("metric")
                     Text("Imperial: feet and miles").tag("imperial")
                 }
                 .pickerStyle(.inline)
                 .labelsHidden()
+                .disabled(units.busy)
+                Failed(act: units)
             }
             Section {
                 Toggle("Share my location", isOn: Binding(
@@ -44,16 +52,20 @@ struct SettingsView: View {
                 ))
                 Toggle("Tell the family if my phone goes quiet", isOn: Binding(
                     get: { model.watchConsent() == 1 },
-                    set: { model.app.setWatchConsent(on: $0) }
+                    set: { on in watching.run { model.app.setWatchConsent(on: on, done: $0) } }
                 ))
+                .disabled(watching.busy)
+                Failed(act: watching)
             } footer: {
                 Text("Turning sharing off tells your family that you did. After an hour without an update, your server tells the other adults. Turning that off ends every watch on this phone at once.")
             }
             Section {
                 Toggle("Hide names and places in notifications", isOn: Binding(
                     get: { current.hideNames },
-                    set: { model.app.setHideNames(on: $0) {} }
+                    set: { on in hiding.run { model.app.setHideNames(on: on, done: $0) } }
                 ))
+                .disabled(hiding.busy)
+                Failed(act: hiding)
             } footer: {
                 Text("Notifications then say only what happened, such as \"SOS from your family\", on the lock screen, a watch or CarPlay. Open Kinfold to see who and where. The alerts list keeps everything. Without it, iOS still hides notification previews while the phone is locked, unless Settings › Notifications says to show them always.")
             }
@@ -69,10 +81,12 @@ struct SettingsView: View {
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Button("Stop", role: .destructive) { model.app.stopPresence(installId: share.installId) { _ in } }
+                            Button("Stop", role: .destructive) { stopping.run { model.app.stopPresence(installId: share.installId, done: $0) } }
                                 .buttonStyle(.borderless)
+                                .disabled(stopping.busy)
                         }
                     }
+                    Failed(act: stopping)
                 } header: {
                     Text("Home Assistant")
                 } footer: {
@@ -103,7 +117,7 @@ struct SettingsView: View {
             Section("This phone") {
                 NavigationLink("Your server") { ServerView() }
                 LabeledContent("Server connection", value: model.streamUp ? "Open" : "Closed")
-                LabeledContent("Location", value: Model.describe(model.authorization))
+                LabeledContent("Location", value: Model.words(model.authorization))
                 LabeledContent("Sharing mode", value: model.app.mode)
                 LabeledContent("Kinfold", value: "\(Model.version), build \(Model.build)")
             }
@@ -624,7 +638,8 @@ struct FamilyView: View {
         .onChange(of: model.family?.circleId == nil) { _, gone in
             if gone { dismiss() }
         }
-        .sheet(item: $comparing) { SafetyCodeSheet(person: $0.person) }
+        .sheet(item: $comparing) { SafetyCodeSheet(person: $0.person).closesForNotification() }
+        // Not closed by a tapped notification: the kit can't be shown again.
         .sheet(isPresented: Binding(get: { kit != nil }, set: { if !$0 { kit = nil } })) {
             if let kit {
                 RecoveryKitView(kit: kit, note: model.family.flatMap { PostQuantumWords.shared.kitNote(f: $0) }) {

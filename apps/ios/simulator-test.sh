@@ -16,7 +16,8 @@
 # and then in the background; it checks in, keeps an SOS on for a while as it walks, then ends it,
 # and shares approximately, then exactly again; it reads its walk back from its history and the
 # home-screen widget's file back as the widget reads it; and it makes a share link that the test opens as a viewer would, then ends it. The harness's log must show all of it, and the phone's own log must
-# hold no coordinate and no link. The joiner starts with its files' key where earlier versions kept it, and moves it. Last, the joiner deletes its account, which erases what the app kept.
+# hold no coordinate and no link. The joiner starts with its files' key where earlier versions kept it, and moves it. Last, the joiner deletes its account, which erases what the app kept,
+# and the creator starts without its files' key, and is set back to a phone never set up.
 #
 # Run it through core/test-with-server.sh, which builds and starts the server, from apps/ios/:
 #
@@ -119,7 +120,7 @@ run_harness() {
 }
 
 launch() {
-    xcrun simctl launch "$sim" "$bundle" -KinfoldTestName Test-iPhone -KinfoldTestWatch YES -KinfoldTestShare YES -KinfoldTestRegion YES -KinfoldTestExtension YES -KinfoldTestSafety YES -KinfoldTestLink YES -KinfoldTestHistory YES -KinfoldTestWidget YES "$@"
+    xcrun simctl launch "$sim" "$bundle" -KinfoldTestName Test-iPhone -KinfoldTestWatch YES -KinfoldTestShare YES -KinfoldTestRegion YES -KinfoldTestExtension YES -KinfoldTestSafety YES -KinfoldTestLink YES -KinfoldTestHistory YES -KinfoldTestWidget YES -KinfoldTestSheets YES "$@"
 }
 
 # The app carries both extensions, for the extension points iOS starts them for.
@@ -182,6 +183,11 @@ await journal '"e":"loc".*"answer_ms"' 240
 # shows the ask and sends nothing because of it.
 await journal '"e":"checkin_req"' 120
 await applog '"e":"checkin_ask".*"state":"shown"' 120
+
+# With a sheet open: the question after a possible crash shows over it, and a tapped notification
+# closes it for the screen it opens.
+touch "$container/Documents/run-sheets"
+await applog '"e":"test".*"state":"sheets","sheet":true,"question_over":true,"window_back":true,"sheet_after":false' 60
 
 # In the background: another app in front. Sharing keeps Kinfold running there, so the next
 # live-view request must still reach the phone on its stream, and be answered.
@@ -279,6 +285,14 @@ if [ "$role" = joiner ]; then
     if applog | grep -q '"e":"test","state":"in"'; then
         fail "the log from before the account was deleted is still there"
     fi
+fi
+
+# A phone whose Keychain lost the key of the app's files, on the creator, which still has them: the
+# app doesn't end at its start or make another key, and starts again as a phone never set up.
+if [ "$role" = creator ]; then
+    xcrun simctl terminate "$sim" "$bundle"
+    xcrun simctl launch "$sim" "$bundle" -KinfoldTestName Test-iPhone -KinfoldTestLostKey YES
+    await applog '"e":"account","state":"erased","files_left":0,"keychain":0' 60
 fi
 
 if ls "$HOME"/Library/Logs/DiagnosticReports/Kinfold* > /dev/null 2>&1; then

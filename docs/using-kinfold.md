@@ -60,6 +60,8 @@ On Android, Sharing health has **Turn sharing off** and **Turn sharing on**; on 
 
 **Sharing health**, under More on Android, lists everything sharing needs, in green or red: location, precise location, notifications, battery optimization, battery saver, background activity and the connection to your server. Tap anything red to fix it. On some phones, notably Samsung's, Kinfold must also be kept out of "sleeping apps".
 
+On iPhone, the home screen says when Kinfold may not notify you, or may use your location only while it's open or not at all. **Open Settings** goes to where you can change it.
+
 ### While you don't share
 
 Sharing is what keeps Kinfold running when you close it. With sharing off, whether an SOS or a message from your family reaches you while Kinfold is closed depends on your phone:

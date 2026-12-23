@@ -44,7 +44,7 @@ final class NotificationService: UNNotificationServiceExtension {
                 self.takeBackEarlier(outcome, than: request.identifier) {
                     // A safe walk that ended takes back the app's notification for when it was due.
                     if let deadlines = outcome.deadlines {
-                        Shared.syncDeadlines(deadlines) { self.finish(outcome.kind) }
+                        Deadlines.sync(deadlines, now: core.now()) { self.finish(outcome.kind) }
                     } else {
                         self.finish(outcome.kind)
                     }

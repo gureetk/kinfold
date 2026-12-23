@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 //
-// The iOS app, ca.gureet.kinfold: the walking skeleton, kept minimal. The core (KinfoldCore.xcframework)
-// holds every rule; this app gives it storage, the location, the map and the screens.
+// The iOS app, ca.gureet.kinfold: its start, what iOS starts it for, and which screen shows. The core
+// (KinfoldCore.xcframework) holds every rule; the app gives it storage, the location, the map and the screens.
 
 import KinfoldCore
 import SwiftUI
@@ -53,17 +53,17 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let request = response.notification.request
         let thread = request.content.threadIdentifier
         if thread.hasPrefix("chat:") {
-            Model.shared.showChat = true
+            Model.shared.openTapped(\.showChat)
         } else if thread.hasPrefix("checkin_ask:") {
-            Model.shared.showCheckIn = true
+            Model.shared.openTapped(checkIn: true, \.showCheckIn)
         } else if ["speed:", "phone_use:", "drive_told:"].contains(where: { thread.hasPrefix($0) }) {
-            Model.shared.showDrives = true
+            Model.shared.openTapped(\.showDrives)
         } else if thread.hasPrefix("walk:") || request.identifier.hasPrefix("deadline-walk-") {
-            Model.shared.showWalk = true
+            Model.shared.openTapped(\.showWalk)
         } else if thread.hasPrefix("my_device:") {
-            Model.shared.showFamily = true
+            Model.shared.openTapped(\.showFamily)
         } else if thread != JoinWords.shared.GROUP {
-            Model.shared.showAlerts = true
+            Model.shared.openTapped(\.showAlerts)
         }
         completionHandler()
     }
@@ -87,7 +87,9 @@ struct RootView: View {
 
     var body: some View {
         Group {
-            if let state = model.family, state.setUp, state.circleId != nil, !model.gettingIn {
+            if model.keysGone {
+                KeysGoneView()
+            } else if let state = model.family, state.setUp, state.circleId != nil, !model.gettingIn {
                 HomeView(state: state)
             } else if let state = model.family, state.setUp, !model.gettingIn, model.flow == nil {
                 CreateCircleView()
@@ -97,12 +99,6 @@ struct RootView: View {
         }
         .tint(Brand.accent)
         .onOpenURL { model.opened($0) }
-        // A possible crash's countdown shows over everything.
-        .fullScreenCover(isPresented: Binding(get: { model.family?.crashUntil != nil }, set: { _ in })) {
-            if let until = model.family?.crashUntil?.int64Value {
-                CrashCountdownView(until: until)
-            }
-        }
     }
 }
 
@@ -119,8 +115,8 @@ enum Brand {
     static let ember = Color(red: 0xB0 / 255, green: 0x4A / 255, blue: 0x0A / 255)
     /** Tinted text and filled buttons: ember in light mode, tangerine in dark. */
     static let accent = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(Brand.tangerine) : UIColor(Brand.ember) })
-    /** The person's own chat bubbles: cream in light mode, a dark brown in dark, under the primary text colour. */
-    static let ownBubble = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 0x4A / 255, green: 0x2A / 255, blue: 0x14 / 255, alpha: 1) : UIColor(Brand.cream) })
+    /** Cards, and the person's own chat bubbles: cream in light mode, a dark brown in dark, under the primary text colour. */
+    static let card = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 0x4A / 255, green: 0x2A / 255, blue: 0x14 / 255, alpha: 1) : UIColor(Brand.cream) })
     /** Text on [accent]: white in light mode, a dark brown in dark (5.5:1 on tangerine). */
     static let onAccent = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 0x33 / 255, green: 0x12 / 255, blue: 0, alpha: 1) : .white })
 }

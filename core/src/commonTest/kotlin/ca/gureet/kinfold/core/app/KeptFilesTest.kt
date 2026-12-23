@@ -8,6 +8,7 @@ import ca.gureet.kinfold.core.client.MemoryStorage
 import ca.gureet.kinfold.core.client.Names
 import ca.gureet.kinfold.core.client.Storage
 import ca.gureet.kinfold.core.client.StorageDamagedException
+import ca.gureet.kinfold.core.client.StorageKeyException
 import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.core.log.Device
 import ca.gureet.kinfold.core.payload.Json
@@ -24,8 +25,12 @@ class KeptFilesTest {
     /** Sealed files as the platforms keep them: one in [broken] is there and doesn't open. */
     private class Sealed(val under: MemoryStorage = MemoryStorage()) : Storage by under {
         val broken = HashSet<String>()
+        var keyGone = false
 
-        override fun read(name: String): ByteArray? = under.read(name)?.also { if (name in broken) throw StorageDamagedException(name, it.size) }
+        override fun read(name: String): ByteArray? = under.read(name)?.also {
+            if (keyGone) throw StorageKeyException(name)
+            if (name in broken) throw StorageDamagedException(name, it.size)
+        }
 
         override fun write(name: String, data: ByteArray) {
             broken.remove(name)
@@ -109,16 +114,27 @@ class KeptFilesTest {
         assertEquals("damage 2", storage.read(Walks.FILE + KeptFiles.ASIDE)?.decodeToString())
     }
 
-    /** With the storage key gone nothing opens, the device's own keys neither. No file is at fault, and none is moved. */
+    /**
+     * With the storage key gone, or another in its place, nothing opens, the device's own keys
+     * neither. No file is at fault, and none is moved. The app starts all the same, to ask its
+     * person to start again, and what needs a record fails instead of writing an empty one over it.
+     */
     @Test
-    fun withoutTheStorageKeyNothingIsMoved() {
-        val storage = Sealed()
-        for (name in listOf(Names.DEVICE, Family.FILE, Chat.FILE)) {
-            storage.write(name, byteArrayOf(1))
-            storage.broken.add(name)
+    fun withoutTheStorageKeyTheAppStartsAndNothingIsMoved() = blocking {
+        val names = listOf(Names.DEVICE, Family.FILE, Chat.FILE, Owed.FILE)
+        for (another in listOf(false, true)) {
+            val storage = Sealed()
+            for (name in names) {
+                storage.write(name, byteArrayOf(1))
+                if (another) storage.broken.add(name)
+            }
+            storage.keyGone = !another
+            val family = Family(Host(storage))
+            assertEquals(emptyList(), family.ui.value.people)
+            assertFailsWith<StorageKeyException> { family.lock.withLock { } }
+            assertFailsWith<StorageKeyException> { family.refresh() }
+            for (name in names) assertContentEquals(byteArrayOf(1), storage.under.read(name), name)
         }
-        assertFailsWith<StorageDamagedException> { Family(Host(storage)) }
-        for (name in listOf(Family.FILE, Chat.FILE)) assertContentEquals(byteArrayOf(1), storage.under.read(name))
     }
 
     @Test

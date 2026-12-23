@@ -53,6 +53,17 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
     @Published var showFamily = false
     /** Whether the check-in sheet should show: the person tapped Check in on the widget. */
     @Published var showCheckIn = false
+    /** Counts the notifications the person tapped, for the sheets that would stay over the screens they open; [checkIn] if the last one opens the check-in sheet. */
+    struct Tapped: Equatable {
+        var count = 0
+        var checkIn = false
+    }
+
+    @Published private(set) var tapped = Tapped()
+    /** Whether iOS lets this phone notify, as last looked at when the app came to the front; nil until then. */
+    @Published private(set) var notifications: UNAuthorizationStatus?
+    /** The question after a possible crash, over any sheet. */
+    let crashWindow = CrashWindow()
     /** What the widget was last given (WidgetFile), so that it is written only when that changes. */
     private var widgetShown: WidgetSnapshot?
     /** The deadlines last given to iOS as notifications, by ID and time. */
@@ -63,6 +74,12 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
     let maps = Maps()
     private let driving = Driving()
     private(set) var app: IosApp!
+    private var sealer: KeychainSealer
+    /**
+     * This phone was set up and can't read its keys any more. Until the person has chosen what to
+     * do (KeysGoneView), nothing connects, shares or writes a file.
+     */
+    @Published private(set) var keysGone = false
     private let defaults = Shared.defaults
     private let paths = NWPathMonitor()
     private var path: NWPath?
@@ -70,14 +87,14 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
     private var unlocking: NSObjectProtocol?
 
     private override init() {
-        super.init()
         // Before anything reads the files: those that an erase cut short left can't be opened.
-        let halfErased = UserDefaults.standard.bool(forKey: Self.erasingKey)
-        if halfErased { Self.eraseStored(log) }
+        let halfErased = UserDefaults.standard.bool(forKey: Model.erasingKey)
+        if halfErased { Model.eraseStored(Shared.log) }
         #if DEBUG
             TestDriver.beforeKeys()
         #endif
-        let sealer = KeychainSealer()
+        sealer = KeychainSealer(dir: Shared.storageDirectory)
+        super.init()
         app = IosApp(dir: Shared.storageDirectory.path, sealer: sealer, vault: EnclaveVault.forThisDevice, ios: self, hooks: self)
         if sealer.failure != 0 {
             // Without the key, nothing secret can be kept: setting up and joining fail.
@@ -94,6 +111,7 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
         }
         // Without the app group, the extensions can't open the device's files: pushes show the fixed text.
         app.log(event: "storage", keys: ["app_group", "key"], values: [KotlinBoolean(value: Shared.inGroup), sealer.place])
+        lookAtKeys()
         maps.model = self
         driving.start(app)
         locator.onFix = { [weak self] location in self?.fix(location) }
@@ -102,6 +120,9 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
         }
         locator.onWatching = { [weak self] count in
             self?.app.log(event: "region", keys: ["watching"], values: [KotlinInt(value: Int32(count))])
+        }
+        locator.onEnded = { [weak self] seconds in
+            self?.app.log(event: "location", keys: ["state", "again_s"], values: ["ended", KotlinInt(value: Int32(seconds))])
         }
         locator.onAuthorization = { [weak self] status in
             self?.authorization = status
@@ -133,7 +154,7 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
     /** At launch, with a screen or without one: sharing goes on where it was. */
     func launched(byLocation: Bool) {
         app.log(event: "launch", keys: ["version", "build", "by_location", "sharing", "sos"], values: [Self.version, Self.build, KotlinBoolean(value: byLocation), KotlinBoolean(value: sharingOn), KotlinBoolean(value: app.sosOn)])
-        if sharingOn || app.sosOn || app.sosEndOwed {
+        if needsLocation && !keysGone {
             locator.start()
             app.connect()
         }
@@ -142,15 +163,48 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
         #endif
     }
 
-    /** The files can be read at last, and the app goes on as if it had just started. */
+    /** Whether the location runs, and with it the app in the background: for sharing, and for an SOS until the family has heard that it ended. */
+    private var needsLocation: Bool { sharingOn || app.sosOn || app.sosEndOwed }
+
+    private func lookAtKeys() {
+        keysGone = sealer.gone || !app.keysOpen()
+        if keysGone { app.log(event: "keychain", keys: ["state", "status"], values: ["gone", KotlinInt(value: sealer.failure)]) }
+    }
+
+    /** The person asks to look for the keys again, as after a restart. */
+    func lookForKeys() {
+        lookAtKeys()
+        if !keysGone { goOn() }
+    }
+
+    /** The files can be read, and the app goes on as if it had just started. */
+    private func goOn() {
+        app.unlocked()
+        // For an SOS too, once the family as it is on the phone says there is one (familyChanged).
+        if sharingOn { locator.start() }
+    }
+
+    /** The person starts again on a phone that lost its keys: erased, it can be added or recover as a new one. */
+    func startAgain() {
+        stopSharing(told: false)
+        erase {}
+    }
+
+    /** The files can be read at last. */
     private func unlocked() {
         guard let unlocking else { return }
         NotificationCenter.default.removeObserver(unlocking)
         self.unlocking = nil
         // An erase that was cut short, which the settings couldn't tell while the phone was locked.
         if UserDefaults.standard.bool(forKey: Self.erasingKey) { return erase {} }
-        if sharingOn { locator.start() }
-        app.unlocked()
+        lookAtKeys()
+        if !keysGone { goOn() }
+    }
+
+    /** The person tapped a notification: [open] says which screen shows, and the sheets over it close. */
+    func openTapped(checkIn: Bool = false, _ open: ReferenceWritableKeyPath<Model, Bool>) {
+        tapped = Tapped(count: tapped.count + 1, checkIn: checkIn)
+        self[keyPath: open] = true
     }
 
     func phaseChanged(_ phase: ScenePhase) {
@@ -159,14 +213,17 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
         case .active:
             // On the screen, so unlocked, whether or not iOS has said so.
             unlocked()
+            if keysGone { return }
             app.connect()
             app.pollAsks()
             settingsChanged()
+            lookAtNotifications()
+            crashWindow.show(until: family?.crashUntil?.int64Value, self)
         case .background:
             showCheckIn = false
             // Sharing keeps the app running in the background; without it, iOS suspends the app
             // soon, and the stream would only die there.
-            if !sharingOn && !app.sosOn && !app.sosEndOwed { app.disconnect() }
+            if !needsLocation { app.disconnect() }
         default:
             break
         }
@@ -317,13 +374,16 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
     func startSharing(why: String) {
         let was = sharingOn
         sharingOn = true
-        locator.requestPermission()
+        askForLocation()
         locator.start()
         app.sharingChanged(on: true, why: why)
         if !was && why.hasPrefix("turned on") { app.sharingTurned(on: true) }
         settingsChanged()
         askForNotifications()
     }
+
+    /** Asks for the location where iOS still asks; after a "no", only the person can change it, in Settings (LocationCard). */
+    func askForLocation() { locator.requestPermission() }
 
     /** Stops sharing; [told] says the person turned it off, so the family hears of it (§8.2 `stopped`). */
     func stopSharing(told: Bool = true) {
@@ -370,11 +430,9 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
                 return done(.noPosition)
             }
             self.logHere(location)
-            let (pct, charging) = Self.battery()
-            self.app.checkIn(
-                atMs: Self.ms(location), latE7: Self.e7(location.coordinate.latitude), lonE7: Self.e7(location.coordinate.longitude),
-                accM: max(1, Int64(location.horizontalAccuracy.rounded())), batPct: pct, charging: charging, note: note
-            ) { sent in done(sent.boolValue ? .sent : .notSent) }
+            let fix = PhoneFix(location)
+            let battery = Shared.battery()
+            self.app.checkIn(atMs: fix.atMs, latE7: fix.latE7, lonE7: fix.lonE7, accM: fix.accM, batPct: battery.pct, charging: battery.charging, note: note) { sent in done(sent.boolValue ? .sent : .notSent) }
         }
     }
 
@@ -384,27 +442,22 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
      * which follows as soon as it is found. Location keeps going until the SOS ends, sharing or not.
      */
     func startSos(done: @escaping (Bool) -> Void) {
-        locator.requestPermission()
+        askForLocation()
         let known = locator.known
         if let known { logHere(known) }
-        let (pct, charging) = Self.battery()
+        let fix = known.map { PhoneFix($0) }
+        let battery = Shared.battery()
         app.startSos(
-            hasFix: known != nil,
-            atMs: known.map { Self.ms($0) } ?? 0,
-            latE7: known.map { Self.e7($0.coordinate.latitude) } ?? 0,
-            lonE7: known.map { Self.e7($0.coordinate.longitude) } ?? 0,
-            accM: known.map { max(1, Int64($0.horizontalAccuracy.rounded())) } ?? 1,
-            batPct: pct, charging: charging
+            hasFix: fix != nil, atMs: fix?.atMs ?? 0, latE7: fix?.latE7 ?? 0, lonE7: fix?.lonE7 ?? 0, accM: fix?.accM ?? 1,
+            batPct: battery.pct, charging: battery.charging
         ) { sent in done(sent.boolValue) }
         locator.start()
         locator.here(timeout: 60, maxAge: 60) { [weak self] location in
             guard let self, let location else { return }
             self.logHere(location)
-            let (pct, charging) = Self.battery()
-            self.app.sosFix(
-                atMs: Self.ms(location), latE7: Self.e7(location.coordinate.latitude), lonE7: Self.e7(location.coordinate.longitude),
-                accM: max(1, Int64(location.horizontalAccuracy.rounded())), batPct: pct, charging: charging
-            )
+            let fix = PhoneFix(location)
+            let battery = Shared.battery()
+            self.app.sosFix(atMs: fix.atMs, latE7: fix.latE7, lonE7: fix.lonE7, accM: fix.accM, batPct: battery.pct, charging: battery.charging)
         }
         askForNotifications()
     }
@@ -424,12 +477,12 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
 
     /** Stops the location that ran for an SOS alone, once nothing is left to say of it. */
     private func stopIfDone() {
-        if !sharingOn && !app.sosOn && !app.sosEndOwed { locator.stop() }
+        if !needsLocation { locator.stop() }
     }
 
-    func setPrecision(_ wire: String) {
-        let (pct, charging) = Self.battery()
-        app.setPrecision(wire: wire, batPct: pct, charging: charging)
+    func setPrecision(_ wire: String, done: @escaping (String?) -> Void) {
+        let battery = Shared.battery()
+        app.setPrecision(wire: wire, batPct: battery.pct, charging: battery.charging, done: done)
     }
 
     // ---- share links ----
@@ -443,13 +496,10 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
         locator.here(timeout: 10, maxAge: 300) { [weak self] location in
             guard let self else { return }
             if let location { self.logHere(location) }
+            let fix = location.map { PhoneFix($0) }
             self.app.createLink(
                 lastsMs: Int64(hours) * 3_600_000,
-                hasFix: location != nil,
-                atMs: location.map { Self.ms($0) } ?? 0,
-                latE7: location.map { Self.e7($0.coordinate.latitude) } ?? 0,
-                lonE7: location.map { Self.e7($0.coordinate.longitude) } ?? 0,
-                accM: location.map { max(1, Int64($0.horizontalAccuracy.rounded())) } ?? 1
+                hasFix: fix != nil, atMs: fix?.atMs ?? 0, latE7: fix?.latE7 ?? 0, lonE7: fix?.lonE7 ?? 0, accM: fix?.accM ?? 1
             ) { link in done(link) }
         }
     }
@@ -471,33 +521,14 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
         )
     }
 
-    private static func ms(_ location: CLLocation) -> Int64 { Int64(location.timestamp.timeIntervalSince1970 * 1000) }
-
-    private static func e7(_ degrees: Double) -> Int64 { Int64((degrees * 1e7).rounded()) }
-
-    /** The battery as a percentage, -1 when unknown, and whether it charges. */
-    private static func battery() -> (Int32, Bool) {
-        let device = UIDevice.current
-        let level = device.batteryLevel
-        return (level >= 0 ? Int32((level * 100).rounded()) : -1, device.batteryState == .charging || device.batteryState == .full)
-    }
-
     /** One fix from Core Location, for the core's engine to decide on. */
     private func fix(_ location: CLLocation) {
         guard location.horizontalAccuracy >= 0 else { return }
-        let device = UIDevice.current
-        let level = device.batteryLevel
-        let charging = device.batteryState == .charging || device.batteryState == .full
+        let fix = PhoneFix(location)
+        let battery = Shared.battery()
         app.fix(
-            atMs: Int64(location.timestamp.timeIntervalSince1970 * 1000),
-            latE7: Int64((location.coordinate.latitude * 1e7).rounded()),
-            lonE7: Int64((location.coordinate.longitude * 1e7).rounded()),
-            accM: max(1, Int64(location.horizontalAccuracy.rounded())),
-            spdCms: location.speed >= 0 ? Int64((location.speed * 100).rounded()) : -1,
-            headingDeg: location.course >= 0 ? Int64(location.course.rounded()) : -1,
-            batPct: level >= 0 ? Int32((level * 100).rounded()) : -1,
-            charging: charging,
-            mock: location.sourceInformation?.isSimulatedBySoftware ?? false
+            atMs: fix.atMs, latE7: fix.latE7, lonE7: fix.lonE7, accM: fix.accM, spdCms: fix.spdCms, headingDeg: fix.headingDeg,
+            batPct: battery.pct, charging: battery.charging, mock: fix.mock
         )
     }
 
@@ -616,6 +647,7 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
     private func erased(_ started: Date, _ then: () -> Void) {
         deadlineKeys = nil
         family = nil
+        crashWindow.show(until: nil, self)
         streamUp = false
         waiting = nil
         flow = nil
@@ -630,7 +662,10 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
         showFamily = false
         showCheckIn = false
         widgetShown = nil
-        let sealer = KeychainSealer()
+        // The next account's phone registers for pushes of its own.
+        pushesAsked = false
+        keysGone = false
+        sealer = KeychainSealer(dir: Shared.storageDirectory)
         app = IosApp(dir: Shared.storageDirectory.path, sealer: sealer, vault: EnclaveVault.forThisDevice, ios: self, hooks: self)
         driving.start(app)
         let left = (try? FileManager.default.contentsOfDirectory(atPath: Shared.storageDirectory.path))?.count ?? 0
@@ -697,13 +732,16 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
             stopIfDone()
         }
         family = state
+        // An SOS was on when the phone restarted, and its files could only now be read.
+        if needsLocation && !locator.on { locator.start() }
+        crashWindow.show(until: state.crashUntil?.int64Value, self)
         let widget = Self.widget(state)
         if widget != widgetShown, WidgetFile.write(widget) { widgetShown = widget }
         driving.driving(state.driving, app)
         let keys = state.deadlines.map { "\($0.id)-\($0.atMs)" }
         if keys != deadlineKeys {
             deadlineKeys = keys
-            Shared.syncDeadlines(state.deadlines)
+            Deadlines.sync(state.deadlines, now: app.now())
         }
         locator.watch(places: state.places.map {
             PlaceWatch.Spot(key: "\($0.id.hex)-\($0.latE7)-\($0.lonE7)-\($0.leaveRadiusM)", latE7: $0.latE7, lonE7: $0.lonE7, radiusM: $0.leaveRadiusM)
@@ -725,7 +763,7 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
 
     /** A tap on the widget: Check in shows the check-in sheet once the family's screen is up; anything else just opens the app. */
     func opened(_ url: URL) {
-        showCheckIn = url == WidgetFile.checkInURL
+        if url == WidgetFile.checkInURL { openTapped(checkIn: true, \.showCheckIn) } else { showCheckIn = false }
     }
 
     // ---- pushes ----
@@ -809,14 +847,23 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
 
     // ---- notifications ----
 
-    private func askForNotifications() {
+    /** Asks whether this phone may notify, where iOS still asks; after a "no", only the person can change it, in Settings (NotificationsCard). */
+    func askForNotifications() {
         #if DEBUG
             if TestDriver.active { return }
         #endif
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { [weak self] granted, _ in
             DispatchQueue.main.async {
                 self?.app.log(event: "permission", keys: ["notifications"], values: [granted ? "granted" : "denied"])
+                self?.lookAtNotifications()
             }
+        }
+    }
+
+    private func lookAtNotifications() {
+        UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
+            let status = settings.authorizationStatus
+            DispatchQueue.main.async { self?.notifications = status }
         }
     }
 
@@ -835,6 +882,17 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
     }
 
+    /** The location permission as Settings shows it. */
+    static func words(_ status: CLAuthorizationStatus) -> String {
+        switch status {
+        case .authorizedAlways: return "Always"
+        case .authorizedWhenInUse: return "Only while you use Kinfold"
+        case .notDetermined: return "Not asked yet"
+        default: return "Off"
+        }
+    }
+
+    /** The location permission as the log has it. */
     static func describe(_ status: CLAuthorizationStatus) -> String {
         switch status {
         case .authorizedAlways: return "always"

@@ -23,21 +23,27 @@ struct HomeView: View {
     @State private var showPlaces = false
     @State private var placing: PlaceEdit?
     @State private var presenceWithName = true
+    @StateObject private var presence = Act()
+    @StateObject private var watching = Act()
 
+    /** The family as it is now; [state] only until the model has one. */
     private var current: FamilyState { model.family ?? state }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 ZStack(alignment: .bottomTrailing) {
-                    FamilyMap(
-                        people: state.people,
-                        region: maps.file,
-                        version: maps.version,
-                        places: state.places,
-                        onLongPress: state.circleId == nil ? nil : { lat, lon in placing = PlaceEdit(place: nil, latE7: lat, lonE7: lon) },
-                        log: { event, keys, values in model.app.log(event: event, keys: keys, values: values) }
-                    )
+                    Ticking { now in
+                        FamilyMap(
+                            people: current.people,
+                            region: maps.file,
+                            version: maps.version,
+                            now: now,
+                            places: current.places,
+                            onLongPress: current.circleId == nil ? nil : { lat, lon in placing = PlaceEdit(place: nil, latE7: lat, lonE7: lon) },
+                            log: { event, keys, values in model.app.log(event: event, keys: keys, values: values) }
+                        )
+                    }
                     VStack(alignment: .trailing, spacing: 8) {
                         // Plan §17: small rounded Check In and SOS buttons on the map.
                         HStack(spacing: 8) {
@@ -74,7 +80,7 @@ struct HomeView: View {
                             }
                         }
                         cards
-                        ForEach(state.people, id: \.self) { p in
+                        ForEach(current.people, id: \.accountId) { p in
                             PersonRow(person: p) { rulesOf = p }
                                 .contentShape(Rectangle())
                                 .onTapGesture { historyOf = p }
@@ -87,7 +93,7 @@ struct HomeView: View {
                 }
                 .frame(maxHeight: 360)
             }
-            .navigationTitle(state.circleName ?? "Family")
+            .navigationTitle(current.circleName ?? "Family")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -132,7 +138,7 @@ struct HomeView: View {
                 }
             }
             .navigationDestination(isPresented: $showMaps) { MapsView() }
-            .navigationDestination(isPresented: $showSettings) { SettingsView(state: state) }
+            .navigationDestination(isPresented: $showSettings) { SettingsView(state: current) }
             .navigationDestination(isPresented: $showSos) { SosView() }
             .navigationDestination(isPresented: $showLinks) { LinksView() }
             .navigationDestination(isPresented: $model.showFamily) { FamilyView() }
@@ -146,15 +152,15 @@ struct HomeView: View {
             .navigationDestination(isPresented: $model.showDrives) { DrivesView() }
             .navigationDestination(isPresented: $model.showWalk) { SafeWalkView() }
             .sheet(isPresented: $inviting) {
-                InviteView()
+                InviteView().closesForNotification()
             }
             .sheet(isPresented: $checkingIn) {
-                CheckInView()
+                CheckInView().closesForNotification(isCheckIn: true)
             }
             // Check in on the widget.
             .onAppear { checkInFromWidget() }
             .onChange(of: model.showCheckIn) { checkInFromWidget() }
-            .sheet(item: $placing) { PlaceSheet(edit: $0) }
+            .sheet(item: $placing) { PlaceSheet(edit: $0).closesForNotification() }
         }
     }
 
@@ -165,13 +171,14 @@ struct HomeView: View {
     }
 
     @ViewBuilder private var cards: some View {
-        if let ask = state.asks.first {
+        if let ask = current.asks.first {
             Card {
                 Text("\(ask.ask.name) asks to join").font(.headline)
                 Button("Compare the safety code") { inviting = true }
                     .prominentButton()
             }
         }
+        NotificationsCard()
         if !model.sharing() {
             Card {
                 Text("You aren't sharing your location").font(.headline)
@@ -184,12 +191,8 @@ struct HomeView: View {
                 Button("Share my location") { model.startSharing(why: "turned on in the app") }
                     .prominentButton()
             }
-        } else if model.authorization != .authorizedAlways && model.authorization != .notDetermined {
-            Card {
-                Text("Sharing stops when Kinfold is closed").font(.headline)
-                Text("For the family to see you all day, allow Kinfold your location Always, in Settings › Kinfold › Location.")
-                    .font(.subheadline)
-            }
+        } else {
+            LocationCard()
         }
         // A Home Assistant install whose owner chose a place (§8.2): each person decides, a teen too.
         if let ask = current.presence.ask {
@@ -199,13 +202,15 @@ struct HomeView: View {
                     .font(.subheadline)
                 Toggle("Include my name", isOn: $presenceWithName)
                 HStack {
-                    Button("Allow") { model.app.answerPresence(ask: ask, allow: true, withName: presenceWithName) { _ in } }
+                    Button("Allow") { presence.run { model.app.answerPresence(ask: ask, allow: true, withName: presenceWithName, done: $0) } }
                         .prominentButton()
-                    Button("Don't allow") { model.app.answerPresence(ask: ask, allow: false, withName: false) { _ in } }
+                    Button("Don't allow") { presence.run { model.app.answerPresence(ask: ask, allow: false, withName: false, done: $0) } }
                         .buttonStyle(.bordered)
-                    Button("Not now") { model.app.presenceLater(ask: ask) { _ in } }
+                    Button("Not now") { presence.run { model.app.presenceLater(ask: ask, done: $0) } }
                         .buttonStyle(.borderless)
                 }
+                .disabled(presence.busy)
+                Failed(act: presence)
             }
         }
         // A teen's phone lets their guardians know without asking (§14.1); the question is an adult's.
@@ -215,9 +220,11 @@ struct HomeView: View {
                 Text("After an hour without an update from this phone, your server tells the family's other adults, so someone checks. Your server learns only that the phone went quiet.")
                     .font(.subheadline)
                 HStack {
-                    Button("Yes") { model.app.setWatchConsent(on: true) }.prominentButton()
-                    Button("No") { model.app.setWatchConsent(on: false) }.buttonStyle(.bordered)
+                    Button("Yes") { watching.run { model.app.setWatchConsent(on: true, done: $0) } }.prominentButton()
+                    Button("No") { watching.run { model.app.setWatchConsent(on: false, done: $0) } }.buttonStyle(.bordered)
                 }
+                .disabled(watching.busy)
+                Failed(act: watching)
             }
         }
         if maps.file == nil {
@@ -238,7 +245,7 @@ struct Card<Content: View>: View {
         VStack(alignment: .leading, spacing: 8) { content }
             .padding()
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Brand.cream, in: RoundedRectangle(cornerRadius: 12))
+            .background(Brand.card, in: RoundedRectangle(cornerRadius: 12))
     }
 }
 
@@ -247,8 +254,13 @@ struct PersonRow: View {
     /** Opens a teen's rules, for their guardians. */
     var onRules: () -> Void = {}
     @EnvironmentObject private var model: Model
+    @StateObject private var live = Act()
 
     var body: some View {
+        Ticking { now in row(now) }
+    }
+
+    private func row(_ now: Int64) -> some View {
         HStack(alignment: .top, spacing: 12) {
             Text(FamilyMap.Coordinator.initials(person.name))
                 .font(.headline)
@@ -258,11 +270,11 @@ struct PersonRow: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text((person.name ?? "Someone") + (person.isMe ? " (you)" : "")).font(.headline)
-                Text(detail).font(.subheadline).foregroundStyle(.secondary)
+                Text(detail(now)).font(.subheadline).foregroundStyle(.secondary)
                 // Someone with several phones or tablets: each one, and what it last sent (plan §5).
                 if person.byDevice.count > 1 {
                     ForEach(Array(person.byDevice.enumerated()), id: \.offset) { _, d in
-                        Text(Self.deviceLine(d)).font(.caption).foregroundStyle(.secondary)
+                        Text(Self.deviceLine(d, now)).font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 if let pct = person.battery?.int32Value {
@@ -274,6 +286,7 @@ struct PersonRow: View {
                 if let status {
                     Text(status).font(.caption).foregroundStyle(person.sos != nil ? Color.red : Brand.accent)
                 }
+                Failed(act: live)
                 if person.watchedByMe {
                     Text("You'll hear if their phone goes quiet.").font(.caption)
                 }
@@ -288,31 +301,28 @@ struct PersonRow: View {
             }
             // A live view needs the person to share exactly (§8.2); otherwise their phone won't answer.
             if !person.isMe && person.sharing != "paused" && person.sharing != "approx" {
-                Button("Refresh") { model.app.askForLive(account: person.accountId) }
+                Button("Refresh") { live.run { model.app.askForLive(account: person.accountId, done: $0) } }
                     .buttonStyle(.bordered)
+                    .disabled(live.busy)
             }
         }
     }
 
-    private var detail: String {
-        let now = Date().timeIntervalSince1970 * 1000
+    private func detail(_ now: Int64) -> String {
         guard let s = person.seen else {
             if let heard = person.heardAt {
-                return "No position yet · heard from " + Self.ago(now, heard.int64Value)
+                return "No position yet · heard from " + Safety.ago(heard.int64Value, now: now)
             }
             return "No position yet"
         }
-        var parts = [Self.ago(now, s.ts), (model.family?.units ?? Units.metric).accuracy(m: s.accM)]
+        var parts = [Safety.ago(s.ts, now: now), (model.family?.units ?? Units.metric).accuracy(m: s.accM)]
         if person.byDevice.count > 1, let from = person.seenFrom { parts.append("from " + from.label) }
         return parts.joined(separator: " · ")
     }
 
-    private static func ago(_ now: Double, _ then: Int64) -> String { Safety.ago(then, now: now) }
-
     /** One of a person's devices: its name, when it last sent a position or was heard from, and its battery. */
-    private static func deviceLine(_ d: PersonDevice) -> String {
-        let now = Date().timeIntervalSince1970 * 1000
-        func ago(_ ms: Int64) -> String { Self.ago(now, ms) }
+    private static func deviceLine(_ d: PersonDevice, _ now: Int64) -> String {
+        func ago(_ ms: Int64) -> String { Safety.ago(ms, now: now) }
         var parts = [d.label + (d.thisPhone ? " (this one)" : "")]
         let heard = d.heardAt?.int64Value
         if let seen = d.seen {
@@ -357,6 +367,7 @@ struct InviteView: View {
     /** What a yes or no to the person with this safety code didn't get done, and whether one is at work. */
     @State private var answerFailed: (code: String, words: String)?
     @State private var answering = false
+    @StateObject private var ending = Act()
     @State private var failed = false
     @State private var making = false
     /** Who the invite is for, once the person has chosen. */
@@ -466,9 +477,10 @@ struct InviteView: View {
                     .multilineTextAlignment(.center)
             }
             Button("End this invite", role: .destructive) {
-                model.app.endInvite(pending: pending)
-                dismiss()
+                ending.run { model.app.endInvite(pending: pending, done: $0) } then: { dismiss() }
             }
+            .disabled(ending.busy)
+            Failed(act: ending)
         } else if failed {
             Text(who == .teen ? "The invite couldn't be made. Check the guardians, the date and the connection, and try again." : "The invite couldn't be made. Check the connection and try again.")
                 .foregroundStyle(.red)
@@ -542,6 +554,11 @@ struct MapsView: View {
                         }
                     }
                     if !credit.isEmpty { Text(credit).font(.caption) }
+                case let .starting(offer):
+                    HStack {
+                        ProgressView()
+                        Text(offer.name)
+                    }
                 case let .downloading(offer, have, total):
                     Text(offer.name)
                     ProgressView(value: Double(have), total: Double(max(total, 1)))
