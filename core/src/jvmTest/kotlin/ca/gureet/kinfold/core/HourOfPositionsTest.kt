@@ -103,7 +103,7 @@ class HourOfPositionsTest {
                 ahead += everyMs
                 val fix = Fix(ahead, 492_827_000 + ahead / 100, -1_231_207_000, 10, 120)
                 val step = motion.add(fix)
-                if (step.upload && !home.sendFix(fix, step.prev, ahead, FixDetails(null, null, null, false), "test")) motion.giveBack(fix, step.prev)
+                if (step.upload) motion.giveBack(home.sendFix(fix, step.prev, ahead, FixDetails(null, null, null, false), "test").waiting)
             }
         }
 

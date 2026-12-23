@@ -3,6 +3,7 @@ package ca.gureet.kinfold.core.app
 
 import ca.gureet.kinfold.core.client.Delivery
 import ca.gureet.kinfold.core.client.Payloads
+import ca.gureet.kinfold.core.client.Storage
 import ca.gureet.kinfold.core.client.Wake
 import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.payload.PlainText
@@ -36,14 +37,21 @@ data class ChatMessage(
 /**
  * The family's chat (plan §4, Phase 3): plain-text messages to the whole circle, end-to-end
  * encrypted like everything else and woken with a notification (§10.3 `notify`). The phone keeps
- * the newest [KEEP] messages of the last [KEEP_DAYS] days in the sealed `app-chat` file; the
- * server keeps a message only until each phone has fetched it. Text is shown as it is, never as a
+ * the newest [KEEP] messages of the last [KEEP_DAYS] days, or a few more ([ChatFiles]); the server
+ * keeps a message only until each phone has fetched it. Text is shown as it is, never as a
  * link to fetch (§8.1). A message that didn't reach the server stays, marked, for the person to
  * send again; it keeps its ID, so a phone that got it the first time doesn't show it twice.
  */
 class Chat internal constructor(private val f: Family) {
     private var rec = ChatRecords()
-    private val lock = f.records(FILE) { rec = ChatRecords.decode(f.host.storage.read(FILE)) ?: ChatRecords() }
+    private val files = ChatFiles(f.host.storage, f.files)
+
+    /** What [shown] last gave, until the messages or the names change. */
+    private val screen = Remembered<Pair<List<ChatMessage>, Int>>()
+    private val lock = f.records(FILE) {
+        rec = files.read()
+        screen.forget()
+    }
 
     /** Whether the chat is on the screen now: new messages count as read and don't notify. */
     private var viewing = false
@@ -171,15 +179,18 @@ class Chat internal constructor(private val f: Family) {
 
     /** The messages for the screens, oldest first, and how many from others are unread. */
     internal suspend fun shown(myAccount: Bytes?, nameOf: (Bytes) -> String): Pair<List<ChatMessage>, Int> = lock.withLock {
-        val list = rec.messages.map { m ->
+        screen.of(listOf(myAccount, nameOf)) {
             // A reply names a message by its ID alone; the newest one with that ID is the one meant.
-            val replied = m.replyTo?.let { r -> rec.messages.lastOrNull { it.id == r } }
-            ChatMessage(
-                m.id, m.account, nameOf(m.account), m.text, m.at, m.account == myAccount, m.state, m.replyTo,
-                replied?.let { nameOf(it.account) }, replied?.text?.let { preview(it) },
-            )
+            val byId = rec.messages.associateBy { it.id }
+            val list = rec.messages.map { m ->
+                val replied = m.replyTo?.let { byId[it] }
+                ChatMessage(
+                    m.id, m.account, nameOf(m.account), m.text, m.at, m.account == myAccount, m.state, m.replyTo,
+                    replied?.let { nameOf(it.account) }, replied?.text?.let { preview(it) },
+                )
+            }
+            list to rec.messages.count { it.account != myAccount && it.at > rec.seenAt }
         }
-        list to rec.messages.count { it.account != myAccount && it.at > rec.seenAt }
     }
 
     /** Puts right the messages stored ahead of now ([Family.mendTimes]), which would stay below every newer one. */
@@ -194,17 +205,22 @@ class Chat internal constructor(private val f: Family) {
     internal suspend fun forget() {
         lock.withLock {
             rec = ChatRecords()
-            f.host.storage.delete(FILE)
+            screen.forget()
+            files.delete()
         }
     }
 
+    /** Drops the oldest: a day of them at a time, and past [KEEP] a move's worth, as each time the file of older ones is written whole. */
     private fun trim() {
-        val now = f.host.now().toLong()
-        rec.messages.removeAll { it.state == ChatState.SENT && now - it.at > KEEP_DAYS * 86_400_000L }
-        while (rec.messages.size > KEEP) rec.messages.removeAt(0)
+        val today = f.host.now().toLong() / DAY_MS
+        rec.messages.removeAll { it.state == ChatState.SENT && today - it.at / DAY_MS >= KEEP_DAYS }
+        if (rec.messages.size >= KEEP + ChatFiles.MOVE) rec.messages.subList(0, rec.messages.size - KEEP).clear()
     }
 
-    private fun save() = f.host.storage.write(FILE, rec.encode())
+    private fun save() {
+        screen.forget()
+        files.write(rec)
+    }
 
     internal data class Kept(val id: Bytes, val account: Bytes, val text: String, val at: Long, val state: ChatState, val replyTo: Bytes?)
 
@@ -214,6 +230,7 @@ class Chat internal constructor(private val f: Family) {
         /** How many messages, and how many days of them, the phone keeps. */
         const val KEEP = 1000
         const val KEEP_DAYS = 90
+        private const val DAY_MS = 86_400_000L
 
         /** The longest message, in characters; at four bytes a character, still within §8.1's 4,096-byte strings. */
         const val MAX_CHARS = 1000
@@ -239,6 +256,59 @@ class Chat internal constructor(private val f: Family) {
     }
 }
 
+/**
+ * The chat's two files. A sealed file is written whole, so with all messages in one of them each
+ * new message would write every other again. [Chat.FILE] has only the latest, at least [MOVE] and
+ * fewer than twice as many, and what changes with them; the rest are in [OLDER], where they move
+ * [MOVE] at a time. There aren't more files than two because all are read when the app starts, and
+ * on Android opening one takes the phone's secure hardware.
+ */
+internal class ChatFiles(private val storage: Storage, private val files: KeptFiles = KeptFiles(storage)) {
+    /** What [OLDER] holds: the messages stored at or before [upTo]. */
+    private var older: List<Chat.Kept> = emptyList()
+    private var upTo = Long.MIN_VALUE
+
+    fun read(): ChatRecords {
+        val rec = files.read(Chat.FILE) { ChatRecords.decode(it) } ?: ChatRecords()
+        older = files.read(OLDER) { ChatRecords.decode(it) }?.messages ?: emptyList()
+        upTo = older.maxOfOrNull { it.at } ?: Long.MIN_VALUE
+        // A move that was cut short leaves messages in both, and the file of the latest has them as they are now.
+        val latest = rec.messages.mapTo(HashSet()) { it.id to it.account }
+        rec.messages.addAll(0, older.filter { (it.id to it.account) !in latest })
+        rec.messages.sortBy { it.at }
+        return rec
+    }
+
+    fun write(rec: ChatRecords) {
+        val all = rec.messages
+        if (all.count { it.at > upTo } >= 2 * MOVE) upTo = all[all.size - MOVE - 1].at
+        // The clock may have been set back, and every message with it: what comes now is among the latest.
+        upTo = minOf(upTo, all.maxOfOrNull { it.at } ?: Long.MIN_VALUE)
+        val (old, latest) = all.partition { it.at <= upTo }
+        if (old == older) return storage.write(Chat.FILE, rec.encode(latest))
+        // Whatever moves, either way, is in one of the files at every moment.
+        val moving = old - older.toSet()
+        storage.write(Chat.FILE, rec.encode(moving + latest))
+        if (old.isEmpty()) storage.delete(OLDER) else storage.write(OLDER, ChatRecords().encode(old))
+        if (moving.isNotEmpty()) storage.write(Chat.FILE, rec.encode(latest))
+        older = old
+    }
+
+    fun delete() {
+        older = emptyList()
+        upTo = Long.MIN_VALUE
+        storage.delete(OLDER)
+        storage.delete(Chat.FILE)
+    }
+
+    companion object {
+        const val OLDER = "app-chat-older"
+
+        /** How many of the latest messages stay out of [OLDER] when others move there. */
+        const val MOVE = 50
+    }
+}
+
 internal class ChatRecords {
     val messages = ArrayList<Chat.Kept>()
 
@@ -248,7 +318,8 @@ internal class ChatRecords {
     /** When a message that came late last rang, for each person who writes. */
     val rang = LinkedHashMap<String, Long>()
 
-    fun encode(): ByteArray = Json.Obj(
+    /** The record with [messages], or only some of them. */
+    fun encode(messages: List<Chat.Kept> = this.messages): ByteArray = Json.Obj(
         linkedMapOf(
             "v" to Json.Num(1),
             "seen" to Json.Num(seenAt),

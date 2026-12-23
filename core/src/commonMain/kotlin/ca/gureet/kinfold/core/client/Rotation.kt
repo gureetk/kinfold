@@ -208,6 +208,7 @@ internal suspend fun Client.takeIdentity(payload: Json.Obj) {
             val next = attempt { k.withIdentity(p, seed, chain, vault, clock.now()) }.getOrNull() ?: return@withLock false
             replaceKeys(next)
             storageDelete(Names.RECOVERY)
+            storageDelete(Names.KIT_BEGUN)
             true
         }
         if (taken) finishRotation(seed)

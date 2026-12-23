@@ -16,7 +16,7 @@ import kotlinx.coroutines.sync.withLock
  *
  * On a phone where one process has the files to itself, it is a lock like any other.
  */
-internal class RecordLock(private val storage: Storage, private val file: String, private val read: () -> Unit) {
+internal class RecordLock(private val storage: Storage, val file: String, private val read: () -> Unit) {
     private val mutex = Mutex()
 
     /** The file's version when this process last read or wrote it; null before that. */

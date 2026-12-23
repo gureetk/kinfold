@@ -19,7 +19,7 @@ data class EmergencyContact(val name: String, val number: String)
 class EmergencyContacts internal constructor(private val f: Family) {
     @Volatile
     private var list = emptyList<EmergencyContact>()
-    private val lock = f.records(FILE) { list = decode(f.host.storage.read(FILE)) }
+    private val lock = f.records(FILE) { list = f.files.read(FILE) { decode(it) } ?: emptyList() }
 
     /** Adds [name] at [number]; false if either doesn't do, the number is already there, or the list is full. */
     suspend fun add(name: String, number: String): Boolean {
@@ -86,8 +86,8 @@ class EmergencyContacts internal constructor(private val f: Family) {
             ),
         ).encode()
 
-        internal fun decode(data: ByteArray?): List<EmergencyContact> {
-            val o = data?.let { Json.parseObject(it, Json.Limits.MESSAGE) } ?: return emptyList()
+        internal fun decode(data: ByteArray): List<EmergencyContact>? {
+            val o = Json.parseObject(data, Json.Limits.MESSAGE) ?: return null
             return (o["contacts"] as? Json.Arr)?.items?.mapNotNull { j ->
                 val a = (j as? Json.Arr)?.items ?: return@mapNotNull null
                 val name = (a.getOrNull(0) as? Json.Str)?.value?.let(::cleanName) ?: return@mapNotNull null

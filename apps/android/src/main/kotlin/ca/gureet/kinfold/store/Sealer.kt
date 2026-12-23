@@ -6,6 +6,7 @@ import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
 import java.io.IOException
 import java.security.KeyStore
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -15,7 +16,7 @@ import javax.crypto.spec.GCMParameterSpec
 interface Sealer {
     fun seal(plain: ByteArray, aad: ByteArray): ByteArray
 
-    /** The content [seal] sealed; [IOException] when it doesn't open. */
+    /** The content [seal] sealed; [AEADBadTagException] when [sealed] isn't that, for [aad], under this phone's key. */
     fun open(sealed: ByteArray, aad: ByteArray): ByteArray
 
     companion object {
@@ -47,14 +48,16 @@ class KeystoreSealer(private val alias: String = "kinfold-storage") : Sealer {
     }
 
     override fun open(sealed: ByteArray, aad: ByteArray): ByteArray {
-        if (sealed.size < 1 + Sealer.NONCE + Sealer.TAG_BITS / 8 || sealed[0] != Sealer.FORMAT) throw IOException("not a sealed file")
+        if (sealed.size < 1 + Sealer.NONCE + Sealer.TAG_BITS / 8 || sealed[0] != Sealer.FORMAT) throw AEADBadTagException("not a sealed file")
         val c = Cipher.getInstance(TRANSFORMATION)
         c.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(Sealer.TAG_BITS, sealed, 1, Sealer.NONCE))
         c.updateAAD(aad)
         return try {
             c.doFinal(sealed, 1 + Sealer.NONCE, sealed.size - 1 - Sealer.NONCE)
+        } catch (e: AEADBadTagException) {
+            throw e
         } catch (e: Exception) {
-            throw IOException("a sealed file doesn't open", e)
+            throw IOException("the Keystore didn't open a sealed file", e)
         }
     }
 

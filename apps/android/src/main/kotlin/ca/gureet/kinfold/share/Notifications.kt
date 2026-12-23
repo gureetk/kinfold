@@ -42,6 +42,7 @@ object Notifications {
     const val OPEN_DRIVES = "drives"
     const val OPEN_WALK = "walk"
     const val OPEN_CRASH = "crash"
+    const val OPEN_FAMILY = "family"
 
     /** The home-screen widget's own taps, the app as it was and the check-in dialog; an ask to check in opens the dialog too. */
     const val OPEN_HOME = "home"
@@ -141,6 +142,8 @@ object Notifications {
                     AlertKind.CRASH_CHECK -> open(context, OPEN_CRASH, 5)
                     // An ask to check in opens the Check in dialog, which sends nothing until the person does (§8.2).
                     AlertKind.CHECK_IN_ASK -> open(context, OPEN_CHECKIN, 6)
+                    // Where the person takes out a device they don't know.
+                    AlertKind.MY_DEVICE -> open(context, OPEN_FAMILY, 7)
                     else -> openAlerts(context)
                 },
             )

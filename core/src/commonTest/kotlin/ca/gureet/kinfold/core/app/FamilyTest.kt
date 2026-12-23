@@ -137,7 +137,7 @@ class FamilyTest {
         assertEquals(alice, told.account)
         assertEquals("Alice's phone sent without post-quantum encryption", told.title)
         assertTrue("protected against future quantum computers" in told.text, told.text)
-        assertTrue("Your server may be keeping your family's changes from that device" in told.text, told.text)
+        assertTrue("Your server may be keeping your family's changes from that device, or it is an old message that waited more than a day for this phone" in told.text, told.text)
         assertEquals("A device in your family sent without post-quantum encryption", told.plain().title)
         assertTrue(told.kind.urgent, "an ordinary alert beside it doesn't take its notification's place")
         // Listed at once, with nothing else to refresh the list.
@@ -222,7 +222,8 @@ class FamilyTest {
         assertTrue(
             shown[0].text.startsWith(
                 "What it sends still goes to someone who is no longer in your family. It sends nothing to Alice's tablet. " +
-                    "Your server may be keeping your family's changes from that phone. Check with them in person",
+                    "Your server may be keeping your family's changes from that phone, or this is an old message that waited more than a day for this phone. " +
+                    "Check with them in person",
             ),
             shown[0].text,
         )

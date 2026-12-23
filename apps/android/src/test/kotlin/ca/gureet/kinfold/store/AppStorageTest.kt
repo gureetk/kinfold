@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 package ca.gureet.kinfold.store
 
+import ca.gureet.kinfold.core.client.StorageDamagedException
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.security.SecureRandom
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.spec.GCMParameterSpec
@@ -29,15 +31,11 @@ class AppStorageTest {
         }
 
         override fun open(sealed: ByteArray, aad: ByteArray): ByteArray {
-            if (sealed.size < 1 + Sealer.NONCE + Sealer.TAG_BITS / 8 || sealed[0] != Sealer.FORMAT) throw IOException("not a sealed file")
+            if (sealed.size < 1 + Sealer.NONCE + Sealer.TAG_BITS / 8 || sealed[0] != Sealer.FORMAT) throw AEADBadTagException("not a sealed file")
             val c = Cipher.getInstance("AES/GCM/NoPadding")
             c.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(Sealer.TAG_BITS, sealed, 1, Sealer.NONCE))
             c.updateAAD(aad)
-            return try {
-                c.doFinal(sealed, 1 + Sealer.NONCE, sealed.size - 1 - Sealer.NONCE)
-            } catch (e: Exception) {
-                throw IOException("doesn't open", e)
-            }
+            return c.doFinal(sealed, 1 + Sealer.NONCE, sealed.size - 1 - Sealer.NONCE)
         }
     }
 
@@ -99,8 +97,34 @@ class AppStorageTest {
         s.write("secrets-aa", byteArrayOf(1))
         s.write("secrets-bb", byteArrayOf(2))
         File(dir, "secrets-aa").copyTo(File(dir, "secrets-bb"), overwrite = true)
-        assertFailsWith<IOException> { s.read("secrets-bb") }
+        assertFailsWith<StorageDamagedException> { s.read("secrets-bb") }
         File(dir, "secrets-aa").writeBytes(byteArrayOf(1, 2, 3))
-        assertFailsWith<IOException> { s.read("secrets-aa") }
+        assertEquals(3, assertFailsWith<StorageDamagedException> { s.read("secrets-aa") }.bytes)
+    }
+
+    /** A damaged file is told apart from a key store that has no answer now, and can be put aside as it is. */
+    @Test
+    fun aDamagedFileIsMovedUnread() {
+        val dir = Files.createTempDirectory("storage").toFile()
+        val sealer = JdkSealer()
+        val s = AppStorage(dir, sealer)
+        s.write("app-family", byteArrayOf(1, 2, 3))
+        val file = File(dir, "app-family")
+        val whole = file.readBytes()
+        val damaged = whole.copyOf().also { it[whole.size / 2] = (it[whole.size / 2] + 1).toByte() }
+        file.writeBytes(damaged)
+        assertFailsWith<StorageDamagedException> { s.read("app-family") }
+        s.move("app-family", "app-family-damaged")
+        assertNull(s.read("app-family"))
+        assertContentEquals(damaged, File(dir, "app-family-damaged").readBytes())
+        s.move("app-family", "app-family-damaged")
+        assertContentEquals(damaged, File(dir, "app-family-damaged").readBytes(), "there was nothing to move")
+
+        file.writeBytes(whole)
+        val busy = AppStorage(dir, object : Sealer by sealer {
+            override fun open(sealed: ByteArray, aad: ByteArray): ByteArray = throw IOException("the key store is busy")
+        })
+        assertFailsWith<IOException> { busy.read("app-family") }
+        assertContentEquals(byteArrayOf(1, 2, 3), s.read("app-family"))
     }
 }

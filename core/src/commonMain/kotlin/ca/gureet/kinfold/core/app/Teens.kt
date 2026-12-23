@@ -127,7 +127,8 @@ class Teens internal constructor(private val f: Family) {
 
     /**
      * A fix to send as a position; whether it may go only as its grid cell (§8.3), having been
-     * taken or sent while approximate; and whether it is the last one sent, going again.
+     * taken or sent while approximate; and whether it is one going again: the last one sent, or one
+     * whose upload failed ([Unsent]).
      */
     internal class Taken(val fix: Seen, val approx: Boolean, val resend: Boolean = false)
 

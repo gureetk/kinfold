@@ -13,7 +13,7 @@ import ca.gureet.kinfold.core.wire.readAll
  * file name as it is ([STORAGE_NAME]). A client calls these one at a time, never two at once.
  */
 interface Storage {
-    /** The whole content of [name], or null if there is none. */
+    /** The whole content of [name], or null if there is none. [StorageDamagedException] if it is sealed and doesn't open. */
     fun read(name: String): ByteArray?
 
     /**
@@ -33,6 +33,16 @@ interface Storage {
     fun append(name: String, data: ByteArray)
 
     fun delete(name: String)
+
+    /**
+     * Puts what [name] holds, readable or not, under the name [to] instead, in place of what that
+     * held. A sealed file belongs to its name, so it opens again only once it is back under it.
+     * Storage that seals nothing can keep this default.
+     */
+    fun move(name: String, to: String) {
+        read(name)?.let { write(to, it) }
+        delete(name)
+    }
 
     /**
      * Replaces [name]'s content with what [change] makes of it (null if there is none), as one
@@ -86,6 +96,13 @@ interface Storage {
  * person first unlocks it. What needs them waits, and takes nothing for lost meanwhile.
  */
 class StorageLockedException : IllegalStateException("the phone hasn't been unlocked since it started")
+
+/**
+ * [name] is there, all [bytes] of it, and its seal doesn't open, though the phone's storage key could
+ * be used: the file is damaged, or was sealed under another key. That the phone is still locked, or
+ * its key store has no answer, is never this.
+ */
+class StorageDamagedException(val name: String, val bytes: Int, cause: Throwable? = null) : IllegalStateException("$name doesn't open", cause)
 
 /** A [Storage] in memory, for tests and for devices that keep nothing. */
 class MemoryStorage : Storage {

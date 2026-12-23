@@ -587,6 +587,10 @@ struct AlertsView: View {
                             .buttonStyle(.borderless)
                             .padding(.leading, 22)
                     }
+                    if a.opensFamily && model.family?.circleId != nil {
+                        NavigationLink(AlertWords.shared.OPEN_FAMILY) { FamilyView() }
+                            .padding(.leading, 22)
+                    }
                 }
             }
         }

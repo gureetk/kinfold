@@ -65,6 +65,18 @@ internal object StreamReader : CoroutineContext.Element {
     override val key: CoroutineContext.Key<*> get() = Key
 }
 
+/**
+ * Marks the handling of what waited for this device while it was away: the records of one fetch, or
+ * all that a new stream brings before its first cursor (API.md §7). An app that works something out
+ * after each message, as what its screens show, can do so once for many, and in any case when the
+ * listener hears [ClientListener.caughtUp]; that call isn't part of it.
+ */
+internal object Backlog : CoroutineContext.Element {
+    object Key : CoroutineContext.Key<Backlog>
+
+    override val key: CoroutineContext.Key<*> get() = Key
+}
+
 /** An open stream: uploads on it, and the answers that come back for them (`stream_post`). */
 internal class StreamConnection(private val socket: WebSocket) {
     private val lock = Mutex()
@@ -171,8 +183,11 @@ internal class StreamRunner(private val c: Client, private val pingIntervalMs: L
                 // The log may have grown while this device had no stream, and that frame is gone.
                 // Inside the reader's context: what the catch-up sets off uploads by HTTP.
                 c.catchUp()
+                var waited = true
                 while (true) {
-                    handle(conn, socket.receive())
+                    val msg = socket.receive()
+                    if (msg.isNotEmpty() && msg[0].toInt() == StreamMessage.CURSOR) waited = false
+                    if (waited) withContext(Backlog) { handle(conn, msg) } else handle(conn, msg)
                     if (monotonicMillis() - opened >= HEALTHY_MS) backoff.reset()
                 }
             }

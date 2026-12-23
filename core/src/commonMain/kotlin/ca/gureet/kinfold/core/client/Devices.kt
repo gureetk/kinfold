@@ -612,16 +612,25 @@ private suspend fun Client.checkLinkedSuite(sender: Bytes) {
  * makes the recovery signing key, registers its device with the server and appends `ADD_RECOVERY`
  * to every circle. Gives the kit, to show once for printing or writing down; this phone keeps only
  * the recovery device's certificate, to add it to circles the account joins later.
+ *
+ * The old kit is gone, and the new one in the family, before anyone has seen its code. So this
+ * phone notes from the start that it began one, and [kitLeft] says what came of it until the
+ * person has it ([confirmKit]).
  */
 suspend fun Client.makeRecoveryKit(): RecoveryKit {
     if (!keys.kind.isPhoneOrTablet) throw ClientException("only a phone or tablet makes a recovery kit")
     checkConfirmed()
     return withIdentityKey(IdentityUse.RECOVERY_KIT) { ikSeed, ik ->
         finishRotation(ikSeed)
-        removeRecoveryDevice()
         val seed = p.random(32)
         val now = clock.now()
         val cert = DeviceCert.issue(p, ik, keys.accountId, p.crypto.ed25519(seed).publicKey, DeviceKind.RECOVERY, now)
+        val there = recoveryDevices()
+        lock.withLock {
+            val begun = begunKits()
+            storageWrite(Names.KIT_BEGUN, BegunKits(begun.unseen + cert.deviceId(p), begun.before + (there - begun.unseen)).encode())
+        }
+        removeRecoveryDevice()
         registerDevice(cert, null)
         lock.withLock {
             storageWrite(Names.RECOVERY, cert.encode())
@@ -632,6 +641,56 @@ suspend fun Client.makeRecoveryKit(): RecoveryKit {
     }
 }
 
+/** The account's recovery devices in the circles this device is in. */
+private suspend fun Client.recoveryDevices(): Set<Bytes> = circles().flatMapTo(LinkedHashSet()) { id ->
+    state(id)?.members?.get(keys.accountId)?.devices?.values.orEmpty().filter { it.kind == DeviceKind.RECOVERY }.map { it.id }
+}
+
+/**
+ * The recovery devices of the kits this phone began to make ([makeRecoveryKit]) since the person
+ * last said that they have one: [unseen] are the new ones', and [before] those of the kits they had.
+ */
+private class BegunKits(val unseen: Set<Bytes>, val before: Set<Bytes>) {
+    fun encode(): ByteArray = frames(frames(*unseen.map { it.toByteArray() }.toTypedArray()), frames(*before.map { it.toByteArray() }.toTypedArray()))
+
+    companion object {
+        fun decode(raw: ByteArray): BegunKits {
+            val (unseen, before) = List(2) { i -> framesLenient(raw).getOrNull(i)?.let { framesLenient(it) }.orEmpty().mapTo(LinkedHashSet()) { Bytes.of(it) } }
+            return BegunKits(unseen, before)
+        }
+    }
+}
+
+/** Under the lock. */
+private fun Client.begunKits(): BegunKits = storageRead(Names.KIT_BEGUN)?.let { BegunKits.decode(it) } ?: BegunKits(emptySet(), emptySet())
+
+/** What the making of a recovery kit left behind, where it stopped half way or nobody said they have the kit. */
+enum class KitLeft {
+    /** The family has a kit whose code nobody may have seen: the app closed over it, or an answer was lost. */
+    UNSEEN,
+
+    /** The kit there was is out, and no new one is in. */
+    GONE,
+}
+
+/**
+ * What is left of the last recovery kit this phone began to make, as the family's log has it: null
+ * once the person has it ([confirmKit]) or took it out, or where another kit is in since.
+ */
+suspend fun Client.kitLeft(): KitLeft? {
+    val begun = lock.withLock { begunKits() }
+    if (begun.unseen.isEmpty() || circles().isEmpty()) return null
+    val there = recoveryDevices()
+    return when {
+        there.any { it in begun.unseen } -> KitLeft.UNSEEN
+        there.isEmpty() && begun.before.isNotEmpty() -> KitLeft.GONE
+        else -> null
+    }
+}
+
+/** The person has the recovery kit this phone made last: they printed it, or wrote it down. */
+suspend fun Client.confirmKit() = lock.withLock { storageDelete(Names.KIT_BEGUN) }
+
 /**
  * Takes the account's recovery device out (§10.4), once the person has passed the same check:
  * from every circle, then from the server, so that its kit adds nothing any more. With
@@ -640,12 +699,12 @@ suspend fun Client.makeRecoveryKit(): RecoveryKit {
  * the old one good until the person tries again.
  */
 suspend fun Client.removeRecoveryDevice(keepTrying: Boolean = false) {
-    val old = LinkedHashSet<Bytes>()
-    for (id in circles()) {
-        state(id)?.members?.get(keys.accountId)?.devices?.values?.filter { it.kind == DeviceKind.RECOVERY }?.forEach { old.add(it.id) }
-    }
+    val old = recoveryDevices()
     if (keepTrying) {
-        lock.withLock { storageDelete(Names.RECOVERY) }
+        lock.withLock {
+            storageDelete(Names.RECOVERY)
+            storageDelete(Names.KIT_BEGUN)
+        }
         keepRemoving(old)
     }
     for (id in circles()) {

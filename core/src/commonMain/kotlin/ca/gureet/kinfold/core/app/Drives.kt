@@ -115,7 +115,13 @@ object DriveWords {
 class Drives internal constructor(private val f: Family) {
     private val trips = Trips()
     private var rec = DriveRecords()
-    private val lock = f.records(FILE) { rec = DriveRecords.decode(f.host.storage.read(FILE)) ?: DriveRecords() }
+
+    /** The drives as [shown] last gave them, until the records, the family, the places or the names change. */
+    private val screen = Remembered<List<DriveCard>>()
+    private val lock = f.records(FILE) {
+        rec = f.files.read(FILE) { DriveRecords.decode(it) } ?: DriveRecords()
+        screen.forget()
+    }
     private var restored = false
     private var lastResendMs = 0L
     private var savedOpenAt = 0L
@@ -438,49 +444,44 @@ class Drives internal constructor(private val f: Family) {
         val me = c.keys.accountId
         val mine = st?.members?.get(me)
         val teen = mine?.role == Role.TEEN
-        val days = historyDays(mine)
-        val gone = HashSet<Bytes>()
-        val cards = lock.withLock {
-            if (trim(days, st)) save()
-            val own = rec.mine.map { m ->
-                val d = m.drive
-                DriveCard(
-                    me, nameOf(me), true, d.startMs, d.endMs, d.distM, d.topCms, d.brakes, d.accels, d.phoneS, d.passenger,
-                    placeAt(places, d.fromLatE7, d.fromLonE7), placeAt(places, d.toLatE7, d.toLonE7), m.sent,
-                )
-            }
-            val others = rec.theirs.mapNotNull { t ->
-                val m = st?.members?.get(t.account)
-                if (m == null) {
-                    gone.add(t.account)
-                    return@mapNotNull null
-                }
-                // Someone who became a teen since: only their guardians keep seeing their reports.
-                if (m.role == Role.TEEN && me !in m.guardians) return@mapNotNull null
-                val d = t.drive
-                DriveCard(t.account, nameOf(t.account), false, d.startMs, d.endMs, d.distM, d.topCms, d.brakes, d.accels, d.phoneS.takeIf { t.phone }, d.passenger, null, null, true)
-            }
-            (own + others).sortedByDescending { it.startMs }
+        return lock.withLock {
+            val left = st != null && rec.theirs.removeAll { it.account !in st.members }
+            if (trim(historyDays(mine), st) || left) save()
+            val cards = screen.of(listOf(me, st?.head, places, nameOf)) { cards(me, st, places, nameOf) }
+            cards to DriveSharing(teen || rec.share, teen || rec.sharePhone, !teen, mine?.takeIf { teen }?.let { noteFor(it) })
         }
-        val sharing = lock.withLock {
-            DriveSharing(teen || rec.share, teen || rec.sharePhone, !teen, mine?.takeIf { teen }?.let { noteFor(it) })
-        }
-        if (gone.isNotEmpty()) {
-            lock.withLock {
-                rec.theirs.removeAll { it.account in gone }
-                save()
-            }
-        }
-        return cards to sharing
     }
 
-    /** Forgets every drive: the phone left the family. */
+    /** The drives this phone keeps, as the screens show them, newest first. Under the lock. */
+    private fun cards(me: Bytes, st: CircleState?, places: List<Place>, nameOf: (Bytes) -> String): List<DriveCard> {
+        val own = rec.mine.map { m ->
+            val d = m.drive
+            DriveCard(
+                me, nameOf(me), true, d.startMs, d.endMs, d.distM, d.topCms, d.brakes, d.accels, d.phoneS, d.passenger,
+                placeAt(places, d.fromLatE7, d.fromLonE7), placeAt(places, d.toLatE7, d.toLonE7), m.sent,
+            )
+        }
+        val others = rec.theirs.mapNotNull { t ->
+            val m = st?.members?.get(t.account) ?: return@mapNotNull null
+            // Someone who became a teen since: only their guardians keep seeing their reports.
+            if (m.role == Role.TEEN && me !in m.guardians) return@mapNotNull null
+            val d = t.drive
+            DriveCard(t.account, nameOf(t.account), false, d.startMs, d.endMs, d.distM, d.topCms, d.brakes, d.accels, d.phoneS.takeIf { t.phone }, d.passenger, null, null, true)
+        }
+        return (own + others).sortedByDescending { it.startMs }
+    }
+
+    /** Forgets every drive: the phone left the family. What the person chose to share of theirs stays. */
     internal suspend fun forget() {
         lock.withLock {
-            rec = DriveRecords()
+            val old = rec
+            rec = DriveRecords().also {
+                it.share = old.share
+                it.sharePhone = old.sharePhone
+            }
             trips.restore(null, 0)
             restored = true
-            f.host.storage.delete(FILE)
+            save()
         }
     }
 
@@ -524,6 +525,7 @@ class Drives internal constructor(private val f: Family) {
     private fun save() {
         // A drive kept before the app stopped, and not taken up yet ([restore]), stays as it is.
         if (restored) rec.open = trips.save()
+        screen.forget()
         f.host.storage.write(FILE, rec.encode())
     }
 

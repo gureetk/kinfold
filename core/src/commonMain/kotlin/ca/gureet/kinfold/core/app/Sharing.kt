@@ -4,10 +4,14 @@ package ca.gureet.kinfold.core.app
 import ca.gureet.kinfold.core.client.Client
 import ca.gureet.kinfold.core.client.Payloads
 import ca.gureet.kinfold.core.client.Wake
+import ca.gureet.kinfold.core.client.mayHaveArrived
 import ca.gureet.kinfold.core.payload.Approx
 import ca.gureet.kinfold.core.payload.Json
+import ca.gureet.kinfold.core.payload.PositionE7
 import ca.gureet.kinfold.core.wire.Bytes
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlin.time.TimeSource
 
 /** The phone's battery, as a payload carries it (§8.2 `bat`, `chg`). */
@@ -31,19 +35,52 @@ suspend fun Home.driveFix(fix: Fix, mode: Mode, elapsedNowMs: Long, mock: Boolea
     if (family.drives.driving) family.crashes.fix(ts, fix.latE7, fix.lonE7, fix.accM, fix.spdCms)
 }
 
+/** What became of a fix ([sendFix]): whether the server has the family's copy, and the fixes that still have to go, for the engine to keep ([Motion.giveBack]). */
+class FixSent(val sent: Boolean, val waiting: List<Fix>)
+
+/**
+ * The newest position this phone set out to send, while the family hasn't got it. A phone that comes
+ * to rest without signal takes no other fix until it moves, so this one goes once the server is
+ * reached again ([sendUnsent]). In memory only, as the engine's own fixes are.
+ */
+internal class Unsent {
+    /** When the newest was taken, and that one while no upload of it worked. */
+    private class Newest(val ts: Long, val waits: Teens.Taken?)
+
+    private val newest = MutableStateFlow(Newest(0, null))
+
+    /** The one that waits, or null. */
+    val waiting: Teens.Taken? get() = newest.value.waits
+
+    /** A position taken at [ts] is about to go: an older one would put the person back where they were. */
+    fun setsOut(ts: Long) {
+        newest.value = Newest(ts, null)
+    }
+
+    /** [taken] didn't go. Nothing to keep if a later one has set out since. */
+    fun failed(taken: Teens.Taken) = newest.update { if (it.ts == taken.fix.ts) Newest(it.ts, taken) else it }
+
+    /** The family has where the phone was at [ts], or may not have it any more: nothing from before then goes. */
+    fun done(ts: Long) = newest.update { if (it.waits != null && it.waits.fix.ts <= ts) Newest(it.ts, null) else it }
+
+    /** Nothing from before now goes any more: the person turned sharing off. */
+    fun forget() = setsOut(0)
+}
+
 /**
  * Sends [fix] to the family's circle as a `loc` (§8.2), with the fixes held back since the last
  * upload as its `prev`, and keeps it as this phone's own position. Open share links get it too
  * ([Family.linkFix]). [Fix.atMs] is measured on the phone's elapsed clock, which reads
- * [elapsedNowMs] now. [via] is what the log says it went by. True once the server has the family's
- * copy; if not, the app gives the fixes back to the engine ([Motion.giveBack]), to go with a later one.
+ * [elapsedNowMs] now. [via] is what the log says it went by.
  */
-suspend fun Home.sendFix(fix: Fix, prev: List<Fix>, elapsedNowMs: Long, details: FixDetails, via: String): Boolean {
-    val c = loadClient() ?: return false
-    val id = c.circles().firstOrNull() ?: return false
+suspend fun Home.sendFix(fix: Fix, prev: List<Fix>, elapsedNowMs: Long, details: FixDetails, via: String): FixSent {
+    val c = loadClient() ?: return FixSent(false, prev + fix)
+    // Outside a family nobody waits for them, and one the person joins later has no claim to them.
+    val id = c.circles().firstOrNull() ?: return NONE_WAIT
     val now = c.clock.now()
     fun ts(f: Fix): ULong = now - (elapsedNowMs - f.atMs).coerceAtLeast(0).toULong()
     val seen = Seen(ts(fix).toLong(), fix.latE7, fix.lonE7, fix.accM, details.battery?.pct?.toLong(), details.battery?.charging, details.activity, mock = details.mock)
+    family.unsent.setsOut(seen.ts)
     // During an SOS each fix goes up exact, whatever the precision (§8.2 `sos`).
     // Share links get each fix as precisely as the phone shares, SOS or not (§12).
     if (family.sosOn()) {
@@ -53,7 +90,8 @@ suspend fun Home.sendFix(fix: Fix, prev: List<Fix>, elapsedNowMs: Long, details:
         // While approximate, links get no cell during an SOS: taking one would use up the family's
         // next approximate update (§8.3), which the SOS doesn't send.
         family.linkFix(seen, null)
-        return sent
+        // An `sos` carries no earlier fixes: they go once it has ended.
+        return FixSent(sent, if (sent) prev else prev + fix)
     }
     // A teen's phone shares as their rules allow now (§8.4).
     val precision = family.teens.sharingNow().precision
@@ -63,45 +101,41 @@ suspend fun Home.sendFix(fix: Fix, prev: List<Fix>, elapsedNowMs: Long, details:
     if (precision != Precision.PAUSED && !gate.allows(seen.ts)) {
         log("upload", listOf("type" to "loc", "sent" to false, "why" to "before_change"))
         family.mine(seen)
-        return false
+        return NONE_WAIT
     }
+    val earlier = prev.filter { gate.allows(ts(it).toLong()) }
     // The hour's last uploads are kept for what matters more than one position of many (API.md §3).
     // An open link has its own limit, so its viewer doesn't wait.
     if (precision == Precision.EXACT && !family.positionTurn(c)) {
         log("upload", listOf("type" to "loc", "sent" to false, "why" to "server_limit"))
+        family.unsent.failed(Teens.Taken(seen, approx = false, resend = true))
         family.mine(seen)
         family.linkFix(seen, null)
-        return false
+        return FixSent(false, earlier + fix)
     }
     when (precision) {
         // Paused: nothing goes up but heartbeats that say so (§8.4).
         Precision.PAUSED -> {
             family.mine(seen)
-            return false
+            return NONE_WAIT
         }
         // Approximate: the grid cell's centre, at most every 15 minutes, a new cell only after
         // 5 minutes inside it, and no speed, heading, activity or earlier fixes (§8.3).
         Precision.APPROX -> {
             family.mine(seen)
-            val cell = family.approxCell(seen) ?: return false
             val extra = LinkedHashMap<String, Json>()
             details.battery?.let {
                 extra["bat"] = Json.Num(it.pct.toLong())
                 extra["chg"] = Json.Bool(it.charging)
             }
-            if (details.mock) extra["mock"] = Json.Bool(true)
-            val payload = Payloads.loc(ts(fix), cell.lat, cell.lon, maxOf(fix.accM, Approx.MIN_ACCURACY_M.toLong()), prec = "approx", extra = extra)
-            val sent = upload(c, id, "loc", payload, via, listOf("age_ms" to elapsedNowMs - fix.atMs, "prec" to "approx"))
-            if (sent) {
-                family.teens.positionSent(Seen(seen.ts, cell.lat, cell.lon, maxOf(fix.accM, Approx.MIN_ACCURACY_M.toLong()), null, null, null, mock = details.mock), approx = true)
-                mocked(c, id, details.mock, via)
-            }
-            family.linkFix(seen, cell)
-            return sent
+            val cell = family.sendCell(c, id, seen, extra, via, listOf("age_ms" to elapsedNowMs - fix.atMs)) ?: return NONE_WAIT
+            if (cell.sent) family.mocked(c, id, details.mock, via) else family.unsent.failed(Teens.Taken(seen, approx = true, resend = true))
+            // A link gets a cell no more often than the family does (§8.3): it waits for the next if this turn was given back.
+            if (cell.maybe) family.linkFix(seen, cell.at)
+            return FixSent(cell.sent, emptyList())
         }
         Precision.EXACT -> {}
     }
-    val earlier = prev.filter { gate.allows(ts(it).toLong()) }
     val extra = LinkedHashMap<String, Json>()
     fix.spdCms?.let { extra["spd"] = Json.Num(it) }
     details.headingDeg?.let { extra["hdg"] = Json.Num(((it % 360) + 360) % 360) }
@@ -115,14 +149,65 @@ suspend fun Home.sendFix(fix: Fix, prev: List<Fix>, elapsedNowMs: Long, details:
         extra["prev"] = Json.Arr(earlier.map { Json.Arr(listOf(Json.Num(ts(it).toLong()), Json.Num(it.latE7), Json.Num(it.lonE7), Json.Num(it.accM))) })
     }
     val payload = Payloads.loc(ts(fix), fix.latE7, fix.lonE7, fix.accM, extra = extra)
-    val sent = upload(c, id, "loc", payload, via, listOf("age_ms" to elapsedNowMs - fix.atMs, "prev" to earlier.size))
+    val sent = family.upload(c, id, "loc", payload, via, listOf("age_ms" to elapsedNowMs - fix.atMs, "prev" to earlier.size)).sent
     if (sent) {
         family.teens.positionSent(seen, approx = false)
-        mocked(c, id, details.mock, via)
+        family.mocked(c, id, details.mock, via)
+    } else {
+        family.unsent.failed(Teens.Taken(seen, approx = false, resend = true))
     }
     family.mine(seen)
     family.linkFix(seen, null)
-    return sent
+    return FixSent(sent, if (sent) emptyList() else earlier + fix)
+}
+
+/** Of these fixes, none may go later: they were taken while paused or approximate, or outside a family. */
+private val NONE_WAIT = FixSent(false, emptyList())
+
+/** A cell that set out for the family: whether the server has it, and whether it may have it even so ([mayHaveArrived]). */
+private class CellSent(val at: PositionE7, val sent: Boolean, val maybe: Boolean)
+
+/**
+ * Sends the grid cell of [fix] to the family while approximate, with [extra], if the limits allow
+ * one now (§8.3); null if they don't. When it certainly didn't arrive, the turn goes back, so that
+ * one failed upload doesn't cost the family 15 minutes.
+ */
+private suspend fun Family.sendCell(
+    c: Client,
+    id: Bytes,
+    fix: Seen,
+    extra: MutableMap<String, Json>,
+    via: String,
+    fields: List<Pair<String, Any?>>,
+    still: () -> Boolean = { true },
+): CellSent? {
+    val turn = approxTurn(fix) ?: return null
+    val acc = maxOf(fix.accM, Approx.MIN_ACCURACY_M.toLong())
+    if (fix.mock) extra["mock"] = Json.Bool(true)
+    val payload = Payloads.loc(fix.ts.toULong(), turn.cell.lat, turn.cell.lon, acc, prec = "approx", extra = extra)
+    val tried = upload(c, id, "loc", payload, via, fields + ("prec" to "approx"), still = still)
+    if (tried.sent) {
+        teens.positionSent(Seen(fix.ts, turn.cell.lat, turn.cell.lon, acc, null, null, null, mock = fix.mock), approx = true)
+    } else if (!tried.maybe) {
+        giveBack(turn)
+    }
+    return CellSent(turn.cell, tried.sent, tried.maybe)
+}
+
+/**
+ * Sends the newest position the family never got ([Unsent]), once the server is reached again: with
+ * its own time, and as precisely as the phone shares. Only while the person shares.
+ */
+internal suspend fun Family.sendUnsent() {
+    val taken = unsent.waiting ?: return
+    val c = client() ?: return
+    val id = c.circles().firstOrNull() ?: return
+    // An SOS sends its own.
+    if (joining || sosOn()) return
+    val precision = teens.sharingNow().precision
+    if (!teens.gate(precision).allows(taken.fix.ts)) return unsent.done(taken.fix.ts)
+    if (precision == Precision.EXACT && !positionTurn(c)) return
+    sendLatest(c, id, taken, null, if (c.connection != null) "stream" else "https", "unsent") { unsent.waiting === taken }
 }
 
 /**
@@ -137,12 +222,16 @@ suspend fun Home.sendHeartbeat(battery: Battery?, why: String, via: String): Boo
     // A teen's sharing phone sends a position at least once in each silence time (§8.4): when one
     // is due, its newest fix goes first, or from a phone at rest the last it sent; with none it
     // may send, it asks the system for a fix, which goes up as it comes. The heartbeat goes too,
-    // with the battery and settings of now, which a position sent again can't carry.
+    // with the battery and settings of now, which a position sent again can't carry. Anyone's phone
+    // sends the newest that didn't get through.
     if (!family.sosOn()) {
-        family.teens.positionDue()?.let { due ->
+        val due = family.teens.positionDue()
+        if (due == null) {
+            family.sendUnsent()
+        } else {
             val taken = due.taken
             if (taken != null) {
-                sendLatest(c, id, taken, battery, via)
+                family.sendLatest(c, id, taken, battery, via, "position_due")
             } else if (family.onLive != null && family.teens.askForFix()) {
                 log("position", listOf("state" to "wanted"))
                 family.onLive?.invoke(Teens.FRESH_FIX_MS, Motion.LIVE_UPLOAD_MS)
@@ -161,38 +250,36 @@ suspend fun Home.sendHeartbeat(battery: Battery?, why: String, via: String): Boo
     val phone = family.phone.mineNow().filter { it != PhoneFlag.CLOCK.wire } + listOfNotNull(PhoneFlag.CLOCK.wire.takeIf { clockOff })
     val flags = (if (family.sosOn()) listOf(Precision.EXACT.flag) + now.flags else now.heartbeatFlags) + phone
     if (!family.sosOn()) now.addTo(extra)
-    val sent = upload(c, id, "hb", Payloads.heartbeat(c.clock.now(), flags, extra), via, listOf("why" to why, "flag" to flags.first()))
+    val sent = family.upload(c, id, "hb", Payloads.heartbeat(c.clock.now(), flags, extra), via, listOf("why" to why, "flag" to flags.first())).sent
     if (sent && !family.sosOn()) family.teens.told(now)
     return sent
 }
 
 /**
  * Sends [taken], the newest fix the phone took while sharing or the last it sent, as a `loc` with
- * its own `ts`, before a heartbeat: exactly, or as its grid cell while approximate now or when it
- * was taken, if the approximate limits allow one now (§8.3). It carries no battery, which the
- * heartbeat does as of now. True once the server has it.
+ * its own `ts`: exactly, or as its grid cell while approximate now or when it was taken, if the
+ * approximate limits allow one now (§8.3). It carries no battery, which a heartbeat says as of now.
+ * [why] goes in the log. Nothing goes once [still] says no, as the envelope is about to be sealed.
+ * True once the server has it.
  */
-private suspend fun Home.sendLatest(c: Client, id: Bytes, taken: Teens.Taken, battery: Battery?, via: String): Boolean {
+private suspend fun Family.sendLatest(c: Client, id: Bytes, taken: Teens.Taken, battery: Battery?, via: String, why: String, still: () -> Boolean = { true }): Boolean {
     val fix = taken.fix
-    val extra = LinkedHashMap<String, Json>()
-    if (fix.mock) extra["mock"] = Json.Bool(true)
-    val ts = fix.ts.toULong()
-    val now = family.teens.sharingNow().precision
+    val now = teens.sharingNow().precision
     if (now == Precision.PAUSED || (now == Precision.EXACT && taken.approx)) return false
-    val fields = listOf("why" to "position_due", "again" to taken.resend)
+    val fields = listOf("why" to why, "again" to taken.resend)
     if (now == Precision.APPROX || taken.approx) {
-        val cell = family.approxCell(fix) ?: return false
-        val acc = maxOf(fix.accM, Approx.MIN_ACCURACY_M.toLong())
-        val payload = Payloads.loc(ts, cell.lat, cell.lon, acc, prec = "approx", extra = extra)
-        val sent = upload(c, id, "loc", payload, via, fields + ("prec" to "approx"))
-        if (sent) family.teens.positionSent(Seen(fix.ts, cell.lat, cell.lon, acc, null, null, null, mock = fix.mock), approx = true)
+        val sent = sendCell(c, id, fix, LinkedHashMap(), via, fields, still)?.sent == true
+        if (sent) unsent.done(fix.ts)
         return sent
     }
-    val sent = upload(c, id, "loc", Payloads.loc(ts, fix.latE7, fix.lonE7, fix.accM, extra = extra), via, fields)
+    val extra = LinkedHashMap<String, Json>()
+    if (fix.mock) extra["mock"] = Json.Bool(true)
+    val sent = upload(c, id, "loc", Payloads.loc(fix.ts.toULong(), fix.latE7, fix.lonE7, fix.accM, extra = extra), via, fields, still = still).sent
     if (sent) {
-        family.teens.positionSent(fix, approx = false)
+        unsent.done(fix.ts)
+        teens.positionSent(fix, approx = false)
         // A fix sent again is this phone's own position already, or an older one than it holds.
-        if (!taken.resend) family.mine(fix.copy(bat = battery?.pct?.toLong(), charging = battery?.charging))
+        if (!taken.resend) mine(fix.copy(bat = battery?.pct?.toLong(), charging = battery?.charging))
     }
     return sent
 }
@@ -214,7 +301,7 @@ suspend fun Home.phoneSettings(flags: Set<PhoneFlag>, zone: String?, via: String
         val payload = Payloads.event(c.clock.now(), k, detail)
         // Each that keeps the person's position from their family wakes the family's phones.
         val wake = if (k == "saver_on" || k == "saver_off" || k == "tz") null else Wake.NOTIFY
-        upload(c, id, "evt", payload, via, listOf("k" to k), wake)
+        family.upload(c, id, "evt", payload, via, listOf("k" to k), wake)
     }
 }
 
@@ -231,6 +318,7 @@ suspend fun Home.sharingResumed(via: String): Boolean = sharingEvent("resume", v
 private suspend fun Home.sharingEvent(k: String, via: String): Boolean {
     val c = loadClient() ?: return false
     if (c.circles().isEmpty() || family.joining) return false
+    if (k == "stopped") family.unsent.forget()
     val now = c.clock.now()
     family.owed.add(Owed.Item(Owed.SHARING, Payloads.event(now, k, null), wake = k == "stopped", since = now.toLong()))
     family.owed.send(now = true)
@@ -240,21 +328,33 @@ private suspend fun Home.sharingEvent(k: String, via: String): Boolean {
 }
 
 /** A fix went up: when it is the first from a mock provider, the family hears of it at once (§8.2 `mock`). */
-private suspend fun Home.mocked(c: Client, id: Bytes, mock: Boolean, via: String) {
-    if (family.phone.mock(mock)) upload(c, id, "evt", Payloads.event(c.clock.now(), "mock", null), via, listOf("k" to "mock"), Wake.NOTIFY)
+private suspend fun Family.mocked(c: Client, id: Bytes, mock: Boolean, via: String) {
+    if (phone.mock(mock)) upload(c, id, "evt", Payloads.event(c.clock.now(), "mock", null), via, listOf("k" to "mock"), Wake.NOTIFY)
 }
 
-/** Uploads one envelope to the circle, on the stream when it is open, and logs how it went. */
-private suspend fun Home.upload(c: Client, id: Bytes, type: String, payload: Json.Obj, via: String, fields: List<Pair<String, Any?>>, wake: Wake? = null): Boolean {
+/** Uploads one envelope to the circle, on the stream when it is open, unless [still] says no by then, and logs how it went. */
+private suspend fun Family.upload(
+    c: Client,
+    id: Bytes,
+    type: String,
+    payload: Json.Obj,
+    via: String,
+    fields: List<Pair<String, Any?>>,
+    wake: Wake? = null,
+    still: () -> Boolean = { true },
+): Family.Tried {
     val started = TimeSource.Monotonic.markNow()
+    fun line(vararg how: Pair<String, Any?>) =
+        host.log("upload", listOf("type" to type, "via" to via, "took_ms" to started.elapsedNow().inWholeMilliseconds, *how) + fields)
+    var went = true
     return try {
-        val sent = c.send(id, payload, wake = wake)
-        log("upload", listOf("type" to type, "via" to via, "took_ms" to started.elapsedNow().inWholeMilliseconds, "stored" to (sent != null)) + fields)
-        true
+        val sent = c.send(id, payload, wake = wake, still = { still().also { went = it } })
+        line("stored" to (sent != null))
+        Family.Tried(sent = went, woke = sent?.woke ?: went, maybe = went)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        log("upload", listOf("type" to type, "via" to via, "took_ms" to started.elapsedNow().inWholeMilliseconds, "error" to describe(e)) + fields)
-        false
+        line("error" to describe(e))
+        Family.Tried(sent = false, woke = false, maybe = mayHaveArrived(e))
     }
 }

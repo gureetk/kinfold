@@ -60,7 +60,7 @@ class Owed internal constructor(private val f: Family) {
     /** Oldest first. Replaced and never changed, so that it can be looked at without the lock. */
     @Volatile
     private var items: List<Item> = emptyList()
-    private val lock = f.records(FILE) { items = decode(f.host.storage.read(FILE)) }
+    private val lock = f.records(FILE) { items = f.files.read(FILE) { decode(it) } ?: emptyList() }
 
     /** Held while something is on its way, so that nothing goes twice at once or out of order. */
     private val sending = Mutex()
@@ -221,7 +221,6 @@ class Owed internal constructor(private val f: Family) {
         /** The server's limits are for an hour at most (API.md §3). */
         private const val LONGEST_WAIT_MS = 3_600_000L
 
-        private fun decode(data: ByteArray?): List<Item> =
-            data?.let { Json.parseArray(it, Json.Limits.MESSAGE) }?.items?.mapNotNull { Item.decode(it) } ?: emptyList()
+        private fun decode(data: ByteArray): List<Item>? = Json.parseArray(data, Json.Limits.MESSAGE)?.items?.mapNotNull { Item.decode(it) }
     }
 }

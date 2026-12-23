@@ -3,6 +3,7 @@ package ca.gureet.kinfold.core.app
 
 import ca.gureet.kinfold.core.client.KitDevice
 import ca.gureet.kinfold.core.client.KitFamily
+import ca.gureet.kinfold.core.client.KitLeft
 import ca.gureet.kinfold.core.identity.DeviceKind
 
 /**
@@ -23,6 +24,21 @@ object KitWords {
     const val OLD =
         "Your recovery kit is from before your family last changed. Make a new one and destroy the old paper: with the old one, " +
             "a dishonest server could show your next phone the family as it was then, with anyone who was taken out since."
+
+    /** Over the card on the first screen that leads to the kit, while [FamilyState.kitLeft] says something. */
+    const val LEFT_TITLE = "Your recovery kit isn't finished"
+
+    /** The answer to [left] of someone who has the paper. */
+    const val HAVE_IT = "I have it"
+
+    /** What the making of the last kit left behind, and what to do about it. */
+    fun left(kit: KitLeft): String = when (kit) {
+        KitLeft.UNSEEN ->
+            "Kinfold made a recovery kit for you, but closed before you said you have it. If you printed it, it works. " +
+                "If you didn't, make a new one: the one nobody has then stops working."
+        KitLeft.GONE ->
+            "Kinfold began to make a new recovery kit for you and didn't finish. The one you had no longer works, and there's no new one yet. Make one now."
+    }
 
     /** Every phone in use renews its key weekly (§4.5), so its person's own log entries stop when it does. */
     private const val MINE_QUIET_MS = 14 * 86_400_000L

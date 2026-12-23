@@ -37,6 +37,6 @@ class EmergencyContactsTest {
     fun thePhoneKeepsWhatItHolds() {
         val list = listOf(EmergencyContact("Sam", "+16045550123"), EmergencyContact("Dr. Lee", "6045550199"))
         assertEquals(list, EmergencyContacts.decode(EmergencyContacts.encode(list)))
-        assertEquals(emptyList(), EmergencyContacts.decode(null))
+        assertEquals(null, EmergencyContacts.decode(byteArrayOf(1)))
     }
 }

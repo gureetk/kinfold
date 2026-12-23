@@ -55,7 +55,7 @@ data class Place(
  */
 class Places internal constructor(private val f: Family) {
     private var rec = PlaceRecords()
-    private val lock = f.records(FILE) { rec = PlaceRecords.decode(f.host.storage.read(FILE)) ?: PlaceRecords() }
+    private val lock = f.records(FILE) { rec = f.files.read(FILE) { PlaceRecords.decode(it) } ?: PlaceRecords() }
 
     // ---- the person's places ----
 
@@ -273,6 +273,19 @@ class Places internal constructor(private val f: Family) {
 
     /** When this phone last had a fix of its own, by trusted time; 0 if never. */
     internal suspend fun lastFixAt(): Long = lock.withLock { rec.lastFix }
+
+    /** Forgets the family's places, and arrivals that haven't gone to it: the phone left the family. What the person chose to tell of theirs stays. */
+    internal suspend fun forget() {
+        lock.withLock {
+            val old = rec
+            rec = PlaceRecords().also {
+                it.send = old.send
+                it.whileApprox = old.whileApprox
+                it.lastFix = old.lastFix
+            }
+            save()
+        }
+    }
 
     // ---- what comes in ----
 

@@ -43,6 +43,7 @@ import ca.gureet.kinfold.core.app.PostQuantumWords
 import ca.gureet.kinfold.core.app.SafetyCodeWords
 import ca.gureet.kinfold.core.client.ClientException
 import ca.gureet.kinfold.core.client.IdentityLockedException
+import ca.gureet.kinfold.core.client.KitLeft
 import ca.gureet.kinfold.core.client.PostQuantum
 import ca.gureet.kinfold.core.identity.DeviceKind
 import kotlinx.coroutines.CancellationException
@@ -304,8 +305,11 @@ fun FamilyScreen(
         HorizontalDivider()
         Text("Recovery kit", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
         val hasKit = family.myDevices.any { it.kind == DeviceKind.RECOVERY }
+        val kitLeft = family.kitLeft
         Text(
-            if (family.kitOld) {
+            if (kitLeft != null) {
+                KitWords.left(kitLeft)
+            } else if (family.kitOld) {
                 KitWords.OLD
             } else if (hasKit) {
                 "You have a recovery kit. If you've lost the paper, make a new one: the old one then stops working."
@@ -315,6 +319,11 @@ fun FamilyScreen(
         )
         // §10.4, §16.7: a kit can add only a phone that can use post-quantum encryption where the family requires it, or every device in it uses it.
         PostQuantumWords.kitRule(family)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        if (kitLeft == KitLeft.UNSEEN) {
+            OutlinedButton(enabled = !busy, onClick = { Kinfold.scope.launch { Kinfold.family.kitDone() } }, modifier = Modifier.fillMaxWidth()) {
+                Text(KitWords.HAVE_IT)
+            }
+        }
         OutlinedButton(enabled = !busy, onClick = { makeKit() }, modifier = Modifier.fillMaxWidth()) {
             Text(if (hasKit) "Make a new recovery kit" else "Make a recovery kit")
         }

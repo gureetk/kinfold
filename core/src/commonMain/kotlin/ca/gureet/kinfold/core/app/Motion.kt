@@ -144,13 +144,13 @@ class Motion(mode: Mode = Mode.MOVING) {
     }
 
     /**
-     * [fix], which [add] said to upload with [prev], didn't reach the server: they wait again, and
-     * go with later uploads, so that a way through a tunnel or an evening without signal leaves no
-     * hole in what the family sees.
+     * [fixes], which [add] said to upload, didn't reach the server ([FixSent.waiting]): they wait
+     * again, and go with later uploads, so that a way through a tunnel or an evening without signal
+     * leaves no hole in what the family sees.
      */
-    fun giveBack(fix: Fix, prev: List<Fix>) {
-        waiting.addAll(prev)
-        waiting.add(fix)
+    fun giveBack(fixes: List<Fix>) {
+        if (fixes.isEmpty()) return
+        waiting.addAll(fixes)
         waiting.sortBy { it.atMs }
         thin()
     }

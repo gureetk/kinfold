@@ -64,6 +64,13 @@ enum class AlertKind(val wire: String, val notifies: Boolean, val urgent: Boolea
     /** A device or a recovery kit added to someone's account, or removed (§6.8). */
     DEVICE("device", notifies = true, urgent = false),
 
+    /**
+     * The same about this phone's own person, and what else only taking a device or a kit out of
+     * their account puts right. Someone else may be behind it, so it leads straight to where that
+     * is done ([Alert.opensFamily]).
+     */
+    MY_DEVICE("my_device", notifies = true, urgent = false),
+
     /** Someone's identity key was replaced, so their safety code changed (§6.8, §11). */
     SAFETY_CODE("safety_code", notifies = true, urgent = false),
 
@@ -161,6 +168,9 @@ enum class AlertKind(val wire: String, val notifies: Boolean, val urgent: Boolea
     /** Someone this phone checks on wasn't at a place by the time its person set ([ArrivalChecks]). */
     NOT_THERE("not_there", notifies = true, urgent = false),
 
+    /** Some of what this phone keeps couldn't be read, and started afresh ([KeptFiles]). */
+    DAMAGED("damaged", notifies = true, urgent = false),
+
     /** A message in the family's chat (§8.2 `chat`). Notified only: the chat itself lists it. */
     CHAT("chat", notifies = true, urgent = false),
     ;
@@ -191,6 +201,7 @@ enum class AlertKind(val wire: String, val notifies: Boolean, val urgent: Boolea
             OUT_OF_FAMILY -> "This phone is no longer in your family"
             FAMILY -> "Your family changed"
             DEVICE -> "A device changed in your family"
+            MY_DEVICE -> "Something changed on your account"
             SAFETY_CODE -> "A safety code changed"
             OLD_KEY -> "A replaced key is in use again"
             SETTINGS -> "Your family's settings changed"
@@ -217,6 +228,7 @@ enum class AlertKind(val wire: String, val notifies: Boolean, val urgent: Boolea
             WALK_CHECK -> "Are you there?"
             NOT_THERE -> "Someone isn't where you expected"
             CRASH_CHECK -> "Did you crash?"
+            DAMAGED -> DamageWords.TITLE
             CHAT -> "A message from your family"
         }
 
@@ -231,6 +243,12 @@ enum class AlertKind(val wire: String, val notifies: Boolean, val urgent: Boolea
     companion object {
         fun of(wire: String): AlertKind? = entries.firstOrNull { it.wire == wire }
     }
+}
+
+/** What the apps write around an alert. */
+object AlertWords {
+    /** The button under an alert that leads to the Your family screen ([Alert.opensFamily]). */
+    const val OPEN_FAMILY = "Open Your family"
 }
 
 /**
@@ -250,6 +268,9 @@ data class Alert(
     val text: String,
     val device: Bytes? = null,
 ) {
+    /** Whether the alert, and a tap on its notification, lead to the Your family screen, where the person's devices are. */
+    val opensFamily: Boolean get() = kind == AlertKind.MY_DEVICE
+
     val tag: String get() = group + ":" + ((device ?: account)?.let { Base64Url.encode(it.toByteArray()) } ?: id.toString())
 
     /** A walk's start, end and lateness replace one another's notification, as an SOS and its end do. */

@@ -24,6 +24,14 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.job
 import kotlin.test.assertIs
 
+/** What went up from number [from] on, as B's phone reads it: its `t`, with the `state` of an SOS or a walk or the `k` of an event, and the payload. */
+internal suspend fun Two.sent(p: Primitives, from: Int = 0): List<Pair<String, Json.Obj>> = server.uploads.drop(from).map { raw ->
+    val h = Envelope.headerOf(raw)
+    val r = Envelopes.open(p, Envelope.copyFor(raw, b.deviceId)!!, a.state(circle)!!, b.deviceId, b.hpkeKeys, MemoryReplayRecord(), h.sentAt)
+    val o = assertIs<Receipt.Accepted>(r).payload
+    listOfNotNull(o.string("t"), o.string("state") ?: o.string("k")).joinToString(" ") to o
+}
+
 /** A's phone as the app runs it, in a circle with B on a server in memory ([two]). Its records are in [storage], for a test that starts the app again. */
 internal class FamilyPhone(private val p: Primitives, val t: Two, val storage: Storage = MemoryStorage()) {
     class Host(private val c: Client, override val storage: Storage) : FamilyHost {
@@ -97,13 +105,7 @@ internal class FamilyPhone(private val p: Primitives, val t: Two, val storage: S
         t.a.login()
     }
 
-    /** What went up from number [from] on, as B's phone reads it: its `t`, with the `state` of an SOS or the `k` of an event, and the payload. */
-    suspend fun sent(from: Int = 0): List<Pair<String, Json.Obj>> = t.server.uploads.drop(from).map { raw ->
-        val h = Envelope.headerOf(raw)
-        val r = Envelopes.open(p, Envelope.copyFor(raw, t.b.deviceId)!!, t.a.state(t.circle)!!, t.b.deviceId, t.b.hpkeKeys, MemoryReplayRecord(), h.sentAt)
-        val o = assertIs<Receipt.Accepted>(r).payload
-        listOfNotNull(o.string("t"), o.string("state") ?: o.string("k")).joinToString(" ") to o
-    }
+    suspend fun sent(from: Int = 0): List<Pair<String, Json.Obj>> = t.sent(p, from)
 
     suspend fun sosSent(from: Int = 0) = sent(from).filter { it.first.startsWith("sos") }
 }

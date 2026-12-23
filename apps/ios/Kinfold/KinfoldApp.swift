@@ -46,7 +46,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 
     /**
      * Tapping a notification about the family opens the alerts list; one of a message, the chat;
-     * one about driving, the drives; an ask to check in, the check-in sheet, which sends nothing
+     * one about driving, the drives; one about the person's own devices, Your family; an ask to check in, the check-in sheet, which sends nothing
      * until the person checks in (PROTOCOL.md §8.2).
      */
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
@@ -60,6 +60,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             Model.shared.showDrives = true
         } else if thread.hasPrefix("walk:") || request.identifier.hasPrefix("deadline-walk-") {
             Model.shared.showWalk = true
+        } else if thread.hasPrefix("my_device:") {
+            Model.shared.showFamily = true
         } else if thread != JoinWords.shared.GROUP {
             Model.shared.showAlerts = true
         }

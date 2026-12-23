@@ -128,7 +128,7 @@ class IosExtension(dir: String, sealer: IosSealer, private val ios: IosPlatform,
             val details = FixDetails(headingDeg.takeIf { it >= 0 }, if (batPct >= 0) Battery(batPct, charging) else null, null, mock)
             log("fix", "age_ms" to wallMillis() - atMs, "acc_m" to f.accM, "provider" to "core_location", "why" to "location_push")
             val sent = try {
-                home.sendFix(f, emptyList(), wallMillis(), details, "https")
+                home.sendFix(f, emptyList(), wallMillis(), details, "https").sent
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

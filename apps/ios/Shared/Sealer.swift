@@ -57,6 +57,8 @@ final class KeychainSealer: NSObject, IosSealer {
         return try? AES.GCM.open(box, using: key, authenticating: Data(name.utf8))
     }
 
+    func hasKey() -> Bool { key() != nil }
+
     private static let service = "ca.gureet.kinfold.storage"
 
     /** The access group of the key, with the team's prefix, as the build wrote it in Info.plist: the entitlements of the app and of its push extensions name it. */

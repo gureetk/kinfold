@@ -201,7 +201,8 @@ class MainActivity : ComponentActivity() {
 
     /**
      * A notification of an alert opens the alerts list; one of a message, the chat; one about
-     * driving, the drives. The widget's Check in opens the dialog, once the phone is set up.
+     * driving, the drives; one about the person's own devices, Your family. The widget's Check in
+     * opens the dialog, once the phone is set up.
      */
     private fun opened(intent: Intent?) {
         val to = when (intent?.getStringExtra(Notifications.OPEN)) {
@@ -213,6 +214,7 @@ class MainActivity : ComponentActivity() {
             Notifications.OPEN_CHAT -> Screen.Chat
             Notifications.OPEN_DRIVES -> Screen.Drives
             Notifications.OPEN_WALK -> Screen.Walk
+            Notifications.OPEN_FAMILY -> Screen.Family
             else -> return
         }
         if (stack.lastOrNull() == Screen.Home) go(to)
@@ -352,7 +354,7 @@ class MainActivity : ComponentActivity() {
             Screen.Server -> ServerScreen(onBack = ::back)
             Screen.Maps -> MapsScreen(onBack = ::back)
             Screen.Sos -> SosScreen(family, onBack = ::back)
-            Screen.Alerts -> AlertsScreen(family, onBack = ::back)
+            Screen.Alerts -> AlertsScreen(family, onBack = ::back, onFamily = { go(Screen.Family) })
             Screen.Links -> LinksScreen(family, onBack = ::back)
             Screen.Places -> PlacesScreen(family, onBack = ::back)
             Screen.Chat -> ChatScreen(family, onBack = ::back)
@@ -386,7 +388,10 @@ class MainActivity : ComponentActivity() {
                 onCode = { code -> replace(Screen.AddWeb(code, screen.kind)) },
             )
             is Screen.AddWeb -> AddWebScreen(screen.code, screen.kind, onBack = ::back)
-            is Screen.RecoveryKit -> RecoveryKitScreen(screen.kit, PostQuantumWords.kitNote(family), onDone = ::back)
+            is Screen.RecoveryKit -> RecoveryKitScreen(screen.kit, PostQuantumWords.kitNote(family), onBack = ::back, onDone = {
+                Kinfold.scope.launch { Kinfold.family.kitDone() }
+                back()
+            })
         }
         // A possible crash's countdown shows over any screen, and so does checking in from the widget.
         family.crashUntil?.let { CrashCountdown(it) }
