@@ -31,6 +31,9 @@ internal enum class Why(val code: Int) {
 
     /** It is being handed over, or handing it over failed. */
     HAND_OVER(3),
+
+    /** It carries the account's identity key, which an iPhone's push extension leaves for the app to take ([IdentityVault.IN_THE_APP]). */
+    APP(4),
     ;
 
     companion object {
@@ -151,6 +154,10 @@ internal enum class Taken {
  * this run of this process.
  */
 internal class PendingRecords(private val storage: Storage, val me: Bytes) {
+    /** In how many milliseconds [k] is due to be tried again here ([PendingRecord.dueIn]), or null if this process can't. */
+    fun dueIn(k: PendingRecord, now: ULong): Long? =
+        if (k.why == Why.APP && storage.identityVault === IdentityVault.IN_THE_APP) null else k.dueIn(me, now)
+
     fun of(circleId: Bytes): List<PendingRecord> = decode(storage.read(Names.pending(circleId)))
 
     fun find(circleId: Bytes, id: SentAs): PendingRecord? = of(circleId).firstOrNull { it.sentAs == id }

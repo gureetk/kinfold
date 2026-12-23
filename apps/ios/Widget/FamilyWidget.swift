@@ -32,11 +32,11 @@ struct FamilyProvider: TimelineProvider {
     }
 
     func getSnapshot(in context: Context, completion: @escaping (FamilyEntry) -> Void) {
-        completion(FamilyEntry(date: Date(), snapshot: WidgetFile.read() ?? (context.isPreview ? .placeholder : .notSetUp)))
+        completion(FamilyEntry(date: Date(), snapshot: WidgetFile.read() ?? (context.isPreview ? .placeholder : WidgetFile.shown())))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<FamilyEntry>) -> Void) {
-        completion(Timeline(entries: [FamilyEntry(date: Date(), snapshot: WidgetFile.read() ?? .notSetUp)], policy: .never))
+        completion(Timeline(entries: [FamilyEntry(date: Date(), snapshot: WidgetFile.shown())], policy: .never))
     }
 }
 

@@ -17,8 +17,6 @@ import ca.gureet.kinfold.core.objects.StoredObjects
 import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.payload.PlainText
 import ca.gureet.kinfold.core.wire.Bytes
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 /**
  * One of the family's places (PROTOCOL.md §8.2 `place`): a circle of [radiusM] metres around a
@@ -55,8 +53,8 @@ data class Place(
  * choices) goes in the sealed `app-places` file; the places themselves are the client's.
  */
 class Places internal constructor(private val f: Family) {
-    private val lock = Mutex()
-    private var rec = PlaceRecords.decode(f.host.storage.read(FILE)) ?: PlaceRecords()
+    private var rec = PlaceRecords()
+    private val lock = f.records(FILE) { rec = PlaceRecords.decode(f.host.storage.read(FILE)) ?: PlaceRecords() }
 
     // ---- the person's places ----
 
@@ -179,7 +177,7 @@ class Places internal constructor(private val f: Family) {
         if (st.device(c.keys.deviceId) == null) return
         val places = list(c, id, st)
         val changes = lock.withLock {
-            if (seen.ts < rec.lastFix) return
+            if (seen.ts < rec.lastFix) return@withLock null
             rec.lastFix = seen.ts
             val out = ArrayList<Pair<Place, Boolean>>()
             val live = places.map { Family.b64(it.id) }.toSet()
@@ -195,7 +193,7 @@ class Places internal constructor(private val f: Family) {
             }
             save()
             out
-        }
+        } ?: return
         val now = f.teens.sharingNow().precision
         val sends = lock.withLock {
             val teen = st.members[c.keys.accountId]?.role == Role.TEEN
@@ -234,8 +232,8 @@ class Places internal constructor(private val f: Family) {
     /** Sends again what didn't go up, while it is still recent; older news is dropped. */
     private suspend fun resend(c: Client, id: Bytes, nowMs: Long) {
         val waiting = lock.withLock {
-            if (rec.outbox.isEmpty()) return
             rec.outbox.toList().also {
+                if (it.isEmpty()) return@withLock it
                 rec.outbox.clear()
                 save()
             }

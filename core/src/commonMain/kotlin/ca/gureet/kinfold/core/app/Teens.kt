@@ -517,7 +517,7 @@ class Teens internal constructor(private val f: Family) {
         val ok = h.me in t.guardians || (teen == h.me && now() >= t.teenUntil.toLong())
         if (!ok) return false
         // The guardian who ends them needs no alert that they ended.
-        f.lock.withLock { f.rec.teens.guarded.remove(Family.b64(teen)) }
+        f.lock.withLock { if (f.rec.teens.guarded.remove(Family.b64(teen))) f.save() }
         return policy(h, "ending teen settings", PolicyChange.EndTeen(teen))
     }
 
@@ -678,8 +678,8 @@ class Teens internal constructor(private val f: Family) {
         val dev = Family.b64(device)
         f.lock.withLock {
             val t = f.rec.teens
-            val last = t.lastFrom[dev] ?: return
-            if (after == 0L || now.since(last) <= after || t.quietFor[dev] == last.at) return
+            val last = t.lastFrom[dev] ?: return@withLock
+            if (after == 0L || now.since(last) <= after || t.quietFor[dev] == last.at) return@withLock
             t.quietFor[dev] = last.at
             f.save()
         }

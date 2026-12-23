@@ -7,8 +7,6 @@ import ca.gureet.kinfold.core.log.CircleState
 import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlin.random.Random
 
 /**
@@ -45,8 +43,8 @@ data class ArrivalCheck(
  * and when there is none, or they don't share exactly, the alert says the phone can't tell.
  */
 class ArrivalChecks internal constructor(private val f: Family) {
-    private val lock = Mutex()
-    private var rec = CheckRecords.decode(f.host.storage.read(FILE)) ?: CheckRecords()
+    private var rec = CheckRecords()
+    private val lock = f.records(FILE) { rec = CheckRecords.decode(f.host.storage.read(FILE)) ?: CheckRecords() }
 
     /**
      * Adds a check on [account] at the family's place [place], by [atMin] on [days], read in the
@@ -64,13 +62,15 @@ class ArrivalChecks internal constructor(private val f: Family) {
         if (f.places.list(c, id, st).none { it.id == place }) return false
         val now = f.moment()
         if (TeenRules.zoned(now.at, tz) == null) return false
-        lock.withLock {
-            if (rec.checks.size >= MAX_CHECKS) return false
+        val added = lock.withLock {
+            if (rec.checks.size >= MAX_CHECKS) return@withLock false
             val key = Base64Url.encode(Random.nextBytes(ID_BYTES))
             // Only times after this one fall due: one set for 8:45 at 9:00 waits for tomorrow.
             rec.checks.add(Check(key, account, place, days, atMin, tz, doneMs = now.at, from = now))
             save()
+            true
         }
+        if (!added) return false
         f.log("arrival_check", "state" to "added", "days" to days)
         f.refresh()
         return true
@@ -88,7 +88,7 @@ class ArrivalChecks internal constructor(private val f: Family) {
         val key = keyOf(account, place)
         lock.withLock {
             val old = rec.heard[key]
-            if (old != null && old.ts >= ts) return
+            if (old != null && old.ts >= ts) return@withLock
             rec.heard[key] = Heard(arrive, ts)
             save()
         }

@@ -12,6 +12,7 @@ import ca.gureet.kinfold.core.client.PostQuantumLostException
 import ca.gureet.kinfold.core.client.PostQuantumRequiredException
 import ca.gureet.kinfold.core.client.Region
 import ca.gureet.kinfold.core.client.Regions
+import ca.gureet.kinfold.core.client.StorageLockedException
 import ca.gureet.kinfold.core.client.StreamChange
 import ca.gureet.kinfold.core.client.TransportException
 import ca.gureet.kinfold.core.client.UrlSessionTransport
@@ -37,11 +38,13 @@ import ca.gureet.kinfold.core.rendezvous.Invite
 import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.plus
 import platform.Foundation.NSData
 import kotlin.math.min
 
@@ -122,7 +125,15 @@ class DeviceAsk(val kind: String, val name: String, val digits: String, val conf
  * [Family], [Motion], [sendFix]).
  */
 class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private val ios: IosPlatform, private val hooks: IosHooks) {
-    private val scope = MainScope()
+    /**
+     * iOS may start the app in the background before the phone was first unlocked since it started,
+     * when none of its files can be read. What it is asked to do then comes to nothing, until
+     * [unlocked]. Anything else that goes wrong unseen ends the app, as it would without this.
+     */
+    private val scope = MainScope() + CoroutineExceptionHandler { _, e ->
+        if (e !is StorageLockedException) throw e
+        log("storage", "state" to "locked")
+    }
     private val storage = FileStorage(dir, sealer, vault)
 
     private val platform: Platform = IosPlatformAdapter(storage, ios) { home.now() }
@@ -204,30 +215,47 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
         if (readAgainIfChanged("connect", reconnect = true)) return
         if (main?.isActive == true) return
         main = scope.launch {
-            val c = home.loadClient()
-            if (c == null) {
-                log("connection", "state" to "not_set_up")
-                return@launch
-            }
-            var waitMs = 5_000L
-            while (true) {
-                try {
-                    c.start()
-                    break
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    home.reach.failed(e)
-                    log("start_failed", "error" to describe(e), "retry_ms" to waitMs)
-                    delay(waitMs)
-                    waitMs = min(waitMs * 2, 300_000L)
-                }
-            }
-            started = c
+            val c = startedClient() ?: return@launch
             startStream(c, "start")
             family.started(c)
         }
         keepGoing()
+    }
+
+    /** The client, once it has started, however many tries that takes; null on a phone not set up. */
+    private suspend fun startedClient(): Client? {
+        var waitMs = 5_000L
+        while (true) {
+            try {
+                val c = home.loadClient()
+                if (c == null) log("connection", "state" to "not_set_up") else c.start()
+                return c
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // A phone not unlocked yet since it started says nothing about the server.
+                if (e !is StorageLockedException) home.reach.failed(e)
+                log("start_failed", "error" to describe(e), "retry_ms" to waitMs)
+                delay(waitMs)
+                waitMs = min(waitMs * 2, 300_000L)
+            }
+        }
+    }
+
+    /**
+     * The phone was unlocked for the first time since it started, and the app was running already:
+     * now the files can be read, and the connection opens on what they hold.
+     */
+    fun unlocked() {
+        log("storage", "state" to "unlocked")
+        seenChanges = changes()
+        disconnect()
+        main = scope.launch {
+            home.forget()
+            family.reload()
+            main = null
+            connect()
+        }
     }
 
     /** Closes it, as when the app is no longer needed in the background. */

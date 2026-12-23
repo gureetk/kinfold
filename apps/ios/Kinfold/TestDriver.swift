@@ -31,6 +31,8 @@
      *   history of the last hour and log how many points and segments it holds;
      * - `-KinfoldTestWidget YES`: once the test writes Documents/run-widget, read the widget's file
      *   as the widget does and log how many people it shows and whether it offers Check in;
+     * - `-KinfoldTestOldKey YES`: before the app asks for the key of its files, leave one where the
+     *   versions before kept it, then log whether the app moved it and uses it;
      * - `-KinfoldTestDelete YES`: once the test writes Documents/run-delete, make the export Settings
      *   saves and log its size, then delete the account as Settings does, which erases what the app
      *   keeps; the log after it is a new one.
@@ -42,9 +44,19 @@
 
         static var active: Bool { d.string(forKey: "KinfoldTestName") != nil }
 
+        private static var oldKey: Data?
+
+        /** Before the app opens its files. */
+        static func beforeKeys() {
+            if active, d.bool(forKey: "KinfoldTestOldKey") { oldKey = KeychainSealer.leaveOldKey() }
+        }
+
         static func run(_ model: Model) {
             guard let name = d.string(forKey: "KinfoldTestName") else { return }
             model.app.log(event: "test", keys: ["state"], values: ["start"])
+            if let oldKey {
+                model.app.log(event: "test", keys: ["state", "moved"], values: ["old_key", KotlinBoolean(value: KeychainSealer.hasMoved(oldKey))])
+            }
             if d.bool(forKey: "KinfoldTestWatch") { model.app.setWatchConsent(on: true) }
             if let code = d.string(forKey: "KinfoldTestSetup") {
                 let circle = d.string(forKey: "KinfoldTestCircle") ?? "Test-family"

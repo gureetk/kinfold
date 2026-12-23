@@ -30,14 +30,17 @@ struct WidgetSnapshot: Codable, Equatable {
     var inFamily: Bool
 
     static let notSetUp = WidgetSnapshot(lines: [], note: "Open Kinfold to set up your family.", more: 0, inFamily: false)
+    /** The file is there and can't be read: the phone hasn't been unlocked since it started, or an update waits for the app to write it anew. */
+    static let notYet = WidgetSnapshot(lines: [], note: "Open Kinfold to see your family here.", more: 0, inFamily: false)
 }
 
 /**
- * The snapshot's one file, in the app group's container, sealed as the core's files are: with
- * AES-256-GCM under the same Keychain key as KeychainSealer (Sealer.swift), bound to the file's
- * name, so that a copy of it is unreadable off this phone. The file is readable after the phone
- * was first unlocked, and never in a backup. Only the app writes it; the widget only reads it, and
- * never makes the key.
+ * The snapshot's one file, in the app group's container, sealed as the core's files are, with
+ * AES-256-GCM bound to the file's name, so that a copy of it is unreadable off this phone. Its key
+ * is its own, in the app group's Keychain access group: the widget needs this file and nothing else,
+ * so it can't read the key of the core's files (KeychainSealer, Sealer.swift). The file is readable
+ * after the phone was first unlocked, and never in a backup. Only the app writes it and makes the
+ * key; the widget only reads both.
  */
 enum WidgetFile {
     /** The widget's kind, which the app names to have it read the file again. */
@@ -61,7 +64,7 @@ enum WidgetFile {
     /** Writes [snapshot] and has the widget read it again; false if it couldn't be sealed or written. */
     @discardableResult
     static func write(_ snapshot: WidgetSnapshot) -> Bool {
-        guard let key = key(),
+        guard let key = key(make: true),
               let plain = try? JSONEncoder().encode(snapshot),
               let box = try? AES.GCM.seal(plain, using: key, authenticating: Data(name.utf8)),
               let combined = box.combined
@@ -80,9 +83,14 @@ enum WidgetFile {
         return true
     }
 
+    /** What the widget shows: the snapshot, or what to do while there is none it can read. */
+    static func shown() -> WidgetSnapshot {
+        read() ?? (FileManager.default.fileExists(atPath: file.path) ? .notYet : .notSetUp)
+    }
+
     /** The snapshot the app last wrote, or nil: none yet, the phone not yet unlocked since it started, or no key. */
     static func read() -> WidgetSnapshot? {
-        guard let key = key(),
+        guard let key = key(make: false),
               let data = try? Data(contentsOf: file),
               data.first == format,
               let box = try? AES.GCM.SealedBox(combined: data.dropFirst()),
@@ -91,19 +99,28 @@ enum WidgetFile {
         return try? JSONDecoder().decode(WidgetSnapshot.self, from: plain)
     }
 
-    /** The storage key KeychainSealer made, read only: in the app group's access group, or the app's own in a build signed without it. */
-    private static func key() -> SymmetricKey? {
-        func load(_ group: String?) -> (Data?, OSStatus) {
-            var query: [String: Any] = [
+    /** The file's key, and only for the app to [make] one: in the app group's access group, or the app's own in a build signed without it. */
+    private static func key(make: Bool) -> SymmetricKey? {
+        func item(_ group: String?) -> [String: Any] {
+            var item: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: "ca.gureet.kinfold.storage",
+                kSecAttrService as String: "ca.gureet.kinfold.widget",
                 kSecAttrAccount as String: "key",
-                kSecReturnData as String: true,
             ]
-            if let group { query[kSecAttrAccessGroup as String] = group }
+            if let group { item[kSecAttrAccessGroup as String] = group }
+            return item
+        }
+        func load(_ group: String?) -> (Data?, OSStatus) {
+            var query = item(group)
+            query[kSecReturnData as String] = true
             var found: CFTypeRef?
             let status = SecItemCopyMatching(query as CFDictionary, &found)
-            return (found as? Data, status)
+            if status != errSecItemNotFound || !make { return (found as? Data, status) }
+            let bytes = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+            var add = item(group)
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            add[kSecValueData as String] = bytes
+            return (bytes, SecItemAdd(add as CFDictionary, nil))
         }
         var (bytes, status) = load(group)
         if status == errSecMissingEntitlement { (bytes, status) = load(nil) }

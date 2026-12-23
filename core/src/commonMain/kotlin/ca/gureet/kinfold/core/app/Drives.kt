@@ -10,8 +10,6 @@ import ca.gureet.kinfold.core.log.Role
 import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 /**
  * A drive as the screens show it: this phone's own, or one someone shared (PROTOCOL.md §8.2
@@ -113,9 +111,9 @@ object DriveWords {
  * alerts that come in are kept or shown only where the spec lets this phone see them.
  */
 class Drives internal constructor(private val f: Family) {
-    private val lock = Mutex()
     private val trips = Trips()
-    private var rec = DriveRecords.decode(f.host.storage.read(FILE)) ?: DriveRecords()
+    private var rec = DriveRecords()
+    private val lock = f.records(FILE) { rec = DriveRecords.decode(f.host.storage.read(FILE)) ?: DriveRecords() }
     private var restored = false
     private var lastResendMs = 0L
     private var savedOpenAt = 0L
@@ -186,11 +184,11 @@ class Drives internal constructor(private val f: Family) {
         val c = f.client() ?: return false
         val d = lock.withLock {
             val i = rec.mine.indexOfFirst { it.drive.startMs == startMs }
-            if (i < 0) return false
+            if (i < 0) return@withLock null
             rec.mine[i] = rec.mine[i].copy(drive = rec.mine[i].drive.copy(passenger = passenger))
             save()
             rec.mine[i]
-        }
+        } ?: return false
         f.log("drive", "state" to "passenger", "on" to passenger, "sent" to d.sent)
         if (d.sent) {
             val id = c.circles().firstOrNull()
@@ -296,13 +294,13 @@ class Drives internal constructor(private val f: Family) {
     private suspend fun resend(c: Client) {
         val now = f.host.now().toLong()
         val waiting = lock.withLock {
-            if (rec.outbox.isEmpty() || now - lastResendMs < RESEND_MS) return
+            if (rec.outbox.isEmpty() || now - lastResendMs < RESEND_MS) return@withLock null
             lastResendMs = now
             rec.outbox.toList().also {
                 rec.outbox.clear()
                 save()
             }
-        }
+        } ?: return
         val id = c.circles().firstOrNull() ?: return
         for (w in waiting) {
             val age = now - (w.payload.long("ts") ?: 0)

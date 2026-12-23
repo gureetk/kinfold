@@ -11,8 +11,6 @@ import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.payload.PlainText
 import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlin.random.Random
 
 /**
@@ -52,8 +50,8 @@ data class Deadline(val id: String, val atMs: Long, val title: String, val text:
  * ([KeyBundle.FEATURE_WALK]); the walker's screen names those whose phones don't.
  */
 class Walks internal constructor(private val f: Family) {
-    private val lock = Mutex()
-    private var rec = WalkRecords.decode(f.host.storage.read(FILE)) ?: WalkRecords()
+    private var rec = WalkRecords()
+    private val lock = f.records(FILE) { rec = WalkRecords.decode(f.host.storage.read(FILE)) ?: WalkRecords() }
 
     /** Fixes go up at the live rate while the person's own walk runs late, this long at a time. */
     private var liveUntil = 0L
@@ -115,11 +113,11 @@ class Walks internal constructor(private val f: Family) {
         val c = f.client() ?: return false
         val id = c.circles().firstOrNull()
         val w = lock.withLock {
-            val w = rec.mine?.takeIf { !it.ended } ?: return false
+            val w = rec.mine?.takeIf { !it.ended } ?: return@withLock null
             rec.mine = w.copy(ended = true)
             save()
             w
-        }
+        } ?: return false
         liveUntil = 0
         val sent = id != null && send(c, id, w, "end")
         if (!sent) {
@@ -289,16 +287,19 @@ class Walks internal constructor(private val f: Family) {
                 }
                 val place = p.string("place")?.let { Base64Url.decode(it) }?.let { Bytes.of(it) }
                 val note = p.string("note")?.let(::cleanNote)
+                var news = false
                 val before = lock.withLock {
                     val known = rec.theirs.lastOrNull { it.account == d.sender.accountId }
                     // An older message takes back neither the walk already known nor its time (§8.2).
-                    if (known != null && (if (known.device == d.sender.id) known.seq >= d.seq else known.ts >= ts)) return
+                    if (known != null && (if (known.device == d.sender.id) known.seq >= d.seq else known.ts >= ts)) return@withLock null
+                    news = true
                     val before = known?.takeIf { it.id == walkId }
                     rec.theirs.removeAll { it.account == d.sender.accountId }
                     rec.theirs.add(Theirs(d.sender.accountId, walkId, ts, until, place, note, alerted = false, d.sender.id, d.seq, from = now))
                     save()
                     before
                 }
+                if (!news) return
                 val to = placeName(c, place)?.let { " to $it" } ?: ""
                 val noteLine = note?.let { " \"$it\"" } ?: ""
                 if (before == null) {
@@ -314,11 +315,11 @@ class Walks internal constructor(private val f: Family) {
             "end" -> {
                 val was = lock.withLock {
                     val i = rec.theirs.indexOfFirst { it.account == d.sender.accountId && it.id == walkId }
-                    if (i < 0) return
+                    if (i < 0) return@withLock null
                     val was = rec.theirs.removeAt(i)
                     save()
                     was
-                }
+                } ?: return
                 f.addAlert(AlertKind.WALK_END, d.sender.accountId, "$who ended their safe walk", "At ${f.host.timeOfDay(ts)}." + if (was.alerted) " It ran late." else "")
                 f.log("walk", "state" to "heard_end", "from" to Family.b64(d.sender.id))
             }

@@ -5,8 +5,6 @@ import ca.gureet.kinfold.core.payload.Json
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlin.concurrent.Volatile
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -25,10 +23,9 @@ import kotlin.math.sqrt
  * accelerometers top out at 8 to 16 g, so a hard impact reads as their top value.
  */
 class CrashDetection internal constructor(private val f: Family) {
-    private val lock = Mutex()
-
     @Volatile
-    private var on = parse(f.host.storage.read(FILE))
+    private var on = false
+    private val lock = f.records(FILE) { on = parse(f.host.storage.read(FILE)) }
 
     /** When the last fix at driving speed came, by trusted time. */
     private var fastAt: Long? = null
@@ -106,16 +103,16 @@ class CrashDetection internal constructor(private val f: Family) {
         if (!on || !f.drives.driving) return
         val now = f.host.now().toLong()
         val at = lock.withLock {
-            if (impactAt != null || countdownUntil != null) return
+            if (impactAt != null || countdownUntil != null) return@withLock null
             val fast = fastAt
             if (fast == null || now - fast > FAST_WITHIN_MS) {
                 f.log("crash", "state" to "impact_slow")
-                return
+                return@withLock null
             }
             impactAt = now
             fixesSince = 0
             now
-        }
+        } ?: return
         f.log("crash", "state" to "impact")
         f.background.launch {
             delay(stopWithinMs)
@@ -132,14 +129,16 @@ class CrashDetection internal constructor(private val f: Family) {
 
     private suspend fun suspect(why: String) {
         val until = f.host.now().toLong() + countdownMs
-        lock.withLock {
-            if (countdownUntil != null) return
+        val started = lock.withLock {
+            if (countdownUntil != null) return@withLock false
             countdownUntil = until
             countdown = f.background.launch {
                 delay(countdownMs)
                 fire("countdown")
             }
+            true
         }
+        if (!started) return
         f.log("crash", "state" to "countdown", "why" to why)
         val me = f.client()?.keys?.accountId
         f.addAlert(
@@ -167,12 +166,14 @@ class CrashDetection internal constructor(private val f: Family) {
     }
 
     private suspend fun fire(why: String) {
-        val at = lock.withLock {
-            if (countdownUntil == null) return
-            countdownUntil = null
-            countdown = null
-            last
-        } ?: f.ui.value.myPosition
+        val starts = lock.withLock {
+            (countdownUntil != null).also {
+                countdownUntil = null
+                countdown = null
+            }
+        }
+        if (!starts) return
+        val at = lock.withLock { last } ?: f.ui.value.myPosition
         f.log("crash", "state" to "sos", "why" to why, "position" to (at != null))
         if (at == null) {
             f.addAlert(AlertKind.CRASH_CHECK, f.client()?.keys?.accountId, "Kinfold couldn't start the SOS", "It couldn't tell where you are. Start one yourself, or call for help.")

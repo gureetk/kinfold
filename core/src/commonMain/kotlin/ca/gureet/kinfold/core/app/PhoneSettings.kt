@@ -5,7 +5,6 @@ import ca.gureet.kinfold.core.client.Delivery
 import ca.gureet.kinfold.core.log.Member
 import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.payload.PlainText
-import kotlinx.coroutines.sync.withLock
 
 /**
  * A setting on the phone that keeps it from sharing as it should (PROTOCOL.md §8.4 heartbeat

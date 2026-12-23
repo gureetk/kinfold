@@ -379,9 +379,19 @@ data class FamilyState(
  * only times, distances and IDs.
  */
 class Family(internal val host: FamilyHost) {
-    internal val lock = Mutex()
+    private val locks = ArrayList<RecordLock>()
+
+    /** The lock around the record in [file], which [read] takes in ([RecordLock]). */
+    internal fun records(file: String, read: () -> Unit): RecordLock = RecordLock(host.storage, file, read).also { locks.add(it) }
+
     private val state = MutableStateFlow(FamilyState())
     internal var rec = Records()
+    internal val lock = records(FILE) {
+        rec = host.storage.read(FILE)?.let { Records.decode(it) } ?: Records()
+        // What another process wrote is newer than what this one held back.
+        mended = false
+        dirtySince = 0
+    }
 
     /** Everyone's positions, this phone's own included, for the days the history keeps. */
     private val history = History(host.storage) { host.now().toLong() }
@@ -453,7 +463,6 @@ class Family(internal val host: FamilyHost) {
     var onLive: ((Long) -> Unit)? = null
 
     init {
-        rec = host.storage.read(FILE)?.let { Records.decode(it) } ?: Records()
         state.value = FamilyState(setUp = host.hasDevice(), myName = rec.myName, historyDays = rec.historyDays)
     }
 
@@ -1367,7 +1376,12 @@ class Family(internal val host: FamilyHost) {
      * an update at most every [SOS_EVERY_MS], without waking anyone. True if it went up.
      */
     suspend fun sosFix(at: Seen): Boolean {
-        val mine = lock.withLock { rec.mySos?.also { it.last = at } } ?: return false
+        val mine = lock.withLock {
+            rec.mySos?.also {
+                it.last = at
+                saveSoon()
+            }
+        } ?: return false
         if (!mine.delivered) return sendSos(mine, at)
         // A last update dated ahead of now, from before the clock was set back, holds back none.
         if (host.now().toLong() - mine.sentAt in 0 until SOS_EVERY_MS) return false
@@ -1376,7 +1390,7 @@ class Family(internal val host: FamilyHost) {
         return attemptSend("updating the SOS") {
             c.send(id, Payloads.sos(at.ts.toULong(), "update", at.latE7, at.lonE7, at.accM, mine.cause), still = { isOn(mine) })
             lock.withLock {
-                mine.sentAt = host.now().toLong()
+                rec.mySos?.takeIf { isOn(mine) }?.sentAt = host.now().toLong()
                 saveSoon()
             }
         }
@@ -1417,16 +1431,18 @@ class Family(internal val host: FamilyHost) {
         if (mine?.role == Role.TEEN) {
             if (!teens.choose(mine, to)) return false
         } else {
-            lock.withLock {
+            val changed = lock.withLock {
                 // Unchanged, unless a schedule's window decides otherwise now: choosing overrides it.
                 val now = host.now().toLong()
                 val scheduled = Schedules.effective(rec.schedule, rec.scheduleTz, rec.precision, rec.choiceAt, now).precision
-                if (rec.precision == to && scheduled == to) return true
+                if (rec.precision == to && scheduled == to) return@withLock false
                 if (rec.precision != to) rec.approx.reset()
                 rec.precision = to
                 rec.choiceAt = now
                 save()
+                true
             }
+            if (!changed) return true
         }
         log("precision", "to" to to.wire)
         val now = teens.sharingNow()
@@ -2013,7 +2029,7 @@ class Family(internal val host: FamilyHost) {
         val alerts = ArrayList<Pair<AlertKind, String>>()
         lock.withLock {
             val last = rec.statusSeqs[device]
-            if (last != null && d.seq <= last) return
+            if (last != null && d.seq <= last) return@withLock
             rec.statusSeqs[device] = d.seq
             if (pct != null) rec.batteryBy[device] = Bat(pct, charging, ts, device)
             if (pct != null) {
@@ -2968,23 +2984,22 @@ class Family(internal val host: FamilyHost) {
         dirtySince = 0
     }
 
-    /** Positions arrive often; they are written at most every half minute. */
+    /**
+     * Positions arrive often; they are written at most every half minute. Where other processes
+     * share the files they are written at once: one that wrote the record meanwhile would undo them.
+     */
     internal fun saveSoon() {
         val t = host.now().toLong()
         if (dirtySince == 0L) dirtySince = t
-        if (t - dirtySince >= SAVE_EVERY_MS) save()
+        if (host.storage.shared || t - dirtySince >= SAVE_EVERY_MS) save()
     }
 
     /**
-     * Reads the records again, after another process that shares the files wrote them, as an
-     * iPhone's app extensions do. What this process held back is dropped: the files are newer.
+     * Takes in what another process that shares the files wrote, as an iPhone's app extensions do,
+     * and shows it. Each record does so by itself too, before anything changes it ([RecordLock]).
      */
     suspend fun reload() {
-        lock.withLock {
-            rec = host.storage.read(FILE)?.let { Records.decode(it) } ?: Records()
-            mended = false
-            dirtySince = 0
-        }
+        for (l in locks) l.withLock {}
         history.reload()
         openLinks = null
         refresh()

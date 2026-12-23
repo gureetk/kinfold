@@ -9,8 +9,6 @@ import ca.gureet.kinfold.core.log.CircleState
 import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 /**
  * Asking someone to check in, as a person's page shows it ([Person.checkIn]). All times are by
@@ -58,8 +56,8 @@ enum class AskOutcome {
  * guardian's too: muting tells no one, and takes nothing away from what anyone sees.
  */
 class CheckInAsks internal constructor(private val f: Family) {
-    private val lock = Mutex()
-    private var rec = AskRecords.decode(f.host.storage.read(FILE)) ?: AskRecords()
+    private var rec = AskRecords()
+    private val lock = f.records(FILE) { rec = AskRecords.decode(f.host.storage.read(FILE)) ?: AskRecords() }
 
     /** Asks [person] to check in. */
     suspend fun ask(person: Bytes): AskOutcome {
@@ -72,12 +70,14 @@ class CheckInAsks internal constructor(private val f: Family) {
         val now = f.host.now().toLong()
         val key = Family.b64(person)
         // Counted before it goes, so that a second tap can't send it twice; taken back if it doesn't go.
-        lock.withLock {
+        val counted = lock.withLock {
             prune(now)
-            if (nextAt(rec.sent[key].orEmpty(), now) != null) return AskOutcome.TOO_SOON
+            if (nextAt(rec.sent[key].orEmpty(), now) != null) return@withLock false
             rec.sent.getOrPut(key) { ArrayList() }.add(now)
             save()
+            true
         }
+        if (!counted) return AskOutcome.TOO_SOON
         val sent = f.attemptSend("asking someone to check in") {
             c.send(id, Payloads.checkInRequest(), to = devices, wake = Wake.NOTIFY, ttlS = TTL_S)
         }

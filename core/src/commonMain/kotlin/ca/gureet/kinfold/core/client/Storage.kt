@@ -46,6 +46,23 @@ interface Storage {
     }
 
     /**
+     * [block] with [name] kept from every other process that shares the files: none changes it, nor
+     * reads it to change it, until [block] is done. Short, as another may be waiting. Storage used
+     * by one process at a time can keep this default.
+     */
+    fun <T> alone(name: String, block: () -> T): T = block()
+
+    /**
+     * A number that goes up whenever a process that shares the files changes [name], which tells one
+     * that keeps the content in memory that another has changed it since. Always 0 in storage used
+     * by one process at a time, which can keep this default.
+     */
+    fun version(name: String): ULong = 0UL
+
+    /** Whether other processes may change the files while this one runs. */
+    val shared: Boolean get() = false
+
+    /**
      * What seals the identity key that the device's keys (`device`) hold (PROTOCOL.md §4.1).
      * It belongs with the storage because it decides how one of the stored keys is kept.
      */
@@ -63,6 +80,12 @@ interface Storage {
         return value
     }
 }
+
+/**
+ * The files can't be read or written yet: an iPhone keeps them locked from when it starts until its
+ * person first unlocks it. What needs them waits, and takes nothing for lost meanwhile.
+ */
+class StorageLockedException : IllegalStateException("the phone hasn't been unlocked since it started")
 
 /** A [Storage] in memory, for tests and for devices that keep nothing. */
 class MemoryStorage : Storage {

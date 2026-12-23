@@ -10,8 +10,6 @@ import ca.gureet.kinfold.core.payload.PlainText
 import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlin.random.Random
 
 /** Where a message this phone sent stands. Messages from others are always [SENT]. */
@@ -45,8 +43,8 @@ data class ChatMessage(
  * send again; it keeps its ID, so a phone that got it the first time doesn't show it twice.
  */
 class Chat internal constructor(private val f: Family) {
-    private val lock = Mutex()
-    private var rec = ChatRecords.decode(f.host.storage.read(FILE)) ?: ChatRecords()
+    private var rec = ChatRecords()
+    private val lock = f.records(FILE) { rec = ChatRecords.decode(f.host.storage.read(FILE)) ?: ChatRecords() }
 
     /** Whether the chat is on the screen now: new messages count as read and don't notify. */
     private var viewing = false
@@ -54,10 +52,12 @@ class Chat internal constructor(private val f: Family) {
     init {
         // A message still sending when the app last stopped didn't get its answer: offer to send it again.
         if (rec.messages.any { it.state == ChatState.SENDING }) {
-            for (i in rec.messages.indices) {
-                if (rec.messages[i].state == ChatState.SENDING) rec.messages[i] = rec.messages[i].copy(state = ChatState.FAILED)
+            lock.now {
+                for (i in rec.messages.indices) {
+                    if (rec.messages[i].state == ChatState.SENDING) rec.messages[i] = rec.messages[i].copy(state = ChatState.FAILED)
+                }
+                save()
             }
-            save()
         }
     }
 
@@ -82,21 +82,19 @@ class Chat internal constructor(private val f: Family) {
     suspend fun resend(id: Bytes): Boolean {
         val m = lock.withLock {
             val i = rec.messages.indexOfFirst { it.id == id && it.state == ChatState.FAILED }
-            if (i < 0) return false
+            if (i < 0) return@withLock null
             rec.messages[i] = rec.messages[i].copy(state = ChatState.SENDING)
             save()
             rec.messages[i]
-        }
+        } ?: return false
         f.refresh()
         return deliver(m)
     }
 
     /** Drops a message that didn't reach the server. */
     suspend fun discard(id: Bytes) {
-        lock.withLock {
-            if (!rec.messages.removeAll { it.id == id && it.state == ChatState.FAILED }) return
-            save()
-        }
+        val gone = lock.withLock { rec.messages.removeAll { it.id == id && it.state == ChatState.FAILED }.also { if (it) save() } }
+        if (!gone) return
         f.refresh()
     }
 
@@ -144,16 +142,16 @@ class Chat internal constructor(private val f: Family) {
         val replyTo = p.string("reply_to")?.let { bytesOf(it, ID_BYTES) ?: return }
         val from = d.sender.accountId
         val at = d.receivedAt.toLong()
+        val mine = from == f.client()?.keys?.accountId
         val notify = lock.withLock {
-            if (rec.messages.any { it.id == id && it.account == from }) return
+            if (rec.messages.any { it.id == id && it.account == from }) return@withLock null
             rec.messages.add(Kept(id, from, text, at, ChatState.SENT, replyTo))
             rec.messages.sortBy { it.at }
             trim()
-            val mine = from == f.client()?.keys?.accountId
             if (viewing || mine) rec.seenAt = maxOf(rec.seenAt, at)
             save()
             !viewing && !mine
-        }
+        } ?: return
         f.log("chat", "state" to "received", "from" to Family.b64(d.sender.id), "chars" to text.length, "reply" to (replyTo != null))
         if (notify) f.notify(AlertKind.CHAT, from, f.nameOrSomeone(from), text)
         f.refresh()

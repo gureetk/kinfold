@@ -1162,8 +1162,17 @@ class Client private constructor(
                 notePq(v)
                 noteChanges(v)
             }
-            storage.write(Names.CIRCLES, frames(*views.keys.map { it.toByteArray() }.toTypedArray()))
+            changeCircles { it + id }
         }
+    }
+
+    /**
+     * Changes the list of the circles this device is in, as another process that shares the files
+     * may have done since this one read it. Under [lock].
+     */
+    private fun changeCircles(change: (Set<Bytes>) -> Set<Bytes>) = storage.update(Names.CIRCLES) { raw ->
+        val before = raw?.let { framesLenient(it) }.orEmpty().filter { it.size == 16 }.mapTo(LinkedHashSet()) { Bytes.of(it) }
+        frames(*change(before).map { it.toByteArray() }.toTypedArray())
     }
 
     /**
@@ -1180,7 +1189,7 @@ class Client private constructor(
             if (v.state.members[keys.accountId]?.devices?.values?.any { it.kind == DeviceKind.RECOVERY } == true) storage.write(Names.KIT_OLD, byteArrayOf(1))
             objectViews.remove(id)
             for (name in Names.ofCircle(id)) storage.delete(name)
-            storage.write(Names.CIRCLES, frames(*views.keys.map { it.toByteArray() }.toTypedArray()))
+            changeCircles { it - id }
         }
         return true
     }
@@ -1889,7 +1898,7 @@ class Client private constructor(
             kept = if (h.circleId in views) pending.find(h.circleId, h.sentAs) else null
             // One that failed waits for its turn, however often the server gives it again, and one
             // in another process's hands is that one's.
-            val waits = kept?.let { it.why == Why.HAND_OVER && it.dueIn(pending.me, clock.wallNow()) != 0L } == true
+            val waits = kept?.let { it.why == Why.HAND_OVER && pending.dueIn(it, clock.wallNow()) != 0L } == true
             !waits && handling.add(key)
         }
         if (!mine) return retryLater()
@@ -1975,6 +1984,7 @@ class Client private constructor(
         val h = receipt.envelope.header
         val circleId = h.circleId
         val t = receipt.payload.string("t")
+        if (t == "ik" && vault === IdentityVault.IN_THE_APP) return keep(h, record, Why.APP, tried = false, passedAt = clock.wallNow())
         val taken = lock.withLock {
             val v = views[circleId] ?: return
             attempt { pending.take(circleId, h.sentAs, record, clock.wallNow(), v.replay) }.getOrElse { throw NotKeptException(it) }
@@ -2035,8 +2045,8 @@ class Client private constructor(
     private var retryAt: ULong? = null
 
     /** Keeps [record] to be tried again. [NotKeptException] if it can't be, and wasn't before. */
-    private suspend fun keep(h: EnvelopeHeader, record: ByteArray, why: Why, tried: Boolean = true) = withContext(NonCancellable) {
-        lock.withLock { keepLocked(h, record, why, tried) }
+    private suspend fun keep(h: EnvelopeHeader, record: ByteArray, why: Why, tried: Boolean = true, passedAt: ULong? = null) = withContext(NonCancellable) {
+        lock.withLock { keepLocked(h, record, why, tried, passedAt) }
     }
 
     /** [keep], under [lock]. */
@@ -2070,7 +2080,7 @@ class Client private constructor(
             suspend fun due(): List<PendingRecord> = lock.withLock {
                 if (id !in views) return@withLock emptyList()
                 val now = clock.wallNow()
-                pending.of(id).filter { it.dueIn(pending.me, now) == 0L && (id to it.sentAs) !in handling }
+                pending.of(id).filter { pending.dueIn(it, now) == 0L && (id to it.sentAs) !in handling }
             }
             if (due().any { it.why == Why.LOG && !it.ready }) {
                 attempt { ifHeld(id) { fetchLog(id) } }.exceptionOrNull()?.let {
@@ -2092,7 +2102,7 @@ class Client private constructor(
     private suspend fun retryLater() {
         val (turn, wait) = lock.withLock {
             val now = clock.wallNow()
-            val next = views.keys.mapNotNull { id -> pending.of(id).filter { (id to it.sentAs) !in handling }.mapNotNull { it.dueIn(pending.me, now) }.minOrNull() }.minOrNull() ?: return
+            val next = views.keys.mapNotNull { id -> pending.of(id).filter { (id to it.sentAs) !in handling }.mapNotNull { pending.dueIn(it, now) }.minOrNull() }.minOrNull() ?: return
             val wait = next.coerceAtLeast(RETRY_SOONEST_MS)
             // One that is up no later is set already, unless the clock was set back since.
             retryAt?.let { if (it <= now + wait.toULong() && it > now) return }
@@ -2255,25 +2265,19 @@ class Client private constructor(
     }
 
     /** The grants this account registered as a watcher, kept to put again after every login. */
-    internal fun watchedGrants(): List<WatchGrant> =
-        storage.read(Names.WATCHING)?.let { framesLenient(it) }?.mapNotNull {
-            try {
-                WatchGrant.parse(it)
-            } catch (_: ProtocolException) {
-                null
-            }
-        } ?: emptyList()
+    internal fun watchedGrants(): List<WatchGrant> = decodeGrants(storage.read(Names.WATCHING))
 
     /** Keeps [grant] in place of any older grant for the same circle and device. */
-    internal fun keepGrant(grant: WatchGrant) {
-        val others = watchedGrants().filterNot { it.circleId == grant.circleId && it.watchedDevice == grant.watchedDevice }
-        storage.write(Names.WATCHING, frames(*(others + grant).map { it.encode() }.toTypedArray()))
+    internal fun keepGrant(grant: WatchGrant) = changeGrants(grant.circleId, grant.watchedDevice, grant)
+
+    internal fun forgetGrant(circleId: Bytes, watchedDevice: Bytes) = changeGrants(circleId, watchedDevice, null)
+
+    private fun changeGrants(circleId: Bytes, watchedDevice: Bytes, now: WatchGrant?) = storage.update(Names.WATCHING) { raw ->
+        val others = decodeGrants(raw).filterNot { it.circleId == circleId && it.watchedDevice == watchedDevice }
+        frames(*(others + listOfNotNull(now)).map { it.encode() }.toTypedArray())
     }
 
-    internal fun forgetGrant(circleId: Bytes, watchedDevice: Bytes) {
-        val others = watchedGrants().filterNot { it.circleId == circleId && it.watchedDevice == watchedDevice }
-        storage.write(Names.WATCHING, frames(*others.map { it.encode() }.toTypedArray()))
-    }
+    private fun decodeGrants(raw: ByteArray?): List<WatchGrant> = raw?.let { framesLenient(it) }.orEmpty().mapNotNull { attempt { WatchGrant.parse(it) }.getOrNull() }
 
     // ---- storage of pending invites, for Rendezvous.kt ----
 
