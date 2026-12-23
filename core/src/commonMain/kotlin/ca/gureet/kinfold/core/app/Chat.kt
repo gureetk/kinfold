@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 package ca.gureet.kinfold.core.app
 
-import ca.gureet.kinfold.core.client.ApiException
 import ca.gureet.kinfold.core.client.Delivery
 import ca.gureet.kinfold.core.client.Payloads
 import ca.gureet.kinfold.core.client.Wake
@@ -106,15 +105,7 @@ class Chat internal constructor(private val f: Family) {
         } else {
             val payload = Payloads.chat(m.id, m.text, m.replyTo)
             try {
-                try {
-                    c.send(circle, payload, wake = Wake.NOTIFY)
-                } catch (e: ApiException) {
-                    // Past the server's wake-ups for this device (API.md §3: 60 an hour): the message
-                    // still goes, and phones that are offline see it when they next connect.
-                    if (e.status != 429) throw e
-                    f.log("chat", "state" to "no_wake")
-                    c.send(circle, payload)
-                }
+                c.send(circle, payload, wake = Wake.NOTIFY)?.at
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -143,17 +134,26 @@ class Chat internal constructor(private val f: Family) {
         val from = d.sender.accountId
         val at = d.receivedAt.toLong()
         val mine = from == f.client()?.keys?.accountId
+        var ring = true
         val notify = lock.withLock {
             if (rec.messages.any { it.id == id && it.account == from }) return@withLock null
             rec.messages.add(Kept(id, from, text, at, ChatState.SENT, replyTo))
             rec.messages.sortBy { it.at }
             trim()
             if (viewing || mine) rec.seenAt = maxOf(rec.seenAt, at)
+            val shown = !viewing && !mine
+            // A night's messages that come in one after another ring once for each person who wrote.
+            if (shown && !f.fresh(at)) {
+                val now = f.host.now().toLong()
+                val key = Family.b64(from)
+                ring = now - (rec.rang[key] ?: 0) !in 0 until RING_AGAIN_MS
+                if (ring) rec.rang[key] = now
+            }
             save()
-            !viewing && !mine
+            shown
         } ?: return
         f.log("chat", "state" to "received", "from" to Family.b64(d.sender.id), "chars" to text.length, "reply" to (replyTo != null))
-        if (notify) f.notify(AlertKind.CHAT, from, f.nameOrSomeone(from), text)
+        if (notify) f.notify(AlertKind.CHAT, from, f.nameOrSomeone(from), text, ring)
         f.refresh()
     }
 
@@ -220,6 +220,9 @@ class Chat internal constructor(private val f: Family) {
 
         private const val ID_BYTES = 8
 
+        /** Of the messages that come hours late, only the first of one person's rings in this time: they come together. */
+        private const val RING_AGAIN_MS = 5 * 60_000L
+
         /** A message as it is sent and shown: [PlainText.lines], at most [MAX_CHARS] characters; null if nothing is left. */
         fun cleanChat(text: String?): String? = PlainText.lines(text, MAX_CHARS)
 
@@ -242,10 +245,14 @@ internal class ChatRecords {
     /** Messages from others stored by the server at or before this are read. */
     var seenAt = 0L
 
+    /** When a message that came late last rang, for each person who writes. */
+    val rang = LinkedHashMap<String, Long>()
+
     fun encode(): ByteArray = Json.Obj(
         linkedMapOf(
             "v" to Json.Num(1),
             "seen" to Json.Num(seenAt),
+            "rang" to Json.Obj(rang.mapValues { Json.Num(it.value) }),
             "messages" to Json.Arr(
                 messages.map { m ->
                     Json.Arr(
@@ -268,6 +275,7 @@ internal class ChatRecords {
             val o = data?.let { Json.parseObject(it, Json.Limits.MESSAGE) } ?: return null
             val r = ChatRecords()
             r.seenAt = (o["seen"] as? Json.Num)?.value ?: 0
+            (o["rang"] as? Json.Obj)?.fields?.forEach { (k, v) -> (v as? Json.Num)?.let { r.rang[k] = it.value } }
             (o["messages"] as? Json.Arr)?.items?.forEach { j ->
                 val a = (j as? Json.Arr)?.items ?: return@forEach
                 if (a.size < 6) return@forEach

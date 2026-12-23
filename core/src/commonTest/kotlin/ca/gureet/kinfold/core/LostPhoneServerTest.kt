@@ -323,7 +323,7 @@ class LostPhoneServerTest {
         override fun timeOfDay(ms: Long): String = "noon"
         override fun wallMs(): Long = ca.gureet.kinfold.core.client.wallMillis()
         override fun sharing(): Boolean = true
-        override fun live(forMs: Long) {}
+        override fun live(forMs: Long, everyMs: Long) {}
         override fun silenceAlert(id: Int, title: String, text: String) {}
         override fun alert(alert: Alert) {}
         override fun joinRequest(name: String) {}

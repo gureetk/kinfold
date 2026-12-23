@@ -90,7 +90,7 @@ class SafetyServerTest {
 
         override fun sharing(): Boolean = true
 
-        override fun live(forMs: Long) {
+        override fun live(forMs: Long, everyMs: Long) {
             livedMs = forMs
         }
 

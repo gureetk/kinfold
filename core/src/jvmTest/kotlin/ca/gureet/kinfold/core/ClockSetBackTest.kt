@@ -1,25 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 package ca.gureet.kinfold.core
 
-import ca.gureet.kinfold.core.app.Alert
 import ca.gureet.kinfold.core.app.AlertKind
 import ca.gureet.kinfold.core.app.Family
-import ca.gureet.kinfold.core.app.FamilyEvents
-import ca.gureet.kinfold.core.app.FamilyHooks
-import ca.gureet.kinfold.core.app.FamilyHost
-import ca.gureet.kinfold.core.app.Reach
-import ca.gureet.kinfold.core.app.Seen as Position
-import ca.gureet.kinfold.core.client.Client
 import ca.gureet.kinfold.core.client.Delivery
 import ca.gureet.kinfold.core.client.HttpResponse
-import ca.gureet.kinfold.core.client.MemoryStorage
-import ca.gureet.kinfold.core.client.Storage
-import ca.gureet.kinfold.core.client.StreamChange
 import ca.gureet.kinfold.core.crypto.Primitives
-import ca.gureet.kinfold.core.envelope.Envelope
-import ca.gureet.kinfold.core.envelope.Envelopes
-import ca.gureet.kinfold.core.envelope.MemoryReplayRecord
-import ca.gureet.kinfold.core.envelope.Receipt
 import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.core.log.Device
 import ca.gureet.kinfold.core.payload.Json
@@ -33,7 +19,6 @@ import kotlinx.coroutines.withTimeout
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -45,81 +30,8 @@ import kotlin.test.assertTrue
 class ClockSetBackTest {
     private val p = Primitives(platformCrypto())
 
-    private class Host(private val c: Client, override val storage: Storage = MemoryStorage()) : FamilyHost {
-        /** Run once, the next time the family asks for the client: what happens while it is on its way to send. */
-        var meanwhile: (suspend () -> Unit)? = null
-
-        override suspend fun client(): Client {
-            meanwhile?.let {
-                meanwhile = null
-                it()
-            }
-            return c
-        }
-
-        override fun hasDevice(): Boolean = true
-
-        override fun deviceName(): String = "Test phone"
-
-        override var watchConsent: Boolean? = null
-
-        override fun log(event: String, fields: List<Pair<String, Any?>>) {}
-
-        override fun now(): ULong = c.clock.now()
-
-        override fun timeOfDay(ms: Long): String = "noon"
-    }
-
-    private class Hooks : FamilyHooks {
-        val shown = ArrayList<Alert>()
-
-        override fun sharing(): Boolean = false
-
-        override fun live(forMs: Long) {}
-
-        override fun silenceAlert(id: Int, title: String, text: String) {}
-
-        override fun alert(alert: Alert) {
-            shown.add(alert)
-        }
-
-        override fun joinRequest(name: String) {}
-
-        override fun stream(change: StreamChange) {}
-    }
-
-    /** A's phone as the app runs it, in a circle with B. */
-    private inner class Phone(val t: Two) {
-        val host = Host(t.a)
-        val family = Family(host)
-        val hooks = Hooks()
-
-        init {
-            t.a.listener = FamilyEvents(family, host, hooks, Reach { "noon" })
-        }
-
-        fun now(): Long = t.a.clock.now().toLong()
-
-        fun at(latE7: Long, ts: Long = now()) = Position(ts, latE7, -1_231_207_000, 10, null, null, null)
-
-        /** The server signs a time [ms] from the true one, and from the next login on again the true one. */
-        suspend fun serverIsOff(ms: Long) {
-            t.server.skew = ms
-            t.a.login()
-        }
-
-        /** What went up from number [from] on, as B's phone reads it: its `t`, with the `state` of an SOS or the `k` of an event, and the payload. */
-        suspend fun sent(from: Int = 0): List<Pair<String, Json.Obj>> = t.server.uploads.drop(from).map { raw ->
-            val h = Envelope.headerOf(raw)
-            val r = Envelopes.open(p, Envelope.copyFor(raw, t.b.deviceId)!!, t.a.state(t.circle)!!, t.b.deviceId, t.b.hpkeKeys, MemoryReplayRecord(), h.sentAt)
-            val o = assertIs<Receipt.Accepted>(r).payload
-            listOfNotNull(o.string("t"), o.string("state") ?: o.string("k")).joinToString(" ") to o
-        }
-
-        suspend fun sosSent(from: Int = 0) = sent(from).filter { it.first.startsWith("sos") }
-    }
-
-    private suspend fun phone(monotonic: (() -> Long)? = null, wall: (() -> Long)? = null): Phone = Phone(two(p, wall = wall, monotonic = monotonic)).also { it.t.a.login() }
+    private suspend fun phone(monotonic: (() -> Long)? = null, wall: (() -> Long)? = null): FamilyPhone =
+        FamilyPhone(p, two(p, wall = wall, monotonic = monotonic)).also { it.t.a.login() }
 
     private suspend fun until(what: String, yes: suspend () -> Boolean) = try {
         withTimeout(10_000) { while (!yes()) delay(10) }
@@ -273,7 +185,7 @@ class ClockSetBackTest {
         val a = phone(monotonic = { System.nanoTime() / 1_000_000 + ahead })
         assertTrue(a.family.startSos(a.at(school)))
         ahead += Family.SOS_EVERY_MS
-        a.host.meanwhile = { assertTrue(a.family.endSos()) }
+        a.host.meanwhile { assertTrue(a.family.endSos()) }
         a.family.sosFix(a.at(away))
         assertEquals(listOf("sos start", "sos cancel"), a.sosSent().map { it.first })
     }
@@ -307,7 +219,9 @@ class ClockSetBackTest {
         assertEquals(false, a.family.startSos(a.at(school)), "the server didn't take the second start")
         go.complete(Unit)
         first.await()
-        assertTrue(a.family.sosFix(a.at(away)))
+        // It goes with the next position, or by itself, since the first's shows that the server takes messages again.
+        a.family.sosFix(a.at(away))
+        until("the second's start is there too") { a.sosSent().count { it.first == "sos start" } == 2 }
         assertEquals("sos start", a.sosSent().last().first)
     }
 

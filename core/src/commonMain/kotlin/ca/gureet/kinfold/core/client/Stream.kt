@@ -91,7 +91,7 @@ internal class StreamConnection(private val socket: WebSocket) {
             )
             val (status, json) = withTimeout(POST_TIMEOUT_MS) { answer.await() }
             if (status != 201) throw ServerApi.errorOf(status, json, null)
-            return ServerApi.time(ServerApi.obj(json), "received_at") ?: throw ClientException("the server's answer (upload) is malformed")
+            return ServerApi.time(ServerApi.obj(json), "received_at") ?: throw MalformedAnswerException("upload")
         } catch (_: TimeoutCancellationException) {
             throw TransportException("no answer on the stream to an upload")
         } finally {

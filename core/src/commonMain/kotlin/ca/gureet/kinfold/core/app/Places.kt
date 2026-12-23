@@ -17,6 +17,7 @@ import ca.gureet.kinfold.core.objects.StoredObjects
 import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.payload.PlainText
 import ca.gureet.kinfold.core.wire.Bytes
+import kotlinx.coroutines.sync.Mutex
 
 /**
  * One of the family's places (PROTOCOL.md §8.2 `place`): a circle of [radiusM] metres around a
@@ -216,36 +217,45 @@ class Places internal constructor(private val f: Family) {
                     "place" to Json.Str(Family.b64(pl.id)),
                 ),
             )
-            val sent = f.attemptSend("telling of an arrival") { c.send(id, payload, wake = Wake.NOTIFY) }
-            // A Home Assistant install at this place hears of it now, right after (§8.2).
-            if (sent) f.homeAssistant.arrivedOrLeft(c, id, st, pl.id)
-            if (!sent) lock.withLock {
+            // Kept until the server has it: this phone may be stopped at any moment.
+            lock.withLock {
                 rec.outbox.add(payload)
                 while (rec.outbox.size > OUTBOX_MAX) rec.outbox.removeAt(0)
                 save()
             }
         }
-        if (changes.isEmpty()) resend(c, id, seen.ts)
+        sendWaiting()
         if (changes.isNotEmpty()) f.refresh()
     }
 
-    /** Sends again what didn't go up, while it is still recent; older news is dropped. */
-    private suspend fun resend(c: Client, id: Bytes, nowMs: Long) {
-        val waiting = lock.withLock {
-            rec.outbox.toList().also {
-                if (it.isEmpty()) return@withLock it
-                rec.outbox.clear()
-                save()
-            }
-        }
-        for (payload in waiting) {
-            if (nowMs - (payload.long("ts") ?: 0) > OUTBOX_MS) continue
-            if (!f.attemptSend("telling of an arrival again") { c.send(id, payload, wake = Wake.NOTIFY) }) {
+    /** Held while arrivals go up, so that none goes twice. */
+    private val sending = Mutex()
+
+    /** Sends the arrivals that wait, oldest first, until one doesn't go. News that is no longer recent is dropped. */
+    internal suspend fun sendWaiting() {
+        if (!sending.tryLock()) return
+        try {
+            while (true) {
+                val payload = lock.withLock {
+                    val now = f.host.now().toLong()
+                    if (rec.outbox.removeAll { now - (it.long("ts") ?: 0) > OUTBOX_MS }) save()
+                    rec.outbox.firstOrNull()
+                } ?: return
+                val c = f.client() ?: return
+                val id = c.circles().firstOrNull() ?: return
+                val tried = f.trySend("telling of an arrival") { c.send(id, payload, wake = Wake.NOTIFY) }
+                if (!tried.sent && !tried.never) return
                 lock.withLock {
-                    rec.outbox.add(payload)
+                    rec.outbox.remove(payload)
                     save()
                 }
+                // A Home Assistant install at this place hears of it now, right after (§8.2).
+                val place = SenderRules.bytesField(payload, "place", 8)
+                val st = c.state(id)
+                if (tried.sent && place != null && st != null) f.homeAssistant.arrivedOrLeft(c, id, st, place)
             }
+        } finally {
+            sending.unlock()
         }
     }
 
@@ -290,7 +300,7 @@ class Places internal constructor(private val f: Family) {
         val who = f.nameOrSomeone(d.sender.accountId)
         val where = place?.second ?: "a place"
         val title = if (k == "arrive") "$who arrived at $where" else "$who left $where"
-        f.addAlert(AlertKind.PLACE, d.sender.accountId, title, "At ${f.host.timeOfDay(ts)}.")
+        f.addAlert(AlertKind.PLACE, d.sender.accountId, title, f.whenIt(ts).replaceFirstChar { it.uppercase() } + ".", ring = f.fresh(ts))
         f.refresh()
     }
 

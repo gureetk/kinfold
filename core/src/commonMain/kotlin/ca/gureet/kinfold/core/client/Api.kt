@@ -12,6 +12,7 @@ import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
 import ca.gureet.kinfold.core.wire.Reader
 import ca.gureet.kinfold.core.wire.encode
+import kotlinx.coroutines.CancellationException
 import kotlin.concurrent.Volatile
 
 /** A `Kinfold-Wake` value (API.md §7, PROTOCOL.md §14.3): how the server wakes recipients that have no stream open. */
@@ -22,6 +23,9 @@ enum class Wake(val header: String, internal val code: Int) {
     /** The location extension: live-view requests, on direct envelopes only. */
     LOCATE("locate", 2),
 }
+
+/** An envelope the server has: when it received it, and whether it was to wake phones for it, as [Client.send] was asked to. */
+class Sent(val at: ULong, val woke: Boolean)
 
 /** An error the server answered with (API.md §2), and the fields its JSON carries. */
 class ApiException(
@@ -41,10 +45,38 @@ class ApiException(
 ) : Exception("$status $error" + if (detail.isEmpty()) "" else ": $detail") {
     /** [error] as a reason code, when it is one. */
     val reason: Reason? get() = Reason.ofCode(error)
+
+    /** Whether the server itself says no to the request as it is: a 4xx in its own words. A proxy in front of it has none, and says nothing of what the server did. */
+    val refused: Boolean get() = status in 400..499 && error != NO_CODE + status
+
+    internal companion object {
+        /** What [error] begins with when the answer named no code. */
+        const val NO_CODE = "http_"
+    }
 }
 
 /** Something the client can't accept: an answer that doesn't parse, a log that doesn't verify. */
 open class ClientException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+/** An answer from the server, to [what], that doesn't parse: what was asked may have been done. */
+internal class MalformedAnswerException(what: String) : ClientException("the server's answer ($what) is malformed")
+
+/**
+ * Whether the server may have an envelope all the same whose [Client.send] failed with [e]. It
+ * can't when nothing went out: the device had no connection ([TransportException.unsent]), or the
+ * send failed before its upload. Nor when the server itself refused it ([ApiException.refused]).
+ * Everything else, such as a 5xx from a proxy or no answer in time, leaves it open. An upload that
+ * went on the stream and by HTTPS carries the first failure in the second, and both count.
+ */
+fun mayHaveArrived(e: Throwable): Boolean = when (e) {
+    is TransportException -> !e.unsent
+    is WebSocketClosed -> !e.unsent
+    is ApiException -> !e.refused
+    is MalformedAnswerException -> true
+    // The upload may have been under way.
+    is CancellationException -> true
+    else -> false
+} || e.suppressedExceptions.any { mayHaveArrived(it) }
 
 /**
  * An invite's terms no longer hold when its join request is allowed: a guardian it names has left
@@ -516,7 +548,7 @@ class ServerApi(private val transport: Transport, val url: String, private val c
             val o = Json.parseObject(body, LIMITS)
             return ApiException(
                 status = status,
-                error = o?.string("error") ?: "http_$status",
+                error = o?.string("error") ?: (ApiException.NO_CODE + status),
                 detail = o?.string("message") ?: "",
                 seq = o?.long("seq"),
                 head = o?.let { hash(it, "head") },
@@ -546,7 +578,7 @@ class ServerApi(private val transport: Transport, val url: String, private val c
 
         private fun strings(v: Json?): Set<String> = ((v as? Json.Arr)?.items ?: emptyList()).mapNotNull { (it as? Json.Str)?.value }.toSet()
 
-        private fun malformedAnswer(what: String): Nothing = throw ClientException("the server's answer ($what) is malformed")
+        private fun malformedAnswer(what: String): Nothing = throw MalformedAnswerException(what)
     }
 }
 

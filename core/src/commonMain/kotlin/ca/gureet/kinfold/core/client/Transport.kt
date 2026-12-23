@@ -55,11 +55,18 @@ interface WebSocket {
     fun close(code: Int)
 }
 
-/** No response: the network failed, the exchange timed out, or the response was too long. */
-class TransportException(message: String, cause: Throwable? = null) : Exception(message, cause)
+/**
+ * No response: the network failed, the exchange timed out, or the response was too long. [unsent]
+ * says that nothing of the request can have reached the server, as when no connection to it was
+ * made; whenever that isn't certain it is false, and only the answer may be what was lost.
+ */
+class TransportException(message: String, cause: Throwable? = null, val unsent: Boolean = false) : Exception(message, cause)
 
-/** The WebSocket has ended: [code] is the close code the server sent, or [ABNORMAL] when none came. */
-class WebSocketClosed(val code: Int) : Exception("the stream closed with $code") {
+/**
+ * The WebSocket has ended: [code] is the close code the server sent, or [ABNORMAL] when none came.
+ * From [WebSocket.send], [unsent] says that nothing of the message left this device.
+ */
+class WebSocketClosed(val code: Int, val unsent: Boolean = false) : Exception("the stream closed with $code") {
     companion object {
         /** RFC 6455's code for a connection that ended without a close message. */
         const val ABNORMAL = 1006

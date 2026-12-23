@@ -63,7 +63,7 @@ class OwnClocksTest {
 
         override fun sharing(): Boolean = false
 
-        override fun live(forMs: Long) {}
+        override fun live(forMs: Long, everyMs: Long) {}
 
         override fun silenceAlert(id: Int, title: String, text: String) {}
 

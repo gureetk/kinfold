@@ -282,6 +282,23 @@ const ctx = (me, st = state(), now = NOW + 60_000) => ({ state: st, me: toHex(me
   check('another walk\'s end leaves it', !!f.walks[toHex(ADULT)]);
   F.deliver(f, d(ADULT, 11, { t: 'walk', id: 'w1', ts: NOW + 2, state: 'end' }), ctx(GUARDIAN));
   check('its own ends it', !f.walks[toHex(ADULT)]);
+  F.deliver(f, d(ADULT, 11, { t: 'walk', id: 'w1', ts: NOW + 3, state: 'start', until: NOW + 1_800_000 }), ctx(GUARDIAN));
+  check('and a start that comes after its end begins it no more', !f.walks[toHex(ADULT)]);
+  F.deliver(f, d(ADULT, 11, { t: 'walk', id: 'w2', ts: NOW + 3, state: 'start', until: NOW + 1_800_000 }), ctx(GUARDIAN));
+  check('nor another walk whose end came first', !f.walks[toHex(ADULT)]);
+  F.deliver(f, d(ADULT, 11, { t: 'walk', id: 'w3', ts: NOW - 14 * 3_600_000, state: 'start', until: NOW - 13 * 3_600_000 }), ctx(GUARDIAN));
+  check('nor one that was over 13 hours ago', !f.walks[toHex(ADULT)]);
+  const starts = () => f.events.filter(e => e.k === 'walk_start').length;
+  const before = starts();
+  for (const ts of [NOW + 4, NOW + 5]) F.deliver(f, d(ADULT, 11, { t: 'walk', id: 'w4', ts, state: 'start', until: NOW + 1_800_000 }), ctx(GUARDIAN));
+  check('a walk told of twice is one', !!f.walks[toHex(ADULT)] && starts() === before + 1);
+
+  const arrivals = () => f.events.filter(e => e.k === 'arrive').length;
+  const one = arrivals();
+  for (let i = 0; i < 2; i++) F.deliver(f, d(ADULT, 11, { t: 'evt', k: 'arrive', ts: NOW + 50, place: pid }), ctx(GUARDIAN));
+  check('an arrival that comes twice is shown once', arrivals() === one + 1);
+  F.deliver(f, d(ADULT, 11, { t: 'evt', k: 'arrive', ts: NOW + 60, place: pid }), ctx(GUARDIAN));
+  check('and another one too', arrivals() === one + 2);
 
   F.deliver(f, d(OTHER, 41, { t: 'sos', ts: NOW, state: 'start', lat: 1, lon: 1, acc: 5, cause: 'meteor' }), ctx(GUARDIAN));
   check('an SOS with a cause nobody knows is an ordinary SOS', f.sos[toHex(OTHER)]?.cause === null);

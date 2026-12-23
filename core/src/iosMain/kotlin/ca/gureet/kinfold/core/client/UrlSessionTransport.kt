@@ -278,10 +278,12 @@ private class Exchange(
         val response = task.response as? NSHTTPURLResponse
         when {
             tooLong -> cont.resumeWithException(TransportException("a response longer than $max bytes"))
-            refusal != null -> cont.resumeWithException(TransportException("$method failed: the server's certificate isn't trusted: $refusal"))
+            refusal != null -> cont.resumeWithException(TransportException("$method failed: the server's certificate isn't trusted: $refusal", unsent = true))
             error != null && error.domain == NSURLErrorDomain && error.code == NSURLErrorSecureConnectionFailed ->
-                cont.resumeWithException(Unsent(TransportException("$method failed: ${describe(error)}")))
-            error != null || response == null -> cont.resumeWithException(TransportException("$method failed: ${describe(error)}"))
+                cont.resumeWithException(Unsent(TransportException("$method failed: ${describe(error)}", unsent = true)))
+            error != null || response == null ->
+                // Both are asked: URLSession may have written the request to an old connection before it found that it can't make a new one.
+                cont.resumeWithException(TransportException("$method failed: ${describe(error)}", unsent = task.countOfBytesSent == 0L && neverConnected(error)))
             else -> {
                 val headers = response.allHeaderFields.entries.associate { (name, value) -> name.toString() to value.toString() }
                 cont.resume(HttpResponse(response.statusCode.toInt(), headers, body.toByteArray()))
@@ -378,7 +380,7 @@ private class Socket(private val task: NSURLSessionWebSocketTask, private val pi
     override suspend fun receive(): ByteArray = incoming.receive()
 
     override suspend fun send(message: ByteArray) {
-        closedCode()?.let { throw WebSocketClosed(it) }
+        closedCode()?.let { throw WebSocketClosed(it, unsent = true) }
         suspendCancellableCoroutine<Unit> { cont ->
             task.sendMessage(NSURLSessionWebSocketMessage(data = message.toNSData())) { error ->
                 if (error == null) {
@@ -446,5 +448,11 @@ private fun refusalOf(trust: SecTrustRef, anchors: CFArrayRef): String? = memSco
 }
 
 private fun sendable(code: Int): Boolean = code in 1000..4999 && code !in 1004..1006 && code !in 1015..2999
+
+/** Whether [error] says that no connection to the server was made. */
+private fun neverConnected(error: NSError?): Boolean = error != null && error.domain == NSURLErrorDomain && error.code in setOf(
+    NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost, NSURLErrorDNSLookupFailed, NSURLErrorNotConnectedToInternet,
+    NSURLErrorInternationalRoamingOff, NSURLErrorCallIsActive, NSURLErrorDataNotAllowed,
+)
 
 private fun describe(error: NSError?): String = error?.let { "${it.domain} ${it.code}: ${it.localizedDescription}" } ?: "no answer"

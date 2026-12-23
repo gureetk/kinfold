@@ -23,6 +23,7 @@ import ca.gureet.kinfold.core.client.requirePostQuantum
 import ca.gureet.kinfold.core.client.requirePostQuantumNow
 import ca.gureet.kinfold.core.client.requiresPostQuantum
 import ca.gureet.kinfold.core.client.withoutPostQuantum
+import ca.gureet.kinfold.core.client.Sent
 import ca.gureet.kinfold.core.client.ShareInfo
 import ca.gureet.kinfold.core.client.Shares
 import ca.gureet.kinfold.core.client.SilenceAlert
@@ -50,6 +51,7 @@ import ca.gureet.kinfold.core.client.joinAsks
 import ca.gureet.kinfold.core.client.kitIsOld
 import ca.gureet.kinfold.core.client.leave
 import ca.gureet.kinfold.core.client.makeRecoveryKit
+import ca.gureet.kinfold.core.client.mayHaveArrived
 import ca.gureet.kinfold.core.client.offerLink
 import ca.gureet.kinfold.core.client.olderDevicesUntil
 import ca.gureet.kinfold.core.client.scanWebLink
@@ -237,6 +239,12 @@ data class FamilyState(
     /** When this phone's own SOS started, while it lasts, and whether the server has its start. */
     val mySos: Long? = null,
     val mySosSent: Boolean = false,
+
+    /** Whether the server has the start of this phone's SOS and woke nobody's phone for it: those that are asleep may not have rung ([Client.send]). */
+    val mySosUnwoken: Boolean = false,
+
+    /** Whether this phone's SOS ended and the family hasn't been told yet: to them it still goes on ([Owed]). */
+    val mySosEndOwed: Boolean = false,
     /** This phone's open share links, oldest first, and what their screen says about them all ([LinkWords.notes]). */
     val links: List<SharedLink> = emptyList(),
     val linkNotes: List<String> = emptyList(),
@@ -447,6 +455,9 @@ class Family(internal val host: FamilyHost) {
     /** Home Assistant installs: where each sits, who lets them see them, and what goes to them. */
     val homeAssistant = HomeAssistant(this)
 
+    /** What the family still has to hear from this phone, kept until the server has it. */
+    val owed = Owed(this)
+
     /** Called once crash detection started an SOS, for the app to go into its SOS mode as for one the person started. */
     @Volatile
     var onCrash: (() -> Unit)? = null
@@ -458,9 +469,13 @@ class Family(internal val host: FamilyHost) {
     @Volatile
     var onAlert: ((Alert) -> Unit)? = null
 
+    /** Called for one that isn't worth a sound ([FamilyHooks.quiet]). */
+    @Volatile
+    var onQuiet: ((Alert) -> Unit)? = null
+
     /** Called to make the phone send frequent updates for a while, as for a safe walk running late. */
     @Volatile
-    var onLive: ((Long) -> Unit)? = null
+    var onLive: ((forMs: Long, everyMs: Long) -> Unit)? = null
 
     init {
         state.value = FamilyState(setUp = host.hasDevice(), myName = rec.myName, historyDays = rec.historyDays)
@@ -611,10 +626,22 @@ class Family(internal val host: FamilyHost) {
         if (asked.isNotEmpty()) log("refresh", "state" to "asked", "epochs" to asked.size)
     }
 
-    /** Checks what falls due about now ([FamilyState.deadlines]): safe walks and "not there by" checks. */
+    /** Checks what falls due about now ([FamilyState.deadlines]): safe walks and "not there by" checks. And sends what is owed. */
     suspend fun checkDeadlines() {
         walks.tick()
         arrivalChecks.tick()
+        catchUp()
+    }
+
+    /**
+     * Sends what couldn't go before: what this phone's SOS still has to say, and what it owes its
+     * family. The apps get here whenever the phone reaches its server, and on their rounds.
+     */
+    suspend fun catchUp() {
+        sosAgain()
+        owed.send()
+        places.sendWaiting()
+        drives.sendWaiting()
     }
 
     /**
@@ -1299,6 +1326,7 @@ class Family(internal val host: FamilyHost) {
         arrivalChecks.forget()
         checkInAsks.forget()
         homeAssistant.forget()
+        owed.forget()
     }
 
     // ---- check-in, SOS and how precisely the phone shares ----
@@ -1329,40 +1357,66 @@ class Family(internal val host: FamilyHost) {
      * Starts an SOS (§8.2 `sos`) from [at], the phone's position now: the whole circle is woken with
      * a notification. It lasts until [endSos]; meanwhile each new fix goes up as an exact update,
      * whatever the phone's precision ([sosFix]). True once the server has the start; if it hasn't,
-     * the next fix tries again, and the app offers the person another way to reach their family.
+     * the phone goes on trying ([catchUp]), and the app offers the person another way to reach
+     * their family.
      */
     suspend fun startSos(at: Seen, cause: String? = null): Boolean {
-        val mine = MySos(host.now().toLong(), delivered = false, sentAt = 0, at, cause)
+        val mine = MySos(host.now().toLong(), at, cause)
+        // The end of the last one has nothing left to say, and mustn't end this one. But while the
+        // family doesn't know of it, to them an SOS is on, and this one's end is theirs as well.
+        mine.heard = owed.owes(Owed.SOS)
         lock.withLock {
             rec.mySos = mine
             save()
         }
+        owed.drop { it == Owed.SOS }
         log("sos", "state" to "started_here", "crash" to (cause == CrashDetection.CAUSE))
         refresh()
-        return sendSos(mine, at)
+        return tellSos(mine, at)
     }
 
     /**
-     * Ends this phone's SOS, telling the circle. True once the server has it. From here on no start
-     * or update of it is sealed ([isOn]), so the end is the last the family hears of it, in the order
-     * they go by (§8.2 *SOS*). It is dated no earlier than what went before, whatever the clock did
-     * since, for phones that still go by that.
+     * Ends this phone's SOS, telling the circle. True once the server has that; until then it is
+     * owed ([Owed]), for as long as the family's phones show the SOS as going on. From here on no
+     * start or update of it is sealed ([isOn]), so the end is the last the family hears of it, in
+     * the order they go by (§8.2 *SOS*). It is dated no earlier than what went before, whatever the
+     * clock did since, for phones that still go by that. Nothing goes for an SOS that surely never
+     * reached the server: it would wake every phone for nothing.
      */
     suspend fun endSos(): Boolean {
-        val mine = lock.withLock { rec.mySos } ?: return true
+        val mine = lock.withLock { rec.mySos } ?: return !owed.owes(Owed.SOS)
+        val now = host.now().toLong()
+        val last = mine.last
+        if (mine.heard) {
+            val ts = maxOf(now, mine.startedAt, last.ts + 1)
+            // Owed before the SOS goes off this phone, which may be stopped in between.
+            owed.add(
+                Owed.Item(
+                    Owed.SOS, Payloads.sos(ts.toULong(), "cancel", last.latE7, last.lonE7, last.accM), wake = true, since = now,
+                    lapsesAt = maxOf(mine.startedAt, mine.heardAt) + SOS_LASTS_MS,
+                ),
+            )
+        }
         lock.withLock {
-            rec.mySos = null
+            if (isOn(mine)) rec.mySos = null
             save()
         }
+        log("sos", "state" to "ended_here", "lasted_ms" to now - mine.startedAt, "heard" to mine.heard)
         refresh()
-        val c = client() ?: return false
-        val id = c.circles().firstOrNull() ?: return false
-        val last = mine.last
-        return attemptSend("ending the SOS") {
-            val ts = maxOf(c.clock.now().toLong(), mine.startedAt, last.ts + 1)
-            c.send(id, Payloads.sos(ts.toULong(), "cancel", last.latE7, last.lonE7, last.accM), wake = Wake.NOTIFY)
-            log("sos", "state" to "ended_here", "lasted_ms" to host.now().toLong() - mine.startedAt)
-        }
+        attempt("ending the SOS") { owed.send(now = true) }
+        return !owed.owes(Owed.SOS)
+    }
+
+    /**
+     * Whether another device of this person's has said something of an SOS since this phone's ended
+     * at [endedAt]: that is the later word, and an end that this phone still owes would undo it
+     * (§8.2). It asks the server first, unless the end is only just due.
+     */
+    internal suspend fun sosOvertaken(c: Client, id: Bytes, endedAt: Long): Boolean {
+        val me = c.keys.accountId
+        if (c.state(id)?.receivingDevices()?.any { it.accountId == me && it.id != c.keys.deviceId } != true) return false
+        if (host.now().toLong() - endedAt >= SOS_EVERY_MS) c.fetchInbox()
+        return lock.withLock { rec.sos[b64(me)] }?.let { it.device != b64(c.keys.deviceId) && it.at > endedAt } == true
     }
 
     /** Whether this phone's SOS is on. */
@@ -1382,37 +1436,93 @@ class Family(internal val host: FamilyHost) {
                 saveSoon()
             }
         } ?: return false
-        if (!mine.delivered) return sendSos(mine, at)
-        // A last update dated ahead of now, from before the clock was set back, holds back none.
-        if (host.now().toLong() - mine.sentAt in 0 until SOS_EVERY_MS) return false
-        val c = client() ?: return false
-        val id = c.circles().firstOrNull() ?: return false
-        return attemptSend("updating the SOS") {
-            c.send(id, Payloads.sos(at.ts.toULong(), "update", at.latE7, at.lonE7, at.accM, mine.cause), still = { isOn(mine) })
-            lock.withLock {
-                rec.mySos?.takeIf { isOn(mine) }?.sentAt = host.now().toLong()
-                saveSoon()
-            }
-        }
+        return tellSos(mine, at)
     }
 
-    private suspend fun sendSos(mine: MySos, at: Seen): Boolean {
+    /**
+     * Without waiting for a new position, which a phone lying still indoors may never get: sends
+     * again what the family has to have of this phone's SOS. That is its start until the server has
+     * it, and the wake-up once the server gives one again.
+     */
+    private suspend fun sosAgain() {
+        val mine = lock.withLock { rec.mySos } ?: return
+        if (!mine.delivered || (!mine.woken && client()?.wakesFrom() == null)) tellSos(mine, mine.last)
+    }
+
+    /**
+     * Tells the family of this phone's SOS with the position [at]: its start until the server has
+     * it, then updates, at most one every [SOS_EVERY_MS]. Only the start wakes their phones, unless
+     * the server had no wake-up left for it: then an update asks again, once the server says it has
+     * some (API.md §3), and so not with each. True if it went up.
+     */
+    private suspend fun tellSos(mine: MySos, at: Seen): Boolean {
         val c = client() ?: return false
         val id = c.circles().firstOrNull() ?: return false
-        return attemptSend("starting an SOS") {
-            c.send(id, Payloads.sos(at.ts.toULong(), "start", at.latE7, at.lonE7, at.accM, mine.cause), wake = Wake.NOTIFY, still = { isOn(mine) })
-            lock.withLock {
-                // Not a second SOS that the person started meanwhile, whose own start hasn't gone.
-                rec.mySos?.takeIf { isOn(mine) }?.let {
+        // The start is tried however full the hour is: nothing else matters more.
+        val every = if (mine.delivered) c.positionsEvery(sos = true) ?: return false else 0
+        var known = false
+        val start = lock.withLock {
+            val now = host.now().toLong()
+            // A last try dated ahead of now, from before the clock was set back, holds back none.
+            if (!isOn(mine) || now - mine.sentAt in 0 until maxOf(SOS_EVERY_MS, every)) return@withLock null
+            mine.sentAt = now
+            // From here on the family may have heard of it, whatever becomes of this phone.
+            known = mine.heard
+            mine.heard = true
+            save()
+            !mine.delivered
+        } ?: return false
+        val payload = Payloads.sos(at.ts.toULong(), if (start) "start" else "update", at.latE7, at.lonE7, at.accM, mine.cause)
+        val tried = trySend(if (start) "starting an SOS" else "updating the SOS") {
+            c.send(id, payload, wake = if (mine.woken) null else Wake.NOTIFY, still = { isOn(mine) })
+        }
+        val mayGoOn = tried.sent || c.positionsEvery(sos = true) != null
+        lock.withLock {
+            // Not a second SOS that the person started meanwhile, whose own start hasn't gone.
+            rec.mySos?.takeIf { isOn(mine) }?.let {
+                if (tried.maybe) it.heardAt = host.now().toLong() else if (!known && it.heardAt == 0L) it.heard = false
+                if (tried.sent) {
                     it.delivered = true
-                    it.sentAt = host.now().toLong()
-                    it.last = at
+                    it.woken = it.woken || tried.woke
+                } else if (mayGoOn) {
+                    // The next position tries at once, unless the server just said to wait.
+                    it.sentAt = 0
                 }
                 save()
             }
-            log("sos", "state" to "start_sent")
-            refresh()
         }
+        if (tried.sent && start) log("sos", "state" to "start_sent", "woke" to tried.woke)
+        if (tried.sent && !tried.woke) askToWakeLater(c)
+        if (tried.sent) refresh()
+        return tried.sent
+    }
+
+    @Volatile
+    private var askingToWake: Job? = null
+
+    /** Asks for the wake-up of this phone's SOS again once the server has said it gives one, and not before: each try it refuses counts against the phone. */
+    private fun askToWakeLater(c: Client) {
+        if (askingToWake?.isActive == true) return
+        askingToWake = background.launch {
+            val ms = (c.wakesFrom()?.toLong() ?: 0) - host.now().toLong()
+            delay(ms.coerceIn(SOS_EVERY_MS, 3_600_000L) + 500)
+            askingToWake = null
+            attempt("asking to wake the family again") { sosAgain() }
+        }
+    }
+
+    /** When the last position went up. In memory only: a new process has sent none too soon. */
+    @Volatile
+    private var positionAt = 0L
+
+    /** Whether a position may go up now: they go further apart as the hour's uploads run out, and wait while the server takes none ([Client.positionsEvery]). */
+    internal suspend fun positionTurn(c: Client): Boolean {
+        val every = c.positionsEvery(sos = false) ?: return false
+        val now = host.now().toLong()
+        // One dated ahead of now, from before the clock was set back, holds back none.
+        if (now - positionAt in 0 until every) return false
+        positionAt = now
+        return true
     }
 
     /** How precisely this phone shared at the last look; [Teens.sharingNow] looks again. */
@@ -1466,6 +1576,27 @@ class Family(internal val host: FamilyHost) {
     internal suspend fun approxCell(at: Seen): PositionE7? = lock.withLock {
         rec.approx.next(PositionE7(at.latE7, at.lonE7), host.now().toLong()).also { if (it != null) save() }
     }
+
+    /**
+     * What came of sending something: whether the server has it, whether it woke phones for it as
+     * asked, and whether the family may have it, which they may even if it seems to have failed
+     * ([mayHaveArrived]). [never] once the server has said no to it as it is: another try is the same.
+     */
+    internal class Tried(val sent: Boolean, val woke: Boolean, val maybe: Boolean, val never: Boolean = false)
+
+    internal suspend fun trySend(what: String, block: suspend () -> Sent?): Tried = try {
+        val sent = block()
+        // Null when nobody else in the family has a phone: there was no one to wake.
+        Tried(sent = true, woke = sent?.woke ?: true, maybe = true)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        log("failed", "what" to what, "error" to describe(e))
+        Tried(sent = false, woke = false, maybe = mayHaveArrived(e), never = saysNever(e))
+    }
+
+    /** Whether [e] is the server's no to a message as it is, which won't change however often the same is sent. */
+    internal fun saysNever(e: Exception): Boolean = e is ApiException && e.refused && e.status in setOf(400, 403, 410, 413, 422)
 
     internal suspend fun attemptSend(what: String, block: suspend () -> Unit): Boolean = try {
         block()
@@ -1783,6 +1914,7 @@ class Family(internal val host: FamilyHost) {
         chat.mend(m)
         homeAssistant.mend(m)
         crashes.mend(m)
+        owed.mend(m)
         if (sos != null) background.launch { sosFix(sos) }
     }
 
@@ -1848,9 +1980,19 @@ class Family(internal val host: FamilyHost) {
                 }
             }
             "evt" -> {
+                val alert = alertOf(delivery)
+                if (alert != null && lock.withLock { alert in rec.alertsTaken }) {
+                    log("evt", "state" to "repeated", "k" to p.string("k"), "from" to b64(d.sender.id))
+                    return null
+                }
                 places.event(d)
                 drives.event(d)
                 phone.event(d)
+                if (alert != null) lock.withLock {
+                    rec.alertsTaken.add(alert)
+                    while (rec.alertsTaken.size > MAX_ALERTS_TAKEN) rec.alertsTaken.removeAt(0)
+                    saveSoon()
+                }
             }
             "chat" -> chat.received(d)
             "walk" -> walks.event(d)
@@ -1862,6 +2004,17 @@ class Family(internal val host: FamilyHost) {
             "pause_deny" -> teens.declined(d)
         }
         return null
+    }
+
+    /**
+     * What an arrival, a departure or a driving alert is about: whose, what, where and when, as its
+     * phone said it. A phone whose upload's answer got lost sends the same again in an envelope of
+     * its own, and the person hears of it once. Null for what may be told more than once.
+     */
+    private fun alertOf(d: Delivery): String? {
+        val p = d.asSent.payload
+        val k = p.string("k")?.takeIf { it == "arrive" || it == "leave" || it == "speed" || it == "phone_use" } ?: return null
+        return listOf(b64(d.sender.accountId), k, p.string("place") ?: "", p.long("ts") ?: return null).joinToString("/")
     }
 
     private suspend fun position(d: Delivery) {
@@ -2087,6 +2240,17 @@ class Family(internal val host: FamilyHost) {
     }
 
     /**
+     * Whether what happened at [ts] is recent enough to ring for. Older news goes into the list
+     * without a sound: a phone that was off for a night, or whose messages waited somewhere, would
+     * otherwise ring for each of them at once. It goes by the time of what happened and not of the
+     * message, which may have waited on the sender's phone.
+     */
+    internal fun fresh(ts: Long): Boolean = host.now().toLong() - ts < FRESH_MS
+
+    /** When [ts] was, in words that also hold when it isn't today: "at 14:05", "9 hours ago, at 14:05", "about 3 days ago, at 14:05". */
+    internal fun whenIt(ts: Long): String = (if (fresh(ts)) "" else agoWords(host.now().toLong() - ts) + " ago, ") + "at ${host.timeOfDay(ts)}"
+
+    /**
      * When [d] was sent, in words, if that is more than an hour ago ([FRESH_MS]); null if it isn't.
      * A server can keep a message back for weeks, and it would read as new by its time of day. It
      * goes by `sent_at`, which the sender signed, against this phone's trusted time and its own
@@ -2197,8 +2361,8 @@ class Family(internal val host: FamilyHost) {
 
     internal suspend fun nameOrSomeone(account: Bytes): String = lock.withLock { rec.names[b64(account)] } ?: "Someone in your family"
 
-    /** Adds an alert to the list, and hands one worth a notification to the app. */
-    internal suspend fun addAlert(kind: AlertKind, account: Bytes?, title: String, text: String, device: Bytes? = null): Alert {
+    /** Adds an alert to the list, and hands one worth a notification to the app, unless it is to go without one ([ring], [fresh]). */
+    internal suspend fun addAlert(kind: AlertKind, account: Bytes?, title: String, text: String, device: Bytes? = null, ring: Boolean = true): Alert {
         val wall = wallNow()
         val a = lock.withLock {
             rec.alertSeq += 1
@@ -2209,17 +2373,17 @@ class Family(internal val host: FamilyHost) {
             a
         }
         log("alert", "kind" to kind.wire, "id" to a.id)
-        if (kind.notifies && kind != AlertKind.SILENCE) onAlert?.invoke(if (hidesNames()) a.plain() else a)
+        if (kind.notifies && kind != AlertKind.SILENCE) (if (ring) onAlert else onQuiet)?.invoke(if (hidesNames()) a.plain() else a)
         return a
     }
 
     /**
      * Notifies the person of [kind] without listing it, as a chat message: the chat lists those.
-     * While the person hides names in notifications, only what happened.
+     * While the person hides names in notifications, only what happened. Without a sound unless [ring].
      */
-    internal suspend fun notify(kind: AlertKind, account: Bytes?, title: String, text: String) {
+    internal suspend fun notify(kind: AlertKind, account: Bytes?, title: String, text: String, ring: Boolean = true) {
         val a = Alert(0, kind, account, host.now().toLong(), title, text)
-        onAlert?.invoke(if (hidesNames()) a.plain() else a)
+        (if (ring) onAlert else onQuiet)?.invoke(if (hidesNames()) a.plain() else a)
     }
 
     /** The units the person chose, read without waiting for the lock. */
@@ -2781,6 +2945,8 @@ class Family(internal val host: FamilyHost) {
                 precision = lock.withLock { adultSharing(host.now().toLong()).precision },
                 mySos = rec.mySos?.startedAt,
                 mySosSent = rec.mySos?.delivered == true,
+                mySosUnwoken = rec.mySos?.let { it.delivered && !it.woken } == true,
+                mySosEndOwed = owed.owes(Owed.SOS),
                 historyDays = rec.historyDays,
                 hideNames = rec.hideNames,
                 units = rec.units,
@@ -2884,6 +3050,8 @@ class Family(internal val host: FamilyHost) {
             pauseAsks = pauseAsks,
             mySos = rec.mySos?.startedAt,
             mySosSent = rec.mySos?.delivered == true,
+            mySosUnwoken = rec.mySos?.let { it.delivered && !it.woken } == true,
+            mySosEndOwed = owed.owes(Owed.SOS),
             links = links,
             linkNotes = LinkWords.notes(
                 stopped = id != null && c.stoppedSending(),
@@ -3046,6 +3214,9 @@ class Family(internal val host: FamilyHost) {
         const val MAX_LIVE = 100
         const val SAVE_EVERY_MS = 30_000L
 
+        /** How many alerts are remembered to pass over one that comes again ([Records.alertsTaken]): more than a family's day has. */
+        const val MAX_ALERTS_TAKEN = 200
+
         /** The history forgets its old days at start, and then at most this often. */
         const val PRUNE_EVERY_MS = 3_600_000L
 
@@ -3203,6 +3374,9 @@ internal class Records {
     var alertSeq = 0
     var alertsSeen = 0
 
+    /** The latest arrivals, departures and driving alerts taken in, each as [Family.alertOf] names it. */
+    val alertsTaken = ArrayList<String>()
+
     /** How precisely this phone shares, and the approximate rules' state (§8.3). */
     var precision = Precision.EXACT
     val approx = ApproxGate()
@@ -3304,10 +3478,14 @@ internal class Records {
         val mine = mySos ?: return null
         val last = maxOf(mine.startedAt, mine.sentAt, mine.last.ts)
         if (last <= m.now) return null
-        if (mine.startedAt - m.now > Mend.DAY_MS) mine.delivered = false
+        if (mine.startedAt - m.now > Mend.DAY_MS) {
+            mine.delivered = false
+            mine.woken = false
+        }
         mine.startedAt = m.atMost(mine.startedAt)
         mine.last = mine.last.copy(ts = m.atMost(mine.last.ts))
         mine.sentAt = 0
+        mine.heardAt = m.atMost(mine.heardAt)
         return mine.last
     }
 
@@ -3337,6 +3515,7 @@ internal class Records {
         o["alerts"] = Json.Arr(alerts.map { it.encode() })
         o["alert_seq"] = Json.Num(alertSeq.toLong())
         o["alerts_seen"] = Json.Num(alertsSeen.toLong())
+        o["alerts_taken"] = Json.Arr(alertsTaken.map { Json.Str(it) })
         o["precision"] = Json.Str(precision.wire)
         o["approx"] = Json.Arr(
             listOf(
@@ -3371,7 +3550,7 @@ internal class Records {
             o["my_sos"] = Json.Arr(
                 listOf(
                     Json.Num(m.startedAt), Json.Bool(m.delivered), Json.Num(m.sentAt), Json.Num(m.last.latE7), Json.Num(m.last.lonE7), Json.Num(m.last.accM), Json.Num(m.last.ts),
-                    m.cause?.let { Json.Str(it) } ?: Json.Null,
+                    m.cause?.let { Json.Str(it) } ?: Json.Null, Json.Bool(m.woken), Json.Bool(m.heard), Json.Num(m.heardAt),
                 ),
             )
         }
@@ -3417,6 +3596,7 @@ internal class Records {
             arr(o.fields["alerts"])?.forEach { j -> Alert.decode(j)?.let { r.alerts.add(it) } }
             r.alertSeq = maxOf(o.long("alert_seq")?.toInt() ?: 0, r.alerts.maxOfOrNull { it.id } ?: 0)
             r.alertsSeen = o.long("alerts_seen")?.toInt() ?: 0
+            arr(o.fields["alerts_taken"])?.forEach { (it as? Json.Str)?.let { s -> r.alertsTaken.add(s.value) } }
             r.precision = Precision.of(o.string("precision"))
             arr(o.fields["approx"])?.let { a ->
                 r.approx.reported = pos(a.getOrNull(0))
@@ -3466,7 +3646,14 @@ internal class Records {
                 val n = a.map { (it as? Json.Num)?.value }
                 val delivered = (a.getOrNull(1) as? Json.Bool)?.value ?: false
                 if (n.size >= 7 && n[0] != null && n[2] != null && n[3] != null && n[4] != null && n[5] != null && n[6] != null) {
-                    r.mySos = MySos(n[0]!!, delivered, n[2]!!, Seen(n[6]!!, n[3]!!, n[4]!!, n[5]!!, null, null, null), (a.getOrNull(7) as? Json.Str)?.value)
+                    r.mySos = MySos(
+                        n[0]!!, Seen(n[6]!!, n[3]!!, n[4]!!, n[5]!!, null, null, null), (a.getOrNull(7) as? Json.Str)?.value, delivered,
+                        // Kept by a version before these: told of, and rung for, once its start had gone.
+                        woken = (a.getOrNull(8) as? Json.Bool)?.value ?: delivered,
+                        heard = (a.getOrNull(9) as? Json.Bool)?.value ?: delivered,
+                        heardAt = num(a.getOrNull(10)) ?: n[2]!!,
+                        sentAt = n[2]!!,
+                    )
                 }
             }
             return r
@@ -3575,5 +3762,20 @@ internal class SosRec(
     }
 }
 
-/** This phone's own SOS: when it started, whether the start reached the server, when the last update went, and the latest position. */
-internal class MySos(var startedAt: Long, var delivered: Boolean, var sentAt: Long, var last: Seen, val cause: String? = null)
+/**
+ * This phone's own SOS: when it started, the latest position, and what the family knows of it.
+ * [delivered] once the server has the start, and [woken] once it has woken their phones for it.
+ * [heard] as soon as they may have heard of it at all, from before each message goes until it
+ * surely didn't arrive; [heardAt] is when the last did or may have. [sentAt] is the last try that
+ * the next one keeps its distance from.
+ */
+internal class MySos(
+    var startedAt: Long,
+    var last: Seen,
+    val cause: String? = null,
+    var delivered: Boolean = false,
+    var woken: Boolean = false,
+    var heard: Boolean = false,
+    var heardAt: Long = 0,
+    var sentAt: Long = 0,
+)

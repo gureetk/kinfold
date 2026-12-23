@@ -44,7 +44,7 @@ data class Deadline(val id: String, val atMs: Long, val title: String, val text:
  * every phone that follows walks alerts its person if they don't by then.
  *
  * The walker's phone: [start], [extend], [end]. Past the walk's end it asks its person whether they
- * are there, and shares at the live rate until they say so ([tick]). The others' phones keep each
+ * are there, and shares a position every 15 seconds until they say so ([tick]). The others' phones keep each
  * walk that comes in, and once one runs late, fetch the inbox in case its `end` is waiting there,
  * and then alert their person ([tick]). Phones say they follow walks with the `walk` device feature
  * ([KeyBundle.FEATURE_WALK]); the walker's screen names those whose phones don't.
@@ -53,7 +53,7 @@ class Walks internal constructor(private val f: Family) {
     private var rec = WalkRecords()
     private val lock = f.records(FILE) { rec = WalkRecords.decode(f.host.storage.read(FILE)) ?: WalkRecords() }
 
-    /** Fixes go up at the live rate while the person's own walk runs late, this long at a time. */
+    /** Until when the app has been asked for frequent positions, while the person's own walk runs late: [LIVE_STEP_MS] at a time. */
     private var liveUntil = 0L
 
     /** A minute, which tests shorten. */
@@ -65,7 +65,12 @@ class Walks internal constructor(private val f: Family) {
     /**
      * Starts a walk that should end [forMin] minutes from now, to the family's place [place] if
      * the person chose one, with [note]. True once the server has it; a walk already under way is
-     * replaced. The phone shares exactly for the walk, whatever the person chose.
+     * replaced, and what was still owed about walks before it has nothing left to say. The phone
+     * shares exactly for the walk, whatever the person chose.
+     *
+     * When it fails, the phone goes on as before, and so must the family's: they may have the start
+     * all the same, if only the answer to it was lost, and would watch over a walk that no one is
+     * on. So the phone then owes them its end, and again the start of the walk that is under way.
      */
     suspend fun start(forMin: Int, place: Bytes?, note: String?): Boolean {
         if (forMin !in 1..MAX_MIN) return false
@@ -73,13 +78,9 @@ class Walks internal constructor(private val f: Family) {
         val id = c.circles().firstOrNull() ?: return false
         val moment = f.moment()
         val now = moment.at
-        val w = Mine(Bytes.of(Random.nextBytes(ID_BYTES)), now, now + forMin * minuteMs, place, note?.let(::cleanNote), ended = false, asked = false, from = moment)
-        val sent = send(c, id, w, "start")
-        if (!sent) return false
-        lock.withLock {
-            rec.mine = w
-            save()
-        }
+        val w = Mine(Bytes.of(Random.nextBytes(ID_BYTES)), now, now + forMin * minuteMs, place, note?.let(::cleanNote), asked = false, from = moment)
+        val running = lock.withLock { rec.mine }?.takeIf { moment.past(it.untilMs, it.from ?: moment) < OVER_AFTER_MS }
+        if (!tellStart(c, id, w, now, listOfNotNull(owedEnd(w, now), running?.let { owedStart(it, now) }))) return false
         f.log("walk", "state" to "started", "min" to forMin, "place" to (place != null), "note" to (w.note != null))
         f.refresh()
         return true
@@ -90,62 +91,83 @@ class Walks internal constructor(private val f: Family) {
         if (byMin !in 1..MAX_MIN) return false
         val c = f.client() ?: return false
         val id = c.circles().firstOrNull() ?: return false
-        val w = lock.withLock { rec.mine?.takeIf { !it.ended } } ?: return false
+        val w = lock.withLock { rec.mine } ?: return false
         val moment = f.moment()
         val now = moment.at
         val until = maxOf(now, w.untilMs) + byMin * minuteMs
         val next = w.copy(untilMs = until, asked = false, from = moment)
         // `until` at most 12 hours after `ts` (§8.2).
         if (until - now > MAX_MIN * 60_000L) return false
-        if (!send(c, id, next, "start")) return false
-        lock.withLock {
-            rec.mine = next
-            save()
-        }
+        if (!tellStart(c, id, next, now, listOf(owedStart(w, now)))) return false
         liveUntil = 0
         f.log("walk", "state" to "extended", "min" to byMin)
         f.refresh()
         return true
     }
 
-    /** The person is there, or stops the walk. True once the server has it; the walk ends on this phone either way. */
+    /**
+     * The person is there, or stops the walk. True once the server has it; the walk ends on this
+     * phone either way, and the family is told as soon as it can be ([Owed]), so that nobody is
+     * alerted for a walk that ended.
+     */
     suspend fun end(): Boolean {
-        val c = f.client() ?: return false
-        val id = c.circles().firstOrNull()
-        val w = lock.withLock {
-            val w = rec.mine?.takeIf { !it.ended } ?: return@withLock null
-            rec.mine = w.copy(ended = true)
+        val w = lock.withLock { rec.mine } ?: return false
+        val end = owedEnd(w, f.host.now().toLong())
+        // Owed before the walk goes off this phone, which may be stopped in between.
+        f.owed.drop { it == OWED_START }
+        f.owed.add(end)
+        lock.withLock {
+            if (rec.mine?.id == w.id) rec.mine = null
             save()
-            w
-        } ?: return false
-        liveUntil = 0
-        val sent = id != null && send(c, id, w, "end")
-        if (!sent) {
-            // Told again at the next tick, so that nobody is alerted for a walk that ended.
-            lock.withLock {
-                rec.endOwed = true
-                save()
-            }
         }
-        f.log("walk", "state" to "ended", "sent" to sent)
+        liveUntil = 0
         f.refresh()
+        f.attempt("ending a walk") { f.owed.send(now = true) }
+        val sent = !f.owed.owes(end.key)
+        f.log("walk", "state" to "ended", "sent" to sent)
         return sent
     }
 
-    private suspend fun send(c: Client, id: Bytes, w: Mine, state: String): Boolean {
-        val p = linkedMapOf<String, Json>(
-            "t" to Json.Str("walk"),
-            "id" to Json.Str(Base64Url.encode(w.id.toByteArray())),
-            "ts" to Json.Num(f.host.now().toLong()),
-            "state" to Json.Str(state),
-        )
-        if (state == "start") {
-            p["until"] = Json.Num(w.untilMs)
-            w.place?.let { p["place"] = Json.Str(Base64Url.encode(it.toByteArray())) }
-            w.note?.let { p["note"] = Json.Str(it) }
-        }
-        return f.attemptSend("telling of a walk") { c.send(id, Json.Obj(p), wake = Wake.NOTIFY) }
+    /** Tells the family of [w], which is this person's walk from then on. If that fails and they may have it all the same, the phone owes them [undo]. */
+    private suspend fun tellStart(c: Client, id: Bytes, w: Mine, now: Long, undo: List<Owed.Item>): Boolean {
+        val sent = f.owed.unless(undo) {
+            f.trySend("telling of a walk") { c.send(id, startOf(w, now), wake = Wake.NOTIFY) }.also {
+                if (it.sent) lock.withLock {
+                    rec.mine = w
+                    save()
+                }
+            }
+        }.sent
+        // A start takes the place of whatever walk of this person's the family knew: nothing is owed about those any more.
+        if (sent) f.owed.drop { it.startsWith(OWED) }
+        return sent
     }
+
+    /** The start of [w] as told at [ts], for a new walk or one that got more time. */
+    private fun startOf(w: Mine, ts: Long): Json.Obj = payload(
+        w, ts, "start",
+        buildMap {
+            put("until", Json.Num(w.untilMs))
+            w.place?.let { put("place", Json.Str(Base64Url.encode(it.toByteArray()))) }
+            w.note?.let { put("note", Json.Str(it)) }
+        },
+    )
+
+    private fun payload(w: Mine, ts: Long, state: String, more: Map<String, Json> = emptyMap()): Json.Obj = Json.Obj(
+        linkedMapOf<String, Json>("t" to Json.Str("walk"), "id" to Json.Str(Base64Url.encode(w.id.toByteArray())), "ts" to Json.Num(ts), "state" to Json.Str(state)) + more,
+    )
+
+    /** The end of [w], as of [now], to be told while anyone could still be following it. */
+    private fun owedEnd(w: Mine, now: Long) =
+        Owed.Item(OWED + Base64Url.encode(w.id.toByteArray()), payload(w, now, "end"), wake = true, since = now, lapsesAt = w.untilMs + OVER_AFTER_MS)
+
+    /**
+     * The start of [w] again, for a family that may have been told otherwise. It keeps the walk's own
+     * start as its `ts`, since a receiver takes no start whose `until` has passed at its `ts`, nor one
+     * that lies more than 12 hours after it (§8.2).
+     */
+    private fun owedStart(w: Mine, now: Long) =
+        Owed.Item(OWED_START, startOf(w, maxOf(w.startedMs, w.untilMs - MAX_MIN * 60_000L)), wake = true, since = now, lapsesAt = w.untilMs + OVER_AFTER_MS)
 
     /** Puts right what lies ahead of now ([Family.mendTimes]): a walk goes back whole, as long as it was. */
     internal suspend fun mend(m: Mend) {
@@ -163,6 +185,7 @@ class Walks internal constructor(private val f: Family) {
             }
             rec.theirs.clear()
             rec.theirs.addAll(theirs)
+            for (i in rec.ended.indices) rec.ended[i] = rec.ended[i].let { it.copy(at = m.atMost(it.at)) }
             if (!before.contentEquals(rec.encode())) save()
         }
     }
@@ -170,15 +193,15 @@ class Walks internal constructor(private val f: Family) {
     /** Whether the person's own walk is under way at [now], so that the phone shares exactly (§8.2). */
     internal fun sharingExactly(now: Moment): Boolean {
         val w = rec.mine ?: return false
-        return !w.ended && now.past(w.untilMs, w.from ?: now) < OVER_AFTER_MS
+        return now.past(w.untilMs, w.from ?: now) < OVER_AFTER_MS
     }
 
     /** When the person's own walk started, if one is under way. */
-    internal fun startedMs(): Long? = rec.mine?.takeIf { !it.ended }?.startedMs
+    internal fun startedMs(): Long? = rec.mine?.startedMs
 
     /**
      * What the clock brings: the person's own walk past its end asks them whether they are there,
-     * and shares at the live rate; someone else's walk past its end, once the inbox has been fetched
+     * and shares as an SOS does, a position every 15 seconds; someone else's walk past its end, once the inbox has been fetched
      * and it still hasn't ended, alerts this phone's person. The apps call it about once a minute
      * while a walk is under way, and at each [Deadline]; the family's maintenance calls it too. A
      * walk is past its end once any of the phone's clocks has counted that far ([Moment]).
@@ -199,23 +222,11 @@ class Walks internal constructor(private val f: Family) {
     private suspend fun mine(c: Client, moment: Moment) {
         val now = moment.at
         val w = lock.withLock { rec.mine } ?: return
-        if (lock.withLock { rec.endOwed }) {
-            val id = c.circles().firstOrNull()
-            if (id != null && send(c, id, w, "end")) {
-                lock.withLock {
-                    rec.endOwed = false
-                    save()
-                }
-            }
-        }
         val past = moment.past(w.untilMs, w.from ?: moment)
-        val over = past >= OVER_AFTER_MS
-        if (w.ended || over) {
+        if (past >= OVER_AFTER_MS) {
             lock.withLock {
-                // An ended walk goes once the family has heard of its end; any walk 12 hours past its end.
-                if (rec.mine == w && (over || !rec.endOwed)) {
+                if (rec.mine == w) {
                     rec.mine = null
-                    rec.endOwed = false
                     save()
                 }
             }
@@ -229,13 +240,13 @@ class Walks internal constructor(private val f: Family) {
             }
             f.addAlert(
                 AlertKind.WALK_CHECK, c.keys.accountId, "Are you there?",
-                "Your safe walk was due to end at ${f.host.timeOfDay(w.untilMs)}. Say you're there, or ask for more time; until then your family sees you live.",
+                "Your safe walk was due to end at ${f.host.timeOfDay(w.untilMs)}. Say you're there, or ask for more time; until then your family sees where you are.",
             )
             f.log("walk", "state" to "late")
         }
         if (now >= liveUntil - LIVE_STEP_MS / 2) {
             liveUntil = now + LIVE_STEP_MS
-            f.onLive?.invoke(LIVE_STEP_MS)
+            f.onLive?.invoke(LIVE_STEP_MS, Motion.LATE_UPLOAD_MS)
         }
     }
 
@@ -289,9 +300,17 @@ class Walks internal constructor(private val f: Family) {
                 val note = p.string("note")?.let(::cleanNote)
                 var news = false
                 val before = lock.withLock {
+                    // Nor does a start that comes after its walk's end, or when the walk is long over, begin it again.
+                    if (now.at >= until + OVER_AFTER_MS || rec.ended.any { it.account == d.sender.accountId && it.id == walkId }) return@withLock null
                     val known = rec.theirs.lastOrNull { it.account == d.sender.accountId }
                     // An older message takes back neither the walk already known nor its time (§8.2).
                     if (known != null && (if (known.device == d.sender.id) known.seq >= d.seq else known.ts >= ts)) return@withLock null
+                    // The same walk told of once more, as when the walker's phone isn't sure that it was heard.
+                    if (known != null && known.id == walkId && known.untilMs == until) {
+                        rec.theirs[rec.theirs.indexOf(known)] = known.copy(ts = ts, device = d.sender.id, seq = d.seq)
+                        save()
+                        return@withLock null
+                    }
                     news = true
                     val before = known?.takeIf { it.id == walkId }
                     rec.theirs.removeAll { it.account == d.sender.accountId }
@@ -299,28 +318,35 @@ class Walks internal constructor(private val f: Family) {
                     save()
                     before
                 }
-                if (!news) return
+                if (!news) {
+                    f.log("walk", "state" to "passed_over", "from" to Family.b64(d.sender.id))
+                    return
+                }
                 val to = placeName(c, place)?.let { " to $it" } ?: ""
-                val noteLine = note?.let { " \"$it\"" } ?: ""
+                val noteLine = (note?.let { " \"$it\"" } ?: "") + if (f.fresh(ts)) "" else " That was ${f.whenIt(ts)}."
                 if (before == null) {
                     f.addAlert(
                         AlertKind.WALK, d.sender.accountId, "$who started a safe walk$to",
-                        "They expect to be there by ${f.host.timeOfDay(until)}; this phone tells you if they aren't.$noteLine",
+                        "They expect to be there by ${f.host.timeOfDay(until)}; this phone tells you if they aren't.$noteLine", ring = f.fresh(ts),
                     )
                 } else {
-                    f.addAlert(AlertKind.WALK, d.sender.accountId, "$who needs more time", "They now expect to be there by ${f.host.timeOfDay(until)}.$noteLine")
+                    val title = if (until > before.untilMs) "$who needs more time" else "$who expects to be there sooner"
+                    f.addAlert(AlertKind.WALK, d.sender.accountId, title, "They now expect to be there by ${f.host.timeOfDay(until)}.$noteLine", ring = f.fresh(ts))
                 }
                 f.log("walk", "state" to "heard", "from" to Family.b64(d.sender.id))
             }
             "end" -> {
                 val was = lock.withLock {
-                    val i = rec.theirs.indexOfFirst { it.account == d.sender.accountId && it.id == walkId }
-                    if (i < 0) return@withLock null
-                    val was = rec.theirs.removeAt(i)
+                    // Kept also for a walk this phone doesn't know: its start may still come.
+                    rec.ended.removeAll { now.at - it.at > ENDED_KEPT_MS || it.account == d.sender.accountId && it.id == walkId }
+                    rec.ended.add(Ended(d.sender.accountId, walkId, now.at))
+                    while (rec.ended.size > MAX_ENDED) rec.ended.removeAt(0)
+                    val was = rec.theirs.firstOrNull { it.account == d.sender.accountId && it.id == walkId }
+                    if (was != null) rec.theirs.remove(was)
                     save()
                     was
                 } ?: return
-                f.addAlert(AlertKind.WALK_END, d.sender.accountId, "$who ended their safe walk", "At ${f.host.timeOfDay(ts)}." + if (was.alerted) " It ran late." else "")
+                f.addAlert(AlertKind.WALK_END, d.sender.accountId, "$who ended their safe walk", f.whenIt(ts).replaceFirstChar { it.uppercase() } + "." + if (was.alerted) " It ran late." else "", ring = f.fresh(ts))
                 f.log("walk", "state" to "heard_end", "from" to Family.b64(d.sender.id))
             }
             else -> return
@@ -336,7 +362,7 @@ class Walks internal constructor(private val f: Family) {
         val now = f.moment()
         val (mine, theirs) = lock.withLock {
             rec.theirs.removeAll { st?.members?.containsKey(it.account) == false }
-            rec.mine?.takeIf { !it.ended } to rec.theirs.toList()
+            rec.mine to rec.theirs.toList()
         }
         fun placeOf(id: Bytes?): String? = id?.let { p -> places.firstOrNull { it.id == p }?.name }
         val own = mine?.let { WalkView(me, nameOf(me), true, it.startedMs, it.untilMs, placeOf(it.place), it.note, now.past(it.untilMs, it.from ?: now) >= 0) }
@@ -350,7 +376,7 @@ class Walks internal constructor(private val f: Family) {
 
     /** What this phone means to check, and when (see [Deadline]). Words only what happened while the person hides names. */
     internal suspend fun deadlines(hideNames: Boolean, nameOf: (Bytes) -> String): List<Deadline> {
-        val (mine, theirs) = lock.withLock { rec.mine?.takeIf { !it.ended && !it.asked } to rec.theirs.filter { !it.alerted } }
+        val (mine, theirs) = lock.withLock { rec.mine?.takeIf { !it.asked } to rec.theirs.filter { !it.alerted } }
         val out = ArrayList<Deadline>()
         mine?.let { w ->
             out.add(Deadline("walk-" + Base64Url.encode(w.id.toByteArray()), w.untilMs, "Are you there?", "Your safe walk was due to end. Open Kinfold to say you're there, or ask for more time."))
@@ -384,7 +410,7 @@ class Walks internal constructor(private val f: Family) {
 
     /** The person's own walk. [from] is when this phone last set [untilMs], by its clocks; null in records from before it was kept. */
     internal data class Mine(
-        val id: Bytes, val startedMs: Long, val untilMs: Long, val place: Bytes?, val note: String?, val ended: Boolean, val asked: Boolean, val from: Moment? = null,
+        val id: Bytes, val startedMs: Long, val untilMs: Long, val place: Bytes?, val note: String?, val asked: Boolean, val from: Moment? = null,
     )
 
     /**
@@ -398,6 +424,9 @@ class Walks internal constructor(private val f: Family) {
         /** How far [now] is past the walk's end. */
         fun past(now: Moment): Long = now.past(untilMs, from ?: now)
     }
+
+    /** A walk of [account]'s that this phone heard the end of, at [at]. */
+    internal data class Ended(val account: Bytes, val id: Bytes, val at: Long)
 
     companion object {
         const val FILE = "app-walks"
@@ -415,6 +444,14 @@ class Walks internal constructor(private val f: Family) {
         const val MAX_NOTE = 140
         private const val ID_BYTES = 8
 
+        /** What [Owed] calls the ends of this person's walks, each with its ID, and the start of the one under way. */
+        private const val OWED = "walk-"
+        private const val OWED_START = "walk-start"
+
+        /** How long the end of a walk is remembered here: longer than its start can still matter to anyone. */
+        const val ENDED_KEPT_MS = 86_400_000L
+        private const val MAX_ENDED = 100
+
         internal fun cleanNote(s: String): String? = PlainText.line(s, MAX_NOTE)
     }
 }
@@ -422,14 +459,15 @@ class Walks internal constructor(private val f: Family) {
 internal class WalkRecords {
     var mine: Walks.Mine? = null
 
-    /** Whether the person's walk ended here but the family wasn't told yet. */
-    var endOwed = false
     val theirs = ArrayList<Walks.Theirs>()
+
+    /** The walks whose end this phone has heard, and when: a start of one that comes later, held back or sent again, begins nothing. */
+    val ended = ArrayList<Walks.Ended>()
 
     fun encode(): ByteArray = Json.Obj(
         linkedMapOf<String, Json>(
             "v" to Json.Num(1),
-            "owed" to Json.Bool(endOwed),
+            "ended" to Json.Arr(ended.map { Json.Arr(listOf(b64(it.account), b64(it.id), Json.Num(it.at))) }),
             "theirs" to Json.Arr(
                 theirs.map { t ->
                     Json.Arr(
@@ -446,7 +484,7 @@ internal class WalkRecords {
                 m["mine"] = Json.Arr(
                     listOf(
                         b64(w.id), Json.Num(w.startedMs), Json.Num(w.untilMs), w.place?.let { b64(it) } ?: Json.Null,
-                        w.note?.let { Json.Str(it) } ?: Json.Null, Json.Bool(w.ended), Json.Bool(w.asked), Moment.toJson(w.from),
+                        w.note?.let { Json.Str(it) } ?: Json.Null, Json.Bool(false), Json.Bool(w.asked), Moment.toJson(w.from),
                     ),
                 )
             }
@@ -467,14 +505,18 @@ internal class WalkRecords {
         fun decode(data: ByteArray?): WalkRecords? {
             val o = data?.let { Json.parseObject(it, Json.Limits.MESSAGE) } ?: return null
             val r = WalkRecords()
-            r.endOwed = bool(o["owed"])
             (o["mine"] as? Json.Arr)?.items?.let { a ->
                 val id = bytes(a.getOrNull(0))
                 val started = num(a.getOrNull(1))
                 val until = num(a.getOrNull(2))
-                if (id != null && started != null && until != null) {
-                    r.mine = Walks.Mine(id, started, until, bytes(a.getOrNull(3)), str(a.getOrNull(4)), bool(a.getOrNull(5)), bool(a.getOrNull(6)), Moment.of(a.getOrNull(7)))
+                // An earlier version kept a walk that had ended until the family knew, marked in the sixth place.
+                if (id != null && started != null && until != null && !bool(a.getOrNull(5))) {
+                    r.mine = Walks.Mine(id, started, until, bytes(a.getOrNull(3)), str(a.getOrNull(4)), bool(a.getOrNull(6)), Moment.of(a.getOrNull(7)))
                 }
+            }
+            (o["ended"] as? Json.Arr)?.items?.forEach { j ->
+                val a = (j as? Json.Arr)?.items ?: return@forEach
+                r.ended.add(Walks.Ended(bytes(a.getOrNull(0)) ?: return@forEach, bytes(a.getOrNull(1)) ?: return@forEach, num(a.getOrNull(2)) ?: return@forEach))
             }
             (o["theirs"] as? Json.Arr)?.items?.forEach { j ->
                 val a = (j as? Json.Arr)?.items ?: return@forEach

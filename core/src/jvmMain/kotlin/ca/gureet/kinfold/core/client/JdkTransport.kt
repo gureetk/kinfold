@@ -15,12 +15,14 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.net.ConnectException
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpConnectTimeoutException
 import java.net.http.HttpTimeoutException
 import java.net.http.WebSocketHandshakeException
 import java.nio.ByteBuffer
+import java.nio.channels.UnresolvedAddressException
 import java.security.KeyStore
 import java.security.cert.CertificateFactory
 import java.time.Duration
@@ -30,6 +32,7 @@ import java.util.concurrent.CompletionStage
 import java.util.concurrent.Flow
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLParameters
 import javax.net.ssl.TrustManagerFactory
 import java.net.http.HttpRequest as JdkRequest
@@ -53,10 +56,12 @@ class JdkTransport internal constructor(sslContext: SSLContext, connectTimeoutMs
 
     override suspend fun exchange(request: HttpRequest): HttpResponse {
         val started = System.nanoTime()
+        var unsent = true
         val response = try {
             try {
                 send(request, request.timeoutMs)
             } catch (e: Exception) {
+                unsent = neverConnected(e)
                 // A connection that failed, as when a TLS handshake stalls on a busy machine now and
                 // then and the server gives up on it, gets the request once more within the same
                 // deadline. Sending the same request twice is always safe (API.md §1).
@@ -67,7 +72,7 @@ class JdkTransport internal constructor(sslContext: SSLContext, connectTimeoutMs
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            throw TransportException("${request.method} failed: ${describe(e)}", e)
+            throw TransportException("${request.method} failed: ${describe(e)}", e, unsent = unsent && neverConnected(e))
         }
         val headers = response.headers().map().mapValues { it.value.firstOrNull() ?: "" }
         return HttpResponse(response.statusCode(), headers, response.body())
@@ -241,8 +246,8 @@ class JdkTransport internal constructor(sslContext: SSLContext, connectTimeoutMs
         override suspend fun receive(): ByteArray = incoming.receive()
 
         override suspend fun send(message: ByteArray) {
-            closedWith?.let { throw WebSocketClosed(it) }
-            val w = ws ?: throw WebSocketClosed(WebSocketClosed.ABNORMAL)
+            closedWith?.let { throw WebSocketClosed(it, unsent = true) }
+            val w = ws ?: throw WebSocketClosed(WebSocketClosed.ABNORMAL, unsent = true)
             sendLock.withLock {
                 try {
                     w.sendBinary(ByteBuffer.wrap(message), true).await()
@@ -311,6 +316,11 @@ class JdkTransport internal constructor(sslContext: SSLContext, connectTimeoutMs
          */
         internal fun failedConnection(e: Throwable): Boolean = generateSequence(e) { it.cause }.take(8).any {
             it is HttpConnectTimeoutException || (it is IOException && it !is HttpTimeoutException)
+        }
+
+        /** Whether [e] says that no connection to the server was made, so that nothing of the request left. */
+        private fun neverConnected(e: Throwable): Boolean = generateSequence(e) { it.cause }.take(8).any {
+            it is HttpConnectTimeoutException || it is ConnectException || it is UnresolvedAddressException || it is SSLHandshakeException
         }
 
         private fun describe(e: Throwable): String = e::class.java.simpleName + (e.message?.let { ": $it" } ?: "")

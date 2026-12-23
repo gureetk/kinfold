@@ -77,10 +77,12 @@ object Notifications {
         return runCatching { nm.notificationPolicy.priorityCategories and NotificationManager.Policy.PRIORITY_CATEGORY_ALARMS != 0 }.getOrDefault(false)
     }
 
-    fun sharing(context: Context, circle: String?, precision: Precision, sos: Boolean, text: String): Notification {
+    /** [telling] while the service only runs to tell the family that an SOS ended. */
+    fun sharing(context: Context, circle: String?, precision: Precision, sos: Boolean, telling: Boolean, text: String): Notification {
         val with = if (circle != null) " with $circle" else ""
         val title = when {
             sos -> "SOS is on: sharing your exact location$with"
+            telling -> "Telling your family that your SOS ended"
             precision == Precision.PAUSED -> "Your location is paused"
             precision == Precision.APPROX -> "Sharing an approximate location$with"
             else -> "Sharing your location$with"
@@ -96,10 +98,11 @@ object Notifications {
 
     /**
      * An alert about the family: an SOS on the alarm channel, everything else on the quieter one.
-     * Alerts with the same [Alert.tag] replace each other, so an SOS's end takes its place.
+     * Alerts with the same [Alert.tag] replace each other, so an SOS's end takes its place. A
+     * [quiet] one makes no sound where it replaces another.
      */
-    fun family(context: Context, alert: Alert) {
-        if (alert.kind == AlertKind.CHAT) return chat(context, alert)
+    fun family(context: Context, alert: Alert, quiet: Boolean = false) {
+        if (alert.kind == AlertKind.CHAT) return chat(context, alert, quiet)
         // A safe walk running late is as pressing as an SOS: it comes on the same channel.
         val sos = alert.kind == AlertKind.SOS || alert.kind == AlertKind.WALK_LATE || alert.kind == AlertKind.WALK_CHECK || alert.kind == AlertKind.CRASH_CHECK
         val n = Notification.Builder(context, if (sos) SOS else UPDATES)
@@ -128,13 +131,14 @@ object Notifications {
     }
 
     /** A message in the family's chat, one notification for each person, which their next message replaces. */
-    private fun chat(context: Context, alert: Alert) {
+    private fun chat(context: Context, alert: Alert, quiet: Boolean) {
         val n = Notification.Builder(context, CHAT)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(alert.title)
             .setContentText(alert.text)
             .setStyle(Notification.BigTextStyle().bigText(alert.text))
             .setCategory(Notification.CATEGORY_MESSAGE)
+            .setOnlyAlertOnce(quiet)
             .setWhen(alert.at)
             .setShowWhen(true)
             .setAutoCancel(true)

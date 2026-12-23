@@ -25,7 +25,7 @@ enum class Mode(val intervalMs: Long) {
     /** Faster than about 25 km/h: a fix every 10 seconds, uploaded together once a minute. */
     DRIVING(10_000),
 
-    /** Someone asked for live updates: a fix every 5 seconds, each one uploaded, for a minute. */
+    /** Someone looks at this phone's position now, an SOS is on, or a safe walk runs late: a fix every 5 seconds. */
     LIVE(5_000),
 }
 
@@ -41,9 +41,14 @@ class Motion(mode: Mode = Mode.MOVING) {
         private set
 
     private val recent = ArrayDeque<Fix>()
+
+    /** The fixes that haven't gone up, oldest first: between two uploads, and those of an upload that failed ([giveBack]). They go as the `prev` of a later one. */
     private val waiting = ArrayList<Fix>()
     private var lastUploadMs: Long? = null
     private var liveUntilMs = 0L
+
+    /** Until when live updates go up as often as they come; after it, until [liveUntilMs], every [LATE_UPLOAD_MS]. */
+    private var watchedUntilMs = 0L
     private var fast = 0
     private var slowSinceMs: Long? = null
     private var anchor: Fix? = null
@@ -58,9 +63,13 @@ class Motion(mode: Mode = Mode.MOVING) {
         return on && mode == Mode.STILL && leave(Mode.MOVING)
     }
 
-    /** Live updates until [nowMs] + [forMs]. True if that changed the mode. */
-    fun live(nowMs: Long, forMs: Long): Boolean {
+    /**
+     * Live updates until [nowMs] + [forMs], with an upload every [everyMs]: [LIVE_UPLOAD_MS], or
+     * [LATE_UPLOAD_MS] while nobody asked to look on. True if that changed the mode.
+     */
+    fun live(nowMs: Long, forMs: Long, everyMs: Long = LIVE_UPLOAD_MS): Boolean {
         liveUntilMs = max(liveUntilMs, nowMs + forMs)
+        if (everyMs <= LIVE_UPLOAD_MS) watchedUntilMs = max(watchedUntilMs, nowMs + forMs)
         return leave(Mode.LIVE)
     }
 
@@ -70,6 +79,7 @@ class Motion(mode: Mode = Mode.MOVING) {
     /** Ends live updates now, as when an SOS ends. True if that changed the mode. */
     fun endLive(nowMs: Long): Boolean {
         liveUntilMs = minOf(liveUntilMs, nowMs)
+        watchedUntilMs = minOf(watchedUntilMs, nowMs)
         return tick(nowMs)
     }
 
@@ -112,20 +122,45 @@ class Motion(mode: Mode = Mode.MOVING) {
         }
         val last = lastUploadMs
         val upload = when (mode) {
-            Mode.LIVE -> true
+            // By time and not by fix: some phones give them twice as often as asked, and the server
+            // takes only so many uploads a minute (API.md §3).
+            Mode.LIVE -> last == null || fix.atMs - last >= (if (fix.atMs < watchedUntilMs) LIVE_UPLOAD_MS else LATE_UPLOAD_MS) * 9 / 10
             Mode.MOVING -> last == null || fix.atMs - last >= MOVING_UPLOAD_MS
             Mode.DRIVING -> last == null || fix.atMs - last >= DRIVING_UPLOAD_MS
             // The fix that showed the phone has stopped goes up once, so the map shows where it stopped.
             Mode.STILL -> before != Mode.STILL
         }
+        // Some of those who would get them keep a day's history and no more.
+        while (waiting.isNotEmpty() && fix.atMs - waiting.first().atMs > WAIT_MS) waiting.removeAt(0)
         val prev = if (upload) waiting.takeLast(MAX_PREV) else emptyList()
         if (upload) {
             lastUploadMs = fix.atMs
-            waiting.clear()
-        } else if (mode == Mode.DRIVING) {
+            waiting.subList(waiting.size - prev.size, waiting.size).clear()
+        } else if (mode != Mode.STILL) {
             waiting.add(fix)
+            thin()
         }
         return Step(mode, mode != before, upload, prev, moved)
+    }
+
+    /**
+     * [fix], which [add] said to upload with [prev], didn't reach the server: they wait again, and
+     * go with later uploads, so that a way through a tunnel or an evening without signal leaves no
+     * hole in what the family sees.
+     */
+    fun giveBack(fix: Fix, prev: List<Fix>) {
+        waiting.addAll(prev)
+        waiting.add(fix)
+        waiting.sortBy { it.atMs }
+        thin()
+    }
+
+    /** Keeps at most [MAX_WAITING] fixes waiting. Of too many, the one whose place the others tell best goes first. */
+    private fun thin() {
+        while (waiting.size > MAX_WAITING) {
+            val i = (1 until waiting.size - 1).minBy { distanceM(waiting[it - 1], waiting[it]) + distanceM(waiting[it], waiting[it + 1]) - distanceM(waiting[it - 1], waiting[it + 1]) }
+            waiting.removeAt(i)
+        }
     }
 
     /** Changes the mode; leaving [Mode.STILL], only fixes from now on count towards the next stop. */
@@ -140,7 +175,6 @@ class Motion(mode: Mode = Mode.MOVING) {
         fast = 0
         slowSinceMs = null
         if (m != Mode.STILL) anchor = null
-        if (m != Mode.DRIVING) waiting.clear()
         return true
     }
 
@@ -164,6 +198,14 @@ class Motion(mode: Mode = Mode.MOVING) {
         const val SLOW_FOR_MS = 2 * 60_000L
         const val MOVING_UPLOAD_MS = 25_000L
         const val DRIVING_UPLOAD_MS = 60_000L
+
+        /** How far apart live updates go up while someone looks on, and while nobody asked to, as during a safe walk that runs late (PROTOCOL.md §8.2). */
+        const val LIVE_UPLOAD_MS = 5_000L
+        const val LATE_UPLOAD_MS = 15_000L
+
+        /** The most fixes that wait to go up, about an hour of a drive or an evening on foot, and how long they do. */
+        const val MAX_WAITING = 240
+        const val WAIT_MS = 24 * 3_600_000L
 
         /** `prev` holds at most 8 earlier fixes (PROTOCOL.md §8.2). */
         const val MAX_PREV = 8

@@ -43,8 +43,8 @@ interface FamilyHooks {
     /** Whether the phone shares its location now: a live-view request is honoured only then (§8.2). */
     fun sharing(): Boolean
 
-    /** Answers a live-view request: frequent updates for [forMs] milliseconds. */
-    fun live(forMs: Long)
+    /** Frequent updates for [forMs] milliseconds, one every [everyMs]: for someone who looks on ([Motion.LIVE_UPLOAD_MS]), or a safe walk that runs late ([Motion.LATE_UPLOAD_MS]). */
+    fun live(forMs: Long, everyMs: Long)
 
     /** Shows an alert that a phone this account watches has gone quiet (§14.1); [id] tells one phone's alert from another's. */
     fun silenceAlert(id: Int, title: String, text: String)
@@ -56,6 +56,12 @@ interface FamilyHooks {
      * own hook, [silenceAlert].
      */
     fun alert(alert: Alert) {}
+
+    /**
+     * An alert that needs no sound of its own: old news, which the list has, or a message of the
+     * chat that came together with others that did ring. An app may leave it out, or show it silently.
+     */
+    fun quiet(alert: Alert) {}
 
     /** Someone is waiting on this phone's invite: [name] is the name they gave. */
     fun joinRequest(name: String)

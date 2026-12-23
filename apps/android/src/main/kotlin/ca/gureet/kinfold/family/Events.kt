@@ -3,6 +3,7 @@ package ca.gureet.kinfold.family
 
 import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.app.Alert
+import ca.gureet.kinfold.core.app.AlertKind
 import ca.gureet.kinfold.core.app.FamilyHooks
 import ca.gureet.kinfold.core.client.StreamChange
 import ca.gureet.kinfold.share.Connection
@@ -16,11 +17,16 @@ import kotlinx.coroutines.launch
 object Events : FamilyHooks {
     override fun sharing(): Boolean = SharingService.running
 
-    override fun live(forMs: Long) = SharingService.live(forMs)
+    override fun live(forMs: Long, everyMs: Long) = SharingService.live(forMs, everyMs)
 
     override fun silenceAlert(id: Int, title: String, text: String) = Notifications.alert(Kinfold.context, id, title, text)
 
     override fun alert(alert: Alert) = Notifications.family(Kinfold.context, alert)
+
+    /** Old news stays in the list. A message takes the place of the person's last one, without a sound. */
+    override fun quiet(alert: Alert) {
+        if (alert.kind == AlertKind.CHAT) Notifications.family(Kinfold.context, alert, quiet = true)
+    }
 
     /** Crash detection started an SOS: the location engine goes live until it ends, as for one started by hand ([Safety.startSos]). */
     override fun crashSos() {

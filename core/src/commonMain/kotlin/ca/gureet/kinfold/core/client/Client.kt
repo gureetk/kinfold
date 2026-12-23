@@ -322,6 +322,13 @@ interface ClientListener {
     suspend fun uploaded(circleId: Bytes) {}
 
     /**
+     * An envelope that was to wake phones reached the server without doing so ([Client.send]): the
+     * hour's wake-ups are used up, or the last of them kept for what can't wait. Phones without a
+     * stream see it when they next connect.
+     */
+    suspend fun unwoken(circleId: Bytes) {}
+
+    /**
      * [item] is now the revision of a stored object (PROTOCOL.md §8.7) that this device holds: a
      * new object, a change, or a deletion. Calls for one object made at nearly the same moment may
      * arrive out of order; the higher [StoredItem.rev] is the newer, and [storedObject] has it.
@@ -1667,9 +1674,14 @@ class Client private constructor(
      * Seals [payload] (§7.3) and uploads it: to every other receiving device of the circle, or, for
      * a direct envelope, to the devices in [to]. [wake] asks the server to wake recipients that have
      * no stream open (§14.3). When the server says the envelope was built on an old view of the
-     * log, the device catches up and builds it again, once. The server's `received_at`, or null
-     * when the circle had no one else to send to. A circle envelope that went up is then told to
-     * the listener ([ClientListener.uploaded]).
+     * log, the device catches up and builds it again, once. What became of it, or null when the
+     * circle had no one else to send to. A circle envelope that went up is then told to the
+     * listener ([ClientListener.uploaded]). After a failure, [mayHaveArrived] says whether the
+     * family can have it all the same.
+     *
+     * The server wakes no one for this device past a number of times an hour (API.md §3). The
+     * envelope then goes without ([Sent.woke]), rather than not at all, and so does one of a kind
+     * that can wait while the hour's last wake-ups are kept for what can't ([SendLimits]).
      *
      * A direct envelope may instead name one presence device alone (§1.3), with a `ttl_s` of
      * [Envelopes.PRESENCE_TTL_S] and no wake-up (§7.5).
@@ -1685,13 +1697,13 @@ class Client private constructor(
         wake: Wake? = null,
         ttlS: Long = DEFAULT_TTL_S,
         still: () -> Boolean = { true },
-    ): ULong? {
+    ): Sent? {
         require(wake != Wake.LOCATE || to != null) { "locate is for direct envelopes" }
         var again = true
         while (true) {
-            val raw = lock.withLock { if (still()) seal(circleId, payload, to, ttlS, wake) else null } ?: return null
-            val at = try {
-                upload(circleId, raw, wake)
+            val sealed = lock.withLock { if (still()) seal(circleId, payload, to, ttlS, wake) else null } ?: return null
+            val sent = try {
+                uploadWaking(circleId, sealed, wake, SendLimits.urgent(payload))
             } catch (e: ApiException) {
                 if (!again || e.reason !in RESEAL) throw e
                 again = false
@@ -1707,11 +1719,15 @@ class Client private constructor(
                     listener.failed("sending what goes with an upload", e)
                 }
             }
-            return at
+            if (wake != null && !sent.woke) listener.unwoken(circleId)
+            return sent
         }
     }
 
-    private suspend fun seal(circleId: Bytes, payload: Json.Obj, to: Collection<Bytes>?, ttlS: Long, wake: Wake?): ByteArray? {
+    /** An envelope ready to go, and whether it counts towards the device's uploads: those to a presence device have a limit of their own (API.md §3). */
+    private class Sealed(val raw: ByteArray, val counts: Boolean)
+
+    private suspend fun seal(circleId: Bytes, payload: Json.Obj, to: Collection<Bytes>?, ttlS: Long, wake: Wake?): Sealed? {
         val v = views[circleId] ?: notMember()
         if (v.state.device(keys.deviceId) == null) throw ClientException("this device is no longer in the circle")
         checkCanSend(circleId)
@@ -1735,7 +1751,7 @@ class Client private constructor(
         val header = EnvelopeHeader(kind, circleId, keys.deviceId, nextSeq(circleId), clock.now(), ttlS, v.state.head)
         // The suite of each body follows from the bundles in this device's verified log (§4.6).
         val senderPq = v.state.device(keys.deviceId)?.pq == true
-        return Envelope.seal(p, keys.signing, header, recipients, withStateHash(payload, v.state).encode(), senderPq)
+        return Sealed(Envelope.seal(p, keys.signing, header, recipients, withStateHash(payload, v.state).encode(), senderPq), counts = presence == null)
     }
 
     /**
@@ -1773,21 +1789,84 @@ class Client private constructor(
     private fun nextSeq(circleId: Bytes): ULong =
         storage.next(Names.seq(circleId), storage.read(Names.SEQ)?.let { raw -> readAll(raw) { u64() } } ?: 1UL)
 
-    /** Uploads on the stream where the server takes that (`stream_post`), otherwise by HTTP. */
-    private suspend fun upload(circleId: Bytes, raw: ByteArray, wake: Wake?): ULong {
+    /**
+     * [upload], with the wake-up while the server has one left for this device. Once it hasn't, it
+     * refuses the whole upload and keeps nothing (API.md §3), so the same bytes go once more
+     * without: phones that have no stream open see the message when they next connect.
+     */
+    private suspend fun uploadWaking(circleId: Bytes, e: Sealed, wake: Wake?, urgent: Boolean): Sent {
+        if (wake != Wake.NOTIFY) return Sent(upload(circleId, e, wake), woke = wake != null)
+        var refused: ApiException? = null
+        if (lock.withLock { limits.mayWake(urgent) }) {
+            try {
+                return Sent(upload(circleId, e, wake), woke = true)
+            } catch (x: ApiException) {
+                // It doesn't say which limit it was. If it was the one for uploads, the next is refused as well,
+                // and isn't tried when the device knows already.
+                if (x.status != 429 || lock.withLock { limits.held() }) throw x
+                refused = x
+            }
+        }
+        val at = try {
+            upload(circleId, e, null)
+        } catch (x: Exception) {
+            refused?.let { x.addSuppressed(it) }
+            throw x
+        }
+        refused?.let { x -> lock.withLock { limits.wakesRefused(x.retryAfterS) } }
+        return Sent(at, woke = false)
+    }
+
+    /**
+     * Uploads on the stream where the server takes that (`stream_post`), otherwise by HTTP. When
+     * both fail, the first failure is in the second, for [mayHaveArrived].
+     */
+    private suspend fun upload(circleId: Bytes, e: Sealed, wake: Wake?): ULong {
+        val raw = e.raw
+        suspend fun count() {
+            if (e.counts) lock.withLock { limits.uploading(wake == Wake.NOTIFY) }
+        }
+        var earlier: Exception? = null
         val conn = connection
         // Not from the coroutine that reads the stream, as when a listener sends while handling a
         // message: the answer would wait behind it, and the upload with it, until it timed out.
         if (conn != null && "stream_post" in features && currentCoroutineContext()[StreamReader.Key] == null) {
+            count()
             try {
                 return conn.post(raw, wake)
-            } catch (_: TransportException) {
+            } catch (x: TransportException) {
                 // the stream went away or didn't answer: the same bytes by HTTP, which is safe (API.md §1)
-            } catch (_: WebSocketClosed) {
+                earlier = x
+            } catch (x: WebSocketClosed) {
+                earlier = x
+            } catch (x: ApiException) {
+                if (e.counts && wake == null) held(x)
+                throw x
             }
         }
-        return authed { api.post(circleId, raw, wake) }
+        count()
+        try {
+            return authed { api.post(circleId, raw, wake) }
+        } catch (x: Exception) {
+            earlier?.let { x.addSuppressed(it) }
+            if (x is ApiException && e.counts && wake == null) held(x)
+            throw x
+        }
     }
+
+    /** Notes that the server took no upload of this device, if that is what [x] says: its positions wait as long as the server said. */
+    private suspend fun held(x: ApiException) {
+        if (x.status == 429) lock.withLock { limits.uploadsRefused(x.retryAfterS) }
+    }
+
+    /** What this device has used of the server's limits. Under [lock]. */
+    private val limits = SendLimits(storage) { clock.now() }
+
+    /** When the server wakes phones for this device again, by trusted time, while it refuses to; null if it doesn't. */
+    suspend fun wakesFrom(): ULong? = lock.withLock { limits.wakesFrom() }
+
+    /** How far apart, in milliseconds, this device's positions should go now, during an [sos] or not: 0 for as they come, null for none. */
+    suspend fun positionsEvery(sos: Boolean): Long? = lock.withLock { limits.positionsEvery(sos) }
 
     // ---- receiving ----
 
@@ -2812,6 +2891,9 @@ internal object Names {
 
     /** How long each of this device's encryption keys has been in use, or out of it, by its own clock (§4.5, [KeyAges]). */
     const val KEY_AGES = "key-ages"
+
+    /** What this device has used of the server's limits in the last hour ([SendLimits]). */
+    const val LIMITS = "limits"
 
     /** When this device first saw the server in repair mode ([RepairNote]). */
     const val REPAIR = "repair"
