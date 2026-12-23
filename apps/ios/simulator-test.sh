@@ -16,7 +16,7 @@
 # and then in the background; it checks in, keeps an SOS on for a while as it walks, then ends it,
 # and shares approximately, then exactly again; it reads its walk back from its history and the
 # home-screen widget's file back as the widget reads it; and it makes a share link that the test opens as a viewer would, then ends it. The harness's log must show all of it, and the phone's own log must
-# hold no coordinate and no link. The joiner starts with its files' key where earlier versions kept it, and moves it. Last, the joiner deletes its account, which erases what the app kept,
+# hold no coordinate and no link. Last, the joiner deletes its account, which erases what the app kept,
 # and the creator starts without its files' key, and is set back to a phone never set up.
 #
 # Run it through core/test-with-server.sh, which builds and starts the server, from apps/ios/:
@@ -138,10 +138,7 @@ joiner)
     code=$("$harness" invite --data "$data" --cacert "$KINFOLD_CACERT" | grep -o 'KFI0[A-Za-z0-9_-]*' | head -n 1)
     [ -n "$code" ] || fail "no invite code from the harness"
     run_harness
-    launch -KinfoldTestInvite "$code" -KinfoldTestDelete YES -KinfoldTestOldKey YES
-    # The key of the app's files, left where the widget could read it too, as earlier versions did:
-    # the app moves it to a place of its own and goes on with it.
-    await applog '"e":"test","state":"old_key","moved":true' 60
+    launch -KinfoldTestInvite "$code" -KinfoldTestDelete YES
     await journal '"e":"joined"' 120
     ;;
 creator)

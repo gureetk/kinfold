@@ -76,11 +76,9 @@ class FileStorageTest {
         s.write("cursor", byteArrayOf(3))
         assertContentEquals(byteArrayOf(1, 2), s.read("device"))
         assertContentEquals(byteArrayOf(7, 1, 2), NSData.create(contentsOfFile = "$d/device")?.toByteArray())
-        for (links in listOf("links", "shares")) {
-            s.write(links, byteArrayOf(5))
-            assertContentEquals(byteArrayOf(7, 5), NSData.create(contentsOfFile = "$d/$links")?.toByteArray())
-            assertContentEquals(byteArrayOf(5), s.read(links))
-        }
+        s.write("links", byteArrayOf(5))
+        assertContentEquals(byteArrayOf(7, 5), NSData.create(contentsOfFile = "$d/links")?.toByteArray())
+        assertContentEquals(byteArrayOf(5), s.read("links"))
         assertContentEquals(byteArrayOf(3), NSData.create(contentsOfFile = "$d/cursor")?.toByteArray())
         s.append("cursor", byteArrayOf(4))
         assertContentEquals(byteArrayOf(3, 4), s.read("cursor"))
@@ -133,6 +131,8 @@ class FileStorageTest {
         assertFalse(FileStorage(d, Other(key = true)).keysOpen())
         assertTrue(FileStorage(d, Other(key = false)).keysOpen(), "without a key now, it can't be told")
         assertFailsWith<StorageKeyException> { FileStorage(d, Other(key = false)).read("device") }
+        s.write("device", byteArrayOf(5))
+        assertFalse(s.keysOpen(), "keys in another version's format open, and can't be read")
         NSFileManager.defaultManager.removeItemAtPath(d, null)
     }
 

@@ -1450,7 +1450,7 @@ class Family(internal val host: FamilyHost) {
      */
     private suspend fun coarsenLinks(c: Client) {
         // This phone's own, which its links showed; another of the person's devices may be elsewhere.
-        val last = lock.withLock { rec.seenBy[b64(c.keys.deviceId)] ?: rec.seen[b64(c.keys.accountId)]?.takeIf { rec.seenFrom[b64(c.keys.accountId)] == null } } ?: return
+        val last = lock.withLock { rec.seenBy[b64(c.keys.deviceId)] } ?: return
         if (links(c).isEmpty()) return
         val cell = Approx.snap(PositionE7(last.latE7, last.lonE7))
         postLinks(c, last.copy(latE7 = cell.lat, lonE7 = cell.lon, accM = maxOf(last.accM, Approx.MIN_ACCURACY_M.toLong())), "approx")
@@ -1777,16 +1777,16 @@ class Family(internal val host: FamilyHost) {
             if (last != null && d.seq <= last) return@withLock false to false
             rec.seqs[b64(d.sender.id)] = d.seq
             val pos = Seen(ts, lat, lon, acc, p.long("bat"), p["chg"].bool, p.string("act"), mock)
-            val ownNewer = keepFromDevice(d.sender.id, pos, inOrder = last != null)
+            keepFromDevice(d.sender.id, pos)
             val key = b64(from)
-            val newer = isNewer(key, d.sender.id, ts, inOrder = last != null)
+            val newer = isNewer(key, d.sender.id, ts)
             if (newer) {
                 rec.seen[key] = pos
                 rec.seenFrom[key] = b64(d.sender.id)
             }
             rec.heard[key] = maxOf(rec.heard[key] ?: 0, ts)
             saveSoon()
-            newer to (newer || ownNewer)
+            newer to true
         }
         val approx = p.string("prec") == "approx"
         history.add(from.hex, listOf(Point(ts, lat, lon, acc, approx)) + if (approx) emptyList() else earlier(p, ts))
@@ -1808,26 +1808,22 @@ class Family(internal val host: FamilyHost) {
     /**
      * Whether a position from [device], taken at [ts], is later than the one kept for the person
      * [key]. Between two from the same device the higher sequence number is the later one (§8.2),
-     * which the caller has checked if [inOrder]; their times decide between two devices, and for a
-     * position kept from before its number was ([Records.seqs]).
+     * which the caller has checked ([Records.seqs]); their times decide between two devices.
      */
-    private fun isNewer(key: String, device: Bytes, ts: Long, inOrder: Boolean): Boolean {
+    private fun isNewer(key: String, device: Bytes, ts: Long): Boolean {
         val old = rec.seen[key] ?: return true
-        return old.ts < ts || (inOrder && rec.seenFrom[key] == b64(device))
+        return old.ts < ts || rec.seenFrom[key] == b64(device)
     }
 
     /**
-     * Keeps [pos] as [device]'s own latest position if it is later than the one it has, as it is if
-     * [inOrder] ([isNewer]), keeping the battery it last reported if [pos] carries none. Whether it
-     * did. Called under [lock].
+     * Keeps [pos], which came after the one [device] has by its number ([isNewer]), as its own latest
+     * position, with the battery it last reported if [pos] carries none. Called under [lock].
      */
-    private fun keepFromDevice(device: Bytes, pos: Seen, inOrder: Boolean): Boolean {
+    private fun keepFromDevice(device: Bytes, pos: Seen) {
         val dev = b64(device)
         rec.heardBy[dev] = maxOf(rec.heardBy[dev] ?: 0, pos.ts)
         val old = rec.seenBy[dev]
-        if (!inOrder && old != null && old.ts >= pos.ts) return false
         rec.seenBy[dev] = if (pos.bat == null) pos.copy(bat = old?.bat, charging = old?.charging) else pos
-        return true
     }
 
     /** [m]'s phones and tablets as the screens show them, in the order they joined. Called under [lock]. */
@@ -2015,9 +2011,9 @@ class Family(internal val host: FamilyHost) {
             val last = rec.seqs[b64(d.sender.id)]
             if (last != null && d.seq <= last) return@withLock
             rec.seqs[b64(d.sender.id)] = d.seq
-            keepFromDevice(d.sender.id, pos, inOrder = last != null)
+            keepFromDevice(d.sender.id, pos)
             val old = rec.seen[key]
-            if (isNewer(key, d.sender.id, pos.ts, inOrder = last != null)) {
+            if (isNewer(key, d.sender.id, pos.ts)) {
                 rec.seen[key] = pos.copy(bat = old?.bat, charging = old?.charging, act = null)
                 rec.seenFrom[key] = b64(d.sender.id)
             }
@@ -2653,7 +2649,7 @@ class Family(internal val host: FamilyHost) {
             rec.seen[key] = fix
             rec.heard[key] = fix.ts
             rec.seenFrom[key] = b64(c.keys.deviceId)
-            keepFromDevice(c.keys.deviceId, fix, inOrder = true)
+            keepFromDevice(c.keys.deviceId, fix)
             saveSoon()
         }
         history.add(c.keys.accountId.hex, listOf(Point(fix.ts, fix.latE7, fix.lonE7, fix.accM, false)))

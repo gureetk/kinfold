@@ -278,36 +278,42 @@ data class Alert(
     /** The alert with no name, place or note in it, as a notification shows it while the person hides them. */
     fun plain(): Alert = copy(title = kind.plainTitle, text = kind.plainText)
 
-    internal fun encode(): Json = Json.Arr(
-        listOf(
-            Json.Num(id.toLong()),
-            Json.Str(kind.wire),
-            account?.let { Json.Str(b64(it)) } ?: Json.Null,
-            Json.Num(at),
-            Json.Str(title),
-            Json.Str(text),
-        ) + listOfNotNull(device?.let { Json.Str(b64(it)) }),
-    )
+    internal fun encode(): Json.Obj = record {
+        "id" set id
+        "kind" set kind.wire
+        "account" set account
+        "at" set at
+        "title" set title
+        "text" set text
+        "device" set device
+    }
 
     companion object {
         /** The most alerts kept, and for how long. */
         const val KEEP = 200
         const val KEEP_MS = 30 * 86_400_000L
 
-        internal fun decode(j: Json): Alert? {
-            val a = j.items ?: return null
-            if (a.size < 6) return null
-            val id = a[0].num?.toInt() ?: return null
-            val kind = a[1].str?.let { AlertKind.of(it) } ?: return null
-            val account = a[2].bytes
-            val at = a[3].num ?: return null
-            val title = a[4].str ?: return null
-            val text = a[5].str ?: return null
-            val device = a.getOrNull(6).bytes
-            return Alert(id, kind, account, at, title, text, device)
-        }
+        internal fun decode(o: Json.Obj): Alert? = Alert(
+            o["id"].int ?: return null,
+            o["kind"].str?.let { AlertKind.of(it) } ?: return null,
+            o["account"].bytes,
+            o["at"].num ?: return null,
+            o["title"].str ?: return null,
+            o["text"].str ?: return null,
+            o["device"].bytes,
+        )
     }
 }
 
 /** An alert no notification has said yet ([Family.sayNext]), and whether it is worth a sound. */
-internal data class Unsaid(val alert: Alert, val ring: Boolean)
+internal data class Unsaid(val alert: Alert, val ring: Boolean) {
+    fun encode(): Json.Obj = record {
+        "alert" set alert.encode()
+        "ring" set ring
+    }
+
+    companion object {
+        fun decode(o: Json.Obj): Unsaid? =
+            Unsaid((o["alert"] as? Json.Obj)?.let { Alert.decode(it) } ?: return null, o["ring"].bool ?: return null)
+    }
+}

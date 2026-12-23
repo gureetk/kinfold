@@ -19,9 +19,8 @@ import Security
  * combined box: the 12-byte nonce, the ciphertext and the 16-byte tag.
  *
  * The key is in a Keychain access group of its own ([group]), which only the app and its two push
- * extensions are in, as they open the same files. Versions before this kept it in the app group,
- * which the widget is in too: it moves the first time one of the three asks for it. A build signed
- * without the group keeps it in the app group, and one without that, in the app's own.
+ * extensions are in, as they open the same files, and the widget isn't. A build signed without the
+ * group keeps it in the app group, and one without that, in the app's own.
  *
  * Until the phone is first unlocked after it starts, the Keychain gives no key. Each use asks again
  * until it does, so that an app that iOS started before that works afterwards.
@@ -75,7 +74,7 @@ final class KeychainSealer: NSObject, IosSealer {
     /** The access group of the key, with the team's prefix, as the build wrote it in Info.plist: the entitlements of the app and of its push extensions name it. */
     static let group = Bundle.main.object(forInfoDictionaryKey: "KinfoldKeychainGroup") as? String
 
-    /** The key, wherever it is, or if [mayMake] a new one: moved out of the app group if an earlier version left it there. */
+    /** The key, or if [mayMake] a new one, and where it is. */
     private static func load(_ mayMake: Bool) -> (SymmetricKey?, Int32, String) {
         // A build signed without the key's own group keeps it in the app group, and one without that, in the app's own.
         for (place, group) in [("own", Self.group), ("app_group", Shared.group)] {
@@ -88,19 +87,6 @@ final class KeychainSealer: NSObject, IosSealer {
     }
 
     private static func loadOrCreate(group: String?, _ mayMake: Bool) -> (Data?, OSStatus) {
-        // One an earlier version left in the app group. One is there too if the app was stopped
-        // halfway through moving it, or if an earlier version was installed over this one: it found
-        // no key, couldn't open the files, and started again with a key of its own, which counts.
-        if let group, group == Self.group {
-            let (old, status) = read(group: Shared.group)
-            if let old {
-                let moved = put(old, group: group)
-                guard moved == errSecSuccess else { return (nil, moved) }
-                SecItemDelete(item(Shared.group) as CFDictionary)
-            } else if status != errSecItemNotFound && status != errSecMissingEntitlement {
-                return (nil, status)
-            }
-        }
         // While the phone hasn't been unlocked, this is where it ends: nothing is made that may be there.
         let (kept, status) = read(group: group)
         if status != errSecItemNotFound || !mayMake { return (kept, status) }
@@ -136,30 +122,10 @@ final class KeychainSealer: NSObject, IosSealer {
         return SecItemAdd(added as CFDictionary, nil)
     }
 
-    /** [bytes] as the key in [group], in place of any there. */
-    private static func put(_ bytes: Data, group: String?) -> OSStatus {
-        let added = add(bytes, group: group)
-        if added != errSecDuplicateItem { return added }
-        return SecItemUpdate(item(group) as CFDictionary, [kSecValueData as String: bytes] as CFDictionary)
-    }
-
     #if DEBUG
-        /** For the simulator test: a key as the versions before left it, in the app group and nowhere else. */
-        static func leaveOldKey() -> Data {
-            if let group { SecItemDelete(item(group) as CFDictionary) }
-            let old = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
-            return put(old, group: Shared.group) == errSecSuccess ? old : Data()
-        }
-
         /** For the simulator test: the key gone from everywhere. */
         static func leaveNoKey() {
             for group in [Self.group, Shared.group, nil] { SecItemDelete(item(group) as CFDictionary) }
-        }
-
-        /** Whether [old] is the key now, in its own group, with nothing left in the app group. */
-        static func hasMoved(_ old: Data) -> Bool {
-            guard let group else { return false }
-            return read(group: group).0 == old && read(group: Shared.group).1 == errSecItemNotFound
         }
     #endif
 }

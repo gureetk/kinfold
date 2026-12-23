@@ -140,7 +140,7 @@ class SignedTimeTest {
         t.a.login()
         val trueNow = t.a.clock.now()
         val tenHours = 36_000_000UL
-        t.storage.write(Names.CLOCK, encode { u64(trueNow + tenHours); u64(trueNow) }) // as versions without a signed clock wrote it
+        t.storage.write(Names.CLOCK, encode { repeat(3) { u64(trueNow + tenHours) } })
         val later = assertNotNull(Client.load(p, t.server, t.storage))
         assertTrue(later.clock.now() >= trueNow + tenHours)
         later.sync(t.circle)

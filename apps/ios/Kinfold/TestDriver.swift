@@ -32,8 +32,6 @@
      *   history of the last hour and log how many points and segments it holds;
      * - `-KinfoldTestWidget YES`: once the test writes Documents/run-widget, read the widget's file
      *   as the widget does and log how many people it shows and whether it offers Check in;
-     * - `-KinfoldTestOldKey YES`: before the app asks for the key of its files, leave one where the
-     *   versions before kept it, then log whether the app moved it and uses it;
      * - `-KinfoldTestSheets YES`: once the test writes Documents/run-sheets, open the check-in sheet,
      *   show the question after a possible crash and take it away, then act as a tapped notification
      *   does, and log whether the question was in front of the sheet and whether the tap closed it;
@@ -50,20 +48,14 @@
 
         static var active: Bool { d.string(forKey: "KinfoldTestName") != nil }
 
-        private static var oldKey: Data?
-
         /** Before the app opens its files. */
         static func beforeKeys() {
-            if active, d.bool(forKey: "KinfoldTestOldKey") { oldKey = KeychainSealer.leaveOldKey() }
             if active, d.bool(forKey: "KinfoldTestLostKey") { KeychainSealer.leaveNoKey() }
         }
 
         static func run(_ model: Model) {
             guard let name = d.string(forKey: "KinfoldTestName") else { return }
             model.app.log(event: "test", keys: ["state"], values: ["start"])
-            if let oldKey {
-                model.app.log(event: "test", keys: ["state", "moved"], values: ["old_key", KotlinBoolean(value: KeychainSealer.hasMoved(oldKey))])
-            }
             if d.bool(forKey: "KinfoldTestLostKey") {
                 return model.keysGone ? model.startAgain() : failed(model, "the key isn't gone")
             }

@@ -240,7 +240,7 @@ class OlderDevicesDayTest {
         ahead += 25 * hour
         t.server.skew += 25 * hour
         val then = opened + (25 * hour).toULong()
-        t.storage.write(Names.CLOCK, encode { u64(then); u64(then) })
+        t.storage.write(Names.CLOCK, encode { repeat(3) { u64(then) } })
 
         // Two more hours. B requires post-quantum encryption, and opens a day.
         ahead += 2 * hour

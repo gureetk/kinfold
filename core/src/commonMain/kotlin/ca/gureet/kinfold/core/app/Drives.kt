@@ -8,6 +8,7 @@ import ca.gureet.kinfold.core.log.CircleState
 import ca.gureet.kinfold.core.log.Member
 import ca.gureet.kinfold.core.log.Role
 import ca.gureet.kinfold.core.payload.Json
+import ca.gureet.kinfold.core.payload.PositionE7
 import ca.gureet.kinfold.core.wire.Bytes
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -535,12 +536,46 @@ class Drives internal constructor(private val f: Family) {
 
     private fun historyDays(me: Member?): Int = me?.rules?.takeIf { me.role == Role.TEEN }?.historyDays ?: f.rec.historyDays
 
-    internal data class Mine(val drive: Drive, val sent: Boolean)
+    internal data class Mine(val drive: Drive, val sent: Boolean) {
+        fun encode(): Json.Obj = record {
+            "drive" set drive.encode()
+            "sent" set sent
+        }
 
-    internal class Waiting(val payload: Json.Obj, val wake: Boolean)
+        companion object {
+            fun decode(o: Json.Obj): Mine? = Mine(driveOf(o["drive"]) ?: return null, o["sent"].bool ?: return null)
+        }
+    }
+
+    internal class Waiting(val payload: Json.Obj, val wake: Boolean) {
+        fun encode(): Json.Obj = record {
+            "payload" set payload
+            "wake" set wake
+        }
+
+        companion object {
+            fun decode(o: Json.Obj): Waiting? = Waiting(o["payload"] as? Json.Obj ?: return null, o["wake"].bool ?: return null)
+        }
+    }
 
     /** Someone's drive. [sentStart] is its `start` as their phone sent it, which names the drive (§8.2), where [drive] has it as this phone counts it. */
-    internal data class Theirs(val account: Bytes, val drive: Drive, val phone: Boolean, val heardAt: Long, val keepDays: Int, val sentStart: Long)
+    internal data class Theirs(val account: Bytes, val drive: Drive, val phone: Boolean, val heardAt: Long, val keepDays: Int, val sentStart: Long) {
+        fun encode(): Json.Obj = record {
+            "account" set account
+            "drive" set drive.encode()
+            "phone" set phone
+            "heard_at" set heardAt
+            "keep_days" set keepDays
+            "sent_start" set sentStart
+        }
+
+        companion object {
+            fun decode(o: Json.Obj): Theirs? = Theirs(
+                o["account"].bytes ?: return null, driveOf(o["drive"]) ?: return null, o["phone"].bool ?: return null, o["heard_at"].num ?: return null,
+                o["keep_days"].int ?: return null, o["sent_start"].num ?: return null,
+            )
+        }
+    }
 
     companion object {
         internal const val FILE = "app-drives"
@@ -579,65 +614,61 @@ internal class DriveRecords {
     val outbox = ArrayList<Drives.Waiting>()
     var open: Json.Obj? = null
 
-    fun encode(): ByteArray = Json.Obj(
-        linkedMapOf<String, Json>(
-            "v" to Json.Num(1),
-            "share" to Json.Bool(share),
-            "share_phone" to Json.Bool(sharePhone),
-            "noticed" to Json.Bool(noticed),
-            "mine" to Json.Arr(mine.map { m -> Json.Arr(fields(m.drive) + listOf(Json.Num(flags(m.drive) or (if (m.sent) 4 else 0)))) }),
-            "theirs" to Json.Arr(
-                theirs.map { t ->
-                    Json.Arr(
-                        listOf(Json.Str(b64(t.account))) + fields(t.drive) +
-                            listOf(Json.Num(flags(t.drive) or (if (t.phone) 8 else 0)), Json.Num(t.heardAt), Json.Num(t.keepDays.toLong()), Json.Num(t.sentStart)),
-                    )
-                },
-            ),
-        ).also { m ->
-            open?.let { m["open"] = it }
-            if (outbox.isNotEmpty()) m["outbox"] = Json.Arr(outbox.map { Json.Arr(listOf(it.payload, Json.Bool(it.wake))) })
-        },
-    ).encode()
+    fun encode(): ByteArray = record {
+        "v" set 1
+        "share" set share
+        "share_phone" set sharePhone
+        "noticed" set noticed
+        "mine" set Json.Arr(mine.map { it.encode() })
+        "theirs" set Json.Arr(theirs.map { it.encode() })
+        "outbox" set Json.Arr(outbox.map { it.encode() })
+        "open" set open
+    }.encode()
 
     companion object {
-        private fun fields(d: Drive): List<Json> = listOf(
-            d.startMs, d.endMs, d.distM, d.topCms, d.brakes.toLong(), d.accels.toLong(), d.phoneS, d.fromLatE7, d.fromLonE7, d.toLatE7, d.toLonE7,
-        ).map { Json.Num(it) }
-
-        private fun flags(d: Drive): Long = (if (d.exact) 1L else 0L) or (if (d.passenger) 2L else 0L)
-
-        private fun drive(n: List<Long>, flags: Long): Drive =
-            Drive(n[0], n[1], n[2], n[3], n[4].toInt(), n[5].toInt(), n[6], n[7], n[8], n[9], n[10], flags and 1L != 0L, flags and 2L != 0L)
-
         fun decode(data: ByteArray?): DriveRecords? {
             val o = data?.let { Json.parseObject(it, Json.Limits.MESSAGE) } ?: return null
             val r = DriveRecords()
             r.share = o["share"].bool == true
             r.sharePhone = o["share_phone"].bool == true
             r.noticed = o["noticed"].bool == true
+            o["mine"].recordsInto(r.mine) { Drives.Mine.decode(it) }
+            o["theirs"].recordsInto(r.theirs) { Drives.Theirs.decode(it) }
+            o["outbox"].recordsInto(r.outbox) { Drives.Waiting.decode(it) }
             r.open = o["open"] as? Json.Obj
-            o["outbox"].items?.forEach { j ->
-                val a = j.items ?: return@forEach
-                val payload = a.getOrNull(0) as? Json.Obj ?: return@forEach
-                r.outbox.add(Drives.Waiting(payload, a.getOrNull(1).bool == true))
-            }
-            o["mine"].items?.forEach { j ->
-                val n = j.items?.map { it.num } ?: return@forEach
-                if (n.size < 12 || n.any { it == null }) return@forEach
-                val v = n.map { it!! }
-                r.mine.add(Drives.Mine(drive(v, v[11]), v[11] and 4L != 0L))
-            }
-            o["theirs"].items?.forEach { j ->
-                val a = j.items ?: return@forEach
-                if (a.size < 15) return@forEach
-                val account = a[0].bytes ?: return@forEach
-                val n = a.drop(1).map { it.num }
-                if (n.any { it == null }) return@forEach
-                val v = n.map { it!! }
-                r.theirs.add(Drives.Theirs(account, drive(v, v[11]), v[11] and 8L != 0L, v[12], v[13].toInt(), v.getOrNull(14) ?: v[0]))
-            }
             return r
         }
     }
+}
+
+private fun Drive.encode(): Json.Obj = record {
+    "start" set startMs
+    "end" set endMs
+    "dist" set distM
+    "top" set topCms
+    "brakes" set brakes
+    "accels" set accels
+    "phone" set phoneS
+    "from" set Records.positionJson(PositionE7(fromLatE7, fromLonE7))
+    "to" set Records.positionJson(PositionE7(toLatE7, toLonE7))
+    "exact" set exact
+    "passenger" set passenger
+}
+
+private fun driveOf(j: Json?): Drive? {
+    val o = j as? Json.Obj ?: return null
+    val from = Records.positionOf(o["from"]) ?: return null
+    val to = Records.positionOf(o["to"]) ?: return null
+    return Drive(
+        o["start"].num ?: return null,
+        o["end"].num ?: return null,
+        o["dist"].num ?: return null,
+        o["top"].num ?: return null,
+        o["brakes"].int ?: return null,
+        o["accels"].int ?: return null,
+        o["phone"].num ?: return null,
+        from.lat, from.lon, to.lat, to.lon,
+        o["exact"].bool ?: return null,
+        o["passenger"].bool ?: return null,
+    )
 }

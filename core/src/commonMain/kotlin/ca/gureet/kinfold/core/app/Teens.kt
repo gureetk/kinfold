@@ -1120,12 +1120,16 @@ internal class TeenRec {
         linkedMapOf(
             "asks" to Json.Arr(
                 asks.values.map { a ->
-                    Json.Arr(
-                        listOf(
-                            Json.Str(b64(a.id)), Json.Str(b64(a.teen)), Json.Num(a.kind.toLong()), Json.Num(a.start), Json.Num(a.end),
-                            orNull(a.note), Json.Num(a.at), Json.Str(a.answer.wire),
-                        ),
-                    )
+                    record {
+                        "id" set a.id
+                        "teen" set a.teen
+                        "kind" set a.kind
+                        "start" set a.start
+                        "end" set a.end
+                        "note" set a.note
+                        "at" set a.at
+                        "answer" set a.answer.wire
+                    }
                 },
             ),
             "choice_at" to Json.Num(choiceAt),
@@ -1133,64 +1137,51 @@ internal class TeenRec {
             "shared_since" to Json.Num(sharedSince),
             "shared_until" to orNull(sharedUntil),
             "told" to orNull(told),
-            "last_from" to Json.Obj(lastFrom.mapValues { Json.Num(it.value.at) }),
-            "last_wall" to walls(lastFrom),
+            "last_from" to Json.Obj(lastFrom.mapValues { Moment.toJson(it.value) }),
             "quiet_for" to Json.Obj(quietFor.mapValues { Json.Num(it.value) }),
-            "pos_from" to Json.Obj(posFrom.mapValues { Json.Num(it.value.at) }),
-            "pos_wall" to walls(posFrom),
+            "pos_from" to Json.Obj(posFrom.mapValues { Moment.toJson(it.value) }),
             "position_for" to Json.Obj(positionFor.mapValues { Json.Num(it.value) }),
             "said" to Json.Obj(said.mapValues { Json.Str(it.value) }),
             "said_at" to Json.Obj(saidAt.mapValues { Json.Num(it.value) }),
             "tamper_at" to Json.Obj(tamperAt.mapValues { Json.Num(it.value) }),
-            "sent_fix" to (sentFix?.let { Json.Arr(listOf(Json.Num(it.ts), Json.Num(it.latE7), Json.Num(it.lonE7), Json.Num(it.accM))) } ?: Json.Null),
+            "sent_fix" to (sentFix?.let { Records.seenJson(it) } ?: Json.Null),
             "sent_approx" to Json.Bool(sentApprox),
-            "sent_mock" to Json.Bool(sentFix?.mock == true),
             "sent_at" to Json.Num(sentAt),
             "guarded" to Json.Arr(guarded.sorted().map { Json.Str(it) }),
         ),
     )
 
-    /** The wall clock's readings of [times]. The monotonic clock's mean nothing to another process. */
-    private fun walls(times: Map<String, Moment>): Json = Json.Obj(times.entries.mapNotNull { (k, m) -> m.wall?.let { k to Json.Num(it) } }.toMap())
-
     companion object {
         fun decode(j: Json?): TeenRec {
             val r = TeenRec()
             val o = j as? Json.Obj ?: return r
-            (o["asks"].items ?: emptyList()).forEach { item ->
-                val a = item.items ?: return@forEach
-                val id = a.getOrNull(0).bytes?.takeIf { it.size == 8 } ?: return@forEach
-                val ask = PauseAsk(
-                    id,
-                    a.getOrNull(1).bytes?.takeIf { it.size == 16 } ?: return@forEach,
-                    a.getOrNull(2).num?.toInt() ?: return@forEach,
-                    a.getOrNull(3).num ?: return@forEach,
-                    a.getOrNull(4).num ?: return@forEach,
-                    a.getOrNull(5).str,
-                    a.getOrNull(6).num ?: return@forEach,
-                    PauseAnswer.of(a.getOrNull(7).str) ?: return@forEach,
+            val asks = ArrayList<PauseAsk>()
+            o["asks"].recordsInto(asks) { a ->
+                PauseAsk(
+                    a["id"].bytes?.takeIf { it.size == 8 } ?: return@recordsInto null,
+                    a["teen"].bytes?.takeIf { it.size == 16 } ?: return@recordsInto null,
+                    a["kind"].int ?: return@recordsInto null,
+                    a["start"].num ?: return@recordsInto null,
+                    a["end"].num ?: return@recordsInto null,
+                    a["note"].str,
+                    a["at"].num ?: return@recordsInto null,
+                    PauseAnswer.of(a["answer"].str) ?: return@recordsInto null,
                 )
-                r.asks[b64(id)] = ask
             }
+            asks.associateByTo(r.asks) { b64(it.id) }
             r.choiceAt = o.long("choice_at") ?: 0L
             r.shared = o.string("shared")
             r.sharedSince = o["shared_since"].num ?: 0L
             r.sharedUntil = o["shared_until"].num
             r.told = o.string("told")
-            fun moments(at: String, wall: String, into: HashMap<String, Moment>) {
-                val walls = o.fields[wall].fields
-                o.fields[at].fields?.forEach { (k, v) -> v.num?.let { into[k] = Moment(it, walls?.get(k).num) } }
-            }
-            moments("last_from", "last_wall", r.lastFrom)
+            o["last_from"].recordsInto(r.lastFrom) { Moment.of(it) }
             o["quiet_for"].fields?.forEach { (k, v) -> v.num?.let { r.quietFor[k] = it } }
-            moments("pos_from", "pos_wall", r.posFrom)
+            o["pos_from"].recordsInto(r.posFrom) { Moment.of(it) }
             o["position_for"].fields?.forEach { (k, v) -> v.num?.let { r.positionFor[k] = it } }
             o["said"].fields?.forEach { (k, v) -> v.str?.let { r.said[k] = it } }
             o["said_at"].fields?.forEach { (k, v) -> v.num?.let { r.saidAt[k] = it } }
             o["tamper_at"].fields?.forEach { (k, v) -> v.num?.let { r.tamperAt[k] = it } }
-            o["sent_fix"].items?.mapNotNull { it.num }?.takeIf { it.size == 4 }?.let { (ts, lat, lon, acc) ->
-                r.sentFix = Seen(ts, lat, lon, acc, null, null, null, mock = o["sent_mock"].bool == true)
-            }
+            r.sentFix = Records.seenOf(o["sent_fix"])
             r.sentApprox = o["sent_approx"].bool == true
             r.sentAt = o["sent_at"].num ?: 0L
             (o["guarded"].items ?: emptyList()).forEach { it.str?.let { s -> r.guarded.add(s) } }

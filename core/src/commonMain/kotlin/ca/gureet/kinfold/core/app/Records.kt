@@ -211,7 +211,7 @@ internal class Records {
         o["heard"] = numbers(heard)
         o["seen_by"] = Json.Obj(seenBy.mapValues { seenJson(it.value) })
         o["heard_by"] = numbers(heardBy)
-        o["battery_by"] = Json.Obj(batteryBy.mapValues { batJson(it.value) })
+        o["battery_by"] = Json.Obj(batteryBy.mapValues { it.value.encode() })
         o["seen_from"] = Json.Obj(seenFrom.mapValues { Json.Str(it.value) })
         o["device_names"] = Json.Obj(deviceNames.mapValues { Json.Str(it.value) })
         o["seqs"] = seqsJson(seqs)
@@ -221,38 +221,58 @@ internal class Records {
         o["profile_for"] = strings(profileFor.sorted())
         o["grants"] = numbers(grants)
         o["watching"] = strings(watching.sorted())
-        o["live"] = Json.Arr(live.map { Json.Arr(listOf(Json.Str(b64(it.from)), Json.Num(it.at), Json.Bool(it.honored))) })
-        o["battery"] = Json.Obj(battery.mapValues { batJson(it.value) })
+        o["live"] = Json.Arr(
+            live.map { ask ->
+                record {
+                    "from" set ask.from
+                    "at" set ask.at
+                    "honored" set ask.honored
+                }
+            },
+        )
+        o["battery"] = Json.Obj(battery.mapValues { it.value.encode() })
         o["battery_alert_at"] = numbers(batteryAlertAt)
-        o["sharing"] = Json.Obj(sharing.mapValues { (_, h) -> Json.Arr(listOfNotNull(Json.Str(h.how), Json.Num(h.ts), h.device?.let { Json.Str(it) })) })
+        o["sharing"] = Json.Obj(sharing.mapValues { it.value.encode() })
         o["sos"] = Json.Obj(sos.mapValues { (_, r) -> r.encode() })
         o["alerts"] = Json.Arr(alerts.map { it.encode() })
         o["alert_seq"] = Json.Num(alertSeq.toLong())
         o["alerts_seen"] = Json.Num(alertsSeen.toLong())
         o["alerts_taken"] = strings(alertsTaken)
         said?.let { o["said"] = it.encode() }
-        o["unsaid"] = Json.Arr(unsaid.map { Json.Arr(listOf(it.alert.encode(), Json.Bool(it.ring))) })
+        o["unsaid"] = Json.Arr(unsaid.map { it.encode() })
         o["precision"] = Json.Str(precision.wire)
-        o["approx"] = Json.Arr(
-            listOf(
-                approx.reported?.let { Json.Arr(listOf(Json.Num(it.lat), Json.Num(it.lon))) } ?: Json.Null,
-                Json.Num(approx.sentAt),
-                approx.cell?.let { Json.Arr(listOf(Json.Num(it.lat), Json.Num(it.lon))) } ?: Json.Null,
-                Json.Num(approx.cellSince),
-            ),
-        )
+        o["approx"] = record {
+            "reported" set approx.reported?.let { positionJson(it) }
+            "sent_at" set approx.sentAt
+            "cell" set approx.cell?.let { positionJson(it) }
+            "cell_since" set approx.cellSince
+        }
         o["links_opened"] = strings(linksOpened.sorted())
         o["history_days"] = Json.Num(historyDays.toLong())
         o["hide_names"] = Json.Bool(hideNames)
         o["units"] = Json.Str(units.wire)
-        o["schedule"] = Json.Arr(schedule.map { w -> Json.Arr(listOf(w.kind, w.days, w.startMin, w.endMin).map { Json.Num(it.toLong()) }) })
+        o["schedule"] = Json.Arr(
+            schedule.map { w ->
+                record {
+                    "kind" set w.kind
+                    "days" set w.days
+                    "start_min" set w.startMin
+                    "end_min" set w.endMin
+                }
+            },
+        )
         o["schedule_tz"] = Json.Str(scheduleTz)
         o["choice_at"] = Json.Num(choiceAt)
         o["grant_min"] = Json.Obj(grantMin.mapValues { Json.Num(it.value.toLong()) })
         o["grant_top"] = numbers(grantTop)
         o["teens"] = teens.encode()
         o["phone"] = phone.encode()
-        changesCircle?.let { o["changes"] = Json.Arr(listOf(Json.Str(it), Json.Num(changesSeq))) }
+        changesCircle?.let { circle ->
+            o["changes"] = record {
+                "circle" set circle
+                "seq" set changesSeq
+            }
+        }
         o["retired_keys"] = strings(retiredKeys.sorted())
         o["differs_at"] = numbers(differsAt)
         if (forkTold.isNotEmpty()) o["fork_told"] = strings(forkTold.sorted())
@@ -261,7 +281,12 @@ internal class Records {
         if (unreadable.isNotEmpty()) o["unreadable"] = Json.Obj(unreadable.mapValues { (_, seen) -> numbers(seen) })
         if (unreadableAt.isNotEmpty()) o["unreadable_at"] = numbers(unreadableAt)
         if (leftOutTold.isNotEmpty()) o["left_out_told"] = strings(leftOutTold.sorted())
-        requireFailingSince?.let { o["require_failing"] = Json.Arr(listOf(Json.Num(it), Json.Bool(requireFailingTold))) }
+        requireFailingSince?.let { since ->
+            o["require_failing"] = record {
+                "since" set since
+                "told" set requireFailingTold
+            }
+        }
         mySos?.let { o["my_sos"] = it.encode() }
         return Json.Obj(o).encode()
     }
@@ -270,19 +295,16 @@ internal class Records {
     private fun readPeople(o: Json.Obj) {
         o["names"].fields?.forEach { (k, v) -> PlainText.line(v.str)?.let { names[k] = it } }
         o["device_names"].fields?.forEach { (k, v) -> PlainText.line(v.str)?.let { deviceNames[k] = it } }
-        o["seen"].fields?.forEach { (k, v) -> seenOf(v)?.let { seen[k] = it } }
-        o["seen_by"].fields?.forEach { (k, v) -> seenOf(v)?.let { seenBy[k] = it } }
+        o["seen"].recordsInto(seen) { seenOf(it) }
+        o["seen_by"].recordsInto(seenBy) { seenOf(it) }
         o["seen_from"].fields?.forEach { (k, v) -> v.str?.let { seenFrom[k] = it } }
         o["heard"].numbersInto(heard)
         o["heard_by"].numbersInto(heardBy)
-        o["battery"].fields?.forEach { (k, v) -> batOf(v)?.let { battery[k] = it } }
-        o["battery_by"].fields?.forEach { (k, v) -> batOf(v)?.let { batteryBy[k] = it } }
+        o["battery"].recordsInto(battery) { Bat.decode(it) }
+        o["battery_by"].recordsInto(batteryBy) { Bat.decode(it) }
         o["battery_alert_at"].numbersInto(batteryAlertAt)
-        o["sharing"].fields?.forEach { (k, v) ->
-            val a = v.items ?: return@forEach
-            sharing[k] = Shared(a.getOrNull(0).str ?: return@forEach, a.getOrNull(1).num ?: return@forEach, a.getOrNull(2).str)
-        }
-        o["sos"].fields?.forEach { (k, v) -> SosRec.decode(v)?.let { sos[k] = it } }
+        o["sharing"].recordsInto(sharing) { Shared.decode(it) }
+        o["sos"].recordsInto(sos) { SosRec.decode(it) }
         seqsOf(o["seqs"], seqs)
         seqsOf(o["status_seqs"], statusSeqs)
         seqsOf(o["profile_seqs"], profileSeqs)
@@ -294,22 +316,18 @@ internal class Records {
         o["grant_min"].fields?.forEach { (k, v) -> v.num?.let { grantMin[k] = it.toInt() } }
         o["grant_top"].numbersInto(grantTop)
         o["watching"].stringsInto(watching)
-        o["live"].items?.forEach { item ->
-            val a = item.items ?: return@forEach
-            live.add(LiveAsk(a.getOrNull(0).bytes ?: return@forEach, a.getOrNull(1).num ?: return@forEach, a.getOrNull(2).bool == true))
+        o["live"].recordsInto(live) { a ->
+            LiveAsk(a["from"].bytes ?: return@recordsInto null, a["at"].num ?: return@recordsInto null, a["honored"].bool ?: return@recordsInto null)
         }
     }
 
     private fun readAlerts(o: Json.Obj) {
-        o["alerts"].items?.forEach { j -> Alert.decode(j)?.let { alerts.add(it) } }
-        alertSeq = maxOf(o.long("alert_seq")?.toInt() ?: 0, alerts.maxOfOrNull { it.id } ?: 0)
-        alertsSeen = o.long("alerts_seen")?.toInt() ?: 0
+        o["alerts"].recordsInto(alerts) { Alert.decode(it) }
+        alertSeq = o["alert_seq"].int ?: 0
+        alertsSeen = o["alerts_seen"].int ?: 0
         o["alerts_taken"].stringsInto(alertsTaken)
-        said = o["said"]?.let { Alert.decode(it) }
-        o["unsaid"].items?.forEach { j ->
-            val a = j.items ?: return@forEach
-            unsaid.add(Unsaid(Alert.decode(a.getOrNull(0) ?: return@forEach) ?: return@forEach, a.getOrNull(1).bool ?: true))
-        }
+        said = (o["said"] as? Json.Obj)?.let { Alert.decode(it) }
+        o["unsaid"].recordsInto(unsaid) { Unsaid.decode(it) }
         o["links_opened"].stringsInto(linksOpened)
     }
 
@@ -319,19 +337,22 @@ internal class Records {
         profileAt = o.long("profile_at") ?: 0
         profileFor = o["profile_for"].items?.mapNotNull { it.str }?.toSet() ?: emptySet()
         precision = Precision.of(o.string("precision"))
-        o["approx"].items?.let { a ->
-            approx.reported = pairOf(a.getOrNull(0))
-            approx.sentAt = a.getOrNull(1).num ?: 0
-            approx.cell = pairOf(a.getOrNull(2))
-            approx.cellSince = a.getOrNull(3).num ?: 0
+        (o["approx"] as? Json.Obj)?.let { a ->
+            approx.reported = positionOf(a["reported"])
+            approx.sentAt = a["sent_at"].num ?: 0
+            approx.cell = positionOf(a["cell"])
+            approx.cellSince = a["cell_since"].num ?: 0
         }
         hideNames = o["hide_names"].bool == true
         units = Units.of(o.string("units"))
-        schedule = o["schedule"].items?.mapNotNull { j ->
-            val n = j.items?.map { it.num?.toInt() } ?: return@mapNotNull null
-            if (n.size != 4 || n.any { it == null }) return@mapNotNull null
-            Window(n[0]!!, n[1]!!, n[2]!!, n[3]!!).takeIf { it.isValid }
-        }?.take(Schedules.MAX_WINDOWS) ?: emptyList()
+        val windows = ArrayList<Window>()
+        o["schedule"].recordsInto(windows) { w ->
+            Window(
+                w["kind"].int ?: return@recordsInto null, w["days"].int ?: return@recordsInto null,
+                w["start_min"].int ?: return@recordsInto null, w["end_min"].int ?: return@recordsInto null,
+            ).takeIf { it.isValid }
+        }
+        schedule = windows.take(Schedules.MAX_WINDOWS)
         scheduleTz = o.string("schedule_tz") ?: ""
         choiceAt = o.long("choice_at") ?: 0
         historyDays = o.long("history_days")?.takeIf { it in 1..History.MAX_DAYS.toLong() }?.toInt() ?: History.DEFAULT_DAYS
@@ -339,9 +360,9 @@ internal class Records {
 
     /** What the person has been told of the circle's changes and of its devices, so that it isn't told twice. */
     private fun readWarnings(o: Json.Obj) {
-        o["changes"].items?.let { a ->
-            val circle = a.getOrNull(0).str
-            val seq = a.getOrNull(1).num
+        (o["changes"] as? Json.Obj)?.let { a ->
+            val circle = a["circle"].str
+            val seq = a["seq"].num
             if (circle != null && seq != null) {
                 changesCircle = circle
                 changesSeq = seq
@@ -355,9 +376,9 @@ internal class Records {
         o["left_out_told"].stringsInto(leftOutTold)
         o["unreadable"].fields?.forEach { (k, v) -> v.numbersInto(unreadable.getOrPut(k) { HashMap() }) }
         o["unreadable_at"].numbersInto(unreadableAt)
-        o["require_failing"].items?.let { a ->
-            requireFailingSince = a.getOrNull(0).num
-            requireFailingTold = requireFailingSince != null && a.getOrNull(1).bool == true
+        (o["require_failing"] as? Json.Obj)?.let { a ->
+            requireFailingSince = a["since"].num
+            requireFailingTold = requireFailingSince != null && a["told"].bool == true
         }
     }
 
@@ -372,40 +393,41 @@ internal class Records {
                 readWarnings(o)
                 teens = TeenRec.decode(o["teens"])
                 phone = PhoneRec.decode(o["phone"])
-                o["my_sos"].items?.let { mySos = MySos.decode(it) }
+                mySos = (o["my_sos"] as? Json.Obj)?.let { MySos.decode(it) }
             }
         }
 
-        /** A position kept as its four numbers, or null where one is missing: there was none. */
-        fun position(ts: Long?, latE7: Long?, lonE7: Long?, accM: Long?): Seen? =
-            if (ts == null || latE7 == null || lonE7 == null || accM == null) null else Seen(ts, latE7, lonE7, accM, null, null, null)
+        fun positionJson(p: PositionE7): Json = record {
+            "lat" set p.lat
+            "lon" set p.lon
+        }
 
-        private fun pairOf(j: Json?): PositionE7? =
-            j.items?.let { a -> a.getOrNull(0).num?.let { lat -> a.getOrNull(1).num?.let { lon -> PositionE7(lat, lon) } } }
+        fun positionOf(j: Json?): PositionE7? {
+            val o = j as? Json.Obj ?: return null
+            return PositionE7(o["lat"].num ?: return null, o["lon"].num ?: return null)
+        }
 
-        private fun seenJson(s: Seen): Json = Json.Obj(
-            buildMap {
-                put("ts", Json.Num(s.ts))
-                put("lat", Json.Num(s.latE7))
-                put("lon", Json.Num(s.lonE7))
-                put("acc", Json.Num(s.accM))
-                s.bat?.let { put("bat", Json.Num(it)) }
-                s.charging?.let { put("chg", Json.Bool(it)) }
-                s.act?.let { put("act", Json.Str(it)) }
-                if (s.mock) put("mock", Json.Bool(true))
-            },
-        )
+        fun seenJson(s: Seen): Json = record {
+            "ts" set s.ts
+            "lat" set s.latE7
+            "lon" set s.lonE7
+            "acc" set s.accM
+            "bat" set s.bat
+            "chg" set s.charging
+            "act" set s.act
+            if (s.mock) "mock" set true
+        }
 
-        private fun seenOf(v: Json): Seen? {
-            val s = v as? Json.Obj ?: return null
+        fun seenOf(j: Json?): Seen? {
+            val s = j as? Json.Obj ?: return null
             return Seen(
-                s.long("ts") ?: return null,
-                s.long("lat") ?: return null,
-                s.long("lon") ?: return null,
-                s.long("acc") ?: return null,
-                s.long("bat"),
+                s["ts"].num ?: return null,
+                s["lat"].num ?: return null,
+                s["lon"].num ?: return null,
+                s["acc"].num ?: return null,
+                s["bat"].num,
                 s["chg"].bool,
-                s.string("act"),
+                s["act"].str,
                 s["mock"].bool == true,
             )
         }
@@ -417,23 +439,33 @@ internal class Records {
             j.fields?.forEach { (k, v) -> v.str?.toULongOrNull()?.let { to[k] = it } }
         }
 
-        private fun batJson(b: Bat): Json =
-            Json.Arr(listOfNotNull(Json.Num(b.pct.toLong()), orNull(b.charging), Json.Num(b.ts), b.device?.let { Json.Str(it) }))
-
-        private fun batOf(v: Json): Bat? {
-            val a = v.items ?: return null
-            return Bat(
-                a.getOrNull(0).num?.toInt() ?: return null,
-                a.getOrNull(1).bool,
-                a.getOrNull(2).num ?: return null,
-                a.getOrNull(3).str,
-            )
-        }
     }
 }
 
-/** A battery as a phone last reported it, and that phone's device ID (null in records from before it was kept). */
-internal class Bat(val pct: Int, val charging: Boolean?, val ts: Long, val device: String?)
+/** A battery as a phone last reported it, and that phone's device ID. */
+internal class Bat(val pct: Int, val charging: Boolean?, val ts: Long, val device: String) {
+    fun encode(): Json.Obj = record {
+        "pct" set pct
+        "chg" set charging
+        "ts" set ts
+        "device" set device
+    }
 
-/** How a phone last said it shares (`sharing`, `approx` or `paused`), when, and its device ID (null in records from before it was kept). */
-internal class Shared(val how: String, val ts: Long, val device: String?)
+    companion object {
+        fun decode(o: Json.Obj): Bat? =
+            Bat(o["pct"].int ?: return null, o["chg"].bool, o["ts"].num ?: return null, o["device"].str ?: return null)
+    }
+}
+
+/** How a phone last said it shares (`sharing`, `approx` or `paused`), when, and its device ID. */
+internal class Shared(val how: String, val ts: Long, val device: String) {
+    fun encode(): Json.Obj = record {
+        "how" set how
+        "ts" set ts
+        "device" set device
+    }
+
+    companion object {
+        fun decode(o: Json.Obj): Shared? = Shared(o["how"].str ?: return null, o["ts"].num ?: return null, o["device"].str ?: return null)
+    }
+}

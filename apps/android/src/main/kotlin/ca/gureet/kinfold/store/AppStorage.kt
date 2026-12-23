@@ -3,6 +3,7 @@ package ca.gureet.kinfold.store
 
 import ca.gureet.kinfold.core.client.IdentityVault
 import ca.gureet.kinfold.core.client.Storage
+import ca.gureet.kinfold.core.client.DeviceKeys
 import ca.gureet.kinfold.core.client.StorageDamagedException
 import java.io.File
 import java.io.FileOutputStream
@@ -92,12 +93,11 @@ class AppStorage(private val dir: File, private val sealer: Sealer, override val
     fun hasDevice(): Boolean = file(DEVICE).exists() && file(SERVER).exists()
 
     /**
-     * Whether the device's own keys open. If they don't, the key in the Keystore that seals every
-     * secret file is gone, and what this phone keeps can't be read any more.
+     * Whether the device's own keys open, and are this version's. If they don't open, the key in the
+     * Keystore that seals every secret file is gone; either way what this phone keeps can't be read.
      */
     fun keysOpen(): Boolean = try {
-        read(DEVICE)
-        true
+        read(DEVICE)?.let { DeviceKeys.isReadable(it) } ?: true
     } catch (_: StorageDamagedException) {
         false
     }
@@ -112,7 +112,6 @@ class AppStorage(private val dir: File, private val sealer: Sealer, override val
         private const val DEVICE = "device"
         private const val SERVER = "server"
         private const val LINKS = "links"
-        private const val SHARES = "shares"
         private const val PENDING_TOKEN = "pending-token"
 
         /**
@@ -123,6 +122,6 @@ class AppStorage(private val dir: File, private val sealer: Sealer, override val
 
         /** The names whose content is secret. */
         fun sealed(name: String): Boolean =
-            name == DEVICE || name == LINKS || name == SHARES || name == PENDING_TOKEN || SEALED_PREFIXES.any { name.startsWith(it) }
+            name == DEVICE || name == LINKS || name == PENDING_TOKEN || SEALED_PREFIXES.any { name.startsWith(it) }
     }
 }

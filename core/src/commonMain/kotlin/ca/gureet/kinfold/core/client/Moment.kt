@@ -60,12 +60,17 @@ internal data class Moment(val at: Long, val wall: Long? = null, val mono: Long?
 
     companion object {
         /** What is kept of [m] in a file: not its monotonic reading, which means nothing to the process that reads it. */
-        fun toJson(m: Moment?): Json = if (m == null) Json.Null else Json.Arr(listOf(Json.Num(m.at), m.wall?.let { Json.Num(it) } ?: Json.Null))
+        fun toJson(m: Moment): Json = Json.Obj(
+            buildMap {
+                put("at", Json.Num(m.at))
+                m.wall?.let { put("wall", Json.Num(it)) }
+            },
+        )
 
         /** What [toJson] made. */
         fun of(j: Json?): Moment? {
-            val a = (j as? Json.Arr)?.items ?: return null
-            return Moment((a.getOrNull(0) as? Json.Num)?.value ?: return null, (a.getOrNull(1) as? Json.Num)?.value)
+            val o = j as? Json.Obj ?: return null
+            return Moment(o.long("at") ?: return null, o.long("wall"))
         }
 
         /** By how much a phone's wall clock may be put right without counting as time that passed. */

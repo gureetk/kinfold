@@ -110,14 +110,13 @@ internal class PhoneSettings(private val f: Family) {
 
     /**
      * Takes a report from [d] made at [ts] into the device's record, unless a later one is there
-     * already: by its envelope's number (§8.2), or by its time where the record is from before
-     * those were kept. Returns the record as it was before, or null if the report was older.
+     * already, by its envelope's number (§8.2). Returns the record as it was before, or null if the report was older.
      */
     private suspend fun report(d: Delivery, ts: Long, change: (DeviceReport) -> DeviceReport): DeviceReport? = f.lock.withLock {
         val dev = b64(d.sender.id)
         val old = f.rec.phone.by[dev]
-        if (old != null && if (old.seq != null) d.seq < old.seq else old.ts > ts) return@withLock null
-        val was = old ?: DeviceReport(b64(d.sender.accountId), ts, emptySet(), stopped = false, mock = false)
+        if (old != null && d.seq < old.seq) return@withLock null
+        val was = old ?: DeviceReport(b64(d.sender.accountId), ts, emptySet(), stopped = false, mock = false, d.seq)
         f.rec.phone.by[dev] = change(was).copy(ts = ts, seq = d.seq)
         f.saveSoon()
         was
@@ -188,9 +187,9 @@ internal class PhoneSettings(private val f: Family) {
 
 /**
  * What one phone or tablet last said about its own settings, by its own trusted time, and the
- * number of the envelope that said it (null in records from before it was kept).
+ * number of the envelope that said it.
  */
-internal data class DeviceReport(val account: String, val ts: Long, val flags: Set<String>, val stopped: Boolean, val mock: Boolean, val seq: ULong? = null)
+internal data class DeviceReport(val account: String, val ts: Long, val flags: Set<String>, val stopped: Boolean, val mock: Boolean, val seq: ULong)
 
 /** The record [PhoneSettings] keeps, inside the family's file. */
 internal class PhoneRec {
@@ -217,12 +216,14 @@ internal class PhoneRec {
             "mock" to Json.Bool(mockOn),
             "by" to Json.Obj(
                 by.mapValues { (_, r) ->
-                    Json.Arr(
-                        listOfNotNull(
-                            Json.Str(r.account), Json.Num(r.ts), Json.Arr(r.flags.sorted().map { Json.Str(it) }), Json.Bool(r.stopped), Json.Bool(r.mock),
-                            r.seq?.let { Json.Str(it.toString()) },
-                        ),
-                    )
+                    record {
+                        "account" set r.account
+                        "ts" set r.ts
+                        "flags" set strings(r.flags.sorted())
+                        "stopped" set r.stopped
+                        "mock" set r.mock
+                        "seq" set r.seq
+                    }
                 },
             ),
             "alert_at" to Json.Obj(alertAt.mapValues { Json.Num(it.value) }),
@@ -237,13 +238,10 @@ internal class PhoneRec {
             r.mine = strs(o["mine"])
             r.zone = o.string("zone")
             r.mockOn = o["mock"].bool == true
-            o["by"].fields?.forEach { (k, v) ->
-                val a = v.items ?: return@forEach
-                val account = a.getOrNull(0).str ?: return@forEach
-                val ts = a.getOrNull(1).num ?: return@forEach
-                r.by[k] = DeviceReport(
-                    account, ts, strs(a.getOrNull(2)), a.getOrNull(3).bool == true, a.getOrNull(4).bool == true,
-                    a.getOrNull(5).str?.toULongOrNull(),
+            o["by"].recordsInto(r.by) { d ->
+                DeviceReport(
+                    d["account"].str ?: return@recordsInto null, d["ts"].num ?: return@recordsInto null, strs(d["flags"]),
+                    d["stopped"].bool ?: return@recordsInto null, d["mock"].bool ?: return@recordsInto null, d["seq"].ulong ?: return@recordsInto null,
                 )
             }
             o["alert_at"].fields?.forEach { (k, v) -> v.num?.let { r.alertAt[k] = it } }

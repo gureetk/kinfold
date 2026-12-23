@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 package ca.gureet.kinfold.core.app
 
+import ca.gureet.kinfold.core.client.DeviceKeys
 import ca.gureet.kinfold.core.client.IdentityLockedException
 import ca.gureet.kinfold.core.client.IdentityUse
 import ca.gureet.kinfold.core.client.IdentityVault
@@ -311,13 +312,12 @@ class FileStorage private constructor(private val dir: String, private val seale
     fun hasDevice(): Boolean = fm.fileExistsAtPath(path(DEVICE)) && fm.fileExistsAtPath(path(SERVER))
 
     /**
-     * Whether the device's own keys open. If they don't, though the phone gives a key, that isn't
-     * the key that sealed them, and what this phone keeps can't be read any more. True while it
-     * can't be told, as before the phone is first unlocked.
+     * Whether the device's own keys open, and are this version's. If they don't open, though the
+     * phone gives a key, that isn't the key that sealed them; either way what this phone keeps can't
+     * be read. True while it can't be told, as before the phone is first unlocked.
      */
     fun keysOpen(): Boolean = try {
-        read(DEVICE)
-        true
+        read(DEVICE)?.let { DeviceKeys.isReadable(it) } ?: true
     } catch (_: StorageDamagedException) {
         false
     } catch (_: IllegalStateException) {
@@ -347,7 +347,6 @@ class FileStorage private constructor(private val dir: String, private val seale
         private const val DEVICE = "device"
         private const val SERVER = "server"
         private const val LINKS = "links"
-        private const val SHARES = "shares"
         private const val PENDING_TOKEN = "pending-token"
 
         /**
@@ -359,6 +358,6 @@ class FileStorage private constructor(private val dir: String, private val seale
 
         /** The names whose content is secret. */
         fun sealed(name: String): Boolean =
-            name == DEVICE || name == LINKS || name == SHARES || name == PENDING_TOKEN || SEALED_PREFIXES.any { name.startsWith(it) }
+            name == DEVICE || name == LINKS || name == PENDING_TOKEN || SEALED_PREFIXES.any { name.startsWith(it) }
     }
 }

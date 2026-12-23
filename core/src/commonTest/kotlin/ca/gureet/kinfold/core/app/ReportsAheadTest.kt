@@ -248,22 +248,6 @@ class ReportsAheadTest {
         assertEquals(listOf(AlertKind.SOS, AlertKind.SOS_ENDED, AlertKind.SOS), told.kinds)
     }
 
-    /** Records from before the envelope was kept: the SOS counts as sent when its position was taken. */
-    @Test
-    fun anSosKeptByAnEarlierVersionStillEnds() = blocking {
-        val host = Host()
-        val t = host.t.toLong()
-        host.storage.write(Family.FILE, """{"precision":"exact","sos":{"$key":[true,${t - 60_000},${t - 1_000},491000000,-1231000000,10,null,false]}}""".encodeToByteArray())
-        val (f, told) = family(host)
-        f.hears(said(phone, host.t, host.t, *sos("cancel", t)))
-        assertEquals(listOf(AlertKind.SOS_ENDED), told.kinds)
-        f.flush()
-        val kept = assertNotNull(Family(host).also { it.refresh() }.rec.sos[key])
-        assertEquals(b64(phone.id), kept.device)
-        assertEquals(1UL, kept.seq)
-        assertEquals(t, kept.at)
-    }
-
     // ---- what came late ----
 
     /** An SOS the server kept back says so; one just sent doesn't, however old its position. */
@@ -286,7 +270,11 @@ class ReportsAheadTest {
 
     // ---- times kept from before ----
 
-    /** Times that an earlier version kept as they came: up to a day ahead they count as now, and further ahead they are forgotten. */
+    /** An SOS as the family's file holds it, from a position taken at [ts]. */
+    private fun sosKept(started: Long, ts: Long): String =
+        """{"active":true,"started":$started,"position":{"ts":$ts,"lat":1,"lon":2,"acc":3},"crash":false,"device":"${b64(phone.id)}","seq":"0","at":$ts}"""
+
+    /** Times that got into the file as they came: up to a day ahead they count as now, and further ahead they are forgotten. */
     @Test
     fun keptTimesAheadArePutRight() = blocking {
         val host = Host()
@@ -299,7 +287,7 @@ class ReportsAheadTest {
             Family.FILE,
             (
                 """{"precision":"exact","seen":{"$key":{"ts":${t + hour},"lat":1,"lon":2,"acc":3},"$bob":{"ts":$year,"lat":1,"lon":2,"acc":3}},"seen_from":{"$key":"$dev","$bob":"x"},"heard":{"$key":${t + hour},"$bob":$year},""" +
-                    """"battery_alert_at":{"$key":$year},"profile_at":$year,"sos":{"$key":[true,${t + hour - 5},${t + hour},1,2,3,null,false],"$bob":[true,$year,$year,1,2,3,null,false]}}"""
+                    """"battery_alert_at":{"$key":$year},"profile_at":$year,"sos":{"$key":${sosKept(t + hour - 5, t + hour)},"$bob":${sosKept(year, year)}}}"""
                 ).encodeToByteArray(),
         )
         val f = Family(host)

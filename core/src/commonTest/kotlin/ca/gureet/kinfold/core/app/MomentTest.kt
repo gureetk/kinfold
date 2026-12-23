@@ -45,7 +45,7 @@ class MomentTest {
         val next = Moment.of(Moment.toJson(back))!!
         assertEquals(50 * minute, later(0, -580, null).since(next))
         assertSame(start, start.kept(later(3, 3, 3)), "nothing to put right")
-        // Records from before a wall clock was kept count from the first look.
+        // One with no reading of the wall clock counts from the first look.
         assertEquals(20 * minute, later(0, 30, 20).since(Moment(start.at).kept(later(0, 0, 0))))
     }
 
@@ -93,7 +93,7 @@ class MomentTest {
     fun walksKeepWhenTheyWereHeard() {
         val r = WalkRecords()
         r.mine = Walks.Mine(Bytes.zero(8), 1, 2, null, null, asked = false, from = Moment(3, 4))
-        r.theirs.add(Walks.Theirs(Bytes.zero(16), Bytes.zero(8), 1, 2, null, null, alerted = false, device = null, seq = 5UL, from = Moment(6)))
+        r.theirs.add(Walks.Theirs(Bytes.zero(16), Bytes.zero(8), 1, 2, null, null, alerted = false, device = Bytes.zero(16), seq = 5UL, from = Moment(6)))
         val back = WalkRecords.decode(r.encode())!!
         assertEquals(r.mine, back.mine)
         assertEquals(r.theirs, back.theirs)

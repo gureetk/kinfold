@@ -12,8 +12,6 @@ import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.wire.Bytes
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
 
 /**
  * An envelope with a lower number never replaces what a higher one from the same device set
@@ -142,25 +140,5 @@ class OlderEnvelopesTest {
         again.hears(12, *sos("cancel"))
         started().hears(12, *sos("cancel"))
         assertEquals(listOf(AlertKind.SOS, AlertKind.SOS, AlertKind.SOS_ENDED, AlertKind.SOS_ENDED), told)
-    }
-
-    /** Records from before the numbers were kept go by the times until each device's next envelope. */
-    @Test
-    fun recordsWithoutNumbersGoByTheirTimes() = blocking {
-        val one = started()
-        one.hears(10, *loc(now - 5 * minute, 491_000_000), "bat" to Json.Num(80))
-        one.hears(11, *hb(now - 5 * minute, 80, "sharing"))
-        one.flush()
-        val file = assertNotNull(Json.parseObject(assertNotNull(host.storage.read("app-family")), Json.Limits.MESSAGE)).fields
-        val by = ((file["phone"] as Json.Obj).fields["by"] as Json.Obj).fields.mapValues { Json.Arr((it.value as Json.Arr).items.take(5)) }
-        val before = file - setOf("seqs", "status_seqs", "profile_seqs") + ("phone" to Json.Obj((file["phone"] as Json.Obj).fields + ("by" to Json.Obj(by))))
-        host.storage.write("app-family", Json.Obj(before).encode())
-
-        val again = started()
-        assertNull(again.rec.phone.by[b64(phone.id)]?.seq)
-        again.hears(12, *loc(now - 6 * minute, 492_000_000))
-        assertEquals(491_000_000L, again.latestFrom(phone.id)?.latE7)
-        again.hears(13, *loc(now - 7 * minute, 493_000_000))
-        assertEquals(493_000_000L, again.latestFrom(phone.id)?.latE7)
     }
 }
