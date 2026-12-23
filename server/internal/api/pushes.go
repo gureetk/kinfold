@@ -165,7 +165,15 @@ func (s *Server) putPush(q *request) error {
 	default:
 		return badRequest("kind is relay, webpush or apns")
 	}
-	if err := s.cfg.Store.Update(func(tx store.Tx) error { return tx.PutPush(reg) }); err != nil {
+	err := s.cfg.Store.Update(func(tx store.Tx) error {
+		// Asked again: the device may have been taken off the server while its address was looked
+		// up, and a push address stored now would stay behind it.
+		if err := s.session(q, tx, receiving); err != nil {
+			return err
+		}
+		return tx.PutPush(reg)
+	})
+	if err != nil {
 		return err
 	}
 	q.w.WriteHeader(http.StatusNoContent)

@@ -12,8 +12,10 @@
 # profile: set KINFOLD_MAP_DOMAIN and COMPOSE_PROFILES=map in .env.
 #
 # The containers share a network of their own with fixed addresses, so the server can trust Caddy,
-# and only Caddy, for the address each request came from (--trusted-proxy). The server's data and
-# backups are volumes; `docker compose down` keeps them, `down -v` deletes them.
+# and only Caddy, for the address each request came from (--trusted-proxy). The network has IPv6 too:
+# on one that is IPv4 only, Docker passes calls to the machine's IPv6 addresses on through a proxy
+# of its own, and every phone on IPv6 then counts as one address for the server's limits. The
+# server's data and backups are volumes; `docker compose down` keeps them, `down -v` deletes them.
 
 name: kinfold
 
@@ -99,9 +101,13 @@ services:
 
 networks:
   kinfold:
+    # KINFOLD_IPV6=false in .env is for a machine whose kernel has IPv6 switched off.
+    enable_ipv6: ${KINFOLD_IPV6:-true}
     ipam:
       config:
         - subnet: 172.30.53.0/24
+        # Private, and never seen outside this machine. Only Caddy listens on it.
+        - subnet: fd68:f6c4:6d2b::/64
 
 volumes:
   data:
