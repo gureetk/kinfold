@@ -10,6 +10,7 @@ import ca.gureet.kinfold.core.identity.IdentityChain
 import ca.gureet.kinfold.core.identity.KeyBundle
 import ca.gureet.kinfold.core.log.Details
 import ca.gureet.kinfold.core.log.MemberTerms
+import ca.gureet.kinfold.core.payload.PlainText
 import ca.gureet.kinfold.core.rendezvous.RendezvousException.Failure
 import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
@@ -92,8 +93,14 @@ class Invite(
             )
         }
 
-        /** The invite in a scanned `KFI0` code, or `malformed`. */
-        fun fromCode(text: String): Invite = parse(Codes.read(Codes.INVITE, text) ?: malformed())
+        /** The invite in a scanned `KFI0` code, its names as the join screen may show them, or `malformed`. */
+        fun fromCode(text: String): Invite = with(parse(Codes.read(Codes.INVITE, text) ?: malformed())) {
+            val names = guardianNames.map { PlainText.line(it) ?: "" }
+            Invite(
+                serverUrl, serverKey, circleId, secret, inviterIkPub, expiresAt, regToken, termsSalt, termsBytes,
+                PlainText.line(circleName, PlainText.MAX_CIRCLE_NAME) ?: "", PlainText.line(inviterName) ?: "", names,
+            )
+        }
     }
 }
 

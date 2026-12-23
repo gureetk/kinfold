@@ -388,6 +388,10 @@ class Client private constructor(
     var recovering: Boolean = false
         internal set
 
+    /** Set while [confirmLink] is adding a device: [finishAdding] leaves what it noted alone. */
+    @Volatile
+    internal var addingDevice: Boolean = false
+
     /** The server's discovery document, as of [start]. */
     @Volatile
     var discovery: Discovery? = null
@@ -2878,6 +2882,9 @@ internal object Names {
 
     /** Devices this phone was going to be, in recoveries and links that were cut short ([HalfAdded]). */
     const val HALF_ADDED = "half-added"
+
+    /** The devices this phone is adding to its account, until each has its answer or is out again ([Adding]). */
+    const val ADDING = "adding"
 
     fun invite(inviteId: Bytes): String = "invite-" + inviteId.hex
 

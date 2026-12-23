@@ -289,7 +289,7 @@ function troubleText(t) {
 function renderLogBanner() {
   const circles = device.families();
   const lines = circles.flatMap(c => troublesOf(c, device.wallNow()).map(t => {
-    const text = circles.length > 1 ? `${c.state.name || 'One of your families'}: ${troubleText(t)}` : troubleText(t);
+    const text = circles.length > 1 ? `${F.familyName(c.state) ?? 'One of your families'}: ${troubleText(t)}` : troubleText(t);
     const button = t.k === 'hidden'
       ? el('button', { type: 'button', class: 'secondary', onclick: () => device.letThrough(c).catch(() => {}) }, 'We\'ve checked: hide this') : null;
     return el('div', {}, el('span', {}, text), button);
@@ -537,7 +537,7 @@ function render() {
     forget();
     return;
   }
-  const names = [...new Set(st.map(s => s.name).filter(Boolean))];
+  const names = [...new Set(st.map(F.familyName).filter(Boolean))];
   $('family-name').textContent = names.join(', ') || 'Your family';
   const conn = { open: 'Live', connecting: 'Connecting…', waiting: 'Offline: trying again soon', replaced: 'Open in another tab', too_old: 'This web map is too old for the server', closed: '' }[device.streamState] ?? '';
   $('conn').textContent = conn;
@@ -774,7 +774,7 @@ function renderSettings(st) {
   const [familyRow, familyNote] = pqFamily(st);
   const rows = [
     ['Name', device.name],
-    ['Families', st.map(s => s.name || 'A family').join(', ')],
+    ['Families', st.map(s => F.familyName(s) ?? 'A family').join(', ')],
     ['Added', new Date(device.rec.linkedAt).toLocaleDateString(undefined, { dateStyle: 'medium' })],
     ['Server', device.rec.serverUrl],
     ['Device ID', b64uEncode(device.deviceId)],

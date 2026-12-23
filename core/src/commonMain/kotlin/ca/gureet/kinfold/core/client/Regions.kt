@@ -2,6 +2,7 @@
 package ca.gureet.kinfold.core.client
 
 import ca.gureet.kinfold.core.payload.Json
+import ca.gureet.kinfold.core.payload.PlainText
 import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
 
@@ -56,7 +57,7 @@ class Regions(val regions: List<Region>, val attribution: String) {
                 val sha = r.string("sha256")?.let { Base64Url.decode(it) }?.takeIf { it.size == 32 } ?: return@mapNotNull null
                 Region(
                     id,
-                    r.string("name") ?: id,
+                    PlainText.line(r.string("name")) ?: id,
                     bbox[0]!!,
                     bbox[1]!!,
                     bbox[2]!!,

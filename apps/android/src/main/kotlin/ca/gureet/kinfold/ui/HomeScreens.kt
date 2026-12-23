@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import ca.gureet.kinfold.Kinfold
+import ca.gureet.kinfold.core.app.AdmitWords
 import ca.gureet.kinfold.core.app.Ask
 import ca.gureet.kinfold.core.app.FamilyState
 import ca.gureet.kinfold.core.app.Person
@@ -336,12 +337,31 @@ private fun deviceLine(d: PersonDevice, nowMs: Long): String {
     ).joinToString(" · ")
 }
 
-/** Someone waiting to be let in: their name, and the safety code to compare with their screen. */
+/**
+ * Someone waiting to be let in: their name, and the safety code to compare with their screen. When
+ * a request fails, both buttons work again: each goes on from where the last try stopped.
+ */
 @Composable
 private fun AsksDialog(asks: List<Ask>) {
     val ask = asks.firstOrNull() ?: return
     val scope = rememberCoroutineScope()
-    var busy by remember(ask) { mutableStateOf(false) }
+    // The same person, though each look at the server makes a new Ask.
+    val who = ask.ask.deviceId
+    var busy by remember(who) { mutableStateOf(false) }
+    var failed by remember(who) { mutableStateOf<String?>(null) }
+    fun answer(what: String, notDone: String, block: suspend () -> Unit) {
+        busy = true
+        failed = null
+        scope.launch {
+            var done = false
+            tryHard(what) {
+                block()
+                done = true
+            }
+            if (!done) failed = notDone
+            busy = false
+        }
+    }
     AlertDialog(
         onDismissRequest = {},
         title = { Text("${ask.ask.name.ifBlank { "Someone" }} is asking to join") },
@@ -357,20 +377,19 @@ private fun AsksDialog(asks: List<Ask>) {
                     Text(PostQuantumWords.OLDER_TITLE, style = MaterialTheme.typography.titleSmall)
                     Text(older.text, style = MaterialTheme.typography.bodySmall)
                 }
+                failed?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         },
         confirmButton = {
             if (ask.older?.canAllow != false) {
                 Button(enabled = !busy, onClick = {
-                    busy = true
-                    scope.launch { tryHard("letting them in") { Kinfold.family.allow(ask, allowOlder = ask.older != null) } }
+                    answer("letting them in", AdmitWords.ALLOW_FAILED) { Kinfold.family.allow(ask, allowOlder = ask.older != null) }
                 }) { Text(if (ask.older == null) "Let them in" else PostQuantumWords.OLDER_ALLOW) }
             }
         },
         dismissButton = {
             TextButton(enabled = !busy, onClick = {
-                busy = true
-                scope.launch { tryHard("declining") { Kinfold.family.decline(ask) } }
+                answer("declining", AdmitWords.DECLINE_FAILED) { Kinfold.family.decline(ask) }
             }) { Text("Decline") }
         },
     )

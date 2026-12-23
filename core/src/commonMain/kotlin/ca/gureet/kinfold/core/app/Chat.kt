@@ -6,6 +6,7 @@ import ca.gureet.kinfold.core.client.Delivery
 import ca.gureet.kinfold.core.client.Payloads
 import ca.gureet.kinfold.core.client.Wake
 import ca.gureet.kinfold.core.payload.Json
+import ca.gureet.kinfold.core.payload.PlainText
 import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
 import kotlinx.coroutines.CancellationException
@@ -221,9 +222,8 @@ class Chat internal constructor(private val f: Family) {
 
         private const val ID_BYTES = 8
 
-        /** [text] trimmed, without control characters but line breaks, at most [MAX_CHARS] characters; null if nothing is left. */
-        fun cleanChat(text: String?): String? =
-            text?.filter { it == '\n' || !it.isISOControl() }?.trim()?.take(MAX_CHARS)?.trim()?.takeIf { it.isNotEmpty() }
+        /** A message as it is sent and shown: [PlainText.lines], at most [MAX_CHARS] characters; null if nothing is left. */
+        fun cleanChat(text: String?): String? = PlainText.lines(text, MAX_CHARS)
 
         /** The start of a message, on one line, for a reply's quote. */
         fun preview(text: String): String {

@@ -8,6 +8,7 @@ import ca.gureet.kinfold.core.client.Wake
 import ca.gureet.kinfold.core.identity.KeyBundle
 import ca.gureet.kinfold.core.log.CircleState
 import ca.gureet.kinfold.core.payload.Json
+import ca.gureet.kinfold.core.payload.PlainText
 import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
 import kotlinx.coroutines.sync.Mutex
@@ -413,7 +414,7 @@ class Walks internal constructor(private val f: Family) {
         const val MAX_NOTE = 140
         private const val ID_BYTES = 8
 
-        internal fun cleanNote(s: String): String? = s.filter { !it.isISOControl() }.trim().take(MAX_NOTE).trim().takeIf { it.isNotEmpty() }
+        internal fun cleanNote(s: String): String? = PlainText.line(s, MAX_NOTE)
     }
 }
 
