@@ -16,6 +16,7 @@ import ca.gureet.kinfold.core.wire.Bytes
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlin.concurrent.Volatile
+import kotlin.time.TimeSource
 
 /** What only the app can tell the core. Plain calls, so that an app in any language can answer them. */
 interface Platform {
@@ -97,9 +98,14 @@ class Home(val p: Primitives, val transport: Transport, val storage: Storage, pr
 
     /** The device set up before, or null if this phone hasn't been set up. Not started yet. */
     suspend fun loadClient(): Client? = lock.withLock {
-        client ?: load()?.also {
-            it.listener = listener
-            client = it
+        client ?: run {
+            val started = TimeSource.Monotonic.markNow()
+            load()?.also {
+                it.listener = listener
+                client = it
+                // The whole log of the family is checked again here, which an old phone may take long for.
+                log("loaded", listOf("took_ms" to started.elapsedNow().inWholeMilliseconds, "entries" to it.circles().sumOf { id -> (it.state(id)?.seq ?: -1) + 1 }))
+            }
         }
     }
 

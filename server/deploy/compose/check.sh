@@ -15,7 +15,14 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 ns=
-fail() { echo "FAILED: $*" >&2; docker compose logs --no-color 2>&1 | tail -40 >&2; exit 1; }
+fail() {
+    echo "FAILED: $*" >&2
+    docker compose logs --no-color 2>&1 | tail -40 >&2
+    # Caddy needs both ports, and Docker doesn't say who has them.
+    echo "Listening on ports 80 and 443:" >&2
+    sudo -n ss -Htulnp '( sport = :80 or sport = :443 )' >&2 || true
+    exit 1
+}
 cd "$here"
 [ ! -e .env ] || { echo "a .env is here already; this check would replace it" >&2; exit 1; }
 {

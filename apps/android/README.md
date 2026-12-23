@@ -104,6 +104,7 @@ JSON lines, a file per UTC day, kept for 30 days, in the format of the harness's
 | `e` | What |
 | --- | --- |
 | `process`, `app`, `exit` | The process starting, the app opened and why, and why Android last ended the process (Android 11 and later) |
+| `loaded` | How long the phone took to read its files and check the family's whole log again, which it does in each process, and how many `entries` that has |
 | `setup`, `circle`, `join`, `joined`, `invite`, `join_request`, `admitted`, `declined` | Getting in |
 | `service`, `sharing`, `stay_connected`, `restart` | The service, what it is there for (`share`, `tell` or `listen`), and why it started or stopped |
 | `visit` | A visit to the server by a phone that keeps no connection: how it ended, how long it took and how late the alarm was |
