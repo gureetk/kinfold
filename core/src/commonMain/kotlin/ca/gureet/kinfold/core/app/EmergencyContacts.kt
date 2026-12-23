@@ -9,12 +9,12 @@ import kotlin.concurrent.Volatile
 data class EmergencyContact(val name: String, val number: String)
 
 /**
- * Emergency contacts (plan Phase 3): people outside the family, such as a neighbour or a friend,
- * whom the SOS screen offers to text where the person is, all at once, and to call. Kinfold never
- * sends them anything itself: the text opens in the phone's messaging app, filled in, for the
- * person to send (plan: auto-sent texts need sensitive permissions and store review). The list
- * stays on this phone, in the sealed `app-contacts` file, and never reaches the family's server or
- * the log.
+ * Emergency contacts: people outside the family, such as a neighbour or a friend, whom the SOS
+ * screen offers to text where the person is, all at once, and to call. Kinfold never sends them
+ * anything itself: the text opens in the phone's messaging app, filled in, for the person to send
+ * (texts that an app sends by itself need sensitive permissions and store review). The list stays
+ * on this phone, in the sealed `app-contacts` file, and never reaches the family's server or the
+ * log.
  */
 class EmergencyContacts internal constructor(private val f: Family) {
     @Volatile

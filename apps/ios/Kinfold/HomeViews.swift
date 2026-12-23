@@ -45,7 +45,7 @@ struct HomeView: View {
                         )
                     }
                     VStack(alignment: .trailing, spacing: 8) {
-                        // Plan §17: small rounded Check In and SOS buttons on the map.
+                        // Small rounded Check In and SOS buttons on the map.
                         HStack(spacing: 8) {
                             Button("Check In") { checkingIn = true }
                                 .tint(Brand.accent)
@@ -271,7 +271,7 @@ struct PersonRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text((person.name ?? "Someone") + (person.isMe ? " (you)" : "")).font(.headline)
                 Text(detail(now)).font(.subheadline).foregroundStyle(.secondary)
-                // Someone with several phones or tablets: each one, and what it last sent (plan §5).
+                // Someone with several phones or tablets: each one, and what it last sent.
                 if person.byDevice.count > 1 {
                     ForEach(Array(person.byDevice.enumerated()), id: \.offset) { _, d in
                         Text(Self.deviceLine(d, now)).font(.caption).foregroundStyle(.secondary)

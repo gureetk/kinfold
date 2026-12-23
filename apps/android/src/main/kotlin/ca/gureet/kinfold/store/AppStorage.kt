@@ -20,10 +20,10 @@ import javax.crypto.AEADBadTagException
  * records (`app-…`), which hold names and the family's latest positions, open invites
  * (`invite-…`), a registration token not yet used (`pending-token`), and the objects being written
  * or held (`objstate-…`). Copied off the phone, they are unreadable without the key in this
- * phone's Keystore (plan §8). Accepted objects (`objects-…`) are kept as they came, sealed under
- * the circle's secret. The rest (the verified logs, the replay record, the messages not finished
- * with, which are kept as they came, the inbox cursor, the sequence number) are what the server
- * already holds or could work out, and stay plain.
+ * phone's Keystore. Accepted objects (`objects-…`) are kept as they came, sealed under the circle's
+ * secret. The rest (the verified logs, the replay record, the messages not finished with, which are
+ * kept as they came, the inbox cursor, the sequence number) are what the server already holds or
+ * could work out, and stay plain.
  *
  * Inside `device`, the account's identity key is sealed once more, by [identityVault], under a key
  * that asks for the fingerprint, face or screen lock on every use (PROTOCOL.md §4.1).

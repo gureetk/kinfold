@@ -82,10 +82,10 @@ import kotlinx.coroutines.delay
 private const val HOLD_SECONDS = 3
 
 /**
- * The SOS screen (plan §17, "press-and-hold with countdown"). Before an SOS: a button held for
- * three seconds, counting down, that starts nothing if let go, and the person's emergency contacts.
- * During one: whether the family has been told, ways to reach people without the server (the
- * emergency number, and texting and calling the emergency contacts), and ending it.
+ * The SOS screen. Before an SOS: a button held for three seconds, counting down, that starts
+ * nothing if let go, and the person's emergency contacts. During one: whether the family has been
+ * told, ways to reach people without the server (the emergency number, and texting and calling the
+ * emergency contacts), and ending it.
  */
 @Composable
 fun SosScreen(family: FamilyState, onBack: () -> Unit) {
@@ -580,7 +580,7 @@ fun statusLine(p: Person, precision: Precision): String? {
 /** Whether [p]'s battery is low and not charging. */
 fun lowBattery(p: Person): Boolean = (p.battery ?: 101) <= Family.LOW_BATTERY && p.charging != true
 
-/** The alerts list (plan §17, Alerts): newest first. Opening it marks every alert seen. */
+/** The alerts list: newest first. Opening it marks every alert seen. */
 @Composable
 fun AlertsScreen(family: FamilyState, onBack: () -> Unit, onFamily: () -> Unit) {
     LaunchedEffect(family.alerts.firstOrNull()?.id) {
@@ -620,8 +620,8 @@ private fun AlertRow(a: Alert) {
 }
 
 /**
- * How precisely the phone shares (plan §17, You): exact, approximate on a 2 km grid, or paused.
- * A teen's guardians choose theirs.
+ * How precisely the phone shares: exact, approximate on a 2 km grid, or paused. A teen's guardians
+ * choose theirs.
  */
 @Composable
 fun PrecisionChoice(family: FamilyState) {

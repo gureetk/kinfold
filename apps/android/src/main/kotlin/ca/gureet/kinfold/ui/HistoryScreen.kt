@@ -47,9 +47,9 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 /**
- * A person's history, one day at a time (plan §5, 7 days by default): the day's trail on the map,
- * and its stays and moves, newest first. It comes from this phone alone, which keeps what it
- * received; days when the phone was off, or the person shared nothing, are missing.
+ * A person's history, one day at a time (7 days by default): the day's trail on the map, and its
+ * stays and moves, newest first. It comes from this phone alone, which keeps what it received; days
+ * when the phone was off, or the person shared nothing, are missing.
  */
 @Composable
 fun HistoryScreen(family: FamilyState, account: Bytes, onBack: () -> Unit) {
@@ -160,7 +160,7 @@ fun duration(ms: Long): String {
     }
 }
 
-/** "450 m", "3.2 km", "120 km", or in feet and miles, as the person chose (plan §11). */
+/** "450 m", "3.2 km", "120 km", or in feet and miles, as the person chose. */
 fun distance(m: Long, units: Units = Kinfold.family.ui.value.units): String = units.distance(m)
 
 /** How many days of history this phone keeps: the person's choice, unless a teen's guardians decide. */
@@ -191,7 +191,7 @@ fun HistoryChoice(family: FamilyState) {
     Failed(act)
 }
 
-/** Metric or imperial, for every distance and speed the app shows (plan §11). */
+/** Metric or imperial, for every distance and speed the app shows. */
 @Composable
 fun UnitsChoice(family: FamilyState) {
     val act = rememberAct()

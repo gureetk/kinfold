@@ -41,17 +41,17 @@ data class Place(
 ) {
     /**
      * How far from the centre the phone has to be before it counts as having left: the radius and a
-     * margin, a fifth of the radius or 30 m (plan §9). The circle an iPhone asks iOS to watch.
+     * margin, a fifth of the radius or 30 m. The circle an iPhone asks iOS to watch.
      */
     val leaveRadiusM: Long get() = radiusM + maxOf(Places.MIN_MARGIN_M, radiusM / 5)
 }
 
 /**
- * The family's places on this phone (plan §8, §10): making, changing and deleting them; working
- * out from this phone's own fixes when its person arrives at one or leaves it, and telling the
- * family with an `evt` (§8.2); and turning the family's `evt`s into alerts. What it keeps of its
- * own (whether the phone is inside each place, which places the person keeps quiet, the person's
- * choices) goes in the sealed `app-places` file; the places themselves are the client's.
+ * The family's places on this phone: making, changing and deleting them; working out from this
+ * phone's own fixes when its person arrives at one or leaves it, and telling the family with an
+ * `evt` (§8.2); and turning the family's `evt`s into alerts. What it keeps of its own (whether the
+ * phone is inside each place, which places the person keeps quiet, the person's choices) goes in
+ * the sealed `app-places` file; the places themselves are the client's.
  */
 class Places internal constructor(private val f: Family) {
     private var rec = PlaceRecords()
@@ -166,9 +166,9 @@ class Places internal constructor(private val f: Family) {
     /**
      * This phone's own fix: for each place, whether it is now inside or outside, with a margin
      * outside the radius and two agreeing fixes before a change counts, unless one fix leaves no
-     * doubt (plan §9). The first look at a place says nothing. A change goes to the family as an
-     * `evt`, with a wake-up for each phone (§14.3), unless the phone is paused, shares approximately
-     * and the person didn't choose to keep these then (§8.3), or the person turned them off.
+     * doubt. The first look at a place says nothing. A change goes to the family as an `evt`, with
+     * a wake-up for each phone (§14.3), unless the phone is paused, shares approximately and the
+     * person didn't choose to keep these then (§8.3), or the person turned them off.
      */
     internal suspend fun fix(seen: Seen) {
         val c = f.client() ?: return

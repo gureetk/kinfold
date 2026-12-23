@@ -31,8 +31,8 @@ interface Sealer {
 /**
  * AES-256-GCM under a key that lives in Android's Keystore and never leaves it: in StrongBox where
  * the phone has one, in the TEE otherwise. It works while the phone is locked, since sharing runs
- * then, and it can't be exported, backed up or moved to another phone (plan §8). The cipher is
- * the Keystore's own; the app holds no key material.
+ * then, and it can't be exported, backed up or moved to another phone. The cipher is the Keystore's
+ * own; the app holds no key material.
  */
 class KeystoreSealer(private val alias: String = "kinfold-storage") : Sealer {
     @Volatile

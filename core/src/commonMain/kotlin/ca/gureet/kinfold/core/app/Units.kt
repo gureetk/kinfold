@@ -5,9 +5,9 @@ import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 /**
- * How distances and speeds read on the screens (plan §11): metric by default, imperial as the
- * person chooses, the same on both apps. Only the words change: positions, accuracies and radii
- * stay in metres everywhere else, on the wire and in the records.
+ * How distances and speeds read on the screens: metric by default, imperial as the person chooses,
+ * the same on both apps. Only the words change: positions, accuracies and radii stay in metres
+ * everywhere else, on the wire and in the records.
  */
 enum class Units(val wire: String) {
     METRIC("metric"),

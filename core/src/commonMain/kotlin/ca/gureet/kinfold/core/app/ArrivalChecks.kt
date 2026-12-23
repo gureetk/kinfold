@@ -31,8 +31,8 @@ data class ArrivalCheck(
 }
 
 /**
- * "Not there by" checks (plan §4, Phase 3): "tell me if Leo isn't at school by 8:45". Arrival and
- * departure alerts alone don't cover it, since they say nothing when nothing happens.
+ * "Not there by" checks: "tell me if Leo isn't at school by 8:45". Arrival and departure alerts
+ * alone don't cover it, since they say nothing when nothing happens.
  *
  * A check belongs to the phone that set it: it is worked out from what the family already sends
  * this phone, the `evt`s that say someone arrived at a place or left it, and their positions

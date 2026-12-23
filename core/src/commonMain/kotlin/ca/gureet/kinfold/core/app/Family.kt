@@ -144,8 +144,8 @@ data class Person(
     val seenFrom: PersonDevice? = null,
     /**
      * What the map shows for them. Usually one dot, their newest position, naming its device when
-     * they have several. A teen's devices are never merged (plan §5): each one that has sent a
-     * position has a dot of its own, so a phone left somewhere stays on the map, going stale.
+     * they have several. A teen's devices are never merged: each one that has sent a position has a
+     * dot of its own, so a phone left somewhere stays on the map, going stale.
      */
     val pins: List<Pin> = emptyList(),
     /** Asking them to check in, and their asks of this phone's person (§8.2 `checkin_req`). */
@@ -2247,7 +2247,7 @@ class Family(internal val host: FamilyHost) {
         return true
     }
 
-    /** How distances and speeds read on this phone's screens (plan §11). */
+    /** How distances and speeds read on this phone's screens. */
     suspend fun setUnits(to: Units) {
         lock.withLock {
             rec.units = to
@@ -2258,9 +2258,9 @@ class Family(internal val host: FamilyHost) {
     }
 
     /**
-     * Makes notifications leave out names, places and notes, or put them back (plan §10,
-     * lock-screen privacy): a notification shows on the lock screen, a watch or a car's display.
-     * The alerts list in the app keeps everything.
+     * Makes notifications leave out names, places and notes, or put them back (lock-screen
+     * privacy): a notification shows on the lock screen, a watch or a car's display. The alerts
+     * list in the app keeps everything.
      */
     suspend fun setHideNames(on: Boolean) {
         lock.withLock {
@@ -2776,7 +2776,7 @@ class Family(internal val host: FamilyHost) {
         /** The history forgets its old days at start, and then at most this often. */
         const val PRUNE_EVERY_MS = 3_600_000L
 
-        /** A battery at or under this, and not charging, is low (plan §10). */
+        /** A battery at or under this, and not charging, is low. */
         const val LOW_BATTERY = 15
 
         /** At most one low-battery alert for a person this often. */

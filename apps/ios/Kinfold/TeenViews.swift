@@ -8,8 +8,8 @@ import KinfoldCore
 import SwiftUI
 
 /**
- * An adult's own schedule (plan §5): times when this phone pauses or shares approximately by
- * itself, such as every night, read in the zone they were set in. Each change saves at once.
+ * An adult's own schedule: times when this phone pauses or shares approximately by itself, such as
+ * every night, read in the zone they were set in. Each change saves at once.
  */
 struct ScheduleSection: View {
     let state: FamilyState

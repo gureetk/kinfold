@@ -1,4 +1,4 @@
-# Server (Phase 1)
+# Server
 
 The Go server: accounts, devices, circles, member log, envelope store, live relay, silence watches, invites, share links, push, map regions and the search proxy. Go standard library plus SQLite, with five or fewer direct dependencies.
 

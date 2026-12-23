@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 //
-// Check-in, SOS, the alerts list and how precisely the phone shares (plan §17, Phase 2).
+// Check-in, SOS, the alerts list and how precisely the phone shares.
 
 import KinfoldCore
 import MessageUI
@@ -577,7 +577,7 @@ struct SosBanners: View {
     }
 }
 
-/** The alerts list (plan §17, Alerts): newest first. Opening it marks every alert seen. */
+/** The alerts list: newest first. Opening it marks every alert seen. */
 struct AlertsView: View {
     @EnvironmentObject private var model: Model
     @State private var comparing: Comparing?
@@ -677,7 +677,7 @@ struct SafetyCodeSheet: View {
     }
 }
 
-/** How precisely the phone shares (plan §17, You): exact, approximate on a 2 km grid, or paused. A teen's guardians choose theirs. */
+/** How precisely the phone shares: exact, approximate on a 2 km grid, or paused. A teen's guardians choose theirs. */
 struct PrecisionSection: View {
     let state: FamilyState
     @EnvironmentObject private var model: Model

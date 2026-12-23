@@ -10,7 +10,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** Arrivals and departures as a phone works them out from its own fixes (plan §9), and what it keeps of them. */
+/** Arrivals and departures as a phone works them out from its own fixes, and what it keeps of them. */
 class PlacesTest {
     private val home = Place(Bytes.zero(8), Bytes.zero(16), "Home", 492_827_000, -1_231_207_000, 150, true, true, null, Bytes.zero(8))
 

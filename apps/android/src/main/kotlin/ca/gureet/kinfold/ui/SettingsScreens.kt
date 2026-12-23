@@ -49,7 +49,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
-/** Sharing health (plan §17): each thing sharing depends on, green or red, and a tap to fix a red one. */
+/** Sharing health: each thing sharing depends on, green or red, and a tap to fix a red one. */
 @Composable
 fun HealthScreen(resumed: Int, onBack: () -> Unit, onFix: (Health.Fix) -> Unit, onSharing: (Boolean) -> Unit, onStayConnected: (Boolean) -> Unit) {
     val context = LocalContext.current

@@ -35,12 +35,12 @@ data class ChatMessage(
 )
 
 /**
- * The family's chat (plan §4, Phase 3): plain-text messages to the whole circle, end-to-end
- * encrypted like everything else and woken with a notification (§10.3 `notify`). The phone keeps
- * the newest [KEEP] messages of the last [KEEP_DAYS] days, or a few more ([ChatFiles]); the server
- * keeps a message only until each phone has fetched it. Text is shown as it is, never as a
- * link to fetch (§8.1). A message that didn't reach the server stays, marked, for the person to
- * send again; it keeps its ID, so a phone that got it the first time doesn't show it twice.
+ * The family's chat: plain-text messages to the whole circle, end-to-end encrypted like everything
+ * else and woken with a notification (§10.3 `notify`). The phone keeps the newest [KEEP] messages
+ * of the last [KEEP_DAYS] days, or a few more ([ChatFiles]); the server keeps a message only until
+ * each phone has fetched it. Text is shown as it is, never as a link to fetch (§8.1). A message
+ * that didn't reach the server stays, marked, for the person to send again; it keeps its ID, so a
+ * phone that got it the first time doesn't show it twice.
  */
 class Chat internal constructor(private val f: Family) {
     private var rec = ChatRecords()

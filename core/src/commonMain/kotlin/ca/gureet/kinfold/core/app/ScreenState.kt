@@ -44,7 +44,7 @@ data class FamilyState(
     val liveAsks: List<LiveAsk> = emptyList(),
     /** Who this phone lets know when it goes quiet, by account. */
     val watchers: List<Bytes> = emptyList(),
-    /** The alerts list (plan §10), newest first, and how many the person hasn't seen yet. */
+    /** The alerts list, newest first, and how many the person hasn't seen yet. */
     val alerts: List<Alert> = emptyList(),
     val unseenAlerts: Int = 0,
     /** How precisely this phone shares now (§8.3, §8.4), and whether the person may choose freely: adults may; a teen within their rules ([teen]). */
@@ -74,9 +74,9 @@ data class FamilyState(
     val canChooseHistory: Boolean = true,
     /** This person's devices in the family, this phone first (§6.4). */
     val myDevices: List<MyDevice> = emptyList(),
-    /** Whether notifications leave out names, places and notes (plan §10, lock-screen privacy); the alerts list keeps them. */
+    /** Whether notifications leave out names, places and notes (lock-screen privacy); the alerts list keeps them. */
     val hideNames: Boolean = false,
-    /** How distances and speeds read (plan §11). */
+    /** How distances and speeds read. */
     val units: Units = Units.METRIC,
     /** An adult's own schedule ([Schedules]): its windows and the zone they're read in. */
     val schedule: List<Window> = emptyList(),

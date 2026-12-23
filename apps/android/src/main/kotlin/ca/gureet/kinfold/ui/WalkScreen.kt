@@ -38,10 +38,9 @@ private const val NOT_TOLD = "Your family wasn't told. Check your connection and
 private val LENGTHS = intArrayOf(10, 15, 20, 30, 45, 60, 90)
 
 /**
- * Safe walks (plan Phase 3, PROTOCOL.md §8.2): the person tells the family where they are going
- * and by when, and their phone shares exactly until they say they are there; if they don't by
- * then, it asks them, shares live, and the family's phones alert. Below, the walks of others
- * that this phone follows.
+ * Safe walks (PROTOCOL.md §8.2): the person tells the family where they are going and by when, and
+ * their phone shares exactly until they say they are there; if they don't by then, it asks them,
+ * shares live, and the family's phones alert. Below, the walks of others that this phone follows.
  */
 @Composable
 fun WalkScreen(family: FamilyState, onBack: () -> Unit, onHealth: () -> Unit) {

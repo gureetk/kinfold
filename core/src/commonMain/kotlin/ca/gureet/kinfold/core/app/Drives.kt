@@ -104,12 +104,12 @@ object DriveWords {
 }
 
 /**
- * The phone's drives (plan Phase 3, PROTOCOL.md §8.2 *Driving*): detected and measured here from
- * every fix the engine takes ([Trips]), kept on the phone for as long as positions are, and
- * reported to the family as the spec allows. A teen's phone reports every drive shared exactly
- * throughout, and tells their guardians of speeding and phone use as their rules ask, showing the
- * teen each report and alert it sends; an adult's reports only if the person chooses. Reports and
- * alerts that come in are kept or shown only where the spec lets this phone see them.
+ * The phone's drives (PROTOCOL.md §8.2 *Driving*): detected and measured here from every fix the
+ * engine takes ([Trips]), kept on the phone for as long as positions are, and reported to the
+ * family as the spec allows. A teen's phone reports every drive shared exactly throughout, and
+ * tells their guardians of speeding and phone use as their rules ask, showing the teen each report
+ * and alert it sends; an adult's reports only if the person chooses. Reports and alerts that come
+ * in are kept or shown only where the spec lets this phone see them.
  */
 class Drives internal constructor(private val f: Family) {
     private val trips = Trips()

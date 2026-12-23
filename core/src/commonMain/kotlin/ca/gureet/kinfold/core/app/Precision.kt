@@ -6,8 +6,8 @@ import ca.gureet.kinfold.core.payload.PositionE7
 import kotlin.math.abs
 
 /**
- * How precisely this phone shares (plan §9, PROTOCOL.md §8.3 and §8.4): exactly, approximately on
- * a 2 km grid, or not at all, with heartbeats that say so. [flag] is the heartbeat's flag.
+ * How precisely this phone shares (PROTOCOL.md §8.3 and §8.4): exactly, approximately on a 2 km
+ * grid, or not at all, with heartbeats that say so. [flag] is the heartbeat's flag.
  */
 enum class Precision(val wire: String, val flag: String) {
     EXACT("exact", "sharing"),

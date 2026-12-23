@@ -4,7 +4,7 @@ package ca.gureet.kinfold.core.app
 import ca.gureet.kinfold.core.payload.Json
 import ca.gureet.kinfold.core.wire.Bytes
 
-/** What an alert is about (plan §10). [notifies] says whether the phone shows it as a notification, besides listing it. */
+/** What an alert is about. [notifies] says whether the phone shows it as a notification, besides listing it. */
 enum class AlertKind(val wire: String, val notifies: Boolean, val urgent: Boolean) {
     /** Someone started an SOS (PROTOCOL.md §8.2 `sos`). */
     SOS("sos", notifies = true, urgent = true),
@@ -176,8 +176,8 @@ enum class AlertKind(val wire: String, val notifies: Boolean, val urgent: Boolea
 
     /**
      * What a notification says of this kind of alert while the person hides names and places
-     * (plan §10, lock-screen privacy): only what happened. Also the version an Android lock
-     * screen shows when the phone hides sensitive content.
+     * (lock-screen privacy): only what happened. Also the version an Android lock screen shows when
+     * the phone hides sensitive content.
      */
     val plainTitle: String
         get() = when (this) {

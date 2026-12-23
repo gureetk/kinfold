@@ -59,10 +59,10 @@ import kotlin.math.sin
 /**
  * The family on the map: each person's latest position, as a dot with their initials and a label
  * with their name and its age, and which device it came from when they have several; a teen's
- * devices each have a dot of their own (plan §5). Under them, the family's [places] as tangerine
- * circles. A long press hands [onLongPress] the point, for a new place. The map is drawn from files on the phone only
- * (`apps/maps`): the world map inside the app, and the region downloaded from the server. It asks
- * no server for tiles, so nothing learns what anyone looks at.
+ * devices each have a dot of their own. Under them, the family's [places] as tangerine circles. A
+ * long press hands [onLongPress] the point, for a new place. The map is drawn from files on the
+ * phone only (`apps/maps`): the world map inside the app, and the region downloaded from the
+ * server. It asks no server for tiles, so nothing learns what anyone looks at.
  */
 @Composable
 fun FamilyMap(
@@ -130,7 +130,7 @@ fun FamilyMap(
     }
 }
 
-/** The data's credit, which the ODbL asks for, always on the map (plan §11). */
+/** The data's credit, which the ODbL asks for, always on the map. */
 @Composable
 internal fun BoxScope.MapCredit() {
     val version by Maps.changed.collectAsState()
@@ -310,7 +310,7 @@ private const val FAMILY = "family"
 private const val PLACES = "places"
 private const val PLACE_NAMES = "place_names"
 
-/** The brand's tangerine, for places (plan §11). */
+/** The brand's tangerine, for places. */
 private const val PLACE_COLOUR = "#E8701F"
 private const val CIRCLE_POINTS = 64
 private const val METRES_PER_DEGREE = 111_320.0

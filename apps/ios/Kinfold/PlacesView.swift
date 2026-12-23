@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 //
-// The family's places (plan §8): the list, making, changing and deleting one, and what the family
-// is told of this person's own arrivals.
+// The family's places: the list, making, changing and deleting one, and what the family is told of
+// this person's own arrivals.
 
 import KinfoldCore
 import SwiftUI
@@ -14,7 +14,7 @@ enum PlaceLimits {
     static let defaultRadius = Places.companion.DEFAULT_RADIUS_M
     static let maxName = Int(Places.companion.MAX_NAME)
 
-    /** "150 m", "1.2 km", or "490 ft", "0.7 mi" (plan §11). */
+    /** "150 m", "1.2 km", or "490 ft", "0.7 mi". */
     static func radius(_ m: Int64, _ units: Units) -> String { units.distance(m: m) }
 
     static let maxChecks = Int(ArrivalChecks.companion.MAX_CHECKS)

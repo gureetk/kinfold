@@ -211,7 +211,7 @@ if applog | grep -E '"e":"upload".*"error"' | grep -q -i 'replay'; then
     fail "an upload took a sequence number already used"
 fi
 
-# Phase 2, as the screens would start it: a check-in; an SOS that sends its start, updates as the
+# Safety, as the screens would start it: a check-in; an SOS that sends its start, updates as the
 # phone walks, and its end; approximate sharing, then exact again, each told with a heartbeat.
 approx=$(journal | grep -c '"e":"hb".*"flags":\["approx"\]' || true)
 exact=$(journal | grep -c '"e":"hb".*"flags":\["sharing"\]' || true)

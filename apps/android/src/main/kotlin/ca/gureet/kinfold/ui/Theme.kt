@@ -9,10 +9,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
 /**
- * The brand's colours (plan §16): tangerine on cream, night blue in the dark. Text in a colour
- * keeps a contrast of at least 4.5:1 with the background it sits on (WCAG 2.2 AA), in both themes:
- * that is why light mode's primary is [ember], a darker burnt orange, and why the status colours
- * are lighter in the dark.
+ * The brand's colours: tangerine on cream, night blue in the dark. Text in a colour keeps a
+ * contrast of at least 4.5:1 with the background it sits on (WCAG 2.2 AA), in both themes: that is
+ * why light mode's primary is [ember], a darker burnt orange, and why the status colours are
+ * lighter in the dark.
  */
 object Brand {
     val tangerine = Color(0xFFE8701F)

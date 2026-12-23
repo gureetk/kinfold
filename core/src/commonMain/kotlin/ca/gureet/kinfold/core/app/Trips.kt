@@ -6,11 +6,11 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * A drive the phone recorded (plan Phase 3, PROTOCOL.md §8.2 *Driving*): when it started and
- * ended, by trusted time; how far, in metres; the top speed held for 30 seconds, in centimetres a
- * second; how often the phone saw hard braking and rapid acceleration; how many seconds it was
- * unlocked while moving; where it started and ended; whether it shared exactly throughout, which
- * a report needs; and whether its person marked themselves a passenger.
+ * A drive the phone recorded (PROTOCOL.md §8.2 *Driving*): when it started and ended, by trusted
+ * time; how far, in metres; the top speed held for 30 seconds, in centimetres a second; how often
+ * the phone saw hard braking and rapid acceleration; how many seconds it was unlocked while moving;
+ * where it started and ended; whether it shared exactly throughout, which a report needs; and
+ * whether its person marked themselves a passenger.
  */
 data class Drive(
     val startMs: Long,
@@ -84,9 +84,9 @@ class JoltDetector {
 }
 
 /**
- * Drive detection and measurement on the phone (plan Phase 3): a pure state machine, fed every fix
- * the engine takes (not just those that go up), whether the screen is unlocked, and the motion
- * sensor's jolts. It has no clock of its own; every time is trusted time in milliseconds.
+ * Drive detection and measurement on the phone: a pure state machine, fed every fix the engine
+ * takes (not just those that go up), whether the screen is unlocked, and the motion sensor's jolts.
+ * It has no clock of its own; every time is trusted time in milliseconds.
  *
  * A drive starts when the engine finds sustained driving speed ([Motion]) and ends after
  * [END_AFTER_MS] without it. Its distance adds up fixes accurate to [DIST_ACC_M], skipping jumps

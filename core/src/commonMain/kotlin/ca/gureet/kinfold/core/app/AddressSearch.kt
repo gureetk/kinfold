@@ -47,10 +47,10 @@ class SearchAnswer(val outcome: SearchOutcome, val results: List<FoundAddress> =
 }
 
 /**
- * Address search (plan §8, API.md §13), for making a place where someone is going. The words go to
- * the family's server, which looks them up in its search add-on: the apps say so beside the field.
- * The phone's own position never goes with them; the centre of the map region on the phone does,
- * so that a street name finds the one nearby.
+ * Address search (API.md §13), for making a place where someone is going. The words go to the
+ * family's server, which looks them up in its search add-on: the apps say so beside the field. The
+ * phone's own position never goes with them; the centre of the map region on the phone does, so
+ * that a street name finds the one nearby.
  */
 class AddressSearch internal constructor(private val f: Family) {
     private val lock = Mutex()

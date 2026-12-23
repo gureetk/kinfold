@@ -31,10 +31,10 @@ import ca.gureet.kinfold.core.app.FamilyState
 import ca.gureet.kinfold.core.app.Units
 
 /**
- * Drives (plan Phase 3): this person's own, found by the phone, and those the family shared with
- * them, each person's last week summed up. An adult chooses here whether their reports go to the
- * family, and with phone use or without; a teen reads who sees theirs. One of the person's own
- * drives can be marked as one they rode in, or deleted from the phone.
+ * Drives: this person's own, found by the phone, and those the family shared with them, each
+ * person's last week summed up. An adult chooses here whether their reports go to the family, and
+ * with phone use or without; a teen reads who sees theirs. One of the person's own drives can be
+ * marked as one they rode in, or deleted from the phone.
  */
 @Composable
 fun DrivesScreen(family: FamilyState, onBack: () -> Unit) {

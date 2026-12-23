@@ -39,9 +39,9 @@ data class WalkView(
 data class Deadline(val id: String, val atMs: Long, val title: String, val text: String)
 
 /**
- * Safe walks (plan Phase 3, §8.2 `walk`): a person tells the family where they are going and by
- * when, their phone shares exactly at a moving phone's rate until they say they are there, and
- * every phone that follows walks alerts its person if they don't by then.
+ * Safe walks (§8.2 `walk`): a person tells the family where they are going and by when, their phone
+ * shares exactly at a moving phone's rate until they say they are there, and every phone that
+ * follows walks alerts its person if they don't by then.
  *
  * The walker's phone: [start], [extend], [end]. Past the walk's end it asks its person whether they
  * are there, and shares a position every 15 seconds until they say so ([tick]). The others' phones keep each

@@ -9,7 +9,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** Drive detection and measurement (plan Phase 3, PROTOCOL.md §8.2 *Driving*), from made-up fixes. */
+/** Drive detection and measurement (PROTOCOL.md §8.2 *Driving*), from made-up fixes. */
 class TripsTest {
     /** A phone driving north from (49.0, -123.0): every fix 10 seconds apart, at [cms]. */
     private class Road(val trips: Trips = Trips()) {

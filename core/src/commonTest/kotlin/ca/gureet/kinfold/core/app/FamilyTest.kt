@@ -86,7 +86,7 @@ class FamilyTest {
         val t = host.t.toLong()
         family.onDelivery(fromTablet(1, host.t, *loc(t, 491_000_000), "bat" to Json.Num(80)), sharing = false)
         // The phone's position is older than the tablet's: it isn't the person's newest, but
-        // it is the phone's own latest, which a teen's map shows (plan §5).
+        // it is the phone's own latest, which a teen's map shows.
         family.onDelivery(delivery(1, host.t, *loc(t - 60_000, 492_000_000)), sharing = false)
         assertEquals(492_000_000L, family.latestFrom(aliceDevice.id)?.latE7)
         assertEquals(491_000_000L, family.latestFrom(aliceTablet.id)?.latE7)
@@ -388,7 +388,7 @@ class FamilyTest {
         family.onDelivery(checkIn(2), sharing = false)
         assertEquals("Alice checked in" to "At the library", shown.last().title to shown.last().text)
 
-        // Hidden: the notification says only what happened (plan §10)...
+        // Hidden: the notification says only what happened...
         family.setHideNames(true)
         assertTrue(family.ui.value.hideNames)
         family.onDelivery(checkIn(3), sharing = false)
