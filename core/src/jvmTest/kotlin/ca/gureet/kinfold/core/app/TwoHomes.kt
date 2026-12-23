@@ -147,29 +147,23 @@ internal class TwoHomes(val p: Primitives, val server: TestServer, val net: Net,
 internal fun twoHomes(files: Storage = MemoryStorage(), block: suspend CoroutineScope.(TwoHomes) -> Unit) {
     val server = testServer() ?: return skip("no server: core/test-with-server.sh starts one")
     val admin = server.admin ?: return skip("no operator's commands")
-    // A test sends more in a minute than a phone does.
-    admin(listOf("limits", "set", "envelopes_per_minute", "1000"))
-    try {
-        val code = Regex("KFS0[A-Za-z0-9_-]+").find(admin(listOf("setup")))!!.value
-        runBlocking {
-            withTimeout(120_000) {
-                val p = Primitives(platformCrypto())
-                val alex = TestPhone()
-                val maya = TestPhone()
-                val net = Net(server.transport)
-                val a = Home(p, net, MemoryStorage(), alex, alex)
-                val m = Home(p, server.transport, files, maya, maya)
-                val ac = a.setUp(code)
-                a.family.create(ac, "Alex", "Family")
-                val mc = joined(a, m, "Maya")
-                val stream = launch { mc.runStream(pingIntervalMs = 2_000) }
-                TwoHomes.until("Maya's phone knows Alex") { maya.connected && m.family.ui.value.people.any { it.name == "Alex" } }
-                block(TwoHomes(p, server, net, a, alex, ac, m, maya, mc))
-                stream.cancelAndJoin()
-            }
+    val code = Regex("KFS0[A-Za-z0-9_-]+").find(admin(listOf("setup")))!!.value
+    runBlocking {
+        withTimeout(120_000) {
+            val p = Primitives(platformCrypto())
+            val alex = TestPhone()
+            val maya = TestPhone()
+            val net = Net(server.transport)
+            val a = Home(p, net, MemoryStorage(), alex, alex)
+            val m = Home(p, server.transport, files, maya, maya)
+            val ac = a.setUp(code)
+            a.family.create(ac, "Alex", "Family")
+            val mc = joined(a, m, "Maya")
+            val stream = launch { mc.runStream(pingIntervalMs = 2_000) }
+            TwoHomes.until("Maya's phone knows Alex") { maya.connected && m.family.ui.value.people.any { it.name == "Alex" } }
+            block(TwoHomes(p, server, net, a, alex, ac, m, maya, mc))
+            stream.cancelAndJoin()
         }
-    } finally {
-        admin(listOf("limits", "reset", "envelopes_per_minute"))
     }
 }
 

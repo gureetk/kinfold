@@ -10,7 +10,7 @@ import java.time.ZoneOffset
 
 /**
  * What the phone saw, for the person to export and send when sharing misbehaves: one JSON object a
- * line, a file for each UTC day, in the format the spikes' harness writes. Every line has `t`, the
+ * line, a file for each UTC day, in the format the harness writes. Every line has `t`, the
  * phone's trusted time in milliseconds, and `e`, what happened. A line holds times, delays,
  * distances, accuracies, states and IDs: never a coordinate, a key, a name or an address. Files
  * older than [KEEP_DAYS] days are deleted. A test build also copies each line to [mirror], for

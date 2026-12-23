@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
+# Code that nothing uses, errors that get lost, and functions that do too much. Only these rules
+# run. What they found when they were added, and was left as it is, stands in detekt-baseline.xml:
+# don't add to it, and take a line out when its function has been split.
+complexity:
+  active: true
+  CyclomaticComplexMethod:
+    active: true
+    threshold: 40
+exceptions:
+  active: true
+  SwallowedException:
+    active: true
+style:
+  active: true
+  UnusedImports:
+    active: true
+  UnusedParameter:
+    active: true
+  UnusedPrivateClass:
+    active: true
+  UnusedPrivateMember:
+    active: true
+  UnusedPrivateProperty:
+    active: true

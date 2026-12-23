@@ -66,7 +66,7 @@ class UrlSessionTransport private constructor(anchors: CFArrayRef?) : Transport 
         val response = withTimeoutOrNull(request.timeoutMs) {
             try {
                 once(request)
-            } catch (e: Unsent) {
+            } catch (_: Unsent) {
                 // The TLS handshake failed, as on a busy or changing network now and then, so the
                 // request never reached the server: it goes once more, within the same deadline.
                 try {

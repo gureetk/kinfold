@@ -2,16 +2,12 @@
 package ca.gureet.kinfold.core
 
 import ca.gureet.kinfold.core.client.Client
-import ca.gureet.kinfold.core.client.ClientException
 import ca.gureet.kinfold.core.client.ClientListener
 import ca.gureet.kinfold.core.client.Delivery
 import ca.gureet.kinfold.core.client.DeviceKeys
-import ca.gureet.kinfold.core.client.ForkedException
 import ca.gureet.kinfold.core.client.HttpRequest
 import ca.gureet.kinfold.core.client.HttpResponse
 import ca.gureet.kinfold.core.client.MemoryStorage
-import ca.gureet.kinfold.core.client.Names
-import ca.gureet.kinfold.core.client.Payloads
 import ca.gureet.kinfold.core.client.SilenceAlert
 import ca.gureet.kinfold.core.client.Transport
 import ca.gureet.kinfold.core.client.TransportException
@@ -24,13 +20,8 @@ import ca.gureet.kinfold.core.client.invite
 import ca.gureet.kinfold.core.crypto.Label
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.crypto.SigningKey
-import ca.gureet.kinfold.core.envelope.Envelope
-import ca.gureet.kinfold.core.envelope.EnvelopeHeader
 import ca.gureet.kinfold.core.identity.DeviceKind
-import ca.gureet.kinfold.core.log.Body
 import ca.gureet.kinfold.core.log.Device
-import ca.gureet.kinfold.core.log.EntryHeader
-import ca.gureet.kinfold.core.log.EntryType
 import ca.gureet.kinfold.core.log.LogEntry
 import ca.gureet.kinfold.core.log.MemberTerms
 import ca.gureet.kinfold.core.log.Role
@@ -42,14 +33,9 @@ import ca.gureet.kinfold.core.server.Login
 import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
 import ca.gureet.kinfold.core.wire.encode
-import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
-import kotlin.test.assertNull
-import kotlin.test.assertTrue
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.runBlocking
 
 /** A test server, in memory, that is free to lie about a circle's log, and a circle of two on it. */
 

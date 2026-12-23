@@ -15,7 +15,7 @@ import struct
 import sys
 
 
-def varint(b, i):
+def read_varint(b, i):
     n = s = 0
     while True:
         c = b[i]
@@ -36,21 +36,21 @@ def content(path):
     clustered, internal, tile_comp, tile_type, minz, maxz = data[96:102]
     bounds = struct.unpack_from("<iiii", data, 102)
     root = gzip.decompress(data[root_off:root_off + root_len]) if internal == 2 else data[root_off:root_off + root_len]
-    n, i = varint(root, 0)
+    n, i = read_varint(root, 0)
     ids, runs, lengths, offsets = [], [], [], []
     last = 0
     for _ in range(n):
-        d, i = varint(root, i)
+        d, i = read_varint(root, i)
         last += d
         ids.append(last)
     for _ in range(n):
-        r, i = varint(root, i)
+        r, i = read_varint(root, i)
         runs.append(r)
     for _ in range(n):
-        l, i = varint(root, i)
-        lengths.append(l)
+        length, i = read_varint(root, i)
+        lengths.append(length)
     for k in range(n):
-        o, i = varint(root, i)
+        o, i = read_varint(root, i)
         offsets.append(offsets[k - 1] + lengths[k - 1] if o == 0 and k > 0 else o - 1)
     h = hashlib.sha256()
     tiles = 0

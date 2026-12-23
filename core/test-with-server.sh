@@ -12,7 +12,7 @@
 # Usage: ./test-with-server.sh [more Gradle arguments]
 #
 # KINFOLD_TEST_DIR and KINFOLD_TEST_TASKS run other tests against the same kind of server: the
-# spikes' harness, for one, with KINFOLD_TEST_DIR=../spikes KINFOLD_TEST_TASKS=:harness:test.
+# harness's, for one, with KINFOLD_TEST_DIR=../tools/harness KINFOLD_TEST_TASKS=test.
 # KINFOLD_TEST_CMD runs a command instead of Gradle, in KINFOLD_TEST_DIR, with the server's URL,
 # the setup code and the authority's certificate file in KINFOLD_SERVER, KINFOLD_SETUP and KINFOLD_CACERT.
 # KINFOLD_TEST_REGION, a PMTiles file, makes the server offer it as the map region "test" (API.md §13).
@@ -106,6 +106,11 @@ chmod +x "$work/restore.sh"
 # Every test's accounts register from it too, so the limit on registrations per address is raised.
 "$work/kinfold" limits set challenges_per_address 1000 --data "$work/data" > /dev/null
 "$work/kinfold" limits set accounts_per_address 1000 --data "$work/data" > /dev/null
+# And the tests send in seconds what a phone sends in an hour, so the limit on envelopes per device
+# (20 a minute) is raised too. Not for KINFOLD_TEST_CMD: the apps' own tests fail when it is hit.
+if [ -z "${KINFOLD_TEST_CMD:-}" ]; then
+    "$work/kinfold" limits set envelopes_per_minute 1000 --data "$work/data" > /dev/null
+fi
 if [ -n "${KINFOLD_TEST_REGION:-}" ]; then
     "$work/kinfold" region add test "$KINFOLD_TEST_REGION" --name "Test region" --data "$work/data" > /dev/null
 fi

@@ -99,7 +99,7 @@ class AddressSearch internal constructor(private val f: Family) {
             c.regions().regions
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             return null
         }
         return lock.withLock {

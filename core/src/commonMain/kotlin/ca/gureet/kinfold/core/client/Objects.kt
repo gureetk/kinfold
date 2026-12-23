@@ -722,7 +722,7 @@ private suspend fun Client.flushOutgoing(circleId: Bytes) {
                     write(circleId, id, rewrite = false, repair = false) { held -> if (held?.deleted == true && !isDeletion(out.payload)) null else out.payload }
                 }.exceptionOrNull()?.let { listener.failed("writing a stored object again", it) }
             }
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             return // no answer again: the bytes stay for the next time
         }
     }

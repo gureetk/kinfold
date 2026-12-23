@@ -5,7 +5,7 @@ import ca.gureet.kinfold.core.payload.Json
 
 /**
  * The apps' log, line by line, the same on every phone: one JSON object a line, in the format the
- * spikes' harness writes. Every line has `t`, the phone's trusted time in milliseconds, and `e`,
+ * harness writes. Every line has `t`, the phone's trusted time in milliseconds, and `e`,
  * what happened, then its fields in the order given. A line holds times, delays, distances,
  * accuracies, states and IDs: never a coordinate, a key, a name or an address.
  */

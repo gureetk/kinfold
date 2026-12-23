@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 package ca.gureet.kinfold.core.app
 
-import ca.gureet.kinfold.core.client.StreamChange
 import ca.gureet.kinfold.core.client.UrlSessionTransport
 import ca.gureet.kinfold.core.client.monotonicMillis
 import ca.gureet.kinfold.core.client.wallMillis

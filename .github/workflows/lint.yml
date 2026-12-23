@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: CC0-1.0
+name: Lint
+
+# The Kotlin code with detekt, the JavaScript with ESLint and the Python with ruff, each pinned by
+# hash (tools/lint/lint.sh). The Go code has staticcheck and go vet in the server workflow, and
+# the Android app Android Lint in the apps workflow.
+on:
+  # Branches are tested through their pull requests; pushes only on main.
+  push:
+    branches: [main]
+    paths: ["**.kt", "**.js", "**.mjs", "**.py", "tools/lint/**", ".github/workflows/lint.yml"]
+  pull_request:
+    paths: ["**.kt", "**.js", "**.mjs", "**.py", "tools/lint/**", ".github/workflows/lint.yml"]
+
+permissions:
+  contents: read
+
+# A newer push to a pull request cancels the runs still going for its older commits; on main every
+# commit's runs finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+
+      - name: The Python
+        run: tools/lint/lint.sh python
+
+      - name: The JavaScript
+        if: always()
+        run: tools/lint/lint.sh js
+
+      - name: The Kotlin
+        if: always()
+        run: tools/lint/lint.sh kotlin

@@ -4,7 +4,6 @@ package ca.gureet.kinfold.core.app
 import ca.gureet.kinfold.core.TestServer
 import ca.gureet.kinfold.core.blocking
 import ca.gureet.kinfold.core.client.ApiException
-import ca.gureet.kinfold.core.client.Client
 import ca.gureet.kinfold.core.client.HttpRequest
 import ca.gureet.kinfold.core.client.MemoryStorage
 import ca.gureet.kinfold.core.client.Payloads
@@ -37,7 +36,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.round
 import kotlin.math.roundToLong
 import kotlin.test.Test
@@ -166,7 +164,7 @@ class SafetyServerTest {
 
         // A heartbeat whose state hash isn't Alex's own at the same head (§6.9) gets Alex, an
         // admin, one alert, however many come.
-        repeat(2) { mc.sendPatiently(mc.circles().first(), Payloads.heartbeat(mc.clock.now(), listOf("sharing"), mapOf("sh" to Json.Str("AAAAAAAAAAA")))) }
+        repeat(2) { mc.send(mc.circles().first(), Payloads.heartbeat(mc.clock.now(), listOf("sharing"), mapOf("sh" to Json.Str("AAAAAAAAAAA")))) }
         until { alex.lines.count { "\"state_differs\"" in it } == 2 }
         assertEquals(listOf("Maya's phone sees the family differently"), alex.notified.filter { it.kind == AlertKind.DISAGREE }.map { it.title })
 
@@ -271,8 +269,8 @@ class SafetyServerTest {
         assertEquals(410, assertFailsWith<ApiException> { ac.api.latestShare(link.linkId, 0UL, 0) }.status)
         assertTrue(a.family.setPrecision(Precision.EXACT))
 
-        places(a, alex, m, maya)
-        arrivalChecks(a, alex, m, maya)
+        places(a, m, maya)
+        arrivalChecks(a, alex, m)
         contacts(a, alex)
         chat(a, alex, m, maya)
         search(a, alex)
@@ -294,9 +292,6 @@ class SafetyServerTest {
         val sam = Phone("Sam")
         val teenStream = teens(p, server, a, alex, m, maya, sam)
         val jo = Phone("Jo")
-        // The server takes 20 envelopes a minute from each device, in minutes by its clock, and
-        // Alex's phone has sent many this minute, as it will in the next step: that starts afresh.
-        delay(60_000 - a.now().toLong() % 60_000 + 250)
         membership(p, server, a, alex, m, maya, jo)
         val added = devices(p, server, m)
 
@@ -437,10 +432,8 @@ class SafetyServerTest {
         // An ask for approximate location tonight, declined with a note.
         assertTrue(s.family.teens.askToPause(TeenRules.APPROX, now + 7_200_000L, now + 10_800_000L, null))
         until { a.family.ui.value.pauseAsks.isNotEmpty() }
-        // Alex's phone may have used up its minute of envelopes (20) on the steps before, asks
-        // to check in among them: then it declines in the next minute.
         val tonight = a.family.ui.value.pauseAsks.single()
-        assertTrue(a.family.teens.decline(tonight, "Not tonight") || run { delay(61_000); a.family.teens.decline(tonight, "Not tonight") })
+        assertTrue(a.family.teens.decline(tonight, "Not tonight"))
         until { s.family.ui.value.teen?.asks?.firstOrNull()?.answer == PauseAnswer.DECLINED }
         val no = sam.notified.last()
         assertEquals("Alex didn't allow your approximate location", no.title)
@@ -448,7 +441,7 @@ class SafetyServerTest {
 
         // A phone that claims to share approximately with nothing allowing it: Alex, its
         // guardian, gets a tamper alert; Maya doesn't.
-        sc.sendPatiently(sc.circles().first(), Payloads.heartbeat(sc.clock.now(), listOf("approx"), emptyMap()))
+        sc.send(sc.circles().first(), Payloads.heartbeat(sc.clock.now(), listOf("approx"), emptyMap()))
         until { alex.notified.any { it.kind == AlertKind.TAMPER } && samOn(m)?.sharing == "approx" }
         assertEquals("Sam's phone says it shares an approximate location", alex.notified.last { it.kind == AlertKind.TAMPER }.title)
         assertTrue(maya.notified.none { it.kind == AlertKind.TAMPER })
@@ -505,8 +498,8 @@ class SafetyServerTest {
         until { tab.connected && t.family.ui.value.myName == "Sam" }
         val circle = sc.circles().first()
         val at = sc.clock.now()
-        sc.sendPatiently(circle, Payloads.loc(at, 492_850_000, -1_231_207_000, 10))
-        tc.sendPatiently(circle, Payloads.loc(at + 1_000UL, 492_860_000, -1_231_207_000, 10))
+        sc.send(circle, Payloads.loc(at, 492_850_000, -1_231_207_000, 10))
+        tc.send(circle, Payloads.loc(at + 1_000UL, 492_860_000, -1_231_207_000, 10))
         for (h in listOf(a, m)) {
             until { samOn(h)?.pins?.size == 2 && samOn(h)!!.byDevice.all { it.label != "Tablet" } }
             val them = samOn(h)!!
@@ -580,7 +573,7 @@ class SafetyServerTest {
         drive(s, 0, 6)
         assertFalse(s.family.ui.value.driving)
 
-        untilSent(sam, s) { alex.notified.count { it.kind == AlertKind.SPEED || it.kind == AlertKind.PHONE_USE } == 2 }
+        until { alex.notified.count { it.kind == AlertKind.SPEED || it.kind == AlertKind.PHONE_USE } == 2 }
         assertEquals("Sam's phone moved at 115 km/h", alex.notified.single { it.kind == AlertKind.SPEED }.title)
         assertEquals("Sam's phone was unlocked while moving", alex.notified.single { it.kind == AlertKind.PHONE_USE }.title)
         assertTrue(alex.notified.single { it.kind == AlertKind.PHONE_USE }.text.startsWith("For 30 s,"))
@@ -603,7 +596,7 @@ class SafetyServerTest {
 
         // Sam marks it as a drive taken as a passenger: Alex's copy says so.
         assertTrue(s.family.drives.setPassenger(mine.startMs, true))
-        untilSent(sam, s) { a.family.ui.value.drives.single { !it.mine }.passenger }
+        until { a.family.ui.value.drives.single { !it.mine }.passenger }
 
         // Maya drives without sharing: nothing goes. Then Maya shares, without phone use.
         t = m.now().toLong() - 40 * 60_000L
@@ -625,20 +618,6 @@ class SafetyServerTest {
     }
 
     private fun samOn(h: Home): Person? = h.family.ui.value.people.firstOrNull { it.name == "Sam" }
-
-    /**
-     * Sends straight from the test, as a phone would, waiting out the server's rate limit if a
-     * phone here has used up its minute (20 envelopes; the apps' own sends wait or drop instead).
-     */
-    private suspend fun Client.sendPatiently(circle: Bytes, payload: Json.Obj) {
-        try {
-            send(circle, payload)
-        } catch (e: ApiException) {
-            if (e.status != 429) throw e
-            delay(((e.retryAfterS ?: 60L) + 1) * 1_000)
-            send(circle, payload)
-        }
-    }
 
     /**
      * Crash detection (§8.2), on a shortened clock, on Maya's phone during a short drive. Off, an
@@ -795,13 +774,7 @@ class SafetyServerTest {
         until { mayaOn(a).checkIn.canAsk && alexOn(m).checkIn.canAsk }
         assertFalse(a.family.ui.value.people.first { it.isMe }.checkIn.canAsk, "no one asks themselves")
         val mayaId = mayaOn(a).accountId
-        var outcome = a.family.checkInAsks.ask(mayaId)
-        if (outcome == AskOutcome.NOT_SENT) {
-            // Alex's phone used up its minute of envelopes (20) on the steps before: the next one.
-            delay(61_000 - a.now().toLong() % 60_000)
-            outcome = a.family.checkInAsks.ask(mayaId)
-        }
-        assertEquals(AskOutcome.SENT, outcome)
+        assertEquals(AskOutcome.SENT, a.family.checkInAsks.ask(mayaId))
         until { m.family.ui.value.alerts.any { it.kind == AlertKind.CHECK_IN_ASK } }
         assertEquals("Alex asks you to check in", m.family.ui.value.alerts.first { it.kind == AlertKind.CHECK_IN_ASK }.title)
         assertEquals(AlertKind.CHECK_IN_ASK, maya.notified.last().kind)
@@ -817,15 +790,7 @@ class SafetyServerTest {
         assertTrue(phones.isNotEmpty())
         // Without a wake-up, which Maya's phone doesn't need with its stream open, so that the
         // test spends none of Alex's notifications for the hour.
-        suspend fun ask() {
-            try {
-                ac.send(circle, Payloads.checkInRequest(), to = phones, ttlS = CheckInAsks.TTL_S)
-            } catch (e: ApiException) {
-                if (e.status != 429) throw e
-                delay(((e.retryAfterS ?: 60L) + 1) * 1_000)
-                ac.send(circle, Payloads.checkInRequest(), to = phones, ttlS = CheckInAsks.TTL_S)
-            }
-        }
+        suspend fun ask() = ac.send(circle, Payloads.checkInRequest(), to = phones, ttlS = CheckInAsks.TTL_S)
         ask()
         until { maya.lines.any { "\"checkin_ask\"" in it && "\"limit\"" in it } }
         m.family.checkInAsks.mute(alexOn(m).accountId, true)
@@ -846,7 +811,7 @@ class SafetyServerTest {
      * size without a word. Maya keeps the place quiet, and hears nothing more of it. Alex deletes
      * it, and it is gone from both phones.
      */
-    private suspend fun places(a: Home, alex: Phone, m: Home, maya: Phone) {
+    private suspend fun places(a: Home, m: Home, maya: Phone) {
         fun here(lat: Long) = Seen(a.now().toLong(), lat, -1_231_207_000, 12, null, null, null)
         fun placeAlerts() = maya.notified.filter { it.kind == AlertKind.PLACE }
 
@@ -891,7 +856,7 @@ class SafetyServerTest {
      * and the next time the check falls due passes without a word. A check on Alex himself, at a
      * place that isn't the family's or in a zone nobody knows doesn't do.
      */
-    private suspend fun arrivalChecks(a: Home, alex: Phone, m: Home, maya: Phone) {
+    private suspend fun arrivalChecks(a: Home, alex: Phone, m: Home) {
         fun notThere() = alex.notified.filter { it.kind == AlertKind.NOT_THERE }
         fun here(lat: Long) = Seen(m.now().toLong(), lat, -1_231_207_000, 12, null, null, null)
         assertEquals(Precision.EXACT, m.family.ui.value.precision, "Maya's arrivals go out")
@@ -959,8 +924,7 @@ class SafetyServerTest {
     /**
      * The family's chat (§8.2 `chat`): Alex's message reaches Maya with a notification and counts as
      * unread until she opens the chat; her answer quotes his. While Alex has the chat open, her next
-     * message doesn't notify him. Neither phone's log holds a word of it. Few messages, since the
-     * server takes 20 envelopes a minute from each device and the test sends many more besides.
+     * message doesn't notify him. Neither phone's log holds a word of it.
      */
     private suspend fun chat(a: Home, alex: Phone, m: Home, maya: Phone) {
         fun chatAlerts(phone: Phone) = phone.notified.filter { it.kind == AlertKind.CHAT }
@@ -1105,18 +1069,5 @@ class SafetyServerTest {
             }
             delay(100)
         }
-    }
-
-    /**
-     * Waits for [condition], which a drive report from [h], on [phone], brings about. The phone
-     * may have used up its minute of envelopes (20) on the steps before: then the report waits,
-     * and goes with the drive tick in the next minute, as the app's tick would send it.
-     */
-    private suspend fun untilSent(phone: Phone, h: Home, condition: () -> Boolean) {
-        if (withTimeoutOrNull(10_000) { until(condition) } != null) return
-        assertTrue(phone.lines.any { "rate_limited" in it }, "the report waited for no reason")
-        delay(61_000)
-        h.family.drives.tick()
-        until(condition)
     }
 }

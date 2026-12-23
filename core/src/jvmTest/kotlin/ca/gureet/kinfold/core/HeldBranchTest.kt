@@ -17,17 +17,14 @@ import ca.gureet.kinfold.core.client.Names
 import ca.gureet.kinfold.core.client.Payloads
 import ca.gureet.kinfold.core.client.Storage
 import ca.gureet.kinfold.core.client.Transport
-import ca.gureet.kinfold.core.client.admit
 import ca.gureet.kinfold.core.client.frames
 import ca.gureet.kinfold.core.client.framesLenient
-import ca.gureet.kinfold.core.client.invite
 import ca.gureet.kinfold.core.client.removeMember
 import ca.gureet.kinfold.core.client.setAdmin
 import ca.gureet.kinfold.core.client.writeObject
 import ca.gureet.kinfold.core.crypto.Primitives
 import ca.gureet.kinfold.core.envelope.Envelope
 import ca.gureet.kinfold.core.envelope.EnvelopeHeader
-import ca.gureet.kinfold.core.identity.DeviceKind
 import ca.gureet.kinfold.core.log.Body
 import ca.gureet.kinfold.core.log.Details
 import ca.gureet.kinfold.core.log.Device
@@ -36,7 +33,6 @@ import ca.gureet.kinfold.core.log.EntryType
 import ca.gureet.kinfold.core.log.LogEntry
 import ca.gureet.kinfold.core.objects.StoredObject
 import ca.gureet.kinfold.core.objects.StoredObjects
-import ca.gureet.kinfold.core.rendezvous.Joining
 import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
 import ca.gureet.kinfold.core.wire.encode

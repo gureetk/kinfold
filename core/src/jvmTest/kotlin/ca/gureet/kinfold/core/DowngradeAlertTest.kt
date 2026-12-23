@@ -205,7 +205,6 @@ class DowngradeAlertTest {
         val family = Family(host)
         val hooks = Hooks()
         val events = FamilyEvents(family, host, hooks, Reach { "noon" })
-        val from = ArrayList<Device?>()
         t.a.listener = object : ClientListener by events {
             override suspend fun refused(circleId: Bytes?, reason: Reason, sender: Device?) {
                 t.saw.refused(circleId, reason, sender)

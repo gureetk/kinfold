@@ -8,21 +8,17 @@ import ca.gureet.kinfold.core.crypto.toByteArray
 import kotlinx.cinterop.toKString
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.runBlocking
-import platform.Foundation.NSBundle
 import platform.Foundation.NSData
 import platform.Foundation.create
 import platform.posix.getenv
 
 actual fun platformCrypto(): Crypto = CryptoKitCrypto()
 
-// On an iPhone the tests run inside an app (spikes/ios) that carries the files. The simulator runs
-// them as a process on the Mac, so there they read the files where the repository is; the build
-// writes their paths into SpecFiles.kt (build.gradle.kts).
-actual fun vectorsText(): String = read(bundled("kinfold-v0", "json") ?: SpecFiles.VECTORS).decodeToString()
+// The simulator runs the tests as a process on the Mac, so they read the files where the repository
+// is; the build writes their paths into SpecFiles.kt (build.gradle.kts).
+actual fun vectorsText(): String = read(SpecFiles.VECTORS).decodeToString()
 
-actual fun protocolText(): String = read(bundled("PROTOCOL", "md") ?: SpecFiles.PROTOCOL).decodeToString()
-
-private fun bundled(name: String, type: String): String? = NSBundle.mainBundle.pathForResource(name, ofType = type)
+actual fun protocolText(): String = read(SpecFiles.PROTOCOL).decodeToString()
 
 private fun read(path: String): ByteArray =
     checkNotNull(NSData.create(contentsOfFile = path)) { "can't read $path" }.toByteArray()

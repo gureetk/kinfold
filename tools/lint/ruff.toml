@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
+# Mistakes such as names that nothing uses or defines, and comparisons that don't do what they
+# seem to. Named here so that a newer ruff with other defaults checks the same.
+target-version = "py311"
+line-length = 160
+
+[lint]
+select = ["E4", "E7", "E9", "F"]
+# A short lambda with a name and a short variable name are fine.
+ignore = ["E731", "E741"]

@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: CC0-1.0
+#
+# Usage: retry-downloads LOG COMMAND [ARGUMENTS...]
+#
+# Runs a command, and runs it again after a pause when a download failed: Maven Central sometimes
+# turns runners away with a 429. Anything else that fails, such as a hash that doesn't match, a
+# compiler error or a test, fails at once. LOG keeps the output of every run.
+set -u -o pipefail
+log=$1
+shift
+: > "$log"
+out=$(mktemp)
+trap 'rm -f "$out"' EXIT
+attempt=1
+while true; do
+    status=0
+    "$@" 2>&1 | tee "$out" || status=$?
+    cat "$out" >> "$log"
+    [ "$status" -eq 0 ] && exit 0
+    if grep -q -E "Dependency verification failed|There were failing tests|tests on .* failed" "$out"; then exit "$status"; fi
+    if ! grep -q -i -E "could not (get|head|download|resolve)|read timed out|connection reset|(status code|returned error:) (429|5[0-9][0-9])" "$out"; then exit "$status"; fi
+    if [ "$attempt" -ge 5 ]; then exit "$status"; fi
+    echo "A download failed (try $attempt of 5). Trying again in $attempt min."
+    sleep $((attempt * 60))
+    attempt=$((attempt + 1))
+done

@@ -54,43 +54,37 @@ class StreamBacklogTest {
     fun aBacklogLongerThanTheQueueComesThrough() = blocking {
         val server = testServer() ?: return@blocking skip("no server: core/test-with-server.sh starts one")
         val admin = server.admin ?: return@blocking skip("no admin socket")
-        // Only so that the test fills an inbox quickly; by default each device may send 20 a minute.
-        admin(listOf("limits", "set", "envelopes_per_minute", "1000"))
-        try {
-            val p = Primitives(platformCrypto())
-            // A setup code of its own: the one the script passes is spent by whichever test runs first.
-            val setup = assertNotNull(Regex("KFS0[A-Za-z0-9_-]*").find(admin(listOf("setup")))?.value, "a setup code")
-            val a = Client.setUp(p, server.transport, MemoryStorage(), setup)
-            val circle = a.createCircle("Family")
-            val pending = a.invite(circle, "Family", "A")
-            val invite = Invite.fromCode(pending.code)
-            val b = Client.forInvite(p, server.transport, MemoryStorage(), invite)
-            val saw = Saw()
-            b.listener = saw
-            val joining = async { b.join(invite, "B", timeoutMs = 60_000) }
-            var asks = a.joinAsks(pending)
-            while (asks.isEmpty()) {
-                delay(200)
-                asks = a.joinAsks(pending)
-            }
-            a.admit(pending, asks.single())
-            joining.await()
-
-            // B has no stream while A sends: what a phone finds after a while offline.
-            repeat(BACKLOG) { a.send(circle, Payloads.heartbeat(a.clock.now(), listOf("sharing"))) }
-            val cursor = b.cursor()
-            val stream = launch { b.runStream(pingIntervalMs = 2_000) }
-            val until = System.currentTimeMillis() + WATCH_MS
-            while (saw.heard.get() < BACKLOG && System.currentTimeMillis() < until) delay(200)
-            stream.cancel()
-
-            assertEquals(BACKLOG, saw.heard.get(), "the whole backlog came through")
-            assertEquals(1, saw.opened.get(), "on one connection")
-            assertTrue(WebSocketClosed.TOO_BIG !in saw.closes && 1008 !in saw.closes, "closes: ${saw.closes}")
-            assertTrue(b.cursor() != cursor, "the cursor moved")
-        } finally {
-            admin(listOf("limits", "reset", "envelopes_per_minute"))
+        val p = Primitives(platformCrypto())
+        // A setup code of its own: the one the script passes is spent by whichever test runs first.
+        val setup = assertNotNull(Regex("KFS0[A-Za-z0-9_-]*").find(admin(listOf("setup")))?.value, "a setup code")
+        val a = Client.setUp(p, server.transport, MemoryStorage(), setup)
+        val circle = a.createCircle("Family")
+        val pending = a.invite(circle, "Family", "A")
+        val invite = Invite.fromCode(pending.code)
+        val b = Client.forInvite(p, server.transport, MemoryStorage(), invite)
+        val saw = Saw()
+        b.listener = saw
+        val joining = async { b.join(invite, "B", timeoutMs = 60_000) }
+        var asks = a.joinAsks(pending)
+        while (asks.isEmpty()) {
+            delay(200)
+            asks = a.joinAsks(pending)
         }
+        a.admit(pending, asks.single())
+        joining.await()
+
+        // B has no stream while A sends: what a phone finds after a while offline.
+        repeat(BACKLOG) { a.send(circle, Payloads.heartbeat(a.clock.now(), listOf("sharing"))) }
+        val cursor = b.cursor()
+        val stream = launch { b.runStream(pingIntervalMs = 2_000) }
+        val until = System.currentTimeMillis() + WATCH_MS
+        while (saw.heard.get() < BACKLOG && System.currentTimeMillis() < until) delay(200)
+        stream.cancel()
+
+        assertEquals(BACKLOG, saw.heard.get(), "the whole backlog came through")
+        assertEquals(1, saw.opened.get(), "on one connection")
+        assertTrue(WebSocketClosed.TOO_BIG !in saw.closes && 1008 !in saw.closes, "closes: ${saw.closes}")
+        assertTrue(b.cursor() != cursor, "the cursor moved")
     }
 
     private companion object {

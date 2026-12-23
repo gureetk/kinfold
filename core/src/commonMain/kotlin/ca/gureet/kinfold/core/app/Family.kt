@@ -327,7 +327,6 @@ class Family(internal val host: FamilyHost) {
     // ---- what the phone does ----
 
     /** The client has started: show the circle as it is, and send what the others need from this phone. */
-    @Suppress("UNUSED_PARAMETER")
     suspend fun started(c: Client) {
         log("post_quantum", "state" to c.postQuantum().name.lowercase())
         mendOnce()
