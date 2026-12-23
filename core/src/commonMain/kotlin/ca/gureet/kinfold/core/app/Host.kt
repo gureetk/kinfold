@@ -74,4 +74,7 @@ interface FamilyHooks {
 
     /** The stream to the server opened, closed or failed (API.md §7). */
     fun stream(change: StreamChange)
+
+    /** The phone has everything the server held for it, and has handled it: what a visit waits for ([finishVisit]). */
+    fun caughtUp() {}
 }

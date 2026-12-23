@@ -14,6 +14,10 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -21,6 +25,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import ca.gureet.kinfold.Kinfold
+import ca.gureet.kinfold.core.app.HearingWords
 import ca.gureet.kinfold.core.app.PostQuantumWords
 import ca.gureet.kinfold.core.app.sharingResumed
 import ca.gureet.kinfold.core.app.sharingStopped
@@ -151,8 +156,24 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** The permission Android no longer asks for, while the dialog says how to allow it in the app's settings. */
+    private var refused by mutableStateOf<String?>(null)
+
+    /** Of the permissions just asked for, those Android offered to explain first: it shows its question for these. */
+    private var explained = emptySet<String>()
+
+    /** Sharing turns on once the person has allowed the location it needs. */
+    private var sharingWaits = false
+
+    /** Sharing was just turned off, and the person hasn't said yet whether the phone stays connected. */
+    private var askStayConnected by mutableStateOf(false)
+
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
         Kinfold.log.write("permission", *result.map { (k, v) -> k.substringAfterLast('.').lowercase() to v }.toTypedArray())
+        // After two refusals Android answers for the person, without showing them anything.
+        refused = result.keys.firstOrNull { result[it] == false && it !in explained && !shouldShowRequestPermissionRationale(it) }
+        if (sharingWaits && Health.mayLocate(this)) toggleSharing(true)
+        sharingWaits = false
         resumed++
     }
 
@@ -205,6 +226,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Coming back to the app puts right what Android stopped, or wouldn't start, while it was closed.
+        SharingService.settle(this, "opened")
         resumed++
     }
 
@@ -313,9 +336,10 @@ class MainActivity : ComponentActivity() {
                 onChat = { go(Screen.Chat) },
                 onDrives = { go(Screen.Drives) },
                 onWalk = { go(Screen.Walk) },
+                onStayConnected = ::stayConnected,
             )
             Screen.ShowInvite -> InviteScreen(family, onBack = ::back)
-            Screen.Health -> HealthScreen(resumed, onBack = ::back, onFix = ::fix, onSharing = ::toggleSharing)
+            Screen.Health -> HealthScreen(resumed, onBack = ::back, onFix = ::fix, onSharing = ::toggleSharing, onStayConnected = ::stayConnected)
             Screen.Settings -> SettingsScreen(
                 family,
                 onBack = ::back,
@@ -367,6 +391,29 @@ class MainActivity : ComponentActivity() {
         // A possible crash's countdown shows over any screen, and so does checking in from the widget.
         family.crashUntil?.let { CrashCountdown(it) }
         if (askCheckIn && family.circleId != null) CheckInDialog(onDismiss = { askCheckIn = false })
+        if (askStayConnected) {
+            AlertDialog(
+                onDismissRequest = { askStayConnected = false },
+                title = { Text(HearingWords.STAY_TITLE) },
+                text = { Text(HearingWords.STAY) },
+                confirmButton = { Button(onClick = { stayConnected(true) }) { Text(HearingWords.STAY_YES) } },
+                dismissButton = { TextButton(onClick = { stayConnected(false) }) { Text(HearingWords.STAY_NO) } },
+            )
+        }
+        refused?.let { permission ->
+            AlertDialog(
+                onDismissRequest = { refused = null },
+                title = { Text("Allow it in Android's settings") },
+                text = { Text(howToAllow(permission)) },
+                confirmButton = {
+                    Button(onClick = {
+                        refused = null
+                        startActivity(if (permission == Manifest.permission.POST_NOTIFICATIONS) notificationSettings() else appSettings())
+                    }) { Text("Open settings") }
+                },
+                dismissButton = { TextButton(onClick = { refused = null }) { Text("Not now") } },
+            )
+        }
     }
 
     private fun go(s: Screen) {
@@ -403,7 +450,29 @@ class MainActivity : ComponentActivity() {
 
     private fun cameraAllowed(): Boolean = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
-    private fun ask(vararg p: String) = permissions.launch(arrayOf(*p))
+    private fun ask(vararg p: String) {
+        explained = p.filter { shouldShowRequestPermissionRationale(it) }.toSet()
+        permissions.launch(arrayOf(*p))
+    }
+
+    /** What to do in the app's settings, where Android no longer asks for [permission]. */
+    private fun howToAllow(permission: String): String = when (permission) {
+        Manifest.permission.CAMERA ->
+            "Kinfold may not use the camera, and Android doesn't ask you any more. In the next screen, open Permissions, then Camera, and choose Allow only while using the app."
+        Manifest.permission.POST_NOTIFICATIONS ->
+            "Kinfold may not show notifications, and Android doesn't ask you any more. In the next screen, turn notifications on, so that you hear of an SOS."
+        Manifest.permission.ACCESS_BACKGROUND_LOCATION ->
+            "In the next screen, open Permissions, then Location, and choose Allow all the time, so that sharing works with the app closed."
+        else -> if (Health.mayLocate(this)) {
+            "Kinfold has approximate location only, and Android doesn't ask you any more. In the next screen, open Permissions, then Location, and turn on Use precise location."
+        } else {
+            "Kinfold may not use your location, and Android doesn't ask you any more. In the next screen, open Permissions, then Location, and choose Allow all the time."
+        }
+    }
+
+    private fun appSettings(): Intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+
+    private fun notificationSettings(): Intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
 
     private fun fix(f: Health.Fix) {
         when (f) {
@@ -414,11 +483,11 @@ class MainActivity : ComponentActivity() {
             Health.Fix.NOTIFICATIONS -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                 ask(Manifest.permission.POST_NOTIFICATIONS)
             } else {
-                startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+                startActivity(notificationSettings())
             }
             // Android's guidance lists apps that keep families safe among those that may ask.
             Health.Fix.BATTERY -> startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
-            Health.Fix.APP_INFO -> startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+            Health.Fix.APP_INFO -> startActivity(appSettings())
             Health.Fix.SHARING -> toggleSharing(true)
             Health.Fix.SOS_ALERTS -> startActivity(
                 Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
@@ -432,7 +501,9 @@ class MainActivity : ComponentActivity() {
     private fun toggleSharing(on: Boolean) {
         val was = Kinfold.sharing
         if (on) {
-            if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            // Approximate location will do: the family then hears that it is, and Sharing health offers the precise one.
+            if (!Health.mayLocate(this)) {
+                sharingWaits = true
                 ask(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
                 return
             }
@@ -441,7 +512,15 @@ class MainActivity : ComponentActivity() {
         } else {
             if (was) Kinfold.scope.launch { Kinfold.home.sharingStopped("app") }
             SharingService.turnOff(this)
+            askStayConnected = Kinfold.stayConnected == null
         }
+        resumed++
+    }
+
+    /** The person's answer on staying connected while they don't share. */
+    private fun stayConnected(on: Boolean) {
+        askStayConnected = false
+        SharingService.stayConnected(this, on)
         resumed++
     }
 

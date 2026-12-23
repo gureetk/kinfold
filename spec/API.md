@@ -412,7 +412,7 @@ The server can read none of the messages. Knowing `link_id` is what lets the new
 
 ## 12. Push
 
-A device with an open stream needs no push. Android phones keep a stream by default. Push is for iPhones, and for Android phones that use a UnifiedPush distributor.
+A device with an open stream needs no push. An Android phone keeps a stream open while it shares its location, and while it doesn't if its person chose that; otherwise it opens one for a short visit about every 15 minutes, when Android lets it, and hears then what waited. Push is for iPhones, and for Android phones that use a UnifiedPush distributor, which the project's own Android app doesn't yet.
 
 | Method and path | Who | Body | Result |
 | --- | --- | --- | --- |

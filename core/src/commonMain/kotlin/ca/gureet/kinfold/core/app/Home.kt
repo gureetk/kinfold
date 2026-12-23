@@ -99,6 +99,20 @@ class Home(val p: Primitives, val transport: Transport, val storage: Storage, pr
     }
 
     /**
+     * Ends a short visit to the server by a phone that keeps no connection, such as one whose person
+     * doesn't share: the app opened one, has everything that waited there ([FamilyHooks.caughtUp]),
+     * and closes it again after this. Someone who waits to be let in is asked for, since the server
+     * tells only an open stream of them. Then the phone keeps up what the family needs of it and
+     * sends what it owes them, and this waits until that has gone or failed.
+     */
+    suspend fun finishVisit() {
+        family.attempt("looking for someone who asks to join") { listener.joinAsks(onlyNew = true) }
+        family.maintain("visit")
+        family.attempt("sending what is owed") { family.owed.finish() }
+        family.flush()
+    }
+
+    /**
      * Lets go of the loaded client, so that the next [loadClient] reads the files again: after
      * another process that shares them, such as an iPhone's app extension, changed them. The app
      * stops using the old client first.

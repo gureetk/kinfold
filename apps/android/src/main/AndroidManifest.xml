@@ -11,6 +11,8 @@
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <!-- The same service, for someone who doesn't share but wants to hear from their family at once. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
@@ -48,7 +50,11 @@
         <service
             android:name=".share.SharingService"
             android:exported="false"
-            android:foregroundServiceType="location" />
+            android:foregroundServiceType="location|specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the encrypted connection to the family's own server open, for a person who doesn't share their location but chose to stay connected, so that an SOS, a request to check in or a message from their family rings at once. There is no push service to do this: Kinfold uses none of Google's. The service doesn't use location for it, its notification says so, and the person can turn it off in the app." />
+        </service>
 
         <receiver
             android:name=".share.Watchdog"

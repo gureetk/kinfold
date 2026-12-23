@@ -51,11 +51,7 @@ class FamilyEvents(private val family: Family, private val host: FamilyHost, pri
 
     override suspend fun event(event: ServerEvent) {
         when (event) {
-            is ServerEvent.JoinRequest -> {
-                val asks = family.pollAsks()
-                // While the person hides names in notifications, the asker is "Someone" there too.
-                if (asks.isNotEmpty()) hooks.joinRequest(if (family.hidesNames()) "Someone" else asks.first().ask.name)
-            }
+            is ServerEvent.JoinRequest -> joinAsks()
             is ServerEvent.WatchEnded -> family.watchEnded(event.watchedDevice, event.reason)
             is ServerEvent.ShareView -> family.linkViewed(event.linkId, event.views)
             is ServerEvent.Removed -> {
@@ -68,6 +64,14 @@ class FamilyEvents(private val family: Family, private val host: FamilyHost, pri
         }
     }
 
+    /** Fetches who waits to be let in with this phone's invites, and tells its person: with [onlyNew], only of someone who wasn't there before. */
+    internal suspend fun joinAsks(onlyNew: Boolean = false) {
+        val before = if (onlyNew) family.ui.value.asks.map { it.ask.deviceId }.toSet() else emptySet()
+        val asks = family.pollAsks()
+        // While the person hides names in notifications, the asker is "Someone" there too.
+        if (asks.any { it.ask.deviceId !in before }) hooks.joinRequest(if (family.hidesNames()) "Someone" else asks.first().ask.name)
+    }
+
     override suspend fun stream(change: StreamChange) {
         reach.stream(change)
         family.teens.streamUp(change is StreamChange.Connected)
@@ -78,6 +82,7 @@ class FamilyEvents(private val family: Family, private val host: FamilyHost, pri
         family.teens.caughtUp()
         // Not on the stream's own coroutine, which the answers to these uploads come through.
         family.background.launch { family.attempt("sending what is owed") { family.catchUp() } }
+        hooks.caughtUp()
     }
 
     override suspend fun unwoken(circleId: Bytes) = log("wake", "state" to "none_left")

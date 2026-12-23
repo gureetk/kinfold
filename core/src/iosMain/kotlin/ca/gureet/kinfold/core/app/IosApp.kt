@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 package ca.gureet.kinfold.core.app
 
+import ca.gureet.kinfold.core.client.ApiException
 import ca.gureet.kinfold.core.client.Client
 import ca.gureet.kinfold.core.client.IdentityLockedException
 import ca.gureet.kinfold.core.client.Joined
@@ -392,12 +393,34 @@ class IosApp(dir: String, sealer: IosSealer, vault: IosIdentityVault?, private v
             try {
                 c.registerPush(apnsRegistration(notify.toByteArray(), locate?.toByteArray(), if (sandbox) "sandbox" else "production"))
                 log("push_registration", "state" to "done", "locate" to (locate != null), "environment" to if (sandbox) "sandbox" else "production")
+                canWake(true)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 log("push_registration", "state" to "failed", "error" to describe(e))
+                // The server has no way to Apple for this app (API.md §12). Anything else may pass.
+                if (e is ApiException && e.status == 403) canWake(false)
             }
         }
+    }
+
+    /** iOS gave the app no token: nothing can wake the phone, unless the server has a token from before. */
+    fun noPushToken() {
+        scope.launch { canWake((home.loadClient() ?: return@launch).pushRegistered()) }
+    }
+
+    /**
+     * Whether the server can wake this phone while the app is closed, which iOS leaves to Apple's
+     * notifications: null until that has been tried. With sharing off nothing else keeps the app
+     * running, and the person has to know ([HearingWords]).
+     */
+    var wakeable: Boolean? = null
+        private set
+
+    private fun canWake(can: Boolean) {
+        if (wakeable == can) return
+        wakeable = can
+        hooks.familyChanged(family.ui.value)
     }
 
     /**

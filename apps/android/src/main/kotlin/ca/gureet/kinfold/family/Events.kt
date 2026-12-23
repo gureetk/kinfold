@@ -15,7 +15,7 @@ import kotlinx.coroutines.launch
 
 /** What the core's family events ask of this app: the sharing service, notifications and the connection. */
 object Events : FamilyHooks {
-    override fun sharing(): Boolean = SharingService.running
+    override fun sharing(): Boolean = SharingService.sharing
 
     override fun live(forMs: Long, everyMs: Long) = SharingService.live(forMs, everyMs)
 
@@ -42,4 +42,6 @@ object Events : FamilyHooks {
         Connection.changed(change)
         SharingService.show()
     }
+
+    override fun caughtUp() = Connection.nowCaughtUp()
 }

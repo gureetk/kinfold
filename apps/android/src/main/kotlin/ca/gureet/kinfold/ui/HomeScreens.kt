@@ -53,6 +53,7 @@ import ca.gureet.kinfold.Kinfold
 import ca.gureet.kinfold.core.app.AdmitWords
 import ca.gureet.kinfold.core.app.Ask
 import ca.gureet.kinfold.core.app.FamilyState
+import ca.gureet.kinfold.core.app.HearingWords
 import ca.gureet.kinfold.core.app.Person
 import ca.gureet.kinfold.core.app.PersonDevice
 import ca.gureet.kinfold.core.app.PostQuantumWords
@@ -94,6 +95,7 @@ fun HomeScreen(
     onChat: () -> Unit,
     onDrives: () -> Unit,
     onWalk: () -> Unit,
+    onStayConnected: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
@@ -181,6 +183,19 @@ fun HomeScreen(
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(if (!Kinfold.sharing) "You're not sharing your location" else "Sharing needs attention", style = MaterialTheme.typography.titleMedium)
                             Text(if (!Kinfold.sharing) "Tap to turn sharing on." else "Something sharing depends on is off. Tap to see what.")
+                            if (!Kinfold.sharing) Text(remember(resumed) { Health.hearing(context) }, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+                if (!Kinfold.sharing && Kinfold.stayConnected == null) {
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(HearingWords.STAY_TITLE, style = MaterialTheme.typography.titleMedium)
+                            Text(HearingWords.STAY)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = { onStayConnected(true) }) { Text(HearingWords.STAY_YES) }
+                                OutlinedButton(onClick = { onStayConnected(false) }) { Text(HearingWords.STAY_NO) }
+                            }
                         }
                     }
                 }

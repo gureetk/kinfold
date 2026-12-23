@@ -2332,6 +2332,9 @@ class Client private constructor(
 
     // ---- push and watches ----
 
+    /** Whether the server took this device's push registration, and so can wake it while it has no stream. */
+    suspend fun pushRegistered(): Boolean = lock.withLock { storage.read(Names.PUSH) != null }
+
     /** Replaces this device's push registration (API.md §12), and keeps it to put again after every login. */
     suspend fun registerPush(registration: Json.Obj) {
         authed { api.putPush(registration) }

@@ -126,6 +126,9 @@ class Owed internal constructor(private val f: Family) {
         }
     }
 
+    /** [send], but waits for what is under way, so that a phone about to close its connection doesn't cut it off. */
+    internal suspend fun finish() = sending.withLock { sendAll(patient = true) }
+
     private suspend fun sendAll(patient: Boolean) {
         val c = f.client() ?: return
         if (f.joining) return

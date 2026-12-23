@@ -757,6 +757,7 @@ final class Model: NSObject, ObservableObject, IosPlatform, IosHooks {
 
     func notifyTokenFailed() {
         app.log(event: "push_registration", keys: ["state", "route"], values: ["no_token", "alert"])
+        app.noPushToken()
     }
 
     /** Sends the tokens to the server; again whenever iOS gives a new one. */

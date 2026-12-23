@@ -171,6 +171,10 @@ struct HomeView: View {
                 Text("You aren't sharing your location").font(.headline)
                 Text("Your family sees you only while Kinfold shares. Choose \"Allow While Using\", then \"Change to Always Allow\" when iOS asks, so it shares in the background too.")
                     .font(.subheadline)
+                // Sharing is what keeps the app running; without it only Apple's notifications wake it.
+                if model.app.wakeable == false {
+                    Text("\(HearingWords.shared.ONLY_OPEN) \(HearingWords.shared.NO_PUSH)").font(.subheadline)
+                }
                 Button("Share my location") { model.startSharing(why: "turned on in the app") }
                     .prominentButton()
             }

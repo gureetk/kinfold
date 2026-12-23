@@ -1,79 +1,94 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 package ca.gureet.kinfold.share
 
+import android.app.Notification
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.location.Location
+import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
 import ca.gureet.kinfold.Kinfold
-import ca.gureet.kinfold.core.app.Battery
 import ca.gureet.kinfold.core.app.Family
-import ca.gureet.kinfold.core.app.Fix
-import ca.gureet.kinfold.core.app.FixDetails
-import ca.gureet.kinfold.core.app.Step
-import ca.gureet.kinfold.core.app.activityOf
-import ca.gureet.kinfold.core.app.driveFix
-import ca.gureet.kinfold.core.app.phoneSettings
-import ca.gureet.kinfold.core.app.sendFix
-import ca.gureet.kinfold.core.app.sendHeartbeat
 import ca.gureet.kinfold.store.Erase
-import java.util.TimeZone
-import kotlin.math.roundToLong
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+
+/** What the foreground service is there for, by what the person chose and what their family is owed. */
+enum class Duty {
+    /** The person shares, or has an SOS on: the phone's position goes up. */
+    SHARE,
+
+    /** An SOS ended while sharing is off, and the family hasn't been told yet. */
+    TELL,
+
+    /** The person doesn't share, and chose to stay connected, so that an SOS or a message still rings at once. */
+    LISTEN,
+    ;
+
+    companion object {
+        /** What it is there for now; null when it needn't run, and [Visit] does what is left. */
+        fun now(): Duty? = when {
+            Kinfold.sharing || Kinfold.sosActive -> SHARE
+            Kinfold.family.owed.sosEnd -> TELL
+            Kinfold.stayConnected == true -> LISTEN
+            else -> null
+        }
+    }
+}
 
 /**
- * Sharing: a foreground service of type `location` that keeps the connection to the server open
- * (API.md §7), uploads fixes as [Locator] and [Motion] decide, sends a heartbeat when nothing else
- * has gone up for a while, and answers live-view requests. [Watchdog] wakes it every 15 minutes, or as often as a teen's silence time needs, and
- * starts it again if it was stopped. Its notification tells the person their location is shared.
- * Everything it does goes to the log as times, delays and states, never positions.
+ * The foreground service that keeps the app going with its screen closed. While it runs, the
+ * connection to the server stays open (API.md §7), so the family's alerts and messages ring at once.
+ * Sharing, or an SOS, makes it a service of type `location`, with a [Sharer] that uploads where the
+ * phone is; for anything else ([Duty]) it is of type `specialUse` and never looks for that. Its
+ * notification tells the person which of the two it is. [Watchdog] wakes it every 15 minutes, or as
+ * often as a teen's silence time needs, and starts it again if it was stopped.
  */
 class SharingService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val log get() = Kinfold.log
-    private var started = false
-    private var locator: Locator? = null
-    private var watcher: Probes.Watcher? = null
-    private var driving: Driving? = null
 
-    /** When the phone last uploaded anything, in elapsed time. */
+    /** What it is in the foreground for. Written on the main thread. */
     @Volatile
-    private var sentMs = 0L
+    private var duty: Duty? = null
+
+    /** Whether Android has it down as a location service, which lets it find where the phone is with the app closed. */
+    private var located = false
 
     @Volatile
-    private var fixMs = 0L
+    private var sharer: Sharer? = null
+
+    /** The device's client is loaded: before that there is nothing to share, or to stay connected to. */
+    private var ready = false
+
+    /** Done once it runs as [settle] says, which the first visit of the watchdog waits for. */
+    private val settled = CompletableDeferred<Unit>()
+    private var lastStart = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!foreground()) return START_NOT_STICKY
         // A null intent means Android restarted the service after ending the process.
         val why = intent?.getStringExtra(WHY) ?: "restarted by Android"
-        if (!started) {
-            started = true
-            instance = this
-            log.write("service", "state" to "start", "why" to why)
-            scope.launch { run() }
-            if (why == KEEPALIVE) scope.launch { keepalive(intent?.getLongExtra(AT, 0L) ?: 0L) }
-        } else if (why == KEEPALIVE) {
-            scope.launch { keepalive(intent?.getLongExtra(AT, 0L) ?: 0L) }
-        } else {
-            log.write("service", "state" to "running", "why" to why)
-        }
+        val first = instance == null
+        instance = this
+        lastStart = startId
+        // Android wants every service it was asked to start in the foreground, one with nothing left to do too.
+        if (!foreground(Duty.now() ?: Duty.LISTEN)) return START_NOT_STICKY
+        log.write("service", "state" to if (first) "start" else "running", "why" to why, "for" to duty?.name?.lowercase())
+        if (first) scope.launch { run() } else settle()
+        if (why == KEEPALIVE) scope.launch { keepalive(intent?.getLongExtra(AT, 0L) ?: 0L) }
         return START_STICKY
     }
 
@@ -85,9 +100,7 @@ class SharingService : Service() {
     override fun onDestroy() {
         log.write("service", "state" to "stop")
         instance = null
-        locator?.stop()
-        watcher?.close()
-        driving?.stop()
+        sharer?.stop()
         Connection.release(OWNER)
         // A phone erasing itself keeps nothing more. What can't be saved is no reason to end the app.
         if (!Erase.begun) {
@@ -101,17 +114,25 @@ class SharingService : Service() {
         super.onDestroy()
     }
 
-    /** Puts the service in the foreground; false, and the service stopped, if Android refuses. */
-    private fun foreground(): Boolean {
-        try {
-            startForeground(Notifications.SHARING_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
-            return true
-        } catch (e: Exception) {
-            // Without location permission Android 14 and later refuse a location service.
-            log.write("service", "state" to "refused", "error" to Kinfold.describe(e))
-            stopSelf()
-            return false
-        }
+    /** Puts the service in the foreground for [duty]; false, and the service stopped, if Android refuses. */
+    private fun foreground(duty: Duty): Boolean {
+        this.duty = duty
+        // Without location permission Android 14 and later refuse a location service. As another kind
+        // it still tells the family what is wrong with the phone's settings, and hears from them.
+        located = duty == Duty.SHARE
+        if (located && foreground(ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)) return true
+        located = false
+        if (foreground(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0)) return true
+        stopSelf()
+        return false
+    }
+
+    private fun foreground(type: Int): Boolean = try {
+        startForeground(notificationId(), notification(), type)
+        true
+    } catch (e: Exception) {
+        log.write("service", "state" to "refused", "type" to type, "error" to Kinfold.describe(e))
+        false
     }
 
     private suspend fun run() {
@@ -121,154 +142,75 @@ class SharingService : Service() {
             return
         }
         Connection.acquire(OWNER)
-        watcher = Probes.Watcher(this) { why -> scope.launch { settings(why) } }
-        driving = Driving(this, scope).also { it.start() }
-        walks()
-        endOnceTold()
-        locator = Locator(this, ::onFix).also {
-            it.start()
-            if (Kinfold.sosActive) it.liveUntilEnded(Family.SOS_LASTS_MS)
-        }
+        Kinfold.family.refresh()
         // As often as a teen's silence time needs from the first visit, not only from the second.
-        Watchdog.everyMs = Kinfold.family.teens.keepaliveEveryMs()
-        Watchdog.schedule(this)
+        Watchdog.every(this, Kinfold.family.teens.keepaliveEveryMs())
         log.write("state", *Probes.state(this))
-        settings("start")
-        update()
+        withContext(Dispatchers.Main) {
+            ready = true
+            settle()
+            settled.complete(Unit)
+            // What it is there for may end when the family has been told that an SOS ended, or when
+            // the phone leaves the family.
+            Kinfold.family.ui.map { it.mySosEndOwed to (it.circleId == null) }.distinctUntilChanged().collect { settle() }
+        }
     }
 
-    /**
-     * Reads the settings that keep sharing from working as it should (PROTOCOL.md §8.4), for the
-     * heartbeats; the family hears at once of each that has just come on.
-     */
-    private suspend fun settings(why: String) {
-        log.write("settings", "why" to why)
-        Kinfold.home.phoneSettings(Health.flags(this), TimeZone.getDefault().id, via())
-    }
-
-    // ---- what goes up ----
-
-    private fun onFix(fix: Fix, step: Step, location: Location) {
-        // Nobody is to see where the phone is: the service is only here to say that an SOS ended.
-        if (!Kinfold.sharing && !Kinfold.sosActive) return
-        fixMs = SystemClock.elapsedRealtime()
-        log.write(
-            "fix",
-            "age_ms" to fixMs - fix.atMs,
-            "acc_m" to fix.accM,
-            "spd_cms" to fix.spdCms,
-            "moved_m" to step.movedM,
-            "provider" to location.provider,
-            "mode" to step.mode.name.lowercase(),
-            "upload" to step.upload,
-        )
-        if (step.upload) upload(fix, step, location)
-        // Every fix, uploaded or not, goes to drive detection.
-        scope.launch {
-            Kinfold.home.driveFix(fix, step.mode, SystemClock.elapsedRealtime(), Locator.isMock(location))
-            driving?.changed()
+    /** Goes by what the service is there for now. On the main thread, whenever that may have changed. */
+    private fun settle() {
+        if (!ready || instance !== this) return
+        // A phone in no family has nothing to hear.
+        val alone = Kinfold.family.ui.value.circleId == null
+        val now = Duty.now().takeUnless { alone && it == Duty.LISTEN }
+        if (now != duty) log.write("service", "state" to "now", "for" to (now?.name?.lowercase() ?: "nothing"))
+        val s = sharer
+        if (now != Duty.SHARE && s != null) {
+            s.stop()
+            sharer = null
+        }
+        if (now == null) {
+            if (alone) Watchdog.cancel(this)
+            // Not if it was asked to start again in the meantime: then it goes by that.
+            stopSelfResult(lastStart)
+            return
+        }
+        val before = located
+        if (!foreground(now)) return
+        if (now == Duty.SHARE && s == null) {
+            sharer = Sharer(this, scope, ::update).also { it.start() }
+        } else if (located && !before) {
+            s?.locator?.start()
         }
         update()
     }
-
-    /**
-     * During the person's own safe walk: the engine never stops, and the core checks each minute,
-     * so that a walk past its end asks the person and goes live (core `Walks`).
-     */
-    private fun walks() {
-        scope.launch {
-            Kinfold.family.ui.map { it.myWalk != null }.distinctUntilChanged().collect { on ->
-                locator?.walking(on)
-                walkTicks?.cancel()
-                if (on) {
-                    walkTicks = scope.launch {
-                        while (isActive) {
-                            delay(60_000)
-                            Kinfold.family.walks.tick()
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private var walkTicks: Job? = null
-
-    /** While sharing is off, the service that ran for an SOS stays until the family has been told that it ended ([sos]). */
-    private fun endOnceTold() {
-        scope.launch {
-            Kinfold.family.ui.map { it.mySosEndOwed }.distinctUntilChanged().collect { owed ->
-                if (!owed && !Kinfold.sharing && !Kinfold.sosActive) {
-                    log.write("service", "state" to "told")
-                    Watchdog.cancel(this@SharingService)
-                    stopSelf()
-                }
-            }
-        }
-    }
-
-    private fun upload(fix: Fix, step: Step, location: Location) {
-        val wake = Wakelocks.hold(this, "upload", 30_000)
-        scope.launch {
-            try {
-                val b = Probes.battery(this@SharingService)
-                val details = FixDetails(
-                    if (location.hasBearing()) location.bearing.roundToLong() else null,
-                    Battery(b.pct, b.charging),
-                    activityOf(step.mode, fix.spdCms),
-                    Locator.isMock(location),
-                )
-                if (Kinfold.home.sendFix(fix, step.prev, SystemClock.elapsedRealtime(), details, via())) {
-                    sentMs = SystemClock.elapsedRealtime()
-                } else {
-                    locator?.giveBack(fix, step)
-                }
-            } finally {
-                Wakelocks.release(wake)
-            }
-        }
-    }
-
-    private suspend fun heartbeat(why: String) {
-        // A permission taken away ends the process, so a restarted service finds it here.
-        settings("heartbeat")
-        val b = Probes.battery(this)
-        if (Kinfold.home.sendHeartbeat(Battery(b.pct, b.charging), why, via())) sentMs = SystemClock.elapsedRealtime()
-    }
-
-    /** How an upload goes: on the stream when it is open. */
-    private fun via(): String = if (Connection.connected.value) "stream" else "https"
-
-    // ---- the watchdog ----
 
     /** The watchdog's visit: logs the phone's state, keeps the server hearing from the phone, and mends the stream. */
     private suspend fun keepalive(scheduledAt: Long) {
         val wake = Wakelocks.hold(this, "keepalive", 60_000)
         try {
+            settled.await()
             val now = SystemClock.elapsedRealtime()
             val down = Connection.downSinceMs
+            val sent = sharer?.sentMs ?: 0L
+            val fix = sharer?.fixMs ?: 0L
             log.write(
                 "keepalive",
+                "for" to duty?.name?.lowercase(),
                 "late_ms" to (if (scheduledAt > 0) now - scheduledAt else null),
                 "stream" to Connection.connected.value,
                 "down_ms" to (if (down != 0L) now - down else null),
-                "since_sent_ms" to (if (sentMs != 0L) now - sentMs else null),
-                "since_fix_ms" to (if (fixMs != 0L) now - fixMs else null),
-                "mode" to locator?.mode?.name?.lowercase(),
+                "since_sent_ms" to (if (sent != 0L) now - sent else null),
+                "since_fix_ms" to (if (fix != 0L) now - fix else null),
+                "mode" to sharer?.locator?.mode?.name?.lowercase(),
                 *Probes.state(this),
             )
             if (Kinfold.loadClient()?.circles()?.firstOrNull() == null) return
             // A teen's silence time may need the watchdog more often than every 15 minutes.
-            val every = Kinfold.family.teens.keepaliveEveryMs()
-            if (every != Watchdog.everyMs) {
-                Watchdog.everyMs = every
-                Watchdog.schedule(this)
-            }
-            if (sentMs == 0L || Kinfold.family.teens.heartbeatDue(now - sentMs)) heartbeat("quiet")
+            Watchdog.every(this, Kinfold.family.teens.keepaliveEveryMs())
+            sharer?.keepalive()
             if (!Connection.connected.value && down != 0L && now - down >= STREAM_STUCK_MS) Connection.restart("down too long")
             Kinfold.family.maintain("keepalive")
             Kinfold.family.flush()
-            locator?.tick()
             update()
         } finally {
             Wakelocks.release(wake)
@@ -277,20 +219,31 @@ class SharingService : Service() {
 
     /** The notification's line, and the screen's. */
     private fun update() {
-        val now = SystemClock.elapsedRealtime()
-        fun ago(ms: Long): String = when {
-            ms == 0L -> "never"
-            now - ms < 60_000 -> "just now"
-            else -> "${(now - ms) / 60_000} min ago"
+        // On the main thread, as onDestroy is, so that no notification stays behind the service.
+        scope.launch(Dispatchers.Main.immediate) {
+            if (instance !== this@SharingService) return@launch
+            val now = SystemClock.elapsedRealtime()
+            fun ago(ms: Long): String = when {
+                ms == 0L -> "never"
+                now - ms < 60_000 -> "just now"
+                else -> "${(now - ms) / 60_000} min ago"
+            }
+            status = (if (Connection.connected.value) "Connected" else "Connecting") + " · last update sent " + ago(sharer?.sentMs ?: 0L)
+            getSystemService(NotificationManager::class.java).notify(notificationId(), notification())
         }
-        status = (if (Connection.connected.value) "Connected" else "Connecting") + " · last update sent " + ago(sentMs)
-        getSystemService(NotificationManager::class.java).notify(Notifications.SHARING_ID, notification())
     }
 
-    private fun notification() = Kinfold.family.ui.value.let { ui ->
+    private fun notificationId(): Int = if (duty == Duty.LISTEN) Notifications.CONNECTED_ID else Notifications.SHARING_ID
+
+    private fun notification(): Notification {
+        val ui = Kinfold.family.ui.value
         // The family's name stays out of it while the person hides names in notifications.
-        val telling = !Kinfold.sharing && !Kinfold.sosActive && Kinfold.family.owed.sosEnd
-        Notifications.sharing(this, ui.circleName.takeUnless { ui.hideNames }, Kinfold.family.precision(), Kinfold.sosActive, telling, status)
+        val circle = ui.circleName.takeUnless { ui.hideNames }
+        return when (duty) {
+            Duty.LISTEN -> Notifications.connected(this, circle, Connection.connected.value)
+            Duty.TELL -> Notifications.telling(this, Connection.connected.value)
+            else -> Notifications.sharing(this, circle, Kinfold.family.precision(), Kinfold.sosActive, blind = !located || !Health.mayLocate(this), status)
+        }
     }
 
     companion object {
@@ -305,10 +258,10 @@ class SharingService : Service() {
         @Volatile
         private var instance: SharingService? = null
 
-        /** Whether the service is sharing now. */
-        val running: Boolean get() = instance != null
+        /** Whether this phone's position goes up now, for sharing or an SOS. */
+        val sharing: Boolean get() = instance?.sharer != null
 
-        /** What the screen shows of the service. */
+        /** What the screen shows of sharing. */
         @Volatile
         var status: String = "Starting"
             private set
@@ -316,34 +269,21 @@ class SharingService : Service() {
         /** Fixes every 5 seconds for [forMs], with an upload every [everyMs] ([Locator.live]). */
         fun live(forMs: Long, everyMs: Long) {
             val s = instance ?: return
+            val sharer = s.sharer ?: return
             Wakelocks.hold(s, "live", forMs + 15_000)
-            s.locator?.live(forMs, everyMs)
+            sharer.locator.live(forMs, everyMs)
         }
 
         /**
          * An SOS started or ended: live updates until it ends, with the service running for it
-         * even while sharing is off; once it ends and the family has been told, the service stops
-         * again unless sharing is on.
+         * even while sharing is off; once it ends and the family has been told, the service goes
+         * back to what it was there for before, if anything.
          */
         fun sos(context: Context, on: Boolean) {
-            val s = instance
-            Kinfold.log.write("service", "state" to if (on) "sos" else "sos_end", "running" to (s != null), "sharing" to Kinfold.sharing)
-            if (on) {
-                if (s != null) {
-                    s.locator?.liveUntilEnded(Family.SOS_LASTS_MS)
-                    s.update()
-                } else {
-                    start(context, "sos")
-                }
-                Watchdog.schedule(context)
-            } else {
-                s?.locator?.endLive()
-                s?.update()
-                if (!Kinfold.sharing && !Kinfold.family.owed.sosEnd) {
-                    Watchdog.cancel(context)
-                    context.stopService(Intent(context, SharingService::class.java))
-                }
-            }
+            val locator = instance?.sharer?.locator
+            Kinfold.log.write("service", "state" to if (on) "sos" else "sos_end", "running" to (locator != null), "sharing" to Kinfold.sharing)
+            if (on) locator?.liveUntilEnded(Family.SOS_LASTS_MS) else locator?.endLive()
+            settle(context, if (on) "sos" else "sos_end")
         }
 
         /** Shows the service's state again, after the stream changed. */
@@ -351,12 +291,26 @@ class SharingService : Service() {
             instance?.update()
         }
 
-        /** Starts the service, or tells the running one [why]; Android may refuse it in the background. */
-        fun start(context: Context, why: String, at: Long = 0) {
-            try {
+        /**
+         * Puts the service right after anything it goes by changed ([Duty]), on the main thread:
+         * started, there for something else, or stopped. [Watchdog] takes over from one that
+         * needn't run. False if Android wouldn't let it start, as it may in the background.
+         */
+        fun settle(context: Context, why: String, at: Long = 0): Boolean {
+            if (!Kinfold.storage.hasDevice()) return true
+            Watchdog.ensure(context)
+            val running = instance
+            if (running != null && why != KEEPALIVE) {
+                running.settle()
+                return true
+            }
+            if (Duty.now() == null) return true
+            return try {
                 context.startForegroundService(Intent(context, SharingService::class.java).putExtra(WHY, why).putExtra(AT, at))
+                true
             } catch (e: Exception) {
                 Kinfold.log.write("service", "state" to "start_refused", "why" to why, "error" to Kinfold.describe(e))
+                false
             }
         }
 
@@ -364,15 +318,20 @@ class SharingService : Service() {
         fun turnOn(context: Context) {
             Kinfold.sharing = true
             Kinfold.log.write("sharing", "on" to true)
-            start(context, "turned on in the app")
-            Watchdog.schedule(context)
+            settle(context, "turned on in the app")
         }
 
         fun turnOff(context: Context) {
             Kinfold.sharing = false
             Kinfold.log.write("sharing", "on" to false)
-            Watchdog.cancel(context)
-            context.stopService(Intent(context, SharingService::class.java))
+            settle(context, "turned off in the app")
+        }
+
+        /** The person's answer on staying connected while they don't share, which this keeps. */
+        fun stayConnected(context: Context, on: Boolean) {
+            Kinfold.stayConnected = on
+            Kinfold.log.write("stay_connected", "on" to on)
+            settle(context, "stay connected")
         }
     }
 }
