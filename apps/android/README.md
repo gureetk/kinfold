@@ -143,9 +143,20 @@ The APK carries MapLibre's native library for arm64 only, which every family pho
 
 `gradle/verification-metadata.xml` holds the SHA-256 of every artifact the build uses, the core's included, and Gradle refuses any that doesn't match. It holds the Linux build of aapt2, Android's resource compiler, which CI uses; building on macOS or Windows needs that system's build of it added the same way.
 
-The release build isn't debuggable, so battery and timing are the app's own, and is signed with the build machine's debug key until the project has a key of its own. Android won't update an app signed with another key, so moving to a build from another machine means exporting the log, uninstalling and joining again.
+The release build isn't debuggable, so battery and timing are the app's own. It is signed with the key in the file that `KINFOLD_KEYSTORE` names, with the password in `KINFOLD_KEYSTORE_PASSWORD`, or with the build machine's debug key when the variable isn't set. Android won't update an app signed with another key, so going from one key to another means exporting the log, uninstalling and joining again.
 
 Each build has a number, which grows with `main`, and carries its commit in its version, as `0.1-1a2b3c4d` (`../version.sh`): Settings shows both, and the log says them at each start. They come from git, so build in a clone with its whole history. Android installs a build over one with the same number or a lower one, and refuses to go back.
+
+### Signed with the project's key
+
+The `Android build` workflow builds `main` for the phones, signed with the project's own key, so that each build installs over the last. Whoever releases the app makes that key once, on their own computer, with the JDK's `keytool`, which asks for a password:
+
+```sh
+keytool -genkeypair -keystore kinfold-release.p12 -storetype PKCS12 -alias kinfold -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Kinfold"
+base64 < kinfold-release.p12 | tr -d '\n'
+```
+
+Keep the file and its password somewhere safe, such as a password manager: whoever has both can sign an update that phones accept, and without them nobody can update the app on a phone that has it. Then add two secrets to the repository (Settings › Secrets and variables › Actions): `ANDROID_KEYSTORE`, which is what the second command prints, and `ANDROID_KEYSTORE_PASSWORD`. After that, Actions › Android build › **Run workflow** makes a draft release with the APK, its SHA-256 and the fingerprint of the key. Only people who can write to the repository see a draft.
 
 ## Installing
 

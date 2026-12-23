@@ -62,6 +62,10 @@
 		4B1F0E000000000000000176 /* WidgetFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B1F0E000000000000000173 /* WidgetFile.swift */; };
 		4B1F0E000000000000000177 /* WidgetFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B1F0E000000000000000173 /* WidgetFile.swift */; };
 		4B1F0E000000000000000178 /* KinfoldWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 4B1F0E000000000000000174 /* KinfoldWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		4B1F0E0000000000000001A1 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 4B1F0E0000000000000001A0 /* Assets.xcassets */; };
+		4B1F0E0000000000000001A3 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 4B1F0E0000000000000001A2 /* PrivacyInfo.xcprivacy */; };
+		4B1F0E0000000000000001A4 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 4B1F0E0000000000000001A2 /* PrivacyInfo.xcprivacy */; };
+		4B1F0E0000000000000001A5 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 4B1F0E0000000000000001A2 /* PrivacyInfo.xcprivacy */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -174,6 +178,8 @@
 		4B1F0E000000000000000172 /* Widget.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Widget.entitlements; sourceTree = "<group>"; };
 		4B1F0E000000000000000173 /* WidgetFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetFile.swift; sourceTree = "<group>"; };
 		4B1F0E000000000000000174 /* KinfoldWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = KinfoldWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		4B1F0E0000000000000001A0 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		4B1F0E0000000000000001A2 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -247,6 +253,7 @@
 				4B1F0E00000000000000008C /* SafeWalkView.swift */,
 				4B1F0E000000000000000084 /* DeviceViews.swift */,
 				4B1F0E00000000000000000C /* TestDriver.swift */,
+				4B1F0E0000000000000001A0 /* Assets.xcassets */,
 				4B1F0E00000000000000000D /* Info.plist */,
 				4B1F0E000000000000000104 /* Kinfold.entitlements */,
 			);
@@ -263,6 +270,7 @@
 				4B1F0E000000000000000189 /* PhoneFix.swift */,
 				4B1F0E00000000000000018C /* Deadlines.swift */,
 				4B1F0E000000000000000102 /* Localizable.strings */,
+				4B1F0E0000000000000001A2 /* PrivacyInfo.xcprivacy */,
 			);
 			path = Shared;
 			sourceTree = "<group>";
@@ -408,6 +416,7 @@
 			buildPhases = (
 				4B1F0E000000000000000134 /* Sources */,
 				4B1F0E000000000000000135 /* Frameworks */,
+				4B1F0E0000000000000001A6 /* Resources */,
 			);
 			buildRules = (
 			);
@@ -498,6 +507,8 @@
 			files = (
 				4B1F0E000000000000000030 /* assets in Resources */,
 				4B1F0E000000000000000112 /* Localizable.strings in Resources */,
+				4B1F0E0000000000000001A1 /* Assets.xcassets in Resources */,
+				4B1F0E0000000000000001A3 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -506,6 +517,15 @@
 			buildActionMask = 2147483647;
 			files = (
 				4B1F0E00000000000000011A /* Localizable.strings in Resources */,
+				4B1F0E0000000000000001A4 /* PrivacyInfo.xcprivacy in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		4B1F0E0000000000000001A6 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				4B1F0E0000000000000001A5 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -655,6 +675,7 @@
 		4B1F0E000000000000000072 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = Kinfold/Kinfold.entitlements;
 				INFOPLIST_FILE = Kinfold/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -669,6 +690,7 @@
 		4B1F0E000000000000000073 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = Kinfold/Kinfold.entitlements;
 				INFOPLIST_FILE = Kinfold/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (

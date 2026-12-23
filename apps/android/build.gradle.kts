@@ -12,6 +12,10 @@ plugins {
 // The test server's certificate, in a build for the emulator test; empty in any other.
 val testCa = providers.gradleProperty("kinfold.cacert").orNull?.let { Base64.getEncoder().encodeToString(File(it).readBytes()) } ?: ""
 
+// The project's own signing key, where the build is given it (.github/workflows/android-build.yml): a
+// PKCS #12 file, whose key has the file's password and the alias "kinfold".
+val releaseKey = providers.environmentVariable("KINFOLD_KEYSTORE").orNull
+
 android {
     namespace = "ca.gureet.kinfold"
     // Android 17's API in its first minor release (37.1), which Compose 1.13 asks to be compiled
@@ -66,9 +70,20 @@ android {
         compose = true
     }
 
+    signingConfigs {
+        if (releaseKey != null) {
+            create("release") {
+                storeFile = file(releaseKey)
+                storePassword = providers.environmentVariable("KINFOLD_KEYSTORE_PASSWORD").get()
+                keyAlias = "kinfold"
+                keyPassword = storePassword
+            }
+        }
+    }
+
     buildTypes {
         // What goes on the phones: not debuggable, so that battery and timing are the app's own,
-        // and signed with the build machine's debug key until the project has a key of its own.
+        // and signed with the project's key, or with the build machine's debug key without it.
         release {
             // R8 is off, so nothing is stripped. If it is ever turned on, X-Wing needs a keep rule
             // that tink-android doesn't ship: the system's Conscrypt makes the key specs Tink asks
@@ -77,7 +92,7 @@ android {
             // Without it key generation would fail in release builds only, and the phone would be
             // classical; the core's device test of X-Wing runs unminified and would not see it.
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (releaseKey != null) "release" else "debug")
         }
     }
 
