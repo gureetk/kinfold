@@ -17,7 +17,7 @@ import (
 	"github.com/gureetk/kinfold/server/internal/clock"
 	"github.com/gureetk/kinfold/server/internal/push"
 	"github.com/gureetk/kinfold/server/internal/store"
-	"github.com/gureetk/kinfold/server/internal/store/memstore"
+	"github.com/gureetk/kinfold/server/internal/store/storetest"
 	"github.com/gureetk/kinfold/server/internal/wire"
 )
 
@@ -53,7 +53,7 @@ func TestASilenceAlertDoesntWaitForASlot(t *testing.T) {
 	defer close(release)
 	seed := sha256.Sum256([]byte("silence slot"))
 	s := New(Config{URL: "https://kinfold.example.org", Key: ed25519.NewKeyFromSeed(seed[:]),
-		Clock: clock.NewFake(1_793_635_200_000), Store: memstore.New(), Push: PushConfig{Relay: relay.URL}})
+		Clock: clock.NewFake(1_793_635_200_000), Store: storetest.New(t), Push: PushConfig{Relay: relay.URL}})
 	job := func(account, device byte, capability string, ptype uint8) *pushJob {
 		return &pushJob{reg: store.PushReg{Device: []byte{account, device}, Kind: "relay", Notify: []byte(capability)},
 			account: []byte{account}, ptype: ptype, sealed: []byte("sealed"), sentAt: 1, delivery: push.Alert}
@@ -110,7 +110,7 @@ func TestOneAccountHoldsAtMostItsShareOfSlots(t *testing.T) {
 	defer close(release)
 	seed := sha256.Sum256([]byte("account share"))
 	s := New(Config{URL: "https://kinfold.example.org", Key: ed25519.NewKeyFromSeed(seed[:]),
-		Clock: clock.NewFake(1_793_635_200_000), Store: memstore.New(), Push: PushConfig{Relay: relay.URL}})
+		Clock: clock.NewFake(1_793_635_200_000), Store: storetest.New(t), Push: PushConfig{Relay: relay.URL}})
 	job := func(account, device byte, capability string, delivery uint8) *pushJob {
 		return &pushJob{reg: store.PushReg{Device: []byte{account, device}, Kind: "relay", Notify: []byte(capability)},
 			account: []byte{account}, ptype: push.Wake, sealed: []byte("sealed"), sentAt: 1, delivery: delivery}
@@ -159,7 +159,7 @@ func TestAnAlertWaitsForASlot(t *testing.T) {
 	defer relay.Close()
 	seed := sha256.Sum256([]byte("alert waits"))
 	s := New(Config{URL: "https://kinfold.example.org", Key: ed25519.NewKeyFromSeed(seed[:]),
-		Clock: clock.NewFake(1_793_635_200_000), Store: memstore.New(), Push: PushConfig{Relay: relay.URL}})
+		Clock: clock.NewFake(1_793_635_200_000), Store: storetest.New(t), Push: PushConfig{Relay: relay.URL}})
 	job := func(account, device byte, capability string, delivery uint8) *pushJob {
 		return &pushJob{reg: store.PushReg{Device: []byte{account, device}, Kind: "relay", Notify: []byte(capability)},
 			account: []byte{account}, ptype: push.Wake, sealed: []byte("sealed"), sentAt: 1, delivery: delivery}
@@ -206,7 +206,7 @@ func TestSilenceAlertsInFlightAreBounded(t *testing.T) {
 	defer relay.Close()
 	seed := sha256.Sum256([]byte("silence bound"))
 	s := New(Config{URL: "https://kinfold.example.org", Key: ed25519.NewKeyFromSeed(seed[:]),
-		Clock: clock.NewFake(1_793_635_200_000), Store: memstore.New(), Push: PushConfig{Relay: relay.URL}})
+		Clock: clock.NewFake(1_793_635_200_000), Store: storetest.New(t), Push: PushConfig{Relay: relay.URL}})
 	var jobs []*pushJob
 	for i := 0; i < n; i++ {
 		jobs = append(jobs, &pushJob{reg: store.PushReg{Device: []byte{byte(i >> 8), byte(i)}, Kind: "relay", Notify: []byte("slow")},
@@ -238,7 +238,7 @@ func TestFlushingWhileSilenceAlertsAreMade(t *testing.T) {
 	defer relay.Close()
 	seed := sha256.Sum256([]byte("flush race"))
 	s := New(Config{URL: "https://kinfold.example.org", Key: ed25519.NewKeyFromSeed(seed[:]),
-		Clock: clock.NewFake(1_793_635_200_000), Store: memstore.New(), Push: PushConfig{Relay: relay.URL}})
+		Clock: clock.NewFake(1_793_635_200_000), Store: storetest.New(t), Push: PushConfig{Relay: relay.URL}})
 	stop := time.Now().Add(time.Second)
 	var wg sync.WaitGroup
 	wg.Add(2)

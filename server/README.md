@@ -126,11 +126,10 @@ Address search is an add-on: a [Photon](https://github.com/komoot/photon) instan
 
 ## Storage
 
-`internal/store` has two implementations, and `internal/store/storetest` holds the tests both must pass: every record type, circles and their logs, inbox paging, replay records, invites, stored objects and their listing, sweeps, and transactions that fail or panic halfway.
+`internal/store` is the interface and `internal/store/sqlstore` implements it, for the server and for its tests. `internal/store/storetest` holds the tests of what it promises: every record type, circles and their logs, inbox paging, replay records, invites, stored objects and their listing, sweeps, and transactions that fail or panic halfway.
 
-- **`internal/store/sqlstore`** is what the server runs on. SQLite in WAL mode, so reads see a snapshot and never wait for a write. One connection writes, and `synchronous=FULL` puts every write on disk before the server acknowledges it. The schema is in `schema/`, one script per version, and `PRAGMA user_version` records where a database is: an older one is upgraded a version at a time, each in a transaction, and one from a newer server is refused, not changed.
+- SQLite runs in WAL mode, so reads see a snapshot and never wait for a write. One connection writes, and `synchronous=FULL` puts every write on disk before the server acknowledges it. The schema is in `schema/`, one script per version, and `PRAGMA user_version` records where a database is: an older one is upgraded a version at a time, each in a transaction, and one from a newer server is refused, not changed.
 - A circle's public state isn't stored. It is replayed from the circle's log, the signed record it comes from, and kept in memory once replayed. A log that no longer verifies is an error, never a state. Its own tests reopen the file, read snapshots while writes land, write from many goroutines at once, and tamper with a stored entry.
-- **`internal/store/memstore`** keeps everything in memory, with an undo log, for tests: `KINFOLD_STORE=memory` runs the API tests on it.
 
 ## Dependencies
 
@@ -191,7 +190,7 @@ go test -run '^$' -fuzz '^FuzzApply$' -fuzztime 1m ./internal/memberlog
   - A snapshot taken while the store stays open.
   - The archive's contents, opened again.
   - The data directory left clean.
-  - Refusals: an existing file, a relative path, and the memory store.
+  - Refusals: an existing file and a relative path.
   - Four nights into one folder, keeping three, with the operator's own files and half an archive there.
   - `kinfold restore` in `cmd/kinfold`: the database and keys back with repair mode on, the backup's sessions and login challenges ended, what it prints about the rest, and nothing changed by four kinds of bad archive.
   - Two servers in one test: a second one on the same directory, and a restore under the first, both stop at once and leave its socket and database alone. What a killed backup left in the data directory goes at the next start.
@@ -220,7 +219,7 @@ go test -run '^$' -fuzz '^FuzzApply$' -fuzztime 1m ./internal/memberlog
   - A post larger than the WebSocket library's default limit.
   - 429 with `retry_after`.
   - The messages that close the stream with 1008 or 1009.
-- **Storage.** See Storage above. `internal/api` runs on SQLite, and once more on memory in CI. A test sweeps a closed circle away through the API's retention, and another holds a circle to its size: the oldest envelope dropped, the newer kept, and the dropped one not stored again when posted twice. Both stores trim each circle on its own, and leave one at its limit alone.
+- **Storage.** See Storage above. A test sweeps a closed circle away through the API's retention, and another holds a circle to its size: the oldest envelope dropped, the newer kept, and the dropped one not stored again when posted twice. Each circle is trimmed on its own, and one at its limit is left alone.
 - **Differential run.** `internal/difftest` feeds the same inputs to these packages and to the Python reference (`reference/python`) and compares outcomes, reason codes and the whole public state. Most inputs are entries, envelopes and grants built and signed with the vectors' keys, so that they reach the rules behind the signature checks; accepted entries become states for later inputs. `KINFOLD_DIFF_N` and `KINFOLD_DIFF_SEED` set its size and seed.
 
-CI (`.github/workflows/server.yml`) verifies the modules against `go.sum`, builds, checks formatting, vets, runs the tests with the race detector and the Python reference (so the differential and end-to-end runs are included), runs the API tests again on the in-memory store, fuzzes each target briefly, and runs `staticcheck` and `govulncheck`.
+CI (`.github/workflows/server.yml`) verifies the modules against `go.sum`, builds, checks formatting, vets, runs the tests with the race detector and the Python reference (so the differential and end-to-end runs are included), fuzzes each target briefly, and runs `staticcheck` and `govulncheck`.

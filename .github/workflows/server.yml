@@ -81,9 +81,6 @@ jobs:
         working-directory: server/internal/webmap
         run: KINFOLD_REQUIRE_XWING=1 node testdata/browser.mjs
 
-      - name: Test the API on the in-memory store as well as on SQLite
-        run: KINFOLD_STORE=memory go test -race -count=1 ./internal/api/
-
       - name: Fuzz every target for 10 seconds
         run: |
           for pkg in $(go list ./...); do

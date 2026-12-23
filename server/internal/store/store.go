@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package store is what the server keeps (API.md §15), behind an interface with two
-// implementations: SQLite (sqlstore) for the server, and memory (memstore) for tests. All
-// access goes through transactions, so that a check and the write it guards are atomic.
-// The storetest package holds the tests both must pass.
+// Package store is what the server keeps (API.md §15), behind an interface that SQLite
+// (sqlstore) implements, for the server and for its tests. All access goes through
+// transactions, so that a check and the write it guards are atomic. The storetest package
+// holds the tests of what the interface promises.
 package store
 
 import (
@@ -22,6 +22,9 @@ type Store interface {
 	Update(fn func(Tx) error) error
 	// View runs fn in a read-only transaction.
 	View(fn func(Tx) error) error
+	// Backup writes a snapshot of everything to path, a file that must not exist yet, while the
+	// store stays in use.
+	Backup(path string) error
 }
 
 // Settings are what the operator switches on and off (API.md §16).

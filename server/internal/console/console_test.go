@@ -24,7 +24,7 @@ import (
 	"github.com/gureetk/kinfold/server/internal/console"
 	"github.com/gureetk/kinfold/server/internal/identity"
 	"github.com/gureetk/kinfold/server/internal/store"
-	"github.com/gureetk/kinfold/server/internal/store/memstore"
+	"github.com/gureetk/kinfold/server/internal/store/storetest"
 	"github.com/gureetk/kinfold/server/internal/tiles"
 	"github.com/gureetk/kinfold/server/internal/tiles/tilestest"
 	"github.com/gureetk/kinfold/server/internal/wire"
@@ -57,7 +57,7 @@ type rig struct {
 
 func newRig(t *testing.T) *rig {
 	seed := sha256.Sum256([]byte("kinfold console test key"))
-	r := &rig{t: t, st: memstore.New(), key: ed25519.NewKeyFromSeed(seed[:]), now: time.UnixMilli(1_793_635_200_000)}
+	r := &rig{t: t, st: storetest.New(t), key: ed25519.NewKeyFromSeed(seed[:]), now: time.UnixMilli(1_793_635_200_000)}
 	clk := clock.NewFake(uint64(r.now.UnixMilli()))
 	lib, err := tiles.Open(filepath.Join(t.TempDir(), "tiles"))
 	if err != nil {
@@ -403,8 +403,8 @@ func TestPages(t *testing.T) {
 	mustContain(t, b.act("/regions/remove", url.Values{"id": {"bc"}}), "tick the box")
 	mustContain(t, b.act("/regions/remove", url.Values{"id": {"bc"}, "confirm": {"yes"}}), "Region removed", "No regions")
 
-	// A backup of a store that can't make one says why.
-	mustContain(t, b.act("/backup", url.Values{"file": {filepath.Join(t.TempDir(), "b.tar")}}), "can&#39;t be backed up")
+	// A backup by a server that can't make one says why.
+	mustContain(t, b.act("/backup", url.Values{"file": {filepath.Join(t.TempDir(), "b.tar")}}), "no data directory to back up")
 }
 
 // A console whose server doesn't answer says so.

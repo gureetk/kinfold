@@ -16,23 +16,23 @@ import (
 	"github.com/gureetk/kinfold/server/internal/clock"
 	"github.com/gureetk/kinfold/server/internal/push"
 	"github.com/gureetk/kinfold/server/internal/store"
-	"github.com/gureetk/kinfold/server/internal/store/memstore"
+	"github.com/gureetk/kinfold/server/internal/store/storetest"
 	"github.com/gureetk/kinfold/server/internal/wire"
 )
 
 // Tests that hold fixes in place: each fails when the fix it names is undone.
 
-func pinServer(name string, relay string) *Server {
+func pinServer(t *testing.T, name string, relay string) *Server {
 	seed := sha256.Sum256([]byte(name))
 	return New(Config{URL: "https://kinfold.example.org", Key: ed25519.NewKeyFromSeed(seed[:]),
-		Clock: clock.NewFake(1_793_635_200_000), Store: memstore.New(), Push: PushConfig{Relay: relay}})
+		Clock: clock.NewFake(1_793_635_200_000), Store: storetest.New(t), Push: PushConfig{Relay: relay}})
 }
 
 // The challenge limit counts the address before the device: once an address is past its
 // limit, calls that name new device IDs make no new limiter entries. Fails when the two
 // checks are swapped.
 func TestChallengesMakeNoKeysPastTheAddressLimit(t *testing.T) {
-	s := pinServer("pin challenge order", "")
+	s := pinServer(t, "pin challenge order", "")
 	s.SetLimits(Limits{ChallengesPerAddress: 2, ChallengesPerDevice: 3})
 	call := func(i int) int {
 		body := fmt.Sprintf(`{"device_id":"%s"}`, wire.EncodeB64u([]byte(fmt.Sprintf("device-%09d", i))))
@@ -69,7 +69,7 @@ func TestFlushWaitsForSilenceAlerts(t *testing.T) {
 		w.WriteHeader(http.StatusAccepted)
 	}))
 	defer relay.Close()
-	s := pinServer("pin flush", relay.URL)
+	s := pinServer(t, "pin flush", relay.URL)
 	s.sendAll([]*pushJob{{reg: store.PushReg{Device: []byte{1}, Kind: "relay", Notify: []byte("guardian")},
 		account: []byte{1}, ptype: push.Silence, sealed: []byte("sealed"), sentAt: 1, delivery: push.Alert}})
 	if !s.FlushPushes(5*time.Second) || answered.Load() != 1 {
@@ -113,7 +113,7 @@ func TestSevenAccountsLeaveRoom(t *testing.T) {
 	}))
 	defer relay.Close()
 	defer close(release)
-	s := pinServer("pin pool", relay.URL)
+	s := pinServer(t, "pin pool", relay.URL)
 	job := func(account, device byte, capability string) *pushJob {
 		return &pushJob{reg: store.PushReg{Device: []byte{account, device}, Kind: "relay", Notify: []byte(capability)},
 			account: []byte{account}, ptype: push.Wake, sealed: []byte("sealed"), sentAt: 1, delivery: push.Background}

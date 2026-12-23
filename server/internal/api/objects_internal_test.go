@@ -7,28 +7,28 @@ import (
 	"testing"
 
 	"github.com/gureetk/kinfold/server/internal/store"
-	"github.com/gureetk/kinfold/server/internal/store/memstore"
+	"github.com/gureetk/kinfold/server/internal/store/storetest"
 )
 
 // The share's count of objects, and the repair path's ceiling for the circle, which the
 // API tests reach only through megabytes.
 func TestShareCounts(t *testing.T) {
-	st := memstore.New()
+	st := storetest.New(t)
 	circle, acc, other, gone := bytes.Repeat([]byte{1}, 16), []byte("acc"), []byte("other"), []byte("gone")
 	oid := func(i int) []byte { return []byte{byte(i >> 8), byte(i), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0} }
 	if err := st.Update(func(tx store.Tx) error {
 		for i := range ShareObjects {
-			if _, err := tx.PutObject(store.Object{Circle: circle, ID: oid(i), Rev: 1, Raw: []byte{1}, Owner: acc}, 0); err != nil {
+			if _, err := tx.PutObject(store.Object{Circle: circle, ID: oid(i), Rev: 1, Raw: []byte{1}, Author: []byte("author"), Owner: acc}, 0); err != nil {
 				return err
 			}
 		}
-		_, err := tx.PutObject(store.Object{Circle: circle, ID: oid(ShareObjects), Rev: 1, Raw: []byte{1, 2}, Owner: gone}, 0)
+		_, err := tx.PutObject(store.Object{Circle: circle, ID: oid(ShareObjects), Rev: 1, Raw: []byte{1, 2}, Author: []byte("author"), Owner: gone}, 0)
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
-	held := store.Object{Circle: circle, ID: oid(0), Rev: 1, Raw: []byte{1}, Owner: acc}
-	departed := store.Object{Circle: circle, ID: oid(ShareObjects), Rev: 1, Raw: []byte{1, 2}, Owner: gone}
+	held := store.Object{Circle: circle, ID: oid(0), Rev: 1, Raw: []byte{1}, Author: []byte("author"), Owner: acc}
+	departed := store.Object{Circle: circle, ID: oid(ShareObjects), Rev: 1, Raw: []byte{1, 2}, Author: []byte("author"), Owner: gone}
 	cleared := store.Object{Circle: circle, ID: oid(0), Rev: 1, Owner: acc}
 	for _, tc := range []struct {
 		name       string
