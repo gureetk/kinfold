@@ -219,7 +219,7 @@ struct FamilyMap: UIViewRepresentable {
             var coordinates: [CLLocationCoordinate2D] = []
             var features: [MLNShape & MLNFeature] = []
             // A dot for each person, naming the device it came from when they have several; a
-            // teen's devices each have a dot of their own (plan §5).
+            // teen's devices each have a dot of their own.
             for p in people {
                 for pin in p.pins {
                     let s = pin.seen
@@ -306,7 +306,7 @@ struct FamilyMap: UIViewRepresentable {
             onLongPress(Int64((c.latitude * 1e7).rounded()), Int64((c.longitude * 1e7).rounded()))
         }
 
-        /** The brand's tangerine (plan §11). */
+        /** The brand's tangerine. */
         static let tangerine = UIColor(red: 0xE8 / 255, green: 0x70 / 255, blue: 0x1F / 255, alpha: 1)
 
         /** A place as a circle of 64 sides: near enough at the sizes a place has. */

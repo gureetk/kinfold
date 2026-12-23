@@ -103,9 +103,9 @@ struct RootView: View {
 }
 
 /**
- * The brand's colours (plan §16). Text in a colour keeps a contrast of at least 4.5:1 with what it
- * sits on (WCAG 2.2 AA) in both modes, so tinted text and filled buttons use [accent] and
- * [onAccent], not tangerine itself, which is too light for text on white or under white text.
+ * The brand's colours. Text in a colour keeps a contrast of at least 4.5:1 with what it sits on
+ * (WCAG 2.2 AA) in both modes, so tinted text and filled buttons use [accent] and [onAccent], not
+ * tangerine itself, which is too light for text on white or under white text.
  */
 enum Brand {
     static let night = Color(red: 0x1E / 255, green: 0x21 / 255, blue: 0x30 / 255)

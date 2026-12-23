@@ -6,11 +6,11 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * A drive the phone recorded (plan Phase 3, PROTOCOL.md §8.2 *Driving*): when it started and
- * ended, by trusted time; how far, in metres; the top speed held for 30 seconds, in centimetres a
- * second; how often the phone saw hard braking and rapid acceleration; how many seconds it was
- * unlocked while moving; where it started and ended; whether it shared exactly throughout, which
- * a report needs; and whether its person marked themselves a passenger.
+ * A drive the phone recorded (PROTOCOL.md §8.2 *Driving*): when it started and ended, by trusted
+ * time; how far, in metres; the top speed held for 30 seconds, in centimetres a second; how often
+ * the phone saw hard braking and rapid acceleration; how many seconds it was unlocked while moving;
+ * where it started and ended; whether it shared exactly throughout, which a report needs; and
+ * whether its person marked themselves a passenger.
  */
 data class Drive(
     val startMs: Long,
@@ -84,9 +84,9 @@ class JoltDetector {
 }
 
 /**
- * Drive detection and measurement on the phone (plan Phase 3): a pure state machine, fed every fix
- * the engine takes (not just those that go up), whether the screen is unlocked, and the motion
- * sensor's jolts. It has no clock of its own; every time is trusted time in milliseconds.
+ * Drive detection and measurement on the phone: a pure state machine, fed every fix the engine
+ * takes (not just those that go up), whether the screen is unlocked, and the motion sensor's jolts.
+ * It has no clock of its own; every time is trusted time in milliseconds.
  *
  * A drive starts when the engine finds sustained driving speed ([Motion]) and ends after
  * [END_AFTER_MS] without it. Its distance adds up fixes accurate to [DIST_ACC_M], skipping jumps
@@ -413,7 +413,7 @@ class Trips {
         companion object {
             fun decode(o: Json.Obj): Open? {
                 fun pair(k: String): Pair<Long, Long>? {
-                    val a = (o[k] as? Json.Arr)?.items?.map { (it as? Json.Num)?.value } ?: return null
+                    val a = o[k].items?.map { it.num } ?: return null
                     return if (a.size == 2 && a[0] != null && a[1] != null) a[0]!! to a[1]!! else null
                 }
                 val from = pair("from") ?: return null
@@ -432,7 +432,7 @@ class Trips {
                     brakes = (o.long("brakes") ?: 0).toInt(),
                     accels = (o.long("accels") ?: 0).toInt(),
                     phoneS = o.long("phone") ?: 0,
-                    exact = (o["exact"] as? Json.Bool)?.value ?: false,
+                    exact = o["exact"].bool ?: false,
                     lastFastMs = o.long("fast") ?: return null,
                     slowSinceMs = o.long("slow"),
                     slowLatE7 = slowAt?.first,

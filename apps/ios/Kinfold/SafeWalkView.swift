@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 //
-// Safe walks (plan Phase 3, PROTOCOL.md §8.2): the person tells the family where they are going
-// and by when, and their phone shares exactly until they say they are there; if they don't by
-// then, it asks them, shares live, and the family's phones alert. Below, the walks of others that
-// this phone follows. (The core's own WalkView is the data; this is the screen.)
+// Safe walks (PROTOCOL.md §8.2): the person tells the family where they are going and by when, and
+// their phone shares exactly until they say they are there; if they don't by then, it asks them,
+// shares live, and the family's phones alert. Below, the walks of others that this phone follows.
+// (The core's own WalkView is the data; this is the screen.)
 
 import KinfoldCore
 import SwiftUI

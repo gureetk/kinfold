@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	"github.com/gureetk/kinfold/server/internal/clock"
-	"github.com/gureetk/kinfold/server/internal/store/memstore"
+	"github.com/gureetk/kinfold/server/internal/store/storetest"
 	"github.com/gureetk/kinfold/server/internal/wire"
 )
 
@@ -21,7 +21,7 @@ import (
 func TestWaitingLeavesNothingBehind(t *testing.T) {
 	seed := sha256.Sum256([]byte("hub"))
 	s := New(Config{URL: "https://kinfold.example.org", Key: ed25519.NewKeyFromSeed(seed[:]),
-		Clock: clock.NewFake(1_793_635_200_000), Store: memstore.New()})
+		Clock: clock.NewFake(1_793_635_200_000), Store: storetest.New(t)})
 	for i := range 300 {
 		id := wire.EncodeB64u(sha256.New().Sum([]byte(fmt.Sprint(i)))[:16])
 		for _, path := range []string{"/v1/links/" + id + "/offer", "/v1/shares/" + id + "/latest", "/v1/invites/" + id + "/result"} {

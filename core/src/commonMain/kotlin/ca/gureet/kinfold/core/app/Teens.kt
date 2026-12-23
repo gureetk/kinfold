@@ -95,7 +95,7 @@ internal class SharingNow(val precision: Precision, val flags: List<String>, val
     val heartbeatFlags: List<String> get() = listOf(precision.flag) + flags
 
     fun addTo(extra: MutableMap<String, Json>) {
-        pauseId?.let { extra["pause_id"] = Json.Str(Family.b64(it)) }
+        pauseId?.let { extra["pause_id"] = Json.Str(b64(it)) }
     }
 
     /** What a heartbeat with these says, to tell when it changes. */
@@ -147,7 +147,7 @@ class Teens internal constructor(private val f: Family) {
     private suspend fun here(): Here? {
         if (f.joining) return null
         val c = f.client() ?: return null
-        val id = c.circles().firstOrNull() ?: return null
+        val id = c.family() ?: return null
         return Here(c, id, c.state(id) ?: return null)
     }
 
@@ -442,7 +442,7 @@ class Teens internal constructor(private val f: Family) {
         }
         if (!sent) return false
         f.lock.withLock {
-            f.rec.teens.asks[Family.b64(id)] = PauseAsk(id, h.me, kind, from, end, n, nowMs, PauseAnswer.WAITING)
+            f.rec.teens.asks[b64(id)] = PauseAsk(id, h.me, kind, from, end, n, nowMs, PauseAnswer.WAITING)
             f.save()
         }
         f.log("pause", "state" to "asked", "kind" to kind, "in_min" to (from - nowMs) / 60_000, "for_min" to (end - from) / 60_000)
@@ -518,7 +518,7 @@ class Teens internal constructor(private val f: Family) {
         val ok = h.me in t.guardians || (teen == h.me && now() >= t.teenUntil.toLong())
         if (!ok) return false
         // The guardian who ends them needs no alert that they ended.
-        f.lock.withLock { if (f.rec.teens.guarded.remove(Family.b64(teen))) f.save() }
+        f.lock.withLock { if (f.rec.teens.guarded.remove(b64(teen))) f.save() }
         return policy(h, "ending teen settings", PolicyChange.EndTeen(teen))
     }
 
@@ -533,7 +533,7 @@ class Teens internal constructor(private val f: Family) {
 
     private suspend fun forget(id: Bytes) {
         f.lock.withLock {
-            if (f.rec.teens.asks.remove(Family.b64(id)) != null) f.save()
+            if (f.rec.teens.asks.remove(b64(id)) != null) f.save()
         }
     }
 
@@ -551,7 +551,7 @@ class Teens internal constructor(private val f: Family) {
         val teen = h.teen(d.sender.accountId) ?: return
         val nowMs = now()
         val note = Family.cleanText(p.string("note"))
-        val key = Family.b64(id)
+        val key = b64(id)
         val ask = PauseAsk(id, teen.accountId, kind, start, end, note, nowMs, PauseAnswer.WAITING)
         // From the teen's other phone or tablet: theirs to see too.
         if (teen.accountId == h.me) {
@@ -570,7 +570,7 @@ class Teens internal constructor(private val f: Family) {
             return
         }
         val added = f.lock.withLock { keep(key, ask) }
-        f.log("pause", "state" to "asked_of_me", "kind" to kind, "from" to Family.b64(d.sender.id))
+        f.log("pause", "state" to "asked_of_me", "kind" to kind, "from" to b64(d.sender.id))
         if (!added) return
         f.addAlert(AlertKind.PAUSE_ASK, teen.accountId, "$name asks to $what", span(start, end, nowMs) + (note?.let { "\n$it" } ?: ""))
         f.refresh()
@@ -592,7 +592,7 @@ class Teens internal constructor(private val f: Family) {
         val id = SenderRules.bytesField(p, "id", 8) ?: return
         val teen = SenderRules.bytesField(p, "teen", 16) ?: return
         val h = here() ?: return
-        val key = Family.b64(id)
+        val key = b64(id)
         if (teen != h.me) {
             // Another guardian answered: the ask leaves this guardian's list.
             f.lock.withLock {
@@ -629,11 +629,11 @@ class Teens internal constructor(private val f: Family) {
         val nowMs = now.at
         val wall = f.wallNow()
         val honest = precision == null || TeenRules.honest(teen, precision, d.receivedAt.toLong(), ts)
-        val key = Family.b64(teen.accountId)
+        val key = b64(teen.accountId)
         val after = silenceMs(teen)
         val alert = f.lock.withLock {
             val t = f.rec.teens
-            val dev = Family.b64(d.sender.id)
+            val dev = b64(d.sender.id)
             // The server's word, but never later than now: a time far ahead would keep both checks quiet for good.
             val at = minOf(d.receivedAt.toLong(), nowMs)
             val from = now.before(nowMs - at)
@@ -661,7 +661,7 @@ class Teens internal constructor(private val f: Family) {
             Mend.tellAgain(t.tamperAt, key, TAMPER_EVERY_MS, wall).also { if (it) f.save() }
         }
         if (honest) return
-        f.log("tamper", "from" to Family.b64(d.sender.id), "said" to precision.wire, "alerted" to alert)
+        f.log("tamper", "from" to b64(d.sender.id), "said" to precision.wire, "alerted" to alert)
         if (!alert) return
         val name = f.nameOrSomeone(teen.accountId)
         val says = if (precision == Precision.PAUSED) "is paused" else "shares an approximate location"
@@ -682,7 +682,7 @@ class Teens internal constructor(private val f: Family) {
         val teen = here()?.st?.members?.values?.firstOrNull { device in it.devices } ?: return
         val after = silenceMs(teen)
         val now = f.moment()
-        val dev = Family.b64(device)
+        val dev = b64(device)
         f.lock.withLock {
             val t = f.rec.teens
             val last = t.lastFrom[dev] ?: return@withLock
@@ -739,10 +739,10 @@ class Teens internal constructor(private val f: Family) {
      */
     internal suspend fun keepWatches(c: Client, id: Bytes, st: CircleState, consent: Boolean) {
         val nowMs = now()
-        val want = watchers(st, c.keys.accountId, consent).mapKeys { Family.b64(it.key) }
+        val want = watchers(st, c.keys.accountId, consent).mapKeys { b64(it.key) }
         val (grants, mins) = f.lock.withLock { HashMap(f.rec.grants) to HashMap(f.rec.grantMin) }
         for (key in grants.keys - want.keys) {
-            val account = Base64Url.decode(key)?.let { Bytes.of(it) }
+            val account = idOf(key)
             f.attempt("ending a watch") {
                 // One whose watcher left the circle the server ended already.
                 val newest = f.lock.withLock { f.rec.newestGrant(key, nowMs) }
@@ -800,7 +800,7 @@ class Teens internal constructor(private val f: Family) {
                 if (after == 0L) continue
                 for (dev in teen.devices.values) {
                     if (!dev.kind.isPhoneOrTablet) continue
-                    val key = Family.b64(dev.id)
+                    val key = b64(dev.id)
                     changed = t.count(t.lastFrom, t.quietFor, key, now) or changed
                     changed = t.count(t.posFrom, t.positionFor, key, now) or changed
                     if ((t.saidAt[key] ?: 0L) > nowMs) {
@@ -888,14 +888,14 @@ class Teens internal constructor(private val f: Family) {
                 }
                 changed = true
             }
-            val guarded = h.st.members.values.filter { it.role == Role.TEEN && h.me in it.guardians }.map { Family.b64(it.accountId) }.toSet()
+            val guarded = h.st.members.values.filter { it.role == Role.TEEN && h.me in it.guardians }.map { b64(it.accountId) }.toSet()
             if (t.guarded != guarded) {
                 t.guarded.clear()
                 t.guarded.addAll(guarded)
                 changed = true
             }
             // What the guardian's own checks keep, for the teens and phones they still guard.
-            val devices = h.st.members.values.filter { Family.b64(it.accountId) in guarded }.flatMap { it.devices.keys }.map { Family.b64(it) }.toSet()
+            val devices = h.st.members.values.filter { b64(it.accountId) in guarded }.flatMap { it.devices.keys }.map { b64(it) }.toSet()
             changed = t.lastFrom.keys.retainAll(devices) or changed
             changed = t.quietFor.keys.retainAll(devices) or changed
             for (m in listOf(t.posFrom, t.positionFor, t.saidAt)) changed = m.keys.retainAll(devices) or changed
@@ -1122,17 +1122,17 @@ internal class TeenRec {
                 asks.values.map { a ->
                     Json.Arr(
                         listOf(
-                            Json.Str(Family.b64(a.id)), Json.Str(Family.b64(a.teen)), Json.Num(a.kind.toLong()), Json.Num(a.start), Json.Num(a.end),
-                            a.note?.let { Json.Str(it) } ?: Json.Null, Json.Num(a.at), Json.Str(a.answer.wire),
+                            Json.Str(b64(a.id)), Json.Str(b64(a.teen)), Json.Num(a.kind.toLong()), Json.Num(a.start), Json.Num(a.end),
+                            orNull(a.note), Json.Num(a.at), Json.Str(a.answer.wire),
                         ),
                     )
                 },
             ),
             "choice_at" to Json.Num(choiceAt),
-            "shared" to (shared?.let { Json.Str(it) } ?: Json.Null),
+            "shared" to orNull(shared),
             "shared_since" to Json.Num(sharedSince),
-            "shared_until" to (sharedUntil?.let { Json.Num(it) } ?: Json.Null),
-            "told" to (told?.let { Json.Str(it) } ?: Json.Null),
+            "shared_until" to orNull(sharedUntil),
+            "told" to orNull(told),
             "last_from" to Json.Obj(lastFrom.mapValues { Json.Num(it.value.at) }),
             "last_wall" to walls(lastFrom),
             "quiet_for" to Json.Obj(quietFor.mapValues { Json.Num(it.value) }),
@@ -1157,45 +1157,43 @@ internal class TeenRec {
         fun decode(j: Json?): TeenRec {
             val r = TeenRec()
             val o = j as? Json.Obj ?: return r
-            fun bytes(j: Json?): Bytes? = (j as? Json.Str)?.value?.let { Base64Url.decode(it) }?.let { Bytes.of(it) }
-            fun num(j: Json?): Long? = (j as? Json.Num)?.value
-            ((o.fields["asks"] as? Json.Arr)?.items ?: emptyList()).forEach { item ->
-                val a = (item as? Json.Arr)?.items ?: return@forEach
-                val id = bytes(a.getOrNull(0))?.takeIf { it.size == 8 } ?: return@forEach
+            (o["asks"].items ?: emptyList()).forEach { item ->
+                val a = item.items ?: return@forEach
+                val id = a.getOrNull(0).bytes?.takeIf { it.size == 8 } ?: return@forEach
                 val ask = PauseAsk(
                     id,
-                    bytes(a.getOrNull(1))?.takeIf { it.size == 16 } ?: return@forEach,
-                    num(a.getOrNull(2))?.toInt() ?: return@forEach,
-                    num(a.getOrNull(3)) ?: return@forEach,
-                    num(a.getOrNull(4)) ?: return@forEach,
-                    (a.getOrNull(5) as? Json.Str)?.value,
-                    num(a.getOrNull(6)) ?: return@forEach,
-                    PauseAnswer.of((a.getOrNull(7) as? Json.Str)?.value) ?: return@forEach,
+                    a.getOrNull(1).bytes?.takeIf { it.size == 16 } ?: return@forEach,
+                    a.getOrNull(2).num?.toInt() ?: return@forEach,
+                    a.getOrNull(3).num ?: return@forEach,
+                    a.getOrNull(4).num ?: return@forEach,
+                    a.getOrNull(5).str,
+                    a.getOrNull(6).num ?: return@forEach,
+                    PauseAnswer.of(a.getOrNull(7).str) ?: return@forEach,
                 )
-                r.asks[Family.b64(id)] = ask
+                r.asks[b64(id)] = ask
             }
             r.choiceAt = o.long("choice_at") ?: 0L
             r.shared = o.string("shared")
-            r.sharedSince = num(o.fields["shared_since"]) ?: 0L
-            r.sharedUntil = num(o.fields["shared_until"])
+            r.sharedSince = o["shared_since"].num ?: 0L
+            r.sharedUntil = o["shared_until"].num
             r.told = o.string("told")
             fun moments(at: String, wall: String, into: HashMap<String, Moment>) {
-                val walls = (o.fields[wall] as? Json.Obj)?.fields
-                (o.fields[at] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { into[k] = Moment(it, num(walls?.get(k))) } }
+                val walls = o.fields[wall].fields
+                o.fields[at].fields?.forEach { (k, v) -> v.num?.let { into[k] = Moment(it, walls?.get(k).num) } }
             }
             moments("last_from", "last_wall", r.lastFrom)
-            (o.fields["quiet_for"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.quietFor[k] = it } }
+            o["quiet_for"].fields?.forEach { (k, v) -> v.num?.let { r.quietFor[k] = it } }
             moments("pos_from", "pos_wall", r.posFrom)
-            (o.fields["position_for"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.positionFor[k] = it } }
-            (o.fields["said"] as? Json.Obj)?.fields?.forEach { (k, v) -> (v as? Json.Str)?.let { r.said[k] = it.value } }
-            (o.fields["said_at"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.saidAt[k] = it } }
-            (o.fields["tamper_at"] as? Json.Obj)?.fields?.forEach { (k, v) -> num(v)?.let { r.tamperAt[k] = it } }
-            (o.fields["sent_fix"] as? Json.Arr)?.items?.mapNotNull { num(it) }?.takeIf { it.size == 4 }?.let { (ts, lat, lon, acc) ->
-                r.sentFix = Seen(ts, lat, lon, acc, null, null, null, mock = (o.fields["sent_mock"] as? Json.Bool)?.value == true)
+            o["position_for"].fields?.forEach { (k, v) -> v.num?.let { r.positionFor[k] = it } }
+            o["said"].fields?.forEach { (k, v) -> v.str?.let { r.said[k] = it } }
+            o["said_at"].fields?.forEach { (k, v) -> v.num?.let { r.saidAt[k] = it } }
+            o["tamper_at"].fields?.forEach { (k, v) -> v.num?.let { r.tamperAt[k] = it } }
+            o["sent_fix"].items?.mapNotNull { it.num }?.takeIf { it.size == 4 }?.let { (ts, lat, lon, acc) ->
+                r.sentFix = Seen(ts, lat, lon, acc, null, null, null, mock = o["sent_mock"].bool == true)
             }
-            r.sentApprox = (o.fields["sent_approx"] as? Json.Bool)?.value == true
-            r.sentAt = num(o.fields["sent_at"]) ?: 0L
-            ((o.fields["guarded"] as? Json.Arr)?.items ?: emptyList()).forEach { (it as? Json.Str)?.let { s -> r.guarded.add(s.value) } }
+            r.sentApprox = o["sent_approx"].bool == true
+            r.sentAt = o["sent_at"].num ?: 0L
+            (o["guarded"].items ?: emptyList()).forEach { it.str?.let { s -> r.guarded.add(s) } }
             return r
         }
     }

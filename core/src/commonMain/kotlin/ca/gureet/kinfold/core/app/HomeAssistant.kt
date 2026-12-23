@@ -87,13 +87,13 @@ class HomeAssistant internal constructor(private val f: Family) {
      */
     suspend fun setPlace(installId: Bytes, placeId: Bytes) {
         val c = f.client() ?: throw ClientException("this phone isn't set up")
-        val id = c.circles().firstOrNull() ?: throw ClientException("this phone isn't in a family")
+        val id = c.family() ?: throw ClientException("this phone isn't in a family")
         val st = c.state(id) ?: throw ClientException("this phone isn't in a family")
         st.device(installId)?.takeIf { it.accountId == c.keys.accountId && it.kind.isPresence }
             ?: throw ClientException("that isn't one of your Home Assistant installs")
         if (f.places.list(c, id, st).none { it.id == placeId }) throw ClientException("that place was deleted")
         lock.withLock {
-            rec.homes[Family.b64(installId)] = InstallHome(Family.b64(placeId), f.host.now().toLong())
+            rec.homes[b64(installId)] = InstallHome(b64(placeId), f.host.now().toLong())
             rec.dirty = true
             save()
         }
@@ -126,16 +126,16 @@ class HomeAssistant internal constructor(private val f: Family) {
      * each install the entry from the profile sent last wins.
      */
     internal suspend fun profile(d: Delivery, st: CircleState?) {
-        val homes = (d.payload.fields["homes"] as? Json.Obj)?.fields ?: return
+        val homes = d.payload["homes"].fields ?: return
         if (st == null) return
         val at = d.sentAt.toLong()
         lock.withLock {
             var changed = false
             for ((k, v) in homes) {
-                val install = Base64Url.decode(k)?.let { Bytes.of(it) } ?: continue
+                val install = idOf(k) ?: continue
                 if (st.device(install)?.takeIf { it.accountId == d.sender.accountId && it.kind.isPresence } == null) continue
-                val place = (v as? Json.Str)?.value?.let { Base64Url.decode(it) }?.takeIf { it.size == 8 } ?: continue
-                val key = Family.b64(install)
+                val place = v.str?.let { Base64Url.decode(it) }?.takeIf { it.size == 8 } ?: continue
+                val key = b64(install)
                 if ((rec.homes[key]?.at ?: -1) >= at) continue
                 rec.homes[key] = InstallHome(Base64Url.encode(place), at)
                 changed = true
@@ -162,7 +162,7 @@ class HomeAssistant internal constructor(private val f: Family) {
      */
     suspend fun answer(ask: PresenceAsk, allow: Boolean, withName: Boolean = true) {
         val (st, places) = here() ?: return
-        val key = Family.b64(ask.installId)
+        val key = b64(ask.installId)
         val now = f.host.now().toLong()
         val answered = lock.withLock {
             val terms = termsOf(st, places, key) ?: return@withLock false
@@ -184,7 +184,7 @@ class HomeAssistant internal constructor(private val f: Family) {
     /** Not now: the phone asks again in a day. */
     suspend fun later(ask: PresenceAsk) {
         lock.withLock {
-            rec.asked[Family.b64(ask.installId)] = f.host.now().toLong()
+            rec.asked[b64(ask.installId)] = f.host.now().toLong()
             save()
         }
         f.refresh()
@@ -192,7 +192,7 @@ class HomeAssistant internal constructor(private val f: Family) {
 
     /** Stops [installId] seeing this person: it gets one last `unknown`, at the next moment, and then nothing (§8.2). */
     suspend fun stop(installId: Bytes) {
-        val key = Family.b64(installId)
+        val key = b64(installId)
         val stopped = lock.withLock {
             val consent = rec.consents.remove(key) ?: return@withLock false
             rec.owed.add(key)
@@ -230,7 +230,7 @@ class HomeAssistant internal constructor(private val f: Family) {
             }
             if (changed) save()
 
-            fun placeName(k: String): String? = rec.homes[k]?.let { h -> places.firstOrNull { Family.b64(it.id) == h.place }?.name }
+            fun placeName(k: String): String? = rec.homes[k]?.let { h -> places.firstOrNull { b64(it.id) == h.place }?.name }
             val shown = rec.consents.mapNotNull { (k, consent) ->
                 val install = installOf(st, k) ?: return@mapNotNull null
                 PresenceShare(install.id, nameOf(install.accountId), install.accountId == me, placeName(k) ?: return@mapNotNull null, consent.withName)
@@ -247,11 +247,11 @@ class HomeAssistant internal constructor(private val f: Family) {
                 }
             }
             val mine = st.activeDevices().filter { it.kind.isPresence && it.accountId == me }.map { d ->
-                val k = Family.b64(d.id)
-                val placeId = rec.homes[k]?.place?.takeIf { p -> places.any { Family.b64(it.id) == p } }
+                val k = b64(d.id)
+                val placeId = rec.homes[k]?.place?.takeIf { p -> places.any { b64(it.id) == p } }
                 MyInstall(
                     d.id,
-                    placeId?.let { Base64Url.decode(it) }?.let { Bytes.of(it) },
+                    placeId?.let { idOf(it) },
                     placeName(k),
                     d.bundle?.let { b -> now - b.notAfter.toLong() > STALE_MS } ?: false,
                 )
@@ -270,7 +270,7 @@ class HomeAssistant internal constructor(private val f: Family) {
      */
     internal suspend fun uploaded(circleId: Bytes, sharing: Boolean) {
         val c = f.client() ?: return
-        if (c.circles().firstOrNull() != circleId) return
+        if (c.family() != circleId) return
         val st = c.state(circleId) ?: return
         if (!c.keys.kind.isPhoneOrTablet) return
         val now = f.host.now().toLong()
@@ -289,7 +289,7 @@ class HomeAssistant internal constructor(private val f: Family) {
 
     /** This phone's arrival at or departure from [placeId] went to the family: each install there hears of it now (§8.2). */
     internal suspend fun arrivedOrLeft(c: Client, circleId: Bytes, st: CircleState, placeId: Bytes) {
-        val place = Family.b64(placeId)
+        val place = b64(placeId)
         val now = f.host.now().toLong()
         val due = lock.withLock {
             rec.consents.filter { (k, consent) -> consent.terms.place == place && rec.homes[k]?.place == place }.keys.toList().also { keys ->
@@ -350,7 +350,7 @@ class HomeAssistant internal constructor(private val f: Family) {
 
     private suspend fun here(): Pair<CircleState, List<Place>>? {
         val c = f.client() ?: return null
-        val id = c.circles().firstOrNull() ?: return null
+        val id = c.family() ?: return null
         val st = c.state(id) ?: return null
         return st to f.places.list(c, id, st)
     }
@@ -359,7 +359,7 @@ class HomeAssistant internal constructor(private val f: Family) {
     private fun termsOf(st: CircleState, places: List<Place>, key: String): Terms? {
         if (installOf(st, key) == null) return null
         val home = rec.homes[key] ?: return null
-        val place = places.firstOrNull { Family.b64(it.id) == home.place } ?: return null
+        val place = places.firstOrNull { b64(it.id) == home.place } ?: return null
         return Terms(home.place, place.latE7, place.lonE7, place.radiusM)
     }
 
@@ -443,23 +443,21 @@ internal class PresenceRecords {
         fun decode(data: ByteArray?): PresenceRecords? {
             val o = data?.let { Json.parseObject(it, Json.Limits.MESSAGE) } ?: return null
             val r = PresenceRecords()
-            fun fields(name: String) = (o[name] as? Json.Obj)?.fields.orEmpty().filterKeys { Base64Url.decode(it) != null }
-            fun num(j: Json?): Long? = (j as? Json.Num)?.value
-            fun str(j: Json?): String? = (j as? Json.Str)?.value
+            fun fields(name: String) = o[name].fields.orEmpty().filterKeys { Base64Url.decode(it) != null }
             for ((k, v) in fields("homes")) {
-                val a = (v as? Json.Arr)?.items ?: continue
-                r.homes[k] = InstallHome(str(a.getOrNull(0)) ?: continue, num(a.getOrNull(1)) ?: continue)
+                val a = v.items ?: continue
+                r.homes[k] = InstallHome(a.getOrNull(0).str ?: continue, a.getOrNull(1).num ?: continue)
             }
             for ((k, v) in fields("consents")) {
-                val a = (v as? Json.Arr)?.items ?: continue
-                val terms = str(a.getOrNull(0))?.let { Terms.of(it) } ?: continue
-                r.consents[k] = Consent(terms, num(a.getOrNull(1)) ?: continue, (a.getOrNull(2) as? Json.Bool)?.value ?: true)
+                val a = v.items ?: continue
+                val terms = a.getOrNull(0).str?.let { Terms.of(it) } ?: continue
+                r.consents[k] = Consent(terms, a.getOrNull(1).num ?: continue, a.getOrNull(2).bool ?: true)
             }
-            for ((k, v) in fields("declined")) str(v)?.let { r.declined[k] = it }
-            for ((k, v) in fields("asked")) num(v)?.let { r.asked[k] = it }
-            for ((k, v) in fields("sent")) num(v)?.let { r.sentAt[k] = it }
-            (o["owed"] as? Json.Arr)?.items?.forEach { str(it)?.takeIf { s -> Base64Url.decode(s) != null }?.let { s -> r.owed.add(s) } }
-            r.dirty = (o["dirty"] as? Json.Bool)?.value ?: false
+            for ((k, v) in fields("declined")) v.str?.let { r.declined[k] = it }
+            for ((k, v) in fields("asked")) v.num?.let { r.asked[k] = it }
+            for ((k, v) in fields("sent")) v.num?.let { r.sentAt[k] = it }
+            o["owed"].items?.forEach { it.str?.takeIf { s -> Base64Url.decode(s) != null }?.let { s -> r.owed.add(s) } }
+            r.dirty = o["dirty"].bool ?: false
             return r
         }
     }

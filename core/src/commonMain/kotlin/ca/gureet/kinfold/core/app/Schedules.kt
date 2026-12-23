@@ -4,10 +4,10 @@ package ca.gureet.kinfold.core.app
 import ca.gureet.kinfold.core.log.Window
 
 /**
- * An adult's own schedule for how they share (plan §5, "with schedules"): times when their phone
- * pauses or shares approximately by itself, such as every night or during work hours, read in the
- * zone they were set in. The phone keeps it to itself; the family sees only how it shares (§8.4).
- * A teen's rules decide theirs instead ([TeenRules]).
+ * An adult's own schedule for how they share: times when their phone pauses or shares approximately
+ * by itself, such as every night or during work hours, read in the zone they were set in. The phone
+ * keeps it to itself; the family sees only how it shares (§8.4). A teen's rules decide theirs
+ * instead ([TeenRules]).
  */
 object Schedules {
     /** The most windows a schedule holds, as a teen's rules do (§5.5). */

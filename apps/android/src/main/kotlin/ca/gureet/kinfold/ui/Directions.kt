@@ -19,9 +19,9 @@ import androidx.compose.ui.platform.LocalContext
 import java.util.Locale
 
 /**
- * Directions to a position in the maps app the person chooses (plan Phase 5, directions
- * hand-off). The other app gets the position and nothing else: no name, no label. Android's
- * `geo:` link opens whichever maps app is installed, Google's, OsmAnd or Organic Maps alike.
+ * Directions to a position in the maps app the person chooses. The other app gets the position and
+ * nothing else: no name, no label. Android's `geo:` link opens whichever maps app is installed,
+ * Google's, OsmAnd or Organic Maps alike.
  */
 object Directions {
     /** `geo:LAT,LON?q=LAT,LON`, in degrees to six places (about 10 cm). */

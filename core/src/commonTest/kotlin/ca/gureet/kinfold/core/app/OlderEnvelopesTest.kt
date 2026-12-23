@@ -43,7 +43,7 @@ class OlderEnvelopesTest {
     private val now = host.t.toLong()
     private val minute = 60_000L
     private val alice = Bytes.of(ByteArray(16) { 2 })
-    private val key = Family.b64(alice)
+    private val key = b64(alice)
     private val phone = device(3, DeviceKind.PHONE)
     private val tablet = device(4, DeviceKind.TABLET)
     private val told = ArrayList<AlertKind>()
@@ -79,8 +79,8 @@ class OlderEnvelopesTest {
         for (f in listOf(one, again)) {
             assertEquals("sharing", f.rec.sharing[key]?.how)
             assertEquals(80, f.rec.battery[key]?.pct)
-            assertEquals(80, f.rec.batteryBy[Family.b64(phone.id)]?.pct)
-            assertEquals(emptySet(), f.rec.phone.by[Family.b64(phone.id)]?.flags)
+            assertEquals(80, f.rec.batteryBy[b64(phone.id)]?.pct)
+            assertEquals(emptySet(), f.rec.phone.by[b64(phone.id)]?.flags)
         }
         assertEquals(emptyList(), told)
 
@@ -157,7 +157,7 @@ class OlderEnvelopesTest {
         host.storage.write("app-family", Json.Obj(before).encode())
 
         val again = started()
-        assertNull(again.rec.phone.by[Family.b64(phone.id)]?.seq)
+        assertNull(again.rec.phone.by[b64(phone.id)]?.seq)
         again.hears(12, *loc(now - 6 * minute, 492_000_000))
         assertEquals(491_000_000L, again.latestFrom(phone.id)?.latE7)
         again.hears(13, *loc(now - 7 * minute, 493_000_000))

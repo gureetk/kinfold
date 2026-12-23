@@ -66,7 +66,7 @@ class SharedRecordsTest {
 
     private fun Family.positions(): List<Long?> = listOf(aliceDevice, bobDevice).map { latestSync(it) }
 
-    private fun Family.latestSync(d: Device): Long? = rec.seenBy[Family.b64(d.id)]?.latE7
+    private fun Family.latestSync(d: Device): Long? = rec.seenBy[b64(d.id)]?.latE7
 
     @Test
     fun whatOneTookInTheOthersNextChangeKeeps() = blocking {

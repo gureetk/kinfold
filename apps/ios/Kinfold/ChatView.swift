@@ -3,9 +3,9 @@ import KinfoldCore
 import SwiftUI
 
 /**
- * The family's chat (plan §4, Phase 3): everyone in the family, end-to-end encrypted. Messages are
- * plain text, never fetched as links (PROTOCOL.md §8.1). While this view shows, with the app in
- * front, new messages count as read and don't notify. A long press on a message answers it.
+ * The family's chat: everyone in the family, end-to-end encrypted. Messages are plain text, never
+ * fetched as links (PROTOCOL.md §8.1). While this view shows, with the app in front, new messages
+ * count as read and don't notify. A long press on a message answers it.
  */
 struct ChatView: View {
     @EnvironmentObject private var model: Model

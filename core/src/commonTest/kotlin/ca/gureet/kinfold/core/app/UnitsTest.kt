@@ -9,7 +9,7 @@ import ca.gureet.kinfold.core.log.Rules
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
-/** Distances and speeds in words, metric or imperial (plan §11), the same on both apps. */
+/** Distances and speeds in words, metric or imperial, the same on both apps. */
 class UnitsTest {
     @Test
     fun metric() {

@@ -129,9 +129,6 @@ func TestServerStatus(t *testing.T) {
 	}
 
 	// A backup shows in both.
-	if _, ok := l.st.(*sqlstore.Store); !ok {
-		return // the memory store can't be backed up
-	}
 	os.WriteFile(filepath.Join(dir, "server.key"), make([]byte, 32), 0o600)
 	adm := (&admin.Admin{Store: l.st, Clock: l.clk, DataDir: dir, API: l.srv}).Handler()
 	rec := httptest.NewRecorder()
@@ -163,15 +160,11 @@ func TestUnexpectedErrorsAreLogged(t *testing.T) {
 	l := newLive(t, generous, api.StreamTimes{})
 	maya := byLabel(l.devs, "maya/phone")
 	tok := l.login(maya)
-	db, ok := l.st.(*sqlstore.Store)
-	if !ok {
-		t.Skip("the memory store can't fail")
-	}
 	var out bytes.Buffer
 	old := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&out, nil)))
 	defer slog.SetDefault(old)
-	db.Close() // as when a disk fails
+	l.st.(*sqlstore.Store).Close() // as when a disk fails
 	for range 3 {
 		if got := expect(t, l.do(call{method: "GET", path: "/v1/inbox", token: tok}), http.StatusInternalServerError, "internal"); strings.Contains(fmt.Sprint(got), "closed") {
 			t.Errorf("the device is told: %v", got)

@@ -116,7 +116,7 @@ struct LineView: View {
     }
 }
 
-/** The brand's colours (plan §16), in light and dark. */
+/** The brand's colours, in light and dark. */
 enum WidgetColors {
     static let tangerine = Color(red: 0xE8 / 255, green: 0x70 / 255, blue: 0x1F / 255)
     static let sos = Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 0xEF / 255, green: 0x53 / 255, blue: 0x50 / 255, alpha: 1) : UIColor(red: 0xC6 / 255, green: 0x28 / 255, blue: 0x28 / 255, alpha: 1) })

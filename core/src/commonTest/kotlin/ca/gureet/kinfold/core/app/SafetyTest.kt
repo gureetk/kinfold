@@ -20,8 +20,8 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * Phase 2's first rules, shared by both apps: check-ins, SOS, low-battery alerts, the alerts list,
- * and how precisely a phone shares (PROTOCOL.md §8.2 to §8.4).
+ * The safety rules both apps share: check-ins, SOS, low-battery alerts, the alerts list, and how
+ * precisely a phone shares (PROTOCOL.md §8.2 to §8.4).
  */
 class SafetyTest {
     private class Host(override val storage: Storage = MemoryStorage()) : FamilyHost {

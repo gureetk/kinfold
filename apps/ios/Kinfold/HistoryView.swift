@@ -115,7 +115,7 @@ struct HistoryView: View {
         return min % 60 == 0 ? "\(min / 60) h" : "\(min / 60) h \(min % 60) min"
     }
 
-    /** "450 m", "3.2 km", "120 km", or in feet and miles, as the person chose (plan §11). */
+    /** "450 m", "3.2 km", "120 km", or in feet and miles, as the person chose. */
     static func distance(_ m: Int64, _ units: Units) -> String { units.distance(m: m) }
 }
 
@@ -315,8 +315,8 @@ struct TrailMap: UIViewRepresentable {
 }
 
 /**
- * Directions to a position in Apple Maps (plan Phase 5, directions hand-off). Maps gets the
- * position and nothing else: no name, no label.
+ * Directions to a position in Apple Maps. Maps gets the position and nothing else: no name, no
+ * label.
  */
 enum Directions {
     /** `https://maps.apple.com/?daddr=LAT,LON`, in degrees to six places (about 10 cm). */

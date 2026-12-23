@@ -15,8 +15,8 @@ import ca.gureet.kinfold.core.app.HearingWords
 import ca.gureet.kinfold.core.app.PhoneFlag
 
 /**
- * Sharing health (plan §17): every permission and setting that sharing depends on, each green or
- * red, with what to do about a red one.
+ * Sharing health: every permission and setting that sharing depends on, each green or red, with
+ * what to do about a red one.
  */
 object Health {
     enum class Fix { LOCATION_SETTINGS, LOCATION, BACKGROUND_LOCATION, NOTIFICATIONS, BATTERY, APP_INFO, SHARING, SOS_ALERTS }

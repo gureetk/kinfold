@@ -5,6 +5,7 @@ import ca.gureet.kinfold.core.client.Admitted
 import ca.gureet.kinfold.core.client.Client
 import ca.gureet.kinfold.core.client.JdkTransport
 import ca.gureet.kinfold.core.client.Transport
+import ca.gureet.kinfold.core.client.TransportException
 import ca.gureet.kinfold.core.client.admit
 import ca.gureet.kinfold.core.client.createCircle
 import ca.gureet.kinfold.core.client.invite
@@ -18,6 +19,7 @@ import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import java.net.http.HttpConnectTimeoutException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
@@ -140,15 +142,38 @@ private suspend fun join(data: Path, args: Args) {
     val storage = FileStorage(data)
     if (storage.read("device") != null) fail("$data already holds a device; give another --data")
     val invite = Invite.fromCode(code.trim())
-    val client = Client.forInvite(p, transport(), storage, invite)
+    val timeoutMs = args.duration("timeout", 600_000L)
+    val started = System.nanoTime()
+    val transport = transport()
+    val client = reaching(timeoutMs, tryAgain = { storage.read("device") == null }) { Client.forInvite(p, transport, storage, invite) }
+    val left = timeoutMs - (System.nanoTime() - started) / 1_000_000
     // Joining reads the inbox while it waits for the welcome, and what the phone sends the new
     // member meanwhile (its profile, a watch grant) comes with it: the harness takes those as run does.
     val log = EventLog(data.resolve("logs"), echo = false)
     client.listener = Harness(client, invite.circleId, log)
     println("Asking to join ${invite.circleName}; the phone that made the invite lets the harness in.")
-    val joined = client.join(invite, args.string("name") ?: "Kinfold harness", timeoutMs = args.duration("timeout", 600_000L))
+    val joined = client.join(invite, args.string("name") ?: "Kinfold harness", timeoutMs = left)
     log.write(client.clock.now(), "joined", "circle" to id(joined.circleId), "details_matched" to joined.detailsMatched)
     println("Joined the circle ${id(joined.circleId)} as device ${id(client.keys.deviceId)}.")
+}
+
+/**
+ * Runs [first], the first exchange with a server, again for as long as no connection opens in time,
+ * up to [timeoutMs]: on a machine that has just started a simulator, a new process may need more
+ * than a minute for its first TLS handshake. Any other failure ends it, and so does a [first] that
+ * got far enough to leave something behind, which [tryAgain] says.
+ */
+internal suspend fun <T> reaching(timeoutMs: Long, tryAgain: () -> Boolean = { true }, first: suspend () -> T): T {
+    val started = System.nanoTime()
+    while (true) {
+        try {
+            return first()
+        } catch (e: TransportException) {
+            val after = (System.nanoTime() - started) / 1_000_000
+            if (e.cause !is HttpConnectTimeoutException || after >= timeoutMs || !tryAgain()) throw e
+            System.err.println("No connection to the server after ${after / 1_000} s; trying again.")
+        }
+    }
 }
 
 private suspend fun loaded(data: Path): Pair<Client, Bytes> {

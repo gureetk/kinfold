@@ -7,6 +7,7 @@ import ca.gureet.kinfold.core.client.Delivery
 import ca.gureet.kinfold.core.client.JdkTransport
 import ca.gureet.kinfold.core.client.MemoryStorage
 import ca.gureet.kinfold.core.client.Payloads
+import ca.gureet.kinfold.core.client.TransportException
 import ca.gureet.kinfold.core.client.createCircle
 import ca.gureet.kinfold.core.client.grantWatch
 import ca.gureet.kinfold.core.client.invite
@@ -22,11 +23,14 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assume.assumeTrue
 import java.io.File
+import java.io.IOException
+import java.net.http.HttpConnectTimeoutException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -53,6 +57,28 @@ class HarnessTest {
             while (d.payload.string("t") != type) d = got.receive()
             d
         }
+    }
+
+    @Test
+    fun onlyAConnectionThatDidNotOpenInTimeIsTriedAgain() = runBlocking {
+        val slow = TransportException("GET failed", HttpConnectTimeoutException("HTTP connect timed out"), unsent = true)
+        var tries = 0
+        assertEquals("in", reaching(60_000) { if (++tries < 4) throw slow else "in" })
+        assertEquals(4, tries)
+
+        suspend fun once(why: Exception, timeoutMs: Long = 60_000, tryAgain: Boolean = true) {
+            var asked = 0
+            assertFailsWith<TransportException> {
+                reaching(timeoutMs, { tryAgain }) {
+                    asked++
+                    throw why
+                }
+            }
+            assertEquals(1, asked)
+        }
+        once(TransportException("GET failed", IOException("refused")))
+        once(slow, timeoutMs = 0)
+        once(slow, tryAgain = false)
     }
 
     @Test

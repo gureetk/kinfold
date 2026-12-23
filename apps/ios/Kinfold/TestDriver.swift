@@ -151,7 +151,7 @@
             }
         }
 
-        /** Phase 2 as the screens start it: a check-in, an SOS and its end, approximate sharing and back. */
+        /** Safety as the screens start it: a check-in, an SOS and its end, approximate sharing and back. */
         private static func runSafety(_ model: Model) {
             model.checkIn(note: "Test check-in") { outcome in
                 model.app.log(event: "test", keys: ["state", "outcome"], values: ["checkin", "\(outcome)"])

@@ -2,6 +2,7 @@
 package ca.gureet.kinfold.core
 
 import ca.gureet.kinfold.core.app.Family
+import ca.gureet.kinfold.core.app.b64
 import ca.gureet.kinfold.core.app.FamilyHost
 import ca.gureet.kinfold.core.client.Client
 import ca.gureet.kinfold.core.client.Delivery
@@ -42,7 +43,7 @@ class TeenReportOrderTest {
     fun anOldPauseDoesNotEndTheWatch() = runBlocking<Unit> {
         val t = two(p, teenForMs = 30 * 86_400_000L)
         val teen = assertNotNull(t.a.state(t.circle)!!.device(t.b.deviceId))
-        val dev = Family.b64(teen.id)
+        val dev = b64(teen.id)
         val host = Host(t.a)
         val now = host.now()
 

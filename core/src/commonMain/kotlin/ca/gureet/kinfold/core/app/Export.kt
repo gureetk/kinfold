@@ -3,7 +3,6 @@ package ca.gureet.kinfold.core.app
 
 import ca.gureet.kinfold.core.log.Window
 import ca.gureet.kinfold.core.payload.Json
-import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
 import kotlin.math.roundToLong
 
@@ -34,21 +33,21 @@ object Export {
                     "read. Positions are in degrees with their accuracy in metres; times are UTC.",
             ),
             "me" to obj(
-                "name" to opt(st.myName),
-                "devices" to arr(st.myDevices.map { obj("label" to opt(it.label), "kind" to kind(it.kind.name), "this_phone" to Json.Bool(it.thisPhone)) }),
+                "name" to orNull(st.myName),
+                "devices" to arr(st.myDevices.map { obj("label" to orNull(it.label), "kind" to kind(it.kind.name), "this_phone" to Json.Bool(it.thisPhone)) }),
             ),
             "family" to if (st.circleId == null) Json.Null else obj(
-                "name" to opt(st.circleName),
+                "name" to orNull(st.circleName),
                 "people" to arr(
                     st.people.map {
                         obj(
-                            "account" to id(it.accountId),
-                            "name" to opt(it.name),
+                            "account" to Json.Str(b64(it.accountId)),
+                            "name" to orNull(it.name),
                             "you" to Json.Bool(it.isMe),
                             "admin" to Json.Bool(it.admin),
                             "devices" to Json.Num(it.devices.toLong()),
                             "last_heard" to optTime(it.heardAt),
-                            "sharing" to opt(it.sharing),
+                            "sharing" to orNull(it.sharing),
                             "battery_percent" to (it.battery?.let { b -> Json.Num(b.toLong()) } ?: Json.Null),
                             "phone_says" to arr(it.phone.map(::str)),
                             "sos_since" to optTime(it.sos?.startedAt),
@@ -68,8 +67,8 @@ object Export {
             "positions" to arr(
                 positions.map { p ->
                     obj(
-                        "account" to id(p.account),
-                        "name" to opt(p.name),
+                        "account" to Json.Str(b64(p.account)),
+                        "name" to orNull(p.name),
                         "you" to Json.Bool(p.isMe),
                         "points" to arr(
                             p.points.map {
@@ -92,14 +91,14 @@ object Export {
                         "rapid_starts" to Json.Num(it.accels.toLong()),
                         "phone_use_s" to (it.phoneS?.let { s -> Json.Num(s) } ?: Json.Null),
                         "passenger" to Json.Bool(it.passenger),
-                        "from" to opt(it.fromName),
-                        "to" to opt(it.toName),
+                        "from" to orNull(it.fromName),
+                        "to" to orNull(it.toName),
                     )
                 },
             ),
             "chat" to arr(
                 st.chat.map {
-                    obj("at" to time(it.at), "from" to str(it.name), "yours" to Json.Bool(it.mine), "text" to str(it.text), "reply_to" to opt(it.replyText))
+                    obj("at" to time(it.at), "from" to str(it.name), "yours" to Json.Bool(it.mine), "text" to str(it.text), "reply_to" to orNull(it.replyText))
                 },
             ),
             "alerts" to arr(st.alerts.map { obj("at" to time(it.at), "title" to str(it.title), "text" to str(it.text)) }),
@@ -107,7 +106,7 @@ object Export {
             "your_sos_since" to optTime(st.mySos),
             "safe_walks" to arr(
                 (listOfNotNull(st.myWalk) + st.walks).map {
-                    obj("who" to str(it.name), "yours" to Json.Bool(it.mine), "start" to time(it.startedMs), "end" to time(it.untilMs), "to" to opt(it.placeName), "note" to opt(it.note))
+                    obj("who" to str(it.name), "yours" to Json.Bool(it.mine), "start" to time(it.startedMs), "end" to time(it.untilMs), "to" to orNull(it.placeName), "note" to orNull(it.note))
                 },
             ),
             "requests_to_pause" to arr(
@@ -117,7 +116,7 @@ object Export {
                         "for" to str(TeenWords.ask(it.kind)),
                         "start" to time(it.start),
                         "end" to time(it.end),
-                        "note" to opt(it.note),
+                        "note" to orNull(it.note),
                         "asked_at" to time(it.at),
                         "answer" to str(it.answer.wire),
                     )
@@ -125,16 +124,16 @@ object Export {
             ),
             "requests_for_live_updates" to arr(st.liveAsks.map { obj("who" to name(it.from, st), "at" to time(it.at)) }),
             "muted_requests_to_check_in" to arr(
-                st.people.mapNotNull { p -> p.checkIn.mutedUntil?.let { obj("who" to opt(p.name), "until" to time(it)) } },
+                st.people.mapNotNull { p -> p.checkIn.mutedUntil?.let { obj("who" to orNull(p.name), "until" to time(it)) } },
             ),
             "told_when_this_phone_goes_quiet" to arr(st.watchers.map { name(it, st) }),
             "home_assistant" to obj(
                 "sees_whether_you_are_there" to arr(
                     st.presence.shares.map { obj("owner" to str(it.owner), "yours" to Json.Bool(it.ownerIsMe), "place" to str(it.place), "with_your_name" to Json.Bool(it.withName)) },
                 ),
-                "yours" to arr(st.presence.mine.map { obj("place" to opt(it.place)) }),
+                "yours" to arr(st.presence.mine.map { obj("place" to orNull(it.place)) }),
             ),
-            "arrival_checks" to arr(st.arrivalChecks.map { obj("who" to str(it.name), "place" to opt(it.placeName), "when" to str(it.text)) }),
+            "arrival_checks" to arr(st.arrivalChecks.map { obj("who" to str(it.name), "place" to orNull(it.placeName), "when" to str(it.text)) }),
             "share_links" to arr(
                 st.links.map { obj("created" to time(it.createdAt), "ends" to time(it.expiresAt), "views" to Json.Num(it.views)) },
             ),
@@ -187,7 +186,7 @@ object Export {
             "windows" to arr(windows.map { obj("when" to str(TeenWords.window(it)), "sharing" to str(if (it.kind == TeenRules.PAUSE) "paused" else "approx")) }),
         )
 
-    private fun name(account: Bytes, st: FamilyState): Json = opt(st.people.firstOrNull { it.accountId == account }?.name)
+    private fun name(account: Bytes, st: FamilyState): Json = orNull(st.people.firstOrNull { it.accountId == account }?.name)
 
     private fun obj(vararg fields: Pair<String, Json>) = Json.Obj(linkedMapOf(*fields))
 
@@ -195,13 +194,9 @@ object Export {
 
     private fun str(s: String) = Json.Str(s)
 
-    private fun opt(s: String?): Json = s?.let { Json.Str(it) } ?: Json.Null
-
     private fun time(ms: Long) = Json.Str(utc(ms))
 
     private fun optTime(ms: Long?): Json = ms?.let { time(it) } ?: Json.Null
-
-    private fun id(b: Bytes) = Json.Str(Base64Url.encode(b.toByteArray()))
 
     private fun kind(name: String) = Json.Str(name.lowercase())
 

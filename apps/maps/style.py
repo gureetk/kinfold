@@ -4,7 +4,7 @@ dark colours, assets/style-dark.json, for a phone or browser in dark mode.
 
 usage: python3 -I style.py [--dark] OUT.json
 
-The friendly style of plan §11 (cream land, soft greens and blues, white streets, yellow highways,
+A friendly style (cream land, soft greens and blues, white streets, yellow highways,
 grey labels with white halos), after the layer names and properties of the Protomaps basemap.
 Python's standard library only.
 

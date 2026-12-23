@@ -146,7 +146,8 @@ fun HomeScreen(
             }
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 FamilyMap(family.people, Modifier.fillMaxSize(), family.places, onLongPress = { lat, lon -> newPlace = lat to lon })
-                // Plan §17: an extended Check in button in the brand's tangerine, and SOS in the error colour.
+                // An extended Check in button in the brand's tangerine, and SOS in the error
+                // colour.
                 Row(Modifier.align(Alignment.BottomEnd).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     ExtendedFloatingActionButton(onClick = { checkIn = true }, containerColor = Brand.burnt, contentColor = Color.White) {
                         Text("Check in")
@@ -297,7 +298,7 @@ private fun PersonCard(p: Person, precision: Precision, units: Units, onLive: su
                 } else {
                     Text(listOfNotNull(age(s.ts), units.accuracy(s.accM), if (p.byDevice.size > 1) p.seenFrom?.let { "from ${it.label}" } else null).joinToString(" · "))
                 }
-                // Someone with several phones or tablets: each one, and what it last sent (plan §5).
+                // Someone with several phones or tablets: each one, and what it last sent.
                 if (p.byDevice.size > 1) {
                     for (d in p.byDevice) Text(deviceLine(d), style = MaterialTheme.typography.bodySmall)
                 }

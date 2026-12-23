@@ -2,6 +2,7 @@
 package ca.gureet.kinfold.core
 
 import ca.gureet.kinfold.core.app.AlertKind
+import ca.gureet.kinfold.core.app.b64
 import ca.gureet.kinfold.core.app.Family
 import ca.gureet.kinfold.core.client.Delivery
 import ca.gureet.kinfold.core.client.HttpResponse
@@ -105,7 +106,7 @@ class ClockSetBackTest {
         val loc = Json.Obj(linkedMapOf("t" to Json.Str("loc"), "ts" to Json.Num(now.toLong()), "lat" to Json.Num(school), "lon" to Json.Num(1), "acc" to Json.Num(5)))
         a.family.onDelivery(Delivery(a.t.circle, b, 1, loc, now, 1UL, now, now), sharing = false)
         a.serverIsOff(-30L * 86_400_000L)
-        val key = Family.b64(a.t.b.accountId)
+        val key = b64(a.t.b.accountId)
         until("the kept position is put right") { (a.family.rec.seen[key]?.ts ?: 0) <= a.now() }
         assertEquals(school, a.family.rec.seen[key]?.latE7)
     }
@@ -134,7 +135,7 @@ class ClockSetBackTest {
         val person = a.family.ui.value.people.first { !it.isMe }
         assertNull(person.sos)
         assertEquals(school, person.seen?.latE7, "their own phone's position shows")
-        assertEquals(50, a.family.rec.battery[Family.b64(t.b.accountId)]?.pct)
+        assertEquals(50, a.family.rec.battery[b64(t.b.accountId)]?.pct)
         a.family.onDelivery(said(b, 2UL, "sos", school, state = "start"), sharing = false)
         assertEquals(2, a.hooks.shown.count { it.kind == AlertKind.SOS })
     }
@@ -234,7 +235,7 @@ class ClockSetBackTest {
     @Test
     fun oneWatchTheServerRefusesToEndDoesntKeepTheOthers() = runBlocking<Unit> {
         val a = phone()
-        val refused = Family.b64(a.t.b.accountId)
+        val refused = b64(a.t.b.accountId)
         val other = Base64Url.encode(ByteArray(16) { 0xff.toByte() })
         for (key in listOf(refused, other)) {
             a.family.rec.grants[key] = a.now()

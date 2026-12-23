@@ -553,8 +553,8 @@ fun dateText(ms: Long): String =
     Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).toLocalDate().format(DateTimeFormatter.ofLocalizedDate(FormatStyle.LONG))
 
 /**
- * An adult's own schedule (plan §5): times when this phone pauses or shares approximately by
- * itself, such as every night, read in the zone they were set in. Each change saves at once.
+ * An adult's own schedule: times when this phone pauses or shares approximately by itself, such as
+ * every night, read in the zone they were set in. Each change saves at once.
  */
 @Composable
 fun ScheduleChoice(family: FamilyState) {

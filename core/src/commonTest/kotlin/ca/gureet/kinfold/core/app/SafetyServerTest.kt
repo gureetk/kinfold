@@ -275,8 +275,8 @@ class SafetyServerTest {
         chat(a, alex, m, maya)
         search(a, alex)
 
-        // Maya's own schedule (plan §5): a window open now pauses her phone by itself, and a
-        // heartbeat tells Alex at once. Choosing to share overrides it until the window comes round.
+        // Maya's own schedule: a window open now pauses her phone by itself, and a heartbeat tells
+        // Alex at once. Choosing to share overrides it until the window comes round.
         fun mayaOn(h: Home): Person? = h.family.ui.value.people.firstOrNull { it.name == "Maya" }
         assertTrue(m.family.setSchedule(listOf(Window(TeenRules.PAUSE, 127, 0, 1440)), "UTC"))
         until { mayaOn(a)?.sharing == "paused" }
@@ -482,8 +482,8 @@ class SafetyServerTest {
         assertEquals(1, sam.lines.count { "\"why\":\"position_due\"" in it }, "and not again until the next is due")
 
         // Sam adds a tablet, as a teen may, and both of Sam's devices send a position, the
-        // tablet's the newer. A teen's devices are never merged (plan §5): Alex and Maya each see
-        // a dot for each device, named as its profile names it, and the phone's dot stays.
+        // tablet's the newer. A teen's devices are never merged: Alex and Maya each see a dot for
+        // each device, named as its profile names it, and the phone's dot stays.
         val tab = Phone("Sam", "Apple iPad13,1")
         val t = Home(p, server.transport, MemoryStorage(), tab, tab)
         val offer = sc.offerLink()

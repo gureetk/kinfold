@@ -2,10 +2,9 @@
 package ca.gureet.kinfold.core.app
 
 import ca.gureet.kinfold.core.payload.Json
-import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
 
-/** What an alert is about (plan §10). [notifies] says whether the phone shows it as a notification, besides listing it. */
+/** What an alert is about. [notifies] says whether the phone shows it as a notification, besides listing it. */
 enum class AlertKind(val wire: String, val notifies: Boolean, val urgent: Boolean) {
     /** Someone started an SOS (PROTOCOL.md §8.2 `sos`). */
     SOS("sos", notifies = true, urgent = true),
@@ -177,8 +176,8 @@ enum class AlertKind(val wire: String, val notifies: Boolean, val urgent: Boolea
 
     /**
      * What a notification says of this kind of alert while the person hides names and places
-     * (plan §10, lock-screen privacy): only what happened. Also the version an Android lock
-     * screen shows when the phone hides sensitive content.
+     * (lock-screen privacy): only what happened. Also the version an Android lock screen shows when
+     * the phone hides sensitive content.
      */
     val plainTitle: String
         get() = when (this) {
@@ -271,7 +270,7 @@ data class Alert(
     /** Whether the alert, and a tap on its notification, lead to the Your family screen, where the person's devices are. */
     val opensFamily: Boolean get() = kind == AlertKind.MY_DEVICE
 
-    val tag: String get() = group + ":" + ((device ?: account)?.let { Base64Url.encode(it.toByteArray()) } ?: id.toString())
+    val tag: String get() = group + ":" + ((device ?: account)?.let { b64(it) } ?: id.toString())
 
     /** A walk's start, end and lateness replace one another's notification, as an SOS and its end do. */
     private val group: String get() = if (kind == AlertKind.WALK_LATE) "walk" else kind.wire.removeSuffix("_end")
@@ -283,11 +282,11 @@ data class Alert(
         listOf(
             Json.Num(id.toLong()),
             Json.Str(kind.wire),
-            account?.let { Json.Str(Base64Url.encode(it.toByteArray())) } ?: Json.Null,
+            account?.let { Json.Str(b64(it)) } ?: Json.Null,
             Json.Num(at),
             Json.Str(title),
             Json.Str(text),
-        ) + listOfNotNull(device?.let { Json.Str(Base64Url.encode(it.toByteArray())) }),
+        ) + listOfNotNull(device?.let { Json.Str(b64(it)) }),
     )
 
     companion object {
@@ -296,15 +295,15 @@ data class Alert(
         const val KEEP_MS = 30 * 86_400_000L
 
         internal fun decode(j: Json): Alert? {
-            val a = (j as? Json.Arr)?.items ?: return null
+            val a = j.items ?: return null
             if (a.size < 6) return null
-            val id = (a[0] as? Json.Num)?.value?.toInt() ?: return null
-            val kind = (a[1] as? Json.Str)?.value?.let { AlertKind.of(it) } ?: return null
-            val account = (a[2] as? Json.Str)?.value?.let { Base64Url.decode(it) }?.let { Bytes.of(it) }
-            val at = (a[3] as? Json.Num)?.value ?: return null
-            val title = (a[4] as? Json.Str)?.value ?: return null
-            val text = (a[5] as? Json.Str)?.value ?: return null
-            val device = (a.getOrNull(6) as? Json.Str)?.value?.let { Base64Url.decode(it) }?.let { Bytes.of(it) }
+            val id = a[0].num?.toInt() ?: return null
+            val kind = a[1].str?.let { AlertKind.of(it) } ?: return null
+            val account = a[2].bytes
+            val at = a[3].num ?: return null
+            val title = a[4].str ?: return null
+            val text = a[5].str ?: return null
+            val device = a.getOrNull(6).bytes
             return Alert(id, kind, account, at, title, text, device)
         }
     }

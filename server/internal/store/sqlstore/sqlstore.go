@@ -73,9 +73,12 @@ func Open(path string) (*Store, error) {
 	w.SetMaxIdleConns(1)
 	w.SetConnMaxLifetime(0)
 	var mode string
-	if err := w.QueryRow(`PRAGMA journal_mode = wal`).Scan(&mode); err != nil || mode != "wal" {
+	if err := w.QueryRow(`PRAGMA journal_mode = wal`).Scan(&mode); err != nil {
 		w.Close()
-		return nil, fmt.Errorf("sqlstore: %s: can't use WAL mode (%q, %v)", path, mode, err)
+		return nil, fmt.Errorf("sqlstore: %s: switching to WAL mode: %w", path, err)
+	} else if mode != "wal" {
+		w.Close()
+		return nil, fmt.Errorf("sqlstore: %s: can't use WAL mode, only %q", path, mode)
 	}
 	if err := migrate(w); err != nil {
 		w.Close()

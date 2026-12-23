@@ -7,9 +7,9 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"strconv"
 
 	"github.com/gureetk/kinfold/server/internal/identity"
+	"github.com/gureetk/kinfold/server/internal/kcrypto"
 	"github.com/gureetk/kinfold/server/internal/push"
 	"github.com/gureetk/kinfold/server/internal/store"
 	"github.com/gureetk/kinfold/server/internal/wire"
@@ -100,7 +100,7 @@ func (s *Server) createInvite(q *request) error {
 		// could register any number (API.md §3). Past that the invite is made all the same,
 		// without a token, as on a server whose operator issues them: whoever already has
 		// an account can still join.
-		if full, _ := s.limiter.full(tokenKey(q.dev.Account), s.limits().TokensPerAccount, day, q.now); full {
+		if full, _ := s.limiter.full(tokenKey(q.dev.Account), s.limits().TokensPerAccount, q.now); full {
 			return nil
 		}
 		// A retry gets a new token, and the one before it no longer works.
@@ -109,7 +109,7 @@ func (s *Server) createInvite(q *request) error {
 		}
 		account, now := q.dev.Account, q.now
 		q.afterCommit(func() { s.limiter.note(tokenKey(account), day, now) })
-		token = s.random(32)
+		token = kcrypto.Random(32)
 		return tx.PutToken(store.Token{Hash: hashToken(token), CreatedAt: q.now, ExpiresAt: inv.ExpiresAt, Invite: in.InviteID})
 	})
 	if err != nil {
@@ -255,7 +255,7 @@ func (s *Server) joinRequests(q *request) error {
 	for _, r := range inv.Requests {
 		out = wire.AppendFrame(out, r)
 	}
-	writeBytes(q.w, http.StatusOK, out)
+	writeBytes(q.w, out)
 	return nil
 }
 
@@ -303,11 +303,9 @@ func (s *Server) joinResult(q *request) error {
 	if err != nil {
 		return err
 	}
-	wait := 0
-	if v := q.r.URL.Query().Get("wait"); v != "" {
-		if wait, err = strconv.Atoi(v); err != nil || wait < 0 {
-			return badRequest("bad wait")
-		}
+	wait, err := q.wait()
+	if err != nil {
+		return err
 	}
 	// The session first, so that a call without one waits on nothing.
 	if err := s.cfg.Store.View(func(tx store.Tx) error { return s.session(q, tx, phone) }); err != nil {
@@ -338,7 +336,7 @@ func (s *Server) joinResult(q *request) error {
 			return false, err
 		}
 		s.stampTime(q.w)
-		writeBytes(q.w, http.StatusOK, result)
+		writeBytes(q.w, result)
 		return true, nil
 	})
 }

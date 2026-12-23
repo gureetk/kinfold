@@ -10,9 +10,9 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * Crash detection (plan Phase 3; PROTOCOL.md §8.2, *Crash detection*): the person's own choice,
- * off by default, and only during a drive. Not yet tried in a car, let alone a crash: the numbers
- * below are a first guess, and the screens say so.
+ * Crash detection (PROTOCOL.md §8.2, *Crash detection*): the person's own choice, off by default,
+ * and only during a drive. Not yet tried in a car, let alone a crash: the numbers below are a first
+ * guess, and the screens say so.
  *
  * An impact of at least [IMPACT_MG] within [FAST_WITHIN_MS] of a fix at driving speed counts. If
  * within [STOP_WITHIN_MS] a fix shows the phone at walking pace or slower, or no fix shows it

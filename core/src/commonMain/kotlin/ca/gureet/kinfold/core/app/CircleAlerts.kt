@@ -10,7 +10,6 @@ import ca.gureet.kinfold.core.log.MemberLog
 import ca.gureet.kinfold.core.log.Options
 import ca.gureet.kinfold.core.log.Outcome
 import ca.gureet.kinfold.core.log.PolicyChange
-import ca.gureet.kinfold.core.wire.Base64Url
 import ca.gureet.kinfold.core.wire.Bytes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
@@ -38,16 +37,16 @@ internal class CircleAlerts(private val f: Family) {
     private suspend fun walk() {
         if (f.joining) return
         val c = f.client() ?: return
-        val id = c.circles().firstOrNull() ?: return
+        val id = c.family() ?: return
         val entries = try {
             c.entries(id)
         } catch (_: ClientException) {
             return
         }
         val secrets = c.secrets(id)
-        val key = Family.b64(id)
+        val key = b64(id)
         val (from, retired) = f.lock.withLock {
-            f.rec.changesSeq.takeIf { f.rec.changesCircle == key } to f.rec.retiredKeys.mapNotNull { k -> Base64Url.decode(k)?.let { Bytes.of(it) } }.toMutableSet()
+            f.rec.changesSeq.takeIf { f.rec.changesCircle == key } to f.rec.retiredKeys.mapNotNull { k -> idOf(k) }.toMutableSet()
         }
         val last = entries.size - 1L
         if (from != null && from >= last) return
@@ -82,7 +81,7 @@ internal class CircleAlerts(private val f: Family) {
             f.rec.changesCircle = key
             f.rec.changesSeq = state.seq
             f.rec.retiredKeys.clear()
-            retired.mapTo(f.rec.retiredKeys) { Family.b64(it) }
+            retired.mapTo(f.rec.retiredKeys) { b64(it) }
             f.save()
         }
         if (told.isNotEmpty()) f.log("circle", "state" to "changed", "changes" to told.size, "seq" to state.seq)

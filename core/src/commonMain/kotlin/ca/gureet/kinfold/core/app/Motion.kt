@@ -14,7 +14,7 @@ class Fix(
     val spdCms: Long?,
 )
 
-/** How the phone is sharing: plan §9's adaptive modes, simplified. */
+/** How the phone is sharing, which decides how often it looks where it is. */
 enum class Mode(val intervalMs: Long) {
     /** Not moving: no fixes, a heartbeat now and then, and the motion sensor to wake it. */
     STILL(0),

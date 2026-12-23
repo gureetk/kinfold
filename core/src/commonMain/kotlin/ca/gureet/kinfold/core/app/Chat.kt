@@ -35,12 +35,12 @@ data class ChatMessage(
 )
 
 /**
- * The family's chat (plan §4, Phase 3): plain-text messages to the whole circle, end-to-end
- * encrypted like everything else and woken with a notification (§10.3 `notify`). The phone keeps
- * the newest [KEEP] messages of the last [KEEP_DAYS] days, or a few more ([ChatFiles]); the server
- * keeps a message only until each phone has fetched it. Text is shown as it is, never as a
- * link to fetch (§8.1). A message that didn't reach the server stays, marked, for the person to
- * send again; it keeps its ID, so a phone that got it the first time doesn't show it twice.
+ * The family's chat: plain-text messages to the whole circle, end-to-end encrypted like everything
+ * else and woken with a notification (§10.3 `notify`). The phone keeps the newest [KEEP] messages
+ * of the last [KEEP_DAYS] days, or a few more ([ChatFiles]); the server keeps a message only until
+ * each phone has fetched it. Text is shown as it is, never as a link to fetch (§8.1). A message
+ * that didn't reach the server stays, marked, for the person to send again; it keeps its ID, so a
+ * phone that got it the first time doesn't show it twice.
  */
 class Chat internal constructor(private val f: Family) {
     private var rec = ChatRecords()
@@ -155,14 +155,14 @@ class Chat internal constructor(private val f: Family) {
             // A night's messages that come in one after another ring once for each person who wrote.
             if (shown && !f.fresh(at)) {
                 val now = f.host.now().toLong()
-                val key = Family.b64(from)
+                val key = b64(from)
                 ring = now - (rec.rang[key] ?: 0) !in 0 until RING_AGAIN_MS
                 if (ring) rec.rang[key] = now
             }
             save()
             shown
         } ?: return
-        f.log("chat", "state" to "received", "from" to Family.b64(d.sender.id), "chars" to text.length, "reply" to (replyTo != null))
+        f.log("chat", "state" to "received", "from" to b64(d.sender.id), "chars" to text.length, "reply" to (replyTo != null))
         if (notify) f.notify(AlertKind.CHAT, from, f.nameOrSomeone(from), text, ring)
         f.refresh()
     }
@@ -334,12 +334,12 @@ internal class ChatRecords {
                 messages.map { m ->
                     Json.Arr(
                         listOf(
-                            Json.Str(Family.b64(m.id)),
-                            Json.Str(Family.b64(m.account)),
+                            Json.Str(b64(m.id)),
+                            Json.Str(b64(m.account)),
                             Json.Str(m.text),
                             Json.Num(m.at),
                             Json.Str(m.state.name.lowercase()),
-                            m.replyTo?.let { Json.Str(Family.b64(it)) } ?: Json.Null,
+                            m.replyTo?.let { Json.Str(b64(it)) } ?: Json.Null,
                         ),
                     )
                 },
@@ -351,18 +351,17 @@ internal class ChatRecords {
         fun decode(data: ByteArray?): ChatRecords? {
             val o = data?.let { Json.parseObject(it, Json.Limits.MESSAGE) } ?: return null
             val r = ChatRecords()
-            r.seenAt = (o["seen"] as? Json.Num)?.value ?: 0
-            (o["rang"] as? Json.Obj)?.fields?.forEach { (k, v) -> (v as? Json.Num)?.let { r.rang[k] = it.value } }
-            (o["messages"] as? Json.Arr)?.items?.forEach { j ->
-                val a = (j as? Json.Arr)?.items ?: return@forEach
+            r.seenAt = o["seen"].num ?: 0
+            o["rang"].fields?.forEach { (k, v) -> v.num?.let { r.rang[k] = it } }
+            o["messages"].items?.forEach { j ->
+                val a = j.items ?: return@forEach
                 if (a.size < 6) return@forEach
-                fun bytes(x: Json?) = (x as? Json.Str)?.value?.let { Base64Url.decode(it) }?.let { Bytes.of(it) }
-                val id = bytes(a[0]) ?: return@forEach
-                val account = bytes(a[1]) ?: return@forEach
-                val text = (a[2] as? Json.Str)?.value ?: return@forEach
-                val at = (a[3] as? Json.Num)?.value ?: return@forEach
-                val state = (a[4] as? Json.Str)?.value?.let { s -> ChatState.entries.firstOrNull { it.name.lowercase() == s } } ?: return@forEach
-                r.messages.add(Chat.Kept(id, account, text, at, state, bytes(a[5])))
+                val id = a[0].bytes ?: return@forEach
+                val account = a[1].bytes ?: return@forEach
+                val text = a[2].str ?: return@forEach
+                val at = a[3].num ?: return@forEach
+                val state = a[4].str?.let { s -> ChatState.entries.firstOrNull { it.name.lowercase() == s } } ?: return@forEach
+                r.messages.add(Chat.Kept(id, account, text, at, state, a[5].bytes))
             }
             return r
         }

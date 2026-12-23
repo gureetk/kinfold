@@ -94,14 +94,28 @@ func run(args []string) error {
 	// Backups and map files are copied while the request waits, so writing may take minutes.
 	srv := &http.Server{Addr: *listen, Handler: c.Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
 		WriteTimeout: 10 * time.Minute, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 16 << 10, ErrorLog: httplog.Quiet()}
-	l, err := net.Listen("tcp", *listen)
+	return serve(srv, func() {
+		slog.Info("console", "listen", *listen, "hosts", strings.Join(hosts, ","), "admin", sock,
+			"open", "run kinfold admin login on the server for a link")
+	})
+}
+
+// serve runs srv until the program is told to stop, over TLS if srv has a certificate, and
+// calls listening once its address is taken.
+func serve(srv *http.Server, listening func()) error {
+	l, err := net.Listen("tcp", srv.Addr)
 	if err != nil {
 		return err
 	}
-	slog.Info("console", "listen", *listen, "hosts", strings.Join(hosts, ","), "admin", sock,
-		"open", "run kinfold admin login on the server for a link")
+	listening()
 	errs := make(chan error, 1)
-	go func() { errs <- srv.Serve(l) }()
+	go func() {
+		if srv.TLSConfig != nil && srv.TLSConfig.GetCertificate != nil {
+			errs <- srv.ServeTLS(l, "", "")
+		} else {
+			errs <- srv.Serve(l)
+		}
+	}()
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	select {
@@ -173,44 +187,17 @@ func runMap(args []string) error {
 	if err != nil {
 		return err
 	}
-	srv := mapServer(*listen, m.Handler())
+	srv, scheme := mapServer(*listen, m.Handler()), "http"
 	if *cert != "" {
 		pair, err := certs.Load(*cert, *key)
 		if err != nil {
 			return err
 		}
-		srv.TLSConfig.GetCertificate = pair.Get
+		srv.TLSConfig.GetCertificate, scheme = pair.Get, "https"
 	}
-	l, err := net.Listen("tcp", *listen)
-	if err != nil {
-		return err
-	}
-	scheme := "http"
-	if *cert != "" {
-		scheme = "https"
-	}
-	log.Info("web map", "listen", *listen, "hosts", strings.Join(hosts, ","), "open", scheme+"://"+*listen+"/")
-	errs := make(chan error, 1)
-	go func() {
-		if *cert != "" {
-			errs <- srv.ServeTLS(l, "", "")
-		} else {
-			errs <- srv.Serve(l)
-		}
-	}()
-	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
-	select {
-	case err = <-errs:
-	case <-stop:
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), stopTime)
-	defer cancel()
-	srv.Shutdown(ctx)
-	if errors.Is(err, http.ErrServerClosed) {
-		err = nil
-	}
-	return err
+	return serve(srv, func() {
+		log.Info("web map", "listen", *listen, "hosts", strings.Join(hosts, ","), "open", scheme+"://"+*listen+"/")
+	})
 }
 
 // mapHosts are the values of Host the web map answers to: those of [allowedHosts], and the names

@@ -10,8 +10,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -25,15 +23,14 @@ import (
 	"github.com/gureetk/kinfold/server/internal/kcrypto"
 	"github.com/gureetk/kinfold/server/internal/memberlog"
 	"github.com/gureetk/kinfold/server/internal/store"
-	"github.com/gureetk/kinfold/server/internal/store/memstore"
-	"github.com/gureetk/kinfold/server/internal/store/sqlstore"
+	"github.com/gureetk/kinfold/server/internal/store/storetest"
 	tv "github.com/gureetk/kinfold/server/internal/testvec"
 	"github.com/gureetk/kinfold/server/internal/wire"
 )
 
 const url = "https://kinfold.example.org"
 
-// env is a server with an injected clock and an in-memory store, called without a network.
+// env is a server with an injected clock and a new database, called without a network.
 type env struct {
 	t   *testing.T
 	clk *clock.Fake
@@ -42,25 +39,11 @@ type env struct {
 	st  store.Store
 }
 
-// newStore returns the store a test runs on: SQLite in a temporary directory, as the server
-// uses, or memory when KINFOLD_STORE=memory.
-func newStore(t *testing.T) store.Store {
-	if os.Getenv("KINFOLD_STORE") == "memory" {
-		return memstore.New()
-	}
-	st, err := sqlstore.Open(filepath.Join(t.TempDir(), "kinfold.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
-	return st
-}
-
 func newEnv(t *testing.T, limits api.Limits, opts ...func(*api.Config)) *env {
 	seed := sha256.Sum256([]byte("kinfold api test server key"))
 	key := ed25519.NewKeyFromSeed(seed[:])
 	clk := clock.NewFake(1_793_635_200_000)
-	st := newStore(t)
+	st := storetest.New(t)
 	cfg := api.Config{URL: url, Key: key, Clock: clk, Store: st, Limits: limits}
 	for _, o := range opts {
 		o(&cfg)
@@ -686,6 +669,11 @@ func TestInvites(t *testing.T) {
 	// 45 minutes on, past the half hour asked for the second time, the invite is still open.
 	e.clk.Advance(2_700_000)
 	expect(t, e.octets("POST", path2+"/requests", join(mk(2), 1), sam), http.StatusCreated, "")
+	// One that ends while someone waits for its result is gone for them too, not still open.
+	go func() { got <- e.do(call{method: "GET", path: path2 + "/result?wait=1", token: sam}) }()
+	time.Sleep(100 * time.Millisecond)
+	e.clk.Advance(1_200_000)
+	expect(t, <-got, http.StatusGone, "gone")
 	// A result is kept for a day after it is written.
 	e.clk.Advance(api.ResultKeep)
 	sam = e.login(by("sam/phone"))

@@ -12,7 +12,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** An adult's own schedule for how they share (plan §5): windows that pause or coarsen by themselves. */
+/** An adult's own schedule for how they share: windows that pause or coarsen by themselves. */
 class SchedulesTest {
     private val pause = TeenRules.PAUSE
     private val approx = TeenRules.APPROX

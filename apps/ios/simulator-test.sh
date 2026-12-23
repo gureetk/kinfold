@@ -75,6 +75,9 @@ sample_app() {
 
 fail() {
     echo "FAILED: $1" >&2
+    # A Mac short of time or memory makes everything late, the harness's own requests too.
+    echo "What the Mac is busy with:" >&2
+    { uptime; sysctl vm.swapusage; top -l 1 -o cpu -n 12 -stats pid,command,cpu,mem | tail -n 13; } >&2 || true
     echo "The harness's log:" >&2
     journal >&2
     if [ -f "$work/harness.out" ]; then
@@ -211,7 +214,7 @@ if applog | grep -E '"e":"upload".*"error"' | grep -q -i 'replay'; then
     fail "an upload took a sequence number already used"
 fi
 
-# Phase 2, as the screens would start it: a check-in; an SOS that sends its start, updates as the
+# Safety, as the screens would start it: a check-in; an SOS that sends its start, updates as the
 # phone walks, and its end; approximate sharing, then exact again, each told with a heartbeat.
 approx=$(journal | grep -c '"e":"hb".*"flags":\["approx"\]' || true)
 exact=$(journal | grep -c '"e":"hb".*"flags":\["sharing"\]' || true)
@@ -290,8 +293,17 @@ fi
 # A phone whose Keychain lost the key of the app's files, on the creator, which still has them: the
 # app doesn't end at its start or make another key, and starts again as a phone never set up.
 if [ "$role" = creator ]; then
-    xcrun simctl terminate "$sim" "$bundle"
-    xcrun simctl launch "$sim" "$bundle" -KinfoldTestName Test-iPhone -KinfoldTestLostKey YES
+    # iOS may start an app that follows the location again as soon as it was ended, and a launch that
+    # finds it running only brings it to the front. So the one that runs must have these arguments.
+    tries=0
+    until
+        pid=$(xcrun simctl launch --terminate-running-process "$sim" "$bundle" -KinfoldTestName Test-iPhone -KinfoldTestLostKey YES | sed 's/.*: //')
+        ps -ww -o args= -p "$pid" | grep -q KinfoldTestLostKey
+    do
+        tries=$((tries + 1))
+        [ "$tries" -lt 5 ] || fail "the app runs without the test's arguments after $tries launches"
+        echo "The app runs without the test's arguments; launching it again"
+    done
     await applog '"e":"account","state":"erased","files_left":0,"keychain":0' 60
 fi
 

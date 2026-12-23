@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gureetk/kinfold/server/internal/kcrypto"
 	"github.com/gureetk/kinfold/server/internal/wire"
 )
 
@@ -191,11 +192,7 @@ func (s *Server) sendWebPush(ctx context.Context, j *pushJob) error {
 	if err != nil {
 		return err
 	}
-	salt := make([]byte, 16)
-	if _, err := rand.Read(salt); err != nil {
-		return err
-	}
-	body, err := ece(j.sealed, j.reg.P256dh, j.reg.Auth, salt, as)
+	body, err := ece(j.sealed, j.reg.P256dh, j.reg.Auth, kcrypto.Random(16), as)
 	if err != nil {
 		return err
 	}

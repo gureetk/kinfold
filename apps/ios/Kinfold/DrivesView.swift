@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH LicenseRef-Kinfold-AppStore-Exception
 //
-// Drives (plan Phase 3): this person's own, found by the phone, and those the family shared with
-// them, each person's last week summed up. An adult chooses here whether their reports go to the
-// family, and with phone use or without; a teen reads who sees theirs. One of the person's own
-// drives can be marked as one they rode in, or deleted from the phone.
+// Drives: this person's own, found by the phone, and those the family shared with them, each
+// person's last week summed up. An adult chooses here whether their reports go to the family, and
+// with phone use or without; a teen reads who sees theirs. One of the person's own drives can be
+// marked as one they rode in, or deleted from the phone.
 
 import KinfoldCore
 import SwiftUI

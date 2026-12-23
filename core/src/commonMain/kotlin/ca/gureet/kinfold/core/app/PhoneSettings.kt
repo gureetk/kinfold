@@ -114,10 +114,10 @@ internal class PhoneSettings(private val f: Family) {
      * those were kept. Returns the record as it was before, or null if the report was older.
      */
     private suspend fun report(d: Delivery, ts: Long, change: (DeviceReport) -> DeviceReport): DeviceReport? = f.lock.withLock {
-        val dev = Family.b64(d.sender.id)
+        val dev = b64(d.sender.id)
         val old = f.rec.phone.by[dev]
         if (old != null && if (old.seq != null) d.seq < old.seq else old.ts > ts) return@withLock null
-        val was = old ?: DeviceReport(Family.b64(d.sender.accountId), ts, emptySet(), stopped = false, mock = false)
+        val was = old ?: DeviceReport(b64(d.sender.accountId), ts, emptySet(), stopped = false, mock = false)
         f.rec.phone.by[dev] = change(was).copy(ts = ts, seq = d.seq)
         f.saveSoon()
         was
@@ -125,7 +125,7 @@ internal class PhoneSettings(private val f: Family) {
 
     /** What [m]'s phone said last about itself, as their row shows it. Called under [Family.lock]. */
     fun words(m: Member, seenFrom: String?): List<String> {
-        val reports = m.devices.keys.mapNotNull { f.rec.phone.by[Family.b64(it)]?.let { r -> Family.b64(it) to r } }
+        val reports = m.devices.keys.mapNotNull { f.rec.phone.by[b64(it)]?.let { r -> b64(it) to r } }
         // The phone the newest position came from, or else the one that reported last.
         val (_, r) = reports.firstOrNull { it.first == seenFrom } ?: reports.maxByOrNull { it.second.ts } ?: return emptyList()
         return listOfNotNull("Turned sharing off".takeIf { r.stopped }, "Simulated position".takeIf { r.mock }) +
@@ -142,10 +142,10 @@ internal class PhoneSettings(private val f: Family) {
         val guardian = f.teens.guards(account)
         val forAll = kind == "stopped" || kind == "resume" || kind == "loc_off"
         if (!guardian && !forAll) return
-        val key = Family.b64(account) + "/" + kind
+        val key = b64(account) + "/" + kind
         val wall = f.wallNow()
         val alert = f.lock.withLock { Mend.tellAgain(f.rec.phone.alertAt, key, ALERT_EVERY_MS, wall).also { if (it) f.save() } }
-        f.log("phone", "from" to Family.b64(d.sender.id), "k" to kind, "alerted" to alert)
+        f.log("phone", "from" to b64(d.sender.id), "k" to kind, "alerted" to alert)
         if (!alert) return
         val name = f.nameOrSomeone(account)
         val time = f.host.timeOfDay(ts)
@@ -213,7 +213,7 @@ internal class PhoneRec {
     fun encode(): Json = Json.Obj(
         linkedMapOf(
             "mine" to Json.Arr(mine.sorted().map { Json.Str(it) }),
-            "zone" to (zone?.let { Json.Str(it) } ?: Json.Null),
+            "zone" to orNull(zone),
             "mock" to Json.Bool(mockOn),
             "by" to Json.Obj(
                 by.mapValues { (_, r) ->
@@ -233,20 +233,20 @@ internal class PhoneRec {
         fun decode(j: Json?): PhoneRec {
             val r = PhoneRec()
             val o = j as? Json.Obj ?: return r
-            fun strs(j: Json?): Set<String> = ((j as? Json.Arr)?.items ?: emptyList()).mapNotNull { (it as? Json.Str)?.value }.toSet()
-            r.mine = strs(o.fields["mine"])
+            fun strs(j: Json?): Set<String> = (j.items ?: emptyList()).mapNotNull { it.str }.toSet()
+            r.mine = strs(o["mine"])
             r.zone = o.string("zone")
-            r.mockOn = (o.fields["mock"] as? Json.Bool)?.value == true
-            (o.fields["by"] as? Json.Obj)?.fields?.forEach { (k, v) ->
-                val a = (v as? Json.Arr)?.items ?: return@forEach
-                val account = (a.getOrNull(0) as? Json.Str)?.value ?: return@forEach
-                val ts = (a.getOrNull(1) as? Json.Num)?.value ?: return@forEach
+            r.mockOn = o["mock"].bool == true
+            o["by"].fields?.forEach { (k, v) ->
+                val a = v.items ?: return@forEach
+                val account = a.getOrNull(0).str ?: return@forEach
+                val ts = a.getOrNull(1).num ?: return@forEach
                 r.by[k] = DeviceReport(
-                    account, ts, strs(a.getOrNull(2)), (a.getOrNull(3) as? Json.Bool)?.value == true, (a.getOrNull(4) as? Json.Bool)?.value == true,
-                    (a.getOrNull(5) as? Json.Str)?.value?.toULongOrNull(),
+                    account, ts, strs(a.getOrNull(2)), a.getOrNull(3).bool == true, a.getOrNull(4).bool == true,
+                    a.getOrNull(5).str?.toULongOrNull(),
                 )
             }
-            (o.fields["alert_at"] as? Json.Obj)?.fields?.forEach { (k, v) -> (v as? Json.Num)?.let { r.alertAt[k] = it.value } }
+            o["alert_at"].fields?.forEach { (k, v) -> v.num?.let { r.alertAt[k] = it } }
             return r
         }
     }

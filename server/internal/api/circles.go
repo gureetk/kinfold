@@ -85,7 +85,7 @@ func (s *Server) countAppend(q *request, circle []byte, typ uint8) error {
 		return rateLimited(wait)
 	}
 	if circle != nil && typ != memberlog.RemoveMember && typ != memberlog.RemoveDevice && typ != memberlog.Rekey {
-		if full, wait := s.limiter.full("append/circle/"+string(circle), l.AppendsPerCircle, day, q.now); full {
+		if full, wait := s.limiter.full("append/circle/"+string(circle), l.AppendsPerCircle, q.now); full {
 			return rateLimited(wait)
 		}
 	}
@@ -194,17 +194,15 @@ func (s *Server) readLog(q *request) error {
 	if err != nil {
 		return err
 	}
-	after, limit := int64(-1), maxLogPage
+	after := int64(-1)
 	if v := q.r.URL.Query().Get("after"); v != "" {
 		if after, err = strconv.ParseInt(v, 10, 64); err != nil || after < -1 {
 			return badRequest("bad after")
 		}
 	}
-	if v := q.r.URL.Query().Get("limit"); v != "" {
-		if limit, err = strconv.Atoi(v); err != nil || limit < 1 {
-			return badRequest("bad limit")
-		}
-		limit = min(limit, maxLogPage)
+	limit, err := q.limit(maxLogPage)
+	if err != nil {
+		return err
 	}
 	var entries [][]byte
 	var seq int64
@@ -254,7 +252,7 @@ func (s *Server) readLog(q *request) error {
 	}
 	q.w.Header().Set("Kinfold-Seq", strconv.FormatInt(seq, 10))
 	q.w.Header().Set("Kinfold-Head", wire.EncodeB64u(head))
-	writeBytes(q.w, http.StatusOK, out)
+	writeBytes(q.w, out)
 	return nil
 }
 

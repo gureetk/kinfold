@@ -49,11 +49,11 @@ import java.util.Locale
 private val RADII = longArrayOf(50, 75, 100, 150, 200, 250, 300, 400, 500, 750, 1_000)
 
 /**
- * The family's places (plan §8): each with its radius, whether this phone is there, and whether
- * this phone tells its person of arrivals and departures. A place is made here at the phone's own
- * position, or anywhere by a long press on the map. What the family is told of this person's own
- * arrivals is chosen at the bottom: an adult's choice; a teen's phone always tells. In between,
- * "not there by" checks ([ArrivalChecksSection]).
+ * The family's places: each with its radius, whether this phone is there, and whether this phone
+ * tells its person of arrivals and departures. A place is made here at the phone's own position, or
+ * anywhere by a long press on the map. What the family is told of this person's own arrivals is
+ * chosen at the bottom: an adult's choice; a teen's phone always tells. In between, "not there by"
+ * checks ([ArrivalChecksSection]).
  */
 @Composable
 fun PlacesScreen(family: FamilyState, onBack: () -> Unit) {

@@ -24,8 +24,8 @@ import (
 	"github.com/gureetk/kinfold/server/internal/clock"
 	"github.com/gureetk/kinfold/server/internal/identity"
 	"github.com/gureetk/kinfold/server/internal/store"
-	"github.com/gureetk/kinfold/server/internal/store/memstore"
 	"github.com/gureetk/kinfold/server/internal/store/sqlstore"
+	"github.com/gureetk/kinfold/server/internal/store/storetest"
 	"github.com/gureetk/kinfold/server/internal/tiles"
 	"github.com/gureetk/kinfold/server/internal/tiles/tilestest"
 	"github.com/gureetk/kinfold/server/internal/wire"
@@ -37,7 +37,7 @@ func TestAdmin(t *testing.T) {
 	seed := sha256.Sum256([]byte("kinfold admin test key"))
 	key := ed25519.NewKeyFromSeed(seed[:])
 	clk := clock.NewFake(1_793_635_200_000)
-	st := memstore.New()
+	st := storetest.New(t)
 	h := (&admin.Admin{Store: st, Clock: clk, Key: key, URL: url}).Handler()
 	call := func(method, path, body string, want int) any {
 		t.Helper()
@@ -108,7 +108,11 @@ func TestAdmin(t *testing.T) {
 		return ok
 	}
 	st.Update(func(tx store.Tx) error { return tx.PutSession(session("before")) })
-	set = obj(call("POST", "/repair", `{"hours": 1000}`, http.StatusOK))
+	call("POST", "/repair", `{"hours": 73}`, http.StatusBadRequest)
+	if !has("before") {
+		t.Error("a refused repair ended a login")
+	}
+	set = obj(call("POST", "/repair", `{}`, http.StatusOK))
 	if set["repair_until"] != float64(clk.Now()+admin.MaxRepairHours*3_600_000) {
 		t.Errorf("repair: %v", set)
 	}
@@ -153,7 +157,7 @@ func TestMaps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := (&admin.Admin{Store: memstore.New(), Clock: clk, Tiles: lib}).Handler()
+	h := (&admin.Admin{Store: storetest.New(t), Clock: clk, Tiles: lib}).Handler()
 	call := func(method, path, body string, want int) map[string]any {
 		t.Helper()
 		rec := httptest.NewRecorder()
@@ -206,7 +210,7 @@ func TestMaps(t *testing.T) {
 	call("DELETE", "/coarse", ``, http.StatusNotFound)
 
 	// A server without a library says so.
-	none := (&admin.Admin{Store: memstore.New(), Clock: clk}).Handler()
+	none := (&admin.Admin{Store: storetest.New(t), Clock: clk}).Handler()
 	rec := httptest.NewRecorder()
 	none.ServeHTTP(rec, httptest.NewRequest("GET", "/regions", nil))
 	if rec.Code != http.StatusServiceUnavailable {
@@ -220,7 +224,7 @@ func TestRemoveAccount(t *testing.T) {
 	seed := sha256.Sum256([]byte("kinfold admin test key"))
 	key := ed25519.NewKeyFromSeed(seed[:])
 	clk := clock.NewFake(1_793_635_200_000)
-	st := memstore.New()
+	st := storetest.New(t)
 	id := func(b byte) []byte { return bytes.Repeat([]byte{b}, 16) }
 	st.Update(func(tx store.Tx) error {
 		tx.PutAccount(store.Account{ID: id(1), IK: id(2), CreatedAt: 1_793_000_000_000})
@@ -348,13 +352,6 @@ func TestBackup(t *testing.T) {
 	other := filepath.Join(t.TempDir(), "b2.tar")
 	js, _ = json.Marshal(map[string]string{"file": other})
 	call(string(js), http.StatusOK)
-	// The memory store can't be backed up.
-	rec := httptest.NewRecorder()
-	(&admin.Admin{Store: memstore.New(), Clock: clk, DataDir: dir}).Handler().ServeHTTP(rec,
-		httptest.NewRequest("POST", "/backup", strings.NewReader(string(js))))
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Errorf("memory store: %d", rec.Code)
-	}
 }
 
 // Night after night into one folder: each backup has a name of its own, only the newest stay, and
@@ -449,7 +446,7 @@ func TestWhatFailedIsSaid(t *testing.T) {
 // wait at once.
 func TestConsoleLinks(t *testing.T) {
 	clk := clock.NewFake(1_793_635_200_000)
-	h := (&admin.Admin{Store: memstore.New(), Clock: clk}).Handler()
+	h := (&admin.Admin{Store: storetest.New(t), Clock: clk}).Handler()
 	call := func(method, path, body string, want int) map[string]any {
 		t.Helper()
 		rec := httptest.NewRecorder()

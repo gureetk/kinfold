@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"errors"
 	"net/http"
-	"strconv"
 
 	"github.com/gureetk/kinfold/server/internal/object"
 	"github.com/gureetk/kinfold/server/internal/store"
@@ -82,7 +81,7 @@ func (s *Server) writeObject(q *request, repairPath bool) error {
 		if ok, wait := s.limiter.allow("object/device/"+string(q.dev.ID), l.ObjectsPerDevice, hour, q.now); !ok {
 			return rateLimited(wait)
 		}
-		if full, wait := s.limiter.full("object/circle/"+string(id), l.ObjectsPerCircle, day, q.now); full {
+		if full, wait := s.limiter.full("object/circle/"+string(id), l.ObjectsPerCircle, q.now); full {
 			return rateLimited(wait)
 		}
 		held, err := tx.Object(id, oid)
@@ -183,13 +182,9 @@ func (s *Server) listObjects(q *request) error {
 	if err != nil {
 		return err
 	}
-	limit := maxObjectPage
-	if v := q.r.URL.Query().Get("limit"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 {
-			return badRequest("bad limit")
-		}
-		limit = min(n, maxObjectPage)
+	limit, err := q.limit(maxObjectPage)
+	if err != nil {
+		return err
 	}
 	var objs []store.Object
 	var more bool
@@ -216,7 +211,7 @@ func (s *Server) listObjects(q *request) error {
 	if more {
 		q.w.Header().Set("Kinfold-More", "1")
 	}
-	writeBytes(q.w, http.StatusOK, out)
+	writeBytes(q.w, out)
 	return nil
 }
 
@@ -249,6 +244,6 @@ func (s *Server) getObject(q *request) error {
 	if err != nil {
 		return err
 	}
-	writeBytes(q.w, http.StatusOK, raw)
+	writeBytes(q.w, raw)
 	return nil
 }

@@ -73,7 +73,7 @@ class FamilyEvents(private val family: Family, private val host: FamilyHost, pri
     internal suspend fun joinAsks(onlyNew: Boolean = false, finish: Boolean = true) {
         val shown = family.ui.value.asks.map { it.ask.deviceId }.toSet()
         val asks = family.pollAsks(finish)
-        val new = asks.filter { family.isNew("ask/${Family.b64(it.pending.inviteId)}/${Family.b64(it.ask.deviceId)}") && it.ask.deviceId !in shown }
+        val new = asks.filter { family.isNew("ask/${b64(it.pending.inviteId)}/${b64(it.ask.deviceId)}") && it.ask.deviceId !in shown }
         val ask = (if (onlyNew) new else asks).firstOrNull() ?: return
         hooks.joinRequest(family.nameForNotice(ask))
     }

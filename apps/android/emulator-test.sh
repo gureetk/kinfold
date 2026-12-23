@@ -180,7 +180,7 @@ await journal '"e":"loc".*"answer_ms"' 240
 await journal '"e":"checkin_req"' 120
 await applog '"e":"checkin_ask".*"state":"shown"' 120
 
-# Phase 2, as the screens would start it: a check-in; an SOS that sends its start, updates as the
+# Safety, as the screens would start it: a check-in; an SOS that sends its start, updates as the
 # phone walks, and its end; approximate sharing, then exact again, each told with a heartbeat.
 adb shell am start -n "$activity" --ez checkin true
 await journal '"e":"payload".*"type":"checkin"' 90

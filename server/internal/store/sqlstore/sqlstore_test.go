@@ -32,7 +32,7 @@ func open(t *testing.T, path string) *sqlstore.Store {
 }
 
 func TestStore(t *testing.T) {
-	storetest.Run(t, func(t *testing.T) store.Store { return open(t, filepath.Join(t.TempDir(), "kinfold.db")) })
+	storetest.Run(t)
 }
 
 func mustDo(t *testing.T, err error) {

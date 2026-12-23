@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/gureetk/kinfold/server/internal/datadir"
+	"github.com/gureetk/kinfold/server/internal/kcrypto"
 	"github.com/gureetk/kinfold/server/internal/store"
 )
 
@@ -36,9 +37,8 @@ var ours = regexp.MustCompile(`^kinfold-\d{4}-\d{2}-\d{2}(-\d{4})?\.tar$`)
 // the newest keep archives of that kind, unless keep is 0. The database is a snapshot taken
 // while the server runs. vapid.key is left out if the server has none.
 func (a *Admin) backup(r *http.Request) (int, any, error) {
-	snap, ok := a.Store.(interface{ Backup(path string) error })
-	if !ok || a.DataDir == "" {
-		return 0, nil, &httpError{http.StatusServiceUnavailable, "this server's store can't be backed up"}
+	if a.DataDir == "" {
+		return 0, nil, &httpError{http.StatusServiceUnavailable, "this admin socket has no data directory to back up"}
 	}
 	var in struct {
 		File string `json:"file"`
@@ -66,7 +66,7 @@ func (a *Admin) backup(r *http.Request) (int, any, error) {
 	if _, err := os.Lstat(file); err == nil {
 		return 0, nil, &httpError{http.StatusConflict, "the file exists"}
 	}
-	size, err := a.writeBackup(snap.Backup, file, now)
+	size, err := a.writeBackup(file, now)
 	if err != nil {
 		return 0, nil, mapError(err)
 	}
@@ -91,7 +91,7 @@ func (a *Admin) backup(r *http.Request) (int, any, error) {
 }
 
 // writeBackup makes the archive beside its place first, so that one under its own name is whole.
-func (a *Admin) writeBackup(snapshot func(path string) error, file string, now uint64) (size int64, err error) {
+func (a *Admin) writeBackup(file string, now uint64) (size int64, err error) {
 	tmp := file + partial
 	out, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
@@ -103,8 +103,8 @@ func (a *Admin) writeBackup(snapshot func(path string) error, file string, now u
 			os.Remove(tmp)
 		}
 	}()
-	db := filepath.Join(a.DataDir, "backup-"+hex.EncodeToString(a.random(8))+".db") // datadir.Tidy knows the name
-	if err := snapshot(db); err != nil {
+	db := filepath.Join(a.DataDir, "backup-"+hex.EncodeToString(kcrypto.Random(8))+".db") // datadir.Tidy knows the name
+	if err := a.Store.Backup(db); err != nil {
 		return 0, err
 	}
 	defer os.Remove(db)

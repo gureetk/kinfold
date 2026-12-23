@@ -1,23 +1,33 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package storetest holds the tests that every store.Store implementation must pass, so
-// that the server behaves the same on each.
+// Package storetest holds the tests of what a store.Store promises, and gives other tests one.
 package storetest
 
 import (
 	"bytes"
 	"errors"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
 
 	"github.com/gureetk/kinfold/server/internal/memberlog"
 	"github.com/gureetk/kinfold/server/internal/store"
+	"github.com/gureetk/kinfold/server/internal/store/sqlstore"
 	tv "github.com/gureetk/kinfold/server/internal/testvec"
 )
 
-// Run runs every test, each on a new, empty store from open.
-func Run(t *testing.T, open func(t *testing.T) store.Store) {
+// New returns an empty store as the server uses it, SQLite, in a folder of the test's own.
+func New(t *testing.T) store.Store {
+	t.Helper()
+	s, err := sqlstore.Open(filepath.Join(t.TempDir(), "kinfold.db"))
+	must(t, err)
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+// Run runs every test, each on a new, empty store.
+func Run(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		fn   func(*testing.T, store.Store)
@@ -37,7 +47,7 @@ func Run(t *testing.T, open func(t *testing.T) store.Store) {
 		{"CircleBytes", circleBytes},
 		{"AccountShare", accountShare},
 	} {
-		t.Run(c.name, func(t *testing.T) { c.fn(t, open(t)) })
+		t.Run(c.name, func(t *testing.T) { c.fn(t, New(t)) })
 	}
 }
 

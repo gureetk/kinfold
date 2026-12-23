@@ -45,7 +45,7 @@ class ReportsAheadTest {
     private val alice = Bytes.of(ByteArray(16) { 2 })
     private val phone = device(3, DeviceKind.PHONE)
     private val tablet = device(4, DeviceKind.TABLET)
-    private val key = Family.b64(alice)
+    private val key = b64(alice)
     private var seq = 0L
 
     private fun device(id: Byte, kind: DeviceKind) = Device(Bytes.of(ByteArray(16) { id }), alice, Bytes.of(ByteArray(32)), kind, null, null, alice)
@@ -133,7 +133,7 @@ class ReportsAheadTest {
         f.hears(said(phone, host.t, host.t, *sos("start", host.t.toLong(), 492_000_000)))
         assertEquals(listOf(AlertKind.SOS, AlertKind.SOS_ENDED, AlertKind.SOS), told.kinds)
         assertEquals(492_000_000L, f.rec.seen[key]?.latE7)
-        assertEquals(492_000_000L, f.rec.seenBy[Family.b64(phone.id)]?.latE7)
+        assertEquals(492_000_000L, f.rec.seenBy[b64(phone.id)]?.latE7)
     }
 
     // ---- the order of an SOS ----
@@ -259,7 +259,7 @@ class ReportsAheadTest {
         assertEquals(listOf(AlertKind.SOS_ENDED), told.kinds)
         f.flush()
         val kept = assertNotNull(Family(host).also { it.refresh() }.rec.sos[key])
-        assertEquals(Family.b64(phone.id), kept.device)
+        assertEquals(b64(phone.id), kept.device)
         assertEquals(1UL, kept.seq)
         assertEquals(t, kept.at)
     }
@@ -292,8 +292,8 @@ class ReportsAheadTest {
         val host = Host()
         val t = host.t.toLong()
         val hour = 3_600_000L
-        val bob = Family.b64(Bytes.of(ByteArray(16) { 9 }))
-        val dev = Family.b64(phone.id)
+        val bob = b64(Bytes.of(ByteArray(16) { 9 }))
+        val dev = b64(phone.id)
         val year = t + 365 * day.toLong()
         host.storage.write(
             Family.FILE,

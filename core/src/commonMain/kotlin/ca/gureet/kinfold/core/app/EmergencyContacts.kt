@@ -9,12 +9,12 @@ import kotlin.concurrent.Volatile
 data class EmergencyContact(val name: String, val number: String)
 
 /**
- * Emergency contacts (plan Phase 3): people outside the family, such as a neighbour or a friend,
- * whom the SOS screen offers to text where the person is, all at once, and to call. Kinfold never
- * sends them anything itself: the text opens in the phone's messaging app, filled in, for the
- * person to send (plan: auto-sent texts need sensitive permissions and store review). The list
- * stays on this phone, in the sealed `app-contacts` file, and never reaches the family's server or
- * the log.
+ * Emergency contacts: people outside the family, such as a neighbour or a friend, whom the SOS
+ * screen offers to text where the person is, all at once, and to call. Kinfold never sends them
+ * anything itself: the text opens in the phone's messaging app, filled in, for the person to send
+ * (texts that an app sends by itself need sensitive permissions and store review). The list stays
+ * on this phone, in the sealed `app-contacts` file, and never reaches the family's server or the
+ * log.
  */
 class EmergencyContacts internal constructor(private val f: Family) {
     @Volatile
@@ -88,10 +88,10 @@ class EmergencyContacts internal constructor(private val f: Family) {
 
         internal fun decode(data: ByteArray): List<EmergencyContact>? {
             val o = Json.parseObject(data, Json.Limits.MESSAGE) ?: return null
-            return (o["contacts"] as? Json.Arr)?.items?.mapNotNull { j ->
-                val a = (j as? Json.Arr)?.items ?: return@mapNotNull null
-                val name = (a.getOrNull(0) as? Json.Str)?.value?.let(::cleanName) ?: return@mapNotNull null
-                val number = (a.getOrNull(1) as? Json.Str)?.value?.let(::cleanNumber) ?: return@mapNotNull null
+            return o["contacts"].items?.mapNotNull { j ->
+                val a = j.items ?: return@mapNotNull null
+                val name = a.getOrNull(0).str?.let(::cleanName) ?: return@mapNotNull null
+                val number = a.getOrNull(1).str?.let(::cleanNumber) ?: return@mapNotNull null
                 EmergencyContact(name, number)
             }?.take(MAX) ?: emptyList()
         }

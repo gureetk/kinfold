@@ -50,7 +50,7 @@ class Owed internal constructor(private val f: Family) {
                 val o = j as? Json.Obj ?: return null
                 val since = o.long("since") ?: return null
                 return Item(
-                    o.string("key") ?: return null, o["payload"] as? Json.Obj ?: return null, (o["wake"] as? Json.Bool)?.value == true, since,
+                    o.string("key") ?: return null, o["payload"] as? Json.Obj ?: return null, o["wake"].bool == true, since,
                     o.long("lapses"), o.long("from") ?: since,
                 )
             }
@@ -132,7 +132,7 @@ class Owed internal constructor(private val f: Family) {
     private suspend fun sendAll(patient: Boolean) {
         val c = f.client() ?: return
         if (f.joining) return
-        val id = c.circles().firstOrNull() ?: return
+        val id = c.family() ?: return
         while (true) {
             val t = f.host.now().toLong()
             // A wait longer than any the server asks for is from before the clock was set back.
@@ -151,7 +151,7 @@ class Owed internal constructor(private val f: Family) {
     /** Whether the next may go: [item] went, or needn't. */
     private suspend fun sendOne(c: Client, id: Bytes, item: Item): Boolean {
         try {
-            if (item.key == SOS && f.sosOvertaken(c, id, item.since)) {
+            if (item.key == SOS && f.sos.overtaken(c, id, item.since)) {
                 f.log("owed", "state" to "overtaken", "key" to item.key)
             } else {
                 // Asked as it is sealed: what was dropped meanwhile, as by a new SOS, no longer goes.
