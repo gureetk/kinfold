@@ -1,46 +1,30 @@
 # SPDX-License-Identifier: CC0-1.0
 name: Temporary Android build
 
-# Not for main: on its own branch only, for the time until the project has its signing key. It
-# builds main's release APK and keeps it for a day, signed with the runner's debug key. The APK is
-# signed again, with a temporary key that never comes here, before it goes on a phone.
+# Not for main: on its own branch only, for the time until the project has its signing key. Run
+# 51709258201 built main's release APK, signed with the runner's debug key. This puts that same
+# file in a draft release, which only people who can write to the repository see. It is signed
+# again from there, with a temporary key that never comes here, before it goes on a phone.
 on:
   push:
     branches: [temporary-android-build]
 
+# To read the run's artifact and make the draft release
 permissions:
-  contents: read
+  actions: read
+  contents: write
 
 jobs:
-  build:
+  draft:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
-      # main as it was merged, with the whole history, which the build's number counts
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: eb9aa36232506a3564a66fb74337c8ee8de65279
-          fetch-depth: 0
-          persist-credentials: false
-
-      - uses: ./.github/actions/gradle
-
-      # sdkmanager checks each package against the checksum in Google's repository index.
-      - name: Android platforms 37.0 and 37.1, and build tools 36.0.0
+      - name: The APK that the first run built, in a draft release
         run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.0" "platforms;android-37.1" "build-tools;36.0.0" > /dev/null
-
-      # Every artifact is checked against apps/android/gradle/verification-metadata.xml.
-      - name: The APK
-        working-directory: apps/android
-        run: |
-          retry-downloads "$RUNNER_TEMP/app.log" gradle --no-daemon --console=plain assembleRelease
-          ../version.sh
-          sha256sum build/outputs/apk/release/kinfold-android-release.apk
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: kinfold-android-release
-          path: apps/android/build/outputs/apk/release/kinfold-android-release.apk
-          retention-days: 1
-          if-no-files-found: error
+          gh run download 51709258201 --name kinfold-android-release
+          echo "39e87e8d2d91f3bd12d5b447857b70f61efa9060fbe4eceb2ef596ad3a410761  kinfold-android-release.apk" | sha256sum -c
+          gh release create temporary-android-179 kinfold-android-release.apk --draft --target eb9aa36232506a3564a66fb74337c8ee8de65279 \
+            --title "Working copy, not for phones" --notes "Kinfold for Android, build 179, before it is signed again with a temporary key."
