@@ -1,11 +1,11 @@
 #!/bin/sh
 # SPDX-License-Identifier: CC0-1.0
 #
-# Installs the server as the files beside this script describe, on a throwaway Linux machine with
-# systemd and sudo (CI's), then makes the install checks through Caddy and through nginx:
-# health, the discovery document, a WebSocket upgrade that reaches the server, TLS 1.2 refused,
-# no access log, the server's status, the nightly backup run as the cron file runs it, and the web
-# console and the family web map under their own units.
+# Installs the server from the package that package.sh makes of the files beside this script, on a
+# throwaway Linux machine with systemd and sudo (CI's), then makes the install checks through Caddy
+# and through nginx: health, the discovery document, a WebSocket upgrade that reaches the server,
+# TLS 1.2 refused, no access log, the server's status, the nightly backup run as the cron file runs
+# it, and the web console and the family web map under their own units.
 #
 # usage: deploy/check.sh CADDY    (CADDY: the caddy binary; nginx comes from the system)
 set -eu
@@ -15,9 +15,12 @@ host=kinfold.test
 work=$(mktemp -d)
 fail() { echo "FAILED: $*" >&2; exit 1; }
 
-# 1. Build and install, as the install guide does.
-(cd "$here/.." && CGO_ENABLED=0 go build -trimpath -o "$work/kinfold" ./cmd/kinfold)
-sudo install -m 0755 "$work/kinfold" /usr/local/bin/kinfold
+# 1. Build the package and install from it alone, as the install guide does.
+"$here/package.sh" "$work/kinfold-server.tar.gz" "$(go env GOARCH)"
+tar -xzf "$work/kinfold-server.tar.gz" -C "$work"
+package="$work/kinfold-server"
+here="$package/deploy"
+sudo install -m 0755 "$package/kinfold" /usr/local/bin/kinfold
 sudo useradd --system --home-dir /var/lib/kinfold --shell /usr/sbin/nologin kinfold
 sudo install -d -o kinfold -g kinfold -m 0700 /var/lib/kinfold /var/backups/kinfold
 sudo install -d -o root -g kinfold -m 0750 /etc/kinfold
@@ -118,8 +121,7 @@ sudo -u kinfold kinfold status > /dev/null || fail "the first server lost its ad
 
 # 6. The web console, under its own unit: a link from the command line opens it, it turns away
 #    another Host and another origin, and a backup asked for from it is written by the server.
-(cd "$here/.." && CGO_ENABLED=0 go build -trimpath -o "$work/kinfold-web" ./cmd/kinfold-web)
-sudo install -m 0755 "$work/kinfold-web" /usr/local/bin/kinfold-web
+sudo install -m 0755 "$package/kinfold-web" /usr/local/bin/kinfold-web
 sudo cp "$here/kinfold-web.service" /etc/systemd/system/kinfold-web.service
 sudo systemd-analyze verify /etc/systemd/system/kinfold-web.service
 sudo systemctl daemon-reload

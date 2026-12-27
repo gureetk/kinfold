@@ -1,0 +1,72 @@
+# SPDX-License-Identifier: CC0-1.0
+name: Server build
+
+# The server for the machine that runs it, so that the machine needs no Go. The maintainer starts it
+# by hand (Actions, Server build, Run workflow). The packages land in a draft release, which only
+# people who can write to the repository see. server/README.md says how to install one.
+on:
+  workflow_dispatch:
+
+# To make the draft release
+permissions:
+  contents: write
+
+jobs:
+  build:
+    # The build's number and commit are main's (apps/version.sh).
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      # With the whole history, which the build's number counts
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: server/go.mod
+          cache: false
+
+      # Every module is checked against go.sum, whose hashes the Go checksum database vouches for.
+      - name: Verify modules
+        working-directory: server
+        run: |
+          go mod download
+          go mod verify
+
+      - name: The packages
+        run: |
+          read -r number commit <<< "$(apps/version.sh)"
+          mkdir "$RUNNER_TEMP/packages"
+          for arch in amd64 arm64; do
+            server/deploy/package.sh "$RUNNER_TEMP/packages/kinfold-server-$number-$commit-linux-$arch.tar.gz" "$arch"
+          done
+
+      # The Server workflow installs a package under systemd and tests it; this only shows that the
+      # one made here starts.
+      - name: Start the server from its package
+        run: |
+          cd "$RUNNER_TEMP"
+          tar -xzf packages/*-linux-amd64.tar.gz
+          kinfold-server/kinfold serve --url https://kinfold.test --data "$RUNNER_TEMP/data" --no-clock-check &
+          curl -fsS --retry 30 --retry-delay 1 --retry-connrefused http://127.0.0.1:8080/healthz
+          kill $!
+
+      - name: The draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          read -r number commit <<< "$(apps/version.sh)"
+          {
+            echo "The Kinfold server for Linux, build $number, commit $commit. For testing."
+            echo
+            echo "\`linux-amd64\` is for Intel and AMD machines, \`linux-arm64\` for 64-bit ARM."
+            echo
+            echo '```'
+            (cd "$RUNNER_TEMP/packages" && sha256sum -- *)
+            echo '```'
+          } | tee "$RUNNER_TEMP/notes.md" "$GITHUB_STEP_SUMMARY"
+          gh release create "server-$number" "$RUNNER_TEMP"/packages/* --draft --target "$GITHUB_SHA" --title "Server build $number" --notes-file "$RUNNER_TEMP/notes.md"
