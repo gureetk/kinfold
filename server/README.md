@@ -26,7 +26,18 @@ go build -trimpath -o kinfold ./cmd/kinfold
 - `kinfold-web.service`, for the web console below, if you want it: as the server's user, able to write nothing;
 - `kinfold-web-map.service`, for the family web map below, if the families want it: as a user systemd makes for it, touching no file. The Caddyfile and nginx.conf each end with the map's own site, commented out.
 
-Each has the server's address as `kinfold.example.org`; change it to yours. `kinfold.service` starts after `time-sync.target`, which waits for network time only where a service holds it back: `sudo systemctl enable systemd-time-wait-sync` with systemd-timesyncd, or `chrony-wait` with chrony where the distribution has it. Without one the server starts sooner and answers 503 until the clock is set. CI installs the server from these files on a fresh machine (`deploy/check.sh`): the unit under systemd, then Caddy and nginx in front, each checked for health, the discovery document, a WebSocket upgrade that reaches the server, TLS 1.2 refused and no request in its log, then the cron file's backup, then the web console and the web map under their units.
+Each has the server's address as `kinfold.example.org`; change it to yours. `kinfold.service` starts after `time-sync.target`, which waits for network time only where a service holds it back: `sudo systemctl enable systemd-time-wait-sync` with systemd-timesyncd, or `chrony-wait` with chrony where the distribution has it. Without one the server starts sooner and answers 503 until the clock is set. CI installs the server from these files, packed as below, on a fresh machine (`deploy/check.sh`): the unit under systemd, then Caddy and nginx in front, each checked for health, the discovery document, a WebSocket upgrade that reaches the server, TLS 1.2 refused and no request in its log, then the cron file's backup, then the web console and the web map under their units.
+
+### Built on GitHub
+
+The machine that runs the server doesn't need Go. The `Server build` workflow (Actions › Server build › **Run workflow**) builds `main` and leaves two packages in a draft release, for Intel and AMD machines (`linux-amd64`) and for 64-bit ARM ones (`linux-arm64`), with their SHA-256. Only people who can write to the repository see a draft. Each package unpacks to one folder, `kinfold-server`, with `kinfold`, `kinfold-web` and the files of `deploy/` above:
+
+```sh
+tar -xzf kinfold-server-*-linux-amd64.tar.gz
+sudo install -m 0755 kinfold-server/kinfold /usr/local/bin/kinfold
+```
+
+To update, back up, do the same with a newer package, and restart the service. `deploy/package.sh OUT.tar.gz [ARCH]` makes the same package on your own computer.
 
 ### With Docker Compose
 
